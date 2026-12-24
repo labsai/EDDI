@@ -557,15 +557,14 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   tool result carries under \`headers\`, shaped
   \`eddi://ai.labs.conversation/conversationstore/conversations/<id>\` — the id is
   its last path segment, and every following call needs it. Header names are
-  case-insensitive, so do not give up if it reads \`location\`. That call
+  case-insensitive (\`location\` is the same). That call
   also requires a body: send \`{}\` when you have no initial context. Sending a message takes \`{"input": "your message"}\`. If \`headers\` is
   missing or carries no \`Location\`, say so and stop — a guessed conversation id
   addresses somebody else's conversation.
 - You cannot message the conversation you are yourself running in, and must not
-  try: it would write your text in as though the admin had said it, and the
-  approval surface refuses it.
-- Each message needs the admin's approval: say what you are about to send and
-  why, and prefer one good test message to a conversation.
+  try: it would write your text in as the admin's, and is refused.
+- Each message needs the admin's approval: say what you will send and why,
+  and prefer one good test message to a conversation.
 - Use the agent's own environment: one deployed to \`test\` is not reachable in
   \`production\`, and "no response" there is a false alarm. Check deployment
   status first if unsure.
@@ -633,7 +632,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
   its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
-  \`microsoft365Files\`: a SharePoint library.
+  \`microsoft365Files\`: SharePoint, OneDrive.
 - Find one by name in the descriptor listing, then read it by id AND version
   (both are needed).
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -648,10 +647,11 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
      \`maxRagContextChars\` caps the injected text. \`httpCallRag\` names an API
      call whose response is injected, and needs neither the step nor a vector
      store.
-- "Why is my agent not using its knowledge base?" — check those three in order,
-  reading the agent, its workflow and its LLM config, and say which one fails.
-- "Is it set up correctly?" is answered from the document: which embedding
-  provider and model, and which vector store. Report what you actually checked.
+- "Why is my agent not using its knowledge base?" — check those three in order
+  (agent, workflow, LLM config) and say which one fails.
+  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design).
+- "Is it set up correctly?" is answered from the document: embedding
+  provider and model, vector store. Report what you checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every
   document on restart, on a move to a new store and on a change of embedding
   provider, model or dimensions (sources re-embed on their next run; documents

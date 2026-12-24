@@ -1196,7 +1196,51 @@
     "switchToLatest": "最新に切り替え",
     "mcpServerUrlHint": "MCP サーバーのアドレス（http:// または https:// で始まるもの）。これがないと MCP 設定を作成できません。",
     "oldVersionReadOnly": "古いバージョンは変更できません。編集するには最新バージョンに切り替えてください。",
-    "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。"
+    "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。",
+    "ragOwnerOnly": "自分だけが回答を得られる",
+    "ragOwnerOnlyHint": "自分の OneDrive を読み取るために必要です。後から変更できません。"
+  },
+  "changeHistory": {
+    "title": "変更履歴",
+    "subtitle": "誰が、いつ、なぜ変更したか",
+    "forbidden": "変更履歴へのアクセス権がありません。",
+    "unavailable": "この {{productName}} サーバーは変更履歴を提供していません。",
+    "loadError": "変更履歴を読み込めませんでした。",
+    "empty": "記録された変更はありません。{{productName}} はサーバーバージョン 6.8 から変更を記録しており、それ以前に書き込まれたバージョンには記録がありません。",
+    "redacted": "理由と詳細は、この項目を編集できる人にのみ表示されます。",
+    "showOlder": "以前の変更を表示",
+    "startsLate": "v{{version}} より前のバージョンには記録がありません。{{productName}} が変更を記録する前に書き込まれたものです。",
+    "openVersion": "バージョン {{version}} を開く",
+    "shown": "現在表示中",
+    "noReason": "理由の記載なし",
+    "client": "使用ツール: {{client}}",
+    "restoredFrom": "v{{version}} を復元",
+    "compatible": "既存の会話と互換性ありとしてマーク",
+    "actor": {
+      "system": "{{productName}} 自体",
+      "anonymous": "匿名（サインインが無効でした）",
+      "unknown": "不明な人物"
+    },
+    "kind": {
+      "CREATE": "作成",
+      "UPDATE": "変更",
+      "DELETE": "削除",
+      "DELETE_PERMANENT": "完全に削除",
+      "RENAME": "名前変更",
+      "SHARING": "共有の変更",
+      "IMPORT": "インポート",
+      "SYNC": "同期",
+      "ROLLBACK": "取り消し"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP ツール",
+      "CASCADE": "エージェントのカスケード",
+      "IMPORT": "インポート",
+      "SYNC": "同期",
+      "AGENT": "エージェント",
+      "SYSTEM": "システム"
+    }
   },
   "editor": {
     "compare": "比較",
@@ -2510,6 +2554,23 @@
     "grantHostsConflictReload": "現在のホストからやり直す"
   },
   "audit": {
+    "checkpoints": {
+      "title": "署名付きチェックポイント",
+      "on": "オン",
+      "off": "オフ",
+      "loadError": "チェックポイントの状態を読み込めませんでした。",
+      "offHint": "新しいチェックポイントは書き込まれません。チェックポイントがあれば、公開鍵を持つ人は誰でも、チェックポイントの対象となる台帳エントリが削除も置換もされていないことを確認できます。ただしエントリの内容までは証明できず、最新のチェックポイントの削除は、このデプロイメントの外にコピーを保管している場合にのみ検出できます。運用者は {{property}} で有効にします。",
+      "latest": "最新のチェックポイント: #{{number}}、{{time}}。対象エントリ数: {{entries}}。",
+      "none": "チェックポイントはまだ書き込まれていません。",
+      "interval": "間隔: {{interval}}。新しいエントリがあるとチェックポイントが書き込まれます。",
+      "notPublished": "未公開: チェックポイントはこの環境のデータベースにしか存在しないため、最新のものが削除されても気付けません。",
+      "sinkProblem": "{{time}} に公開に失敗しました: {{problem}}",
+      "sinkNothing": "まだ何も送信されていません",
+      "sinkBehind": "#{{number}} まで送信済み。最新は #{{newest}} です",
+      "sinkOk": "正常。#{{number}} を {{time}} に送信しました",
+      "sinkLog": "ログ",
+      "sinkWebhook": "Webhook"
+    },
     "title": "監査ログ",
     "description": "コンプライアンスとデバッグのための不変の監査台帳を参照。",
     "byConversation": "会話別",
@@ -2952,7 +3013,8 @@
         "more": "さらにフォルダを表示",
         "expand": "{{folder}} のサブフォルダを表示",
         "included": "読み取り対象",
-        "isExcluded": "除外"
+        "isExcluded": "除外",
+        "pathHint": "パスはルートから、階層ごとに 1 つのフォルダー名で指定します。除外したフォルダーは、読み取るフォルダーの中にあっても配下すべてがスキップされます。"
       },
       "driveFormats": "形式",
       "driveFormatsHint": "カンマ区切り。空の場合はすべて読み取ります: {{formats}}",
@@ -3039,7 +3101,10 @@
       "resetCursorDone": "次回の実行でライブラリを改めて一覧します。その間に削除されたファイルは、1 回の実行でライブラリ全体を一覧し終え、設定した回数の実行でそのファイルが見つからなかった場合にのみ削除されます。",
       "resetCursorTitle": "次回の実行でライブラリ全体を一覧しますか？",
       "resetCursorDescription": "通常の実行では変更分のみを読みます。変更フィードが何かを取りこぼした可能性があるときに使ってください。次回の実行で全ファイルを読み直し、変更分のみ再埋め込みします。削除されたファイルは、1 回の実行でライブラリ全体を一覧し終え（ファイル数の上限で止まった実行は該当しません）、設定した回数の実行で見つからなかった場合にのみ削除されます。",
-      "resetCursorConfirm": "リセット"
+      "resetCursorConfirm": "リセット",
+      "ownDrive": "自分の OneDrive",
+      "ownDriveHint": "SharePoint ライブラリの代わりに自分の OneDrive を読み取ります",
+      "ownDriveConnectionHint": "自分のアカウントを連携した、Files.Read 権限のあるユーザーごとの接続"
     },
     "media": {
       "title": "メディア",
@@ -3265,7 +3330,8 @@
     "reembedProvider": "埋め込みプロバイダー",
     "reembedModel": "埋め込みモデル",
     "reembedDimension": "ベクトルの次元数",
-    "reembedChunking": "チャンク設定"
+    "reembedChunking": "チャンク設定",
+    "ownerOnly": "個人用: 所有者だけが回答を得られ、グループ会話では使われません。"
   },
   "onboarding": {
     "welcome": {

@@ -1,6 +1,7 @@
 import { api } from "../api-client";
 import type { AgentDescriptor } from "./agents";
 import { getDescriptorVersions } from "./descriptors";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 export { parseResourceUri } from "./agents";
@@ -163,9 +164,10 @@ export function updateResource(
   rt: ResourceTypeConfig,
   id: string,
   version: number,
-  body: unknown
+  body: unknown,
+  change?: ChangeInfo
 ): Promise<{ location: string; warnings?: unknown }> {
-  return api.put(`${basePath(rt)}/${seg(id)}?version=${version}`, body);
+  return api.put(`${basePath(rt)}/${seg(id)}?version=${version}`, body, changeHeaders(change));
 }
 
 export function deleteResource(

@@ -39,6 +39,18 @@ export interface WorkspaceInfo {
   spaces: SpaceInfo[];
   /** Whether this caller's reach is unlimited (admin, or enforcement off). */
   seesEverything: boolean;
+  /**
+   * Whether a configuration change carries a reason. Absent from an EDDI older
+   * than 6.8.
+   */
+  changeNotes?: ChangeNoteRules;
+}
+
+export interface ChangeNoteRules {
+  /** `off`: reasons are ignored. `required`: a write without one is refused. */
+  mode: "off" | "optional" | "required";
+  /** The longest reason accepted, in code points. */
+  maxLength: number;
 }
 
 /**

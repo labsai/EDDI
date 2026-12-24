@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.connections.MailboxGrants;
 import ai.labs.eddi.engine.audit.AuditHmac;
@@ -90,6 +91,8 @@ public final class ReservedPrincipals {
             UNVERIFIED_APPROVER_PREFIX,
             // Owner stamped on a conversation started without any identity
             "anonymous-",
+            // The owner of a knowledge base whose erasure has not finished
+            KnowledgeBaseAudience.BEING_ERASED_PREFIX,
             // The pseudonym an erased user's records are rewritten to
             AuditHmac.GDPR_PSEUDONYM_PREFIX);
 

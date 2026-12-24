@@ -28,6 +28,8 @@ import ai.labs.eddi.configs.llm.ILlmStore;
 import ai.labs.eddi.configs.mcpcalls.IMcpCallsStore;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.snippets.IPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -84,6 +86,17 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 @ApplicationScoped
 @OrgBound
 public class RestExportService extends AbstractBackupService implements IRestExportService {
+
+    /**
+     * Leaves out what only the owner of a knowledge base with audience
+     * {@code OWNER} may see.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
     private final IDocumentDescriptorStore documentDescriptorStore;
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
@@ -842,6 +855,12 @@ public class RestExportService extends AbstractBackupService implements IRestExp
         Map<IResourceId, String> converted = new LinkedHashMap<>();
         for (Map.Entry<IResourceId, ?> e : configurationMap.entrySet()) {
             try {
+                if (e.getValue() instanceof RagConfiguration knowledgeBase) {
+                    ownerGuard.hideFromOthers(knowledgeBase);
+                    // User ids. Like a descriptor's ownership, they do not travel.
+                    knowledgeBase.setOwner(null);
+                    KnowledgeBaseOwnerGuard.forgetMediaAcknowledger(knowledgeBase);
+                }
                 String json = jsonSerialization.serialize(e.getValue());
                 // Scrub secrets before export (defense-in-depth)
                 converted.put(e.getKey(), secretScrubber.scrubJson(json));

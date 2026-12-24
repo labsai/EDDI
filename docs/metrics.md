@@ -1027,7 +1027,7 @@ eddi_hitl_pause_count_total                 # Turn-level pauses; tag: surface
 eddi_hitl_resume_count_total                # Turn-level resumes; tag: surface
 eddi_hitl_timeout_count_total               # Approvals that expired unanswered
 eddi_hitl_timeout_arm_failures_total        # Timeouts that could not be scheduled at pause time, or that crash recovery could not re-arm because reading the pause's timeout rows kept failing (nothing written; an armed timeout for the pause still fires, and without one the pause waits for a human); tag: surface (regular, group, group-human) — a later recovery pass re-creates them
-eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed); tags: surface (regular), reason (plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
+eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed, or a group discussion lost its email approval gate); tags: surface (regular, group, group-human), reason (email_gate_lost: the paused discussion was cancelled; unbound_email_gate_lost: an older build's row names no pause, so it was NOT cancelled; plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
 eddi_hitl_timeout_rearmed_spent_total       # Timeouts that fired and completed while their pause still waits, re-armed an hour later by crash recovery; tag: surface
 eddi_hitl_decision_not_applied_total        # Accepted decisions that were not, or not completely, carried out, so their pause was put back; tags: surface (regular), reason (store_failed: the database or the execution journal failed; lease_lost: the resume lost its cluster lease; dropped: it was dropped before it ran), decider (timeout: an expired AUTO_APPROVE/AUTO_REJECT; other: anyone else)
 eddi_hitl_tool_pause_count_total            # Per-tool-call pauses
@@ -1420,7 +1420,7 @@ eddi_channel_observe_decisions_total        # Observe-mode reply decisions; tags
 eddi_channel_config_rejected_total          # Channel integration saves refused by type validation; tags: type, reason
 eddi_channel_config_keys_dropped_total      # Undeclared platformConfig keys the router dropped from stored documents; tag: type
 eddi_channel_credential_refused_total       # Channel sends whose connection could not be resolved; tags: type, reason
-eddi_teams_requests_refused_total           # Teams requests whose Bot Connector token failed a check; tag: reason (missing|malformed|algorithm|unknown_key|signature|endorsement|issuer|audience|expired|not_yet_valid|service_url)
+eddi_teams_requests_refused_total           # Teams requests whose Bot Connector token failed a check, or could not be checked (keys_unavailable, answered 503); tag: reason (missing|malformed|algorithm|unknown_key|keys_unavailable|signature|endorsement|issuer|audience|expired|not_yet_valid|service_url)
 eddi_teams_activities_total                 # Verified Teams activities; tag: outcome (handled|duplicate|no_integration|tenant_refused|identity_mismatch|identity_unverified|targeted_ignored|bot_removed|busy|dedup_unavailable)
 eddi_webhook_events_total                   # Inbound signed-webhook events; tag: outcome (accepted|duplicate|in_progress|refused_capacity|refused_<http status>)
 ```
@@ -1685,7 +1685,7 @@ is too large, a format nothing can read, or a source that has reached its own li
 ### Connection Resolution Metrics
 
 ```text
-eddi_connection_resolve_count_total         # Connection resolutions; tags: authType, binding, outcome
+eddi_connection_resolve_count_total         # Connection resolutions; tags: authType, binding, purpose (call, ingestion), outcome
 eddi_connection_resolve_time_seconds        # Connection resolution duration (timer); tags: authType, binding
 eddi_connection_grant_missing_count_total   # Resolutions refused for a missing grant; tag: binding
 eddi_connection_oauth_authorize_count_total # Per-user OAuth link flows started; tags: outcome (issued), authType

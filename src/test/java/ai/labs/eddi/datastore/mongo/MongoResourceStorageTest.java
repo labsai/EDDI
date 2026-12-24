@@ -197,6 +197,16 @@ class MongoResourceStorageTest {
         verify(historyCollection).deleteMany(any(Document.class));
     }
 
+    @Test
+    @DisplayName("removeHistory — deletes the history rows and keeps the current document")
+    void removeHistory() {
+        ArgumentCaptor<Document> filter = ArgumentCaptor.forClass(Document.class);
+        storage.removeHistory(VALID_ID);
+        verify(currentCollection, never()).deleteOne(any(Document.class));
+        verify(historyCollection).deleteMany(filter.capture());
+        assertEquals(new ObjectId(VALID_ID), filter.getValue().get("_id._id"), "only this resource's history");
+    }
+
     /**
      * A history row's {@code _id} is the embedded document {@code {_id: ObjectId,
      * _version: int}}, and BSON compares embedded documents field by field. The old

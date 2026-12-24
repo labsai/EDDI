@@ -4,6 +4,7 @@ import { createContext, useContext, useState, useMemo, useCallback, useEffect, u
 import { useSearchParams } from "react-router-dom";
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import { AdminActionsView } from "@/components/audit/admin-actions-view";
+import { AuditCheckpointCard } from "@/components/audit/audit-checkpoint-card";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
 import { formatDateTimeWithZone, toIsoWithOffset } from "@/lib/date-format";
@@ -563,41 +564,44 @@ export function AuditPage() {
   };
 
   const tabs = !isAdmin ? null : (
-    <div role="tablist" aria-label={t("audit.views", "Audit views")} className="flex gap-1 border-b border-border">
-      {(
-        [
-          ["trail", t("audit.tabTrail", "Pipeline trail")],
-          ["admin", t("audit.tabAdminActions", "Administrative actions")],
-        ] as const
-      ).map(([key, label]) => (
-        <button
-          key={key}
-          type="button"
-          role="tab"
-          id={`audit-tab-${key}`}
-          aria-selected={view === key}
-          aria-controls={`audit-panel-${key}`}
-          tabIndex={view === key ? 0 : -1}
-          onClick={() => select(key)}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-              e.preventDefault();
-              const next = key === "trail" ? "admin" : "trail";
-              select(next);
-              document.getElementById(`audit-tab-${next}`)?.focus();
-            }
-          }}
-          className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-            view === key
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-          data-testid={`audit-tab-${key}`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
+    <>
+      <AuditCheckpointCard />
+      <div role="tablist" aria-label={t("audit.views", "Audit views")} className="flex gap-1 border-b border-border">
+        {(
+          [
+            ["trail", t("audit.tabTrail", "Pipeline trail")],
+            ["admin", t("audit.tabAdminActions", "Administrative actions")],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`audit-tab-${key}`}
+            aria-selected={view === key}
+            aria-controls={`audit-panel-${key}`}
+            tabIndex={view === key ? 0 : -1}
+            onClick={() => select(key)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                e.preventDefault();
+                const next = key === "trail" ? "admin" : "trail";
+                select(next);
+                document.getElementById(`audit-tab-${next}`)?.focus();
+              }
+            }}
+            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              view === key
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+            data-testid={`audit-tab-${key}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </>
   );
 
   if (view === "admin") {

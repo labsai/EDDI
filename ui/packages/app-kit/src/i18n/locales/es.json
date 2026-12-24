@@ -37,6 +37,19 @@
     "signedIn": "Sesión iniciada",
     "initFailedBodyWorkforce": "Workforce no pudo completar el inicio de sesión. Es posible que el servicio de inicio de sesión no esté disponible o que se haya rechazado tu sesión."
   },
+  "changeNote": {
+    "labelOptional": "Motivo de este cambio (opcional)",
+    "labelRequired": "Motivo de este cambio (obligatorio)",
+    "placeholder": "Por ejemplo: bajar la temperatura del bot de soporte",
+    "hint": "Se guarda en el historial de cambios con su nombre. No introduzca contraseñas ni claves.",
+    "missing": "Indique por qué hace este cambio antes de guardar.",
+    "tooLong": "El motivo puede tener como máximo {{max}} caracteres.",
+    "cancelled": "Este cambio no se realizó: este despliegue pide un motivo para cada cambio.",
+    "promptTitle": "¿Por qué hace este cambio?",
+    "promptText": "Este despliegue registra un motivo con cada cambio de configuración.",
+    "promptConfirm": "Continuar",
+    "refusedCredential": "Ese motivo parece contener una contraseña o una clave. Describa el cambio sin ella."
+  },
   "nav": {
     "modeManager": "Gestor",
     "modeWorkforce": "Equipo",
@@ -1273,6 +1286,7 @@
     "message": "La configuración de tu equipo, incluidos los prompts y las claves de API introducidos, aún no se ha creado y se perderá."
   },
   "grantRequired": {
+    "loadFailed": "No se pudo cargar la pregunta sobre la clave del almacén, por lo que se canceló el despliegue. Vuelva a cargar la página e inténtelo de nuevo.",
     "title": "Este agente no tiene acceso a sus claves del almacén",
     "titleRefused": "Despliegue rechazado: clave del almacén no autorizada",
     "copied": "Solicitud copiada: envíela a un administrador",

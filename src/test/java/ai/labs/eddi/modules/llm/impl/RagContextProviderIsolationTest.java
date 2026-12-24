@@ -4,6 +4,15 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.datastore.IResourceStore;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
@@ -266,5 +275,96 @@ class RagContextProviderIsolationTest {
         assertThrows(IllegalArgumentException.class, () -> RagContextProvider.ragConfigIdOf(Map.of("uri", "eddi://ai.labs.rag")));
         assertThrows(IllegalArgumentException.class, () -> RagContextProvider.ragConfigIdOf(Map.of()));
         assertEquals(ALPHA_ID, RagContextProvider.ragConfigIdOf(Map.of("uri", "eddi://ai.labs.rag/ragstore/rags/" + ALPHA_ID + "?version=3")));
+    }
+
+    private RagConfiguration alices() {
+        RagConfiguration config = alpha("id");
+        config.setAudience(KnowledgeBaseAudience.OWNER);
+        config.setOwner("alice");
+        when(memory.getUserId()).thenReturn("alice");
+        when(memory.getResolutionProvenance()).thenReturn(ResolutionPrincipal.Provenance.VERIFIED);
+        provider.callerIdentityContext = mock(CallerIdentityContext.class);
+        speaking("alice");
+        sharedStore.removeAll();
+        add("ALICES NOTES about apples", ALPHA_ID);
+        return config;
+    }
+
+    private void speaking(String user) {
+        when(provider.callerIdentityContext.current())
+                .thenReturn(user == null ? null : new CallerIdentity("t", user, null, Map.of(), true, List.of(), false));
+    }
+
+    @Test
+    @DisplayName("nor an administrator speaking in the owner's conversation, nor a turn nobody sends")
+    void onlyWhenTheOwnerSpeaks() throws Exception {
+        RagConfiguration config = alices();
+        speaking("admin");
+        withheld(config);
+        speaking(null);
+        withheld(config);
+        provider.callerIdentityContext = null;
+        withheld(config);
+    }
+
+    @Test
+    @DisplayName("an older bound version that was owner-only stays so")
+    void boundVersionCounts() throws Exception {
+        RagConfiguration bound = alices();
+        when(memory.getUserId()).thenReturn("bob");
+        var newer = mock(IResourceStore.IResourceId.class);
+        when(newer.getId()).thenReturn(ALPHA_ID);
+        when(newer.getVersion()).thenReturn(2);
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class))).thenReturn(newer);
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class)))
+                .thenAnswer(call -> call.getArgument(0).toString().contains("version=1") ? bound : alpha("id"));
+        var task = new LlmConfiguration.Task();
+        task.setEnableWorkflowRag(true);
+        assertTrue(provider.retrieveContext(memory, task, "apples").startsWith("Not searched"));
+    }
+
+    private void withheld(RagConfiguration config) throws Exception {
+        String context = retrieve(config);
+        assertTrue(context.startsWith("Not searched") && context.contains("alpha") && !context.contains("NOTES"), context);
+    }
+
+    @Test
+    @DisplayName("a knowledge base with audience OWNER answers its verified owner")
+    void ownerIsAnswered() throws Exception {
+        assertTrue(retrieve(alices()).contains("ALICES NOTES"));
+    }
+
+    @Test
+    @DisplayName("and nobody else: another user, an unverified name, no owner, an unknown audience")
+    void othersAreNot() throws Exception {
+        RagConfiguration config = alices();
+        when(memory.getUserId()).thenReturn("bob");
+        withheld(config);
+        when(memory.getUserId()).thenReturn("alice");
+        when(memory.getResolutionProvenance()).thenReturn(null);
+        withheld(config);
+        when(memory.getResolutionProvenance()).thenReturn(ResolutionPrincipal.Provenance.VERIFIED);
+        config.setOwner(null);
+        withheld(config);
+        config.setOwner("bob");
+        config.setAudience("SOMETHING_NEW");
+        withheld(config);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"context:groupId", "context:groupConversationId", "context:delegationDepth", "context:openedByAgent"})
+    @DisplayName("nor its owner where others read the answer: in a group discussion, or for another agent")
+    void ownerInCompanyIsNot(String marker) throws Exception {
+        RagConfiguration config = alices();
+        IData<Object> data = new Data<>(marker, new Context(Context.ContextType.string, "1"));
+        when(memory.getCurrentStep().getData(marker)).thenReturn(data);
+        withheld(config);
+
+        // Carried by an earlier step only: a later turn without the marker.
+        when(memory.getCurrentStep().getData(marker)).thenReturn(null);
+        var steps = mock(IConversationMemory.IConversationStepStack.class);
+        when(memory.getAllSteps()).thenReturn(steps);
+        when(steps.getExactDataPerStep(marker)).thenReturn(List.of(data));
+        withheld(config);
     }
 }
