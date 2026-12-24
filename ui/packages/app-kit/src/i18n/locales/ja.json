@@ -1072,8 +1072,11 @@
     "lockedNoHostLimit": "「{{key}}」は任意のサーバーに送信される可能性があります。先に管理者がホストを制限する必要があります。",
     "noneAvailable": "共有されているキーはまだありません。管理者に問い合わせてください。",
     "requestGrant": "エージェント {{agent}} に Vault キー「{{key}}」の使用を許可してください。",
-    "requestGrantNewAgent": "新しいエージェントで Vault キー「{{key}}」を使用したいです。許可していただけますか？",
-    "requestHostLimit": "エージェントで使用できるように、Vault キー「{{key}}」の送信先ホストを制限してください。",
+    "requestGrantAnyAgent": "エージェントで Vault キー「{{key}}」を使用したいです。許可していただけますか？",
+    "lockedKnowledgeBase": "「{{key}}」は特定のエージェント専用です。ナレッジベースには、すべてのエージェントが使用できるキーが必要です。",
+    "requestKnowledgeBase": "ナレッジベース用の Vault キーが必要です。「{{key}}」は特定のエージェント専用ですが、ナレッジベースにはすべてのエージェントが使用できるキーが必要です。",
+    "ownKeyHint": "ワークスペースのページに自分のキーを保存し、その参照をここに入力することもできます。",
+    "requestHostLimit": "使用できるように、Vault キー「{{key}}」の送信先ホストを制限してください。",
     "keysUnavailable": "保存済みキーの一覧を表示できません。管理者にキー名を確認し、{{example}} と入力してください。"
   },
   "Workforce": {

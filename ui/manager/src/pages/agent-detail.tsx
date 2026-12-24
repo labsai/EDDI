@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { accessForDetail } from "@/lib/access";
+import { OwningAgentContext } from "@/hooks/use-owning-agent";
 import { useSpaces } from "@/hooks/use-spaces";
 import { useIsAdminOrUnknown } from "@eddi/app-kit/hooks/use-auth";
 import { toast } from "sonner";
@@ -1446,7 +1447,9 @@ export function AgentDetailPage() {
       <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
 
       {/* User Memory */}
-      <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
+      <OwningAgentContext.Provider value={id}>
+        <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
+      </OwningAgentContext.Provider>
 
       {/* Memory Policy */}
       <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />

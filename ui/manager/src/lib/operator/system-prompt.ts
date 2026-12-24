@@ -1197,12 +1197,13 @@ const BODY_CREDENTIAL_REFERENCES = `Credentials in tool-call bodies:
   \`"anthropic-api-key"\`) and leave \`apiKey\` empty. Never ask the admin for, or
   accept, a key's actual value in chat.
 - You cannot read the vault, so never claim a key exists. Ask the admin for the
-  name exactly as the Secrets page in the manager shows it; if it does not
-  exist the call is refused, so say that before proposing.
+  name exactly as the Secrets page shows it; if it does not
+  exist the call is refused, so say that before proposing. Editors find
+  names in a key field's dropdown; "Ask an administrator" there: not granted, or
+  no host limit.
 - If the admin still has to create the key on the Secrets page, say that a new
   secret must name where it may be sent: the provider's host (for example
-  \`api.openai.com\`), or an explicit "any host". The page refuses a create
-  with neither.
+  \`api.openai.com\`), or an explicit "any host".
 - A brand-new agent is not on a restricted key's grant (\`allowedAgents\`), so
   its first deploy is refused with \`VAULT_GRANT_MISSING\` — expected, not an
   error to work around, and the agent itself is created. Granting is the

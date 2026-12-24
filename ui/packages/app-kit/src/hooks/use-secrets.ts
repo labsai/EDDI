@@ -15,6 +15,7 @@ import {
   SecretsError,
   SECRET_EXISTS,
   SECRET_NOT_FOUND,
+  type SecretKeyUsage,
 } from "../lib/api/secrets";
 
 /* ─── Query Keys ─── */
@@ -24,7 +25,7 @@ export const secretKeys = {
   list: (tenantId: string) => ["secrets", "list", tenantId] as const,
   health: ["secrets", "health"] as const,
   /** The author's view of the key names, per agent they are meant for. */
-  keys: (agentId: string) => ["secrets", "keys", agentId] as const,
+  keys: (agentId: string, usage: SecretKeyUsage) => ["secrets", "keys", agentId, usage] as const,
   /**
    * The dry-run impact of a proposed grant. Keyed on the candidate list itself,
    * so each list is asked about once and editing back to a previous one is
@@ -46,10 +47,11 @@ export function useSecrets(tenantId: string, options: { enabled?: boolean } = {}
 }
 
 /** The vault's key names for someone who builds agents but does not manage the vault. */
-export function useSecretKeys(agentId: string | undefined, options: { enabled?: boolean } = {}) {
+export function useSecretKeys(agentId: string | undefined, options: { enabled?: boolean; usage?: SecretKeyUsage } = {}) {
+  const usage = options.usage ?? "agent";
   return useQuery({
-    queryKey: secretKeys.keys(agentId ?? ""),
-    queryFn: () => listSecretKeys(agentId),
+    queryKey: secretKeys.keys(agentId ?? "", usage),
+    queryFn: () => listSecretKeys(agentId, usage),
     enabled: options.enabled ?? true,
     // A refusal, a missing endpoint or a missing vault will not change on a retry.
     retry: (failures, error) =>

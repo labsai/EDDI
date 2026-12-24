@@ -31,14 +31,14 @@ describe("SecretKeyPicker — for an editor", () => {
     );
   });
 
-  function listing(keys: unknown[], incomplete = false) {
-    return http.get("*/secretstore/keys", () => HttpResponse.json({ keys, incomplete }));
+  function listing(keys: unknown[], incomplete = false, workspacesEnforced = false) {
+    return http.get("*/secretstore/keys", () => HttpResponse.json({ keys, incomplete, workspacesEnforced }));
   }
 
-  function renderPicker(props: { value?: string; agentId?: string } = {}, roles = ["eddi-editor"]) {
+  function renderPicker(props: { value?: string; agentId?: string; usage?: "knowledge-base" | "signing" } = {}, roles = ["eddi-editor"]) {
     return renderWithProviders(
       <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles }}>
-        <SecretKeyPicker value={props.value ?? ""} onChange={onChange} agentId={props.agentId} />
+        <SecretKeyPicker value={props.value ?? ""} onChange={onChange} agentId={props.agentId} usage={props.usage} />
       </AuthContext.Provider>,
     );
   }
@@ -66,6 +66,76 @@ describe("SecretKeyPicker — for an editor", () => {
     expect(await screen.findByTestId("vault-popup-locked")).toHaveTextContent(/reserved for certain agents/i);
     await user.click(screen.getByTestId("vault-popup-locked-copy"));
     expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/agent1.*locked-key/));
+  });
+
+  it("asks for the keys of this agent and this use", async () => {
+    let query = "";
+    server.use(
+      http.get("*/secretstore/keys", ({ request }) => {
+        query = new URL(request.url).search;
+        return HttpResponse.json({ keys: [], incomplete: false });
+      }),
+    );
+    renderPicker({ agentId: "agent1", usage: "signing" });
+    await waitFor(() => expect(query).toBe("?usage=signing&agentId=agent1"));
+  });
+
+  it("says that a knowledge base needs a key every agent may use", async () => {
+    renderPicker({ agentId: "agent1", usage: "knowledge-base" });
+    const user = await open();
+    await user.click(await screen.findByTestId("vault-key-locked-key"));
+    expect(await screen.findByTestId("vault-popup-locked")).toHaveTextContent(/every agent may use/i);
+  });
+
+  it("copies over plain http, where the fallback moves the focus, without closing the popup", async () => {
+    renderPicker({ value: "vault:half" });
+    const user = await open();
+    await user.click(await screen.findByTestId("vault-key-locked-key"));
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("not allowed"));
+    let copied = "";
+    const exec = vi.fn(() => {
+      const area = document.querySelector("textarea")!;
+      area.focus();
+      copied = area.value;
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    try {
+      await user.click(screen.getByTestId("vault-popup-locked-copy"));
+      await waitFor(() => expect(copied).toMatch(/locked-key.* for an agent/));
+      expect(screen.getByTestId("vault-popup")).toBeInTheDocument();
+      expect(onChange).not.toHaveBeenCalled();
+      exec.mockReturnValue(false);
+      await user.click(screen.getByTestId("vault-popup-locked-copy"));
+      expect(await screen.findByTestId("vault-popup-locked-request")).toHaveTextContent("locked-key");
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("closes the popup when the list fails while it is open, so the reason can be read", async () => {
+    let refuse = () => {};
+    const gate = new Promise<void>((r) => (refuse = r));
+    server.use(
+      http.get("*/secretstore/keys", async () => {
+        await gate;
+        return new HttpResponse(null, { status: 403 });
+      }),
+    );
+    renderPicker();
+    await open();
+    expect(screen.getByTestId("vault-popup")).toBeInTheDocument();
+    refuse();
+    expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toBeInTheDocument();
+    expect(screen.queryByTestId("vault-popup")).not.toBeInTheDocument();
+  });
+
+  it("points to the Workspaces page where members can store their own keys", async () => {
+    server.use(listing([], true, true));
+    renderPicker({ value: "sk-fixturefixturefixture" });
+    await waitFor(() => expect(screen.getByTestId("secret-key-picker-literal-nudge")).toHaveTextContent(/Workspaces page/));
+    await open();
+    expect(await screen.findByTestId("vault-popup")).toHaveTextContent(/Workspaces page/);
   });
 
   it("explains a key without a host limit differently", async () => {
@@ -133,7 +203,7 @@ describe("SecretKeyPicker — for an editor", () => {
     expect(await screen.findByTestId("secret-key-picker-keys-unavailable", {}, { timeout: 8000 })).toHaveTextContent(
       /could not be loaded/i,
     );
-    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBe(3);
   }, 10_000);
 
   it("keeps the dropdown when a later refresh fails", async () => {
@@ -149,7 +219,7 @@ describe("SecretKeyPicker — for an editor", () => {
     await screen.findByTestId("vault-key-open-key");
     server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 403 })));
     await client.refetchQueries({ queryKey: ["secrets", "keys"] });
-    expect(client.getQueryState(["secrets", "keys", ""])?.status).toBe("error");
+    expect(client.getQueryState(["secrets", "keys", "", "agent"])?.status).toBe("error");
     expect(screen.getByTestId("secret-key-picker-vault-btn")).toBeInTheDocument();
     expect(screen.queryByTestId("secret-key-picker-keys-unavailable")).not.toBeInTheDocument();
     expect(screen.getByTestId("vault-key-open-key")).toBeInTheDocument();

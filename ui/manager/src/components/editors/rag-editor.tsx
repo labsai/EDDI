@@ -426,6 +426,7 @@ function KeyValueEditor({
             need a bare credential and refuse ${connection:…}. */}
         <SecretKeyPicker
           agentId={owningAgentId}
+          usage="knowledge-base"
           value={value}
           onChange={onValue}
           readOnly={readOnly}

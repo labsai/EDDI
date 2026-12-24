@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -55,7 +56,12 @@ public class RestSecretKeys implements IRestSecretKeys {
     }
 
     @Override
-    public Response listKeys(String agentId) {
+    public Response listKeys(String agentId, String usageName) {
+        Usage usage = Usage.parse(usageName);
+        if (usage == null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "Unknown usage. Valid values: agent, knowledge-base, channel, signing")).build();
+        }
         if (!secretProvider.isAvailable()) {
             return Response.status(Response.Status.SERVICE_UNAVAILABLE).entity(Map.of("error", "Secrets Vault is not configured")).build();
         }
@@ -63,39 +69,76 @@ public class RestSecretKeys implements IRestSecretKeys {
         // would confirm that the agent exists.
         String forAgent = agentId != null && !agentId.isBlank() && resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT) ? agentId : null;
         // With workspaces enforced, names can tell one team what another works on.
-        boolean confined = resourceAccessGuard.settings().isEnforcing() && !resourceAccessGuard.isAdmin();
+        boolean enforcing = resourceAccessGuard.settings().isEnforcing();
+        boolean confined = enforcing && !resourceAccessGuard.isAdmin();
         try {
             List<SecretMetadata> stored = secretProvider.listKeys(SecretReference.DEFAULT_TENANT);
             List<SecretKeyView> keys = stored.stream()
                     .filter(metadata -> !isInternal(metadata))
                     .filter(metadata -> !confined || !SETUP_GENERATED.matcher(metadata.keyName()).matches())
-                    .map(metadata -> view(metadata, forAgent))
+                    // The usage is the caller's word: naming another one must not
+                    // reveal a key that is reserved for someone else's agent.
+                    .filter(metadata -> !confined || granted(metadata, Usage.AGENT, forAgent))
+                    .map(metadata -> view(metadata, usage, forAgent))
                     .filter(key -> !confined || key.state() == State.AVAILABLE)
                     .sorted(Comparator.comparing(SecretKeyView::keyName))
                     .toList();
             // Always true for a confined caller: whether something was left out is
             // itself something they should not learn.
-            return Response.ok(new SecretKeyView.Listing(keys, confined || keys.size() < stored.size())).build();
+            return Response.ok(new SecretKeyView.Listing(keys, confined || keys.size() < stored.size(), enforcing)).build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to list the vault keys for agent authors", e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to list vault keys")).build();
         }
     }
 
-    private SecretKeyView view(SecretMetadata metadata, String forAgent) {
-        State state = state(metadata, forAgent);
+    private SecretKeyView view(SecretMetadata metadata, Usage usage, String forAgent) {
+        State state = state(metadata, usage, forAgent);
         String description = metadata.description();
         boolean show = state == State.AVAILABLE && description != null && !description.startsWith(GENERATED_DESCRIPTION_PREFIX);
         return new SecretKeyView(metadata.keyName(), state, show ? description : null);
     }
 
-    private State state(SecretMetadata metadata, String forAgent) {
-        List<String> allowedAgents = metadata.allowedAgents();
-        // Under warn and off a grant stops no agent, so it is no reason to lock a key.
-        if (grantsEnforced && !SecretMetadata.grantsAllAgents(allowedAgents) && (forAgent == null || !allowedAgents.contains(forAgent))) {
+    private State state(SecretMetadata metadata, Usage usage, String forAgent) {
+        if (!granted(metadata, usage, forAgent)) {
             return State.AGENT_NOT_GRANTED;
         }
-        return SecretMetadata.restrictsHosts(metadata.allowedHosts()) ? State.AVAILABLE : State.NO_HOST_LIMIT;
+        return usage == Usage.SIGNING || SecretMetadata.restrictsHosts(metadata.allowedHosts()) ? State.AVAILABLE : State.NO_HOST_LIMIT;
+    }
+
+    /** The rule the resolver applies ({@link SecretAccess#permits}). */
+    private boolean granted(SecretMetadata metadata, Usage usage, String forAgent) {
+        // Under warn and off a grant stops no agent, so it is no reason to lock a key.
+        return !grantsEnforced || usage.access(forAgent).permits(metadata.allowedAgents());
+    }
+
+    /** What a key is wanted for, which decides the checks it has to pass. */
+    private enum Usage {
+        AGENT, KNOWLEDGE_BASE, CHANNEL, SIGNING;
+
+        private static final String PURPOSE = "key listing";
+
+        /** @return the usage, or null for an unknown name */
+        static Usage parse(String name) {
+            if (name == null || name.isBlank()) {
+                return AGENT;
+            }
+            return switch (name) {
+                case "agent" -> AGENT;
+                case "knowledge-base" -> KNOWLEDGE_BASE;
+                case "channel" -> CHANNEL;
+                case "signing" -> SIGNING;
+                default -> null;
+            };
+        }
+
+        SecretAccess access(String agentId) {
+            return switch (this) {
+                case AGENT -> agentId != null ? SecretAccess.agent(agentId) : SecretAccess.withoutAgent(PURPOSE);
+                case KNOWLEDGE_BASE -> SecretAccess.withoutAgent(PURPOSE);
+                case CHANNEL, SIGNING -> SecretAccess.outsideAgentGrants(PURPOSE);
+            };
+        }
     }
 
     /**

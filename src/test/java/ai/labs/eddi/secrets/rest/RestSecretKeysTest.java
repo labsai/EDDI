@@ -106,7 +106,8 @@ class RestSecretKeysTest {
     void conversationSecrets() throws Exception {
         when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
         stored(key(AutoVaultedSecrets.newSlotName(AGENT, "user-1", "token"), List.of(AGENT), HOST), key(AGENT + ".token", List.of(AGENT), HOST),
-                key(AGENT + ".widened", ALL, HOST), key("0f8fad5b-d9cb-469f-a165-70867728950e.token", ALL, HOST), key("open", ALL, HOST));
+                key(AGENT + ".widened", ALL, HOST), key(AutoVaultedSecrets.newSlotName("agent-1", "user-1", "token"), ALL, HOST),
+                key("0f8fad5b-d9cb-469f-a165-70867728950e.token", ALL, HOST), key("open", ALL, HOST));
 
         assertEquals(List.of("open"), list(AGENT).keys().stream().map(SecretKeyView::keyName).toList());
         assertTrue(list(AGENT).incomplete(), "a reference to one of them must not be reported as missing");
@@ -128,9 +129,10 @@ class RestSecretKeysTest {
         String generated = "setup.project-x.1766500000000-0a1b2c3d.apiKey";
         stored(new SecretMetadata("default", generated, Instant.EPOCH, null, null, null, "Auto-vaulted by AgentSetupService for agent: Project X",
                 ALL,
-                HOST), key("setup.shared", ALL, HOST));
+                HOST), key("setup.project-x.1766500000000.apiKey", ALL, HOST), key("setup.project-x.1766500000000-0a1b2c3d.apiAuth", ALL, HOST),
+                key("setup.shared", ALL, HOST));
 
-        assertEquals(new SecretKeyView(generated, State.AVAILABLE, null), list(null).keys().getFirst());
+        assertTrue(list(null).keys().contains(new SecretKeyView(generated, State.AVAILABLE, null)));
 
         when(settings.isEnforcing()).thenReturn(true);
         assertEquals(List.of("setup.shared"), list(null).keys().stream().map(SecretKeyView::keyName).toList());
@@ -141,7 +143,7 @@ class RestSecretKeysTest {
     void grantsNotEnforced() throws Exception {
         stored(key("restricted", List.of(OTHER_AGENT), HOST));
         for (String mode : List.of("warn", "off")) {
-            var response = new RestSecretKeys(provider, guard, mode).listKeys(null);
+            var response = new RestSecretKeys(provider, guard, mode).listKeys(null, null);
             assertEquals(State.AVAILABLE, ((SecretKeyView.Listing) response.getEntity()).keys().getFirst().state(), mode);
         }
     }
@@ -164,12 +166,12 @@ class RestSecretKeysTest {
     @DisplayName("without a vault the answer is 503, and a failing vault is a 500 without details")
     void failures() throws Exception {
         when(provider.listKeys(any())).thenThrow(new ISecretProvider.SecretProviderException("jdbc:postgresql://db"));
-        var failed = rest.listKeys(null);
+        var failed = rest.listKeys(null, null);
         assertEquals(500, failed.getStatus());
         assertFalse(failed.getEntity().toString().contains("jdbc"));
 
         when(provider.isAvailable()).thenReturn(false);
-        assertEquals(503, rest.listKeys(null).getStatus());
+        assertEquals(503, rest.listKeys(null, null).getStatus());
     }
 
     @Test
@@ -180,8 +182,42 @@ class RestSecretKeysTest {
         verify(guard, never()).hasAccess(any(), any());
     }
 
+    @Test
+    @DisplayName("each usage applies its own checks")
+    void usages() throws Exception {
+        when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
+        stored(key("granted", List.of(AGENT), HOST), key("anywhere", List.of(AGENT), null));
+
+        assertEquals(List.of(State.NO_HOST_LIMIT, State.AVAILABLE), states("agent"));
+        assertEquals(List.of(State.AGENT_NOT_GRANTED, State.AGENT_NOT_GRANTED), states("knowledge-base"));
+        assertEquals(List.of(State.NO_HOST_LIMIT, State.AVAILABLE), states("channel"));
+        assertEquals(List.of(State.AVAILABLE, State.AVAILABLE), states("signing"));
+        assertEquals(400, rest.listKeys(null, "other").getStatus());
+    }
+
+    @Test
+    @DisplayName("naming another usage does not reveal a key reserved for someone else's agent")
+    void usageDoesNotReveal() throws Exception {
+        when(settings.isEnforcing()).thenReturn(true);
+        stored(key("reserved", List.of(OTHER_AGENT), HOST), key("webhook-secret", ALL, null));
+
+        for (String usage : List.of("agent", "knowledge-base", "channel")) {
+            assertEquals(List.of(), list(null, usage).keys(), usage);
+        }
+        assertEquals(List.of("webhook-secret"), list(null, "signing").keys().stream().map(SecretKeyView::keyName).toList());
+        assertTrue(list(null).workspacesEnforced());
+    }
+
+    private List<State> states(String usage) {
+        return list(AGENT, usage).keys().stream().map(SecretKeyView::state).toList();
+    }
+
     private SecretKeyView.Listing list(String agentId) {
-        var response = rest.listKeys(agentId);
+        return list(agentId, null);
+    }
+
+    private SecretKeyView.Listing list(String agentId, String usage) {
+        var response = rest.listKeys(agentId, usage);
         assertEquals(200, response.getStatus());
         return (SecretKeyView.Listing) response.getEntity();
     }

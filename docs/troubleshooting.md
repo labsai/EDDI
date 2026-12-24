@@ -221,7 +221,7 @@ See [Secrets Vault](secrets-vault.md).
 
 ### `/secretstore` answers 401 or 403
 
-- **Cause:** All of `/secretstore/secrets` requires the `eddi-admin` role. EDDI has no role hierarchy, so `eddi-editor` or `eddi-viewer` alone is refused.
+- **Cause:** All of `/secretstore/secrets` requires the `eddi-admin` role. EDDI has no role hierarchy, so `eddi-editor` or `eddi-viewer` alone is refused. Editors read the key names, without values, from [`/secretstore/keys`](secrets-vault.md#key-names-for-agent-authors).
 - **Fix:** Call it with an `eddi-admin` token. See [Authentication and roles](#11-authentication-and-roles).
 
 ### How to store a secret
@@ -356,8 +356,8 @@ See [Security](security.md).
 
   | Role | Typical REST access |
   | --- | --- |
-  | `eddi-admin` | Everything, and the only role for `/secretstore`, `/connectionstore` (writes), `/admin/gdpr` and `/administration/logs` |
-  | `eddi-editor` | Config stores (`/agentstore/agents`, `/workflowstore/workflows`, ...), deployment (`/administration`), schedules |
+  | `eddi-admin` | Everything, and the only role for `/secretstore/secrets`, `/connectionstore` (writes), `/admin/gdpr` and `/administration/logs` |
+  | `eddi-editor` | Config stores (`/agentstore/agents`, `/workflowstore/workflows`, ...), vault key names (`/secretstore/keys`), deployment (`/administration`), schedules |
   | `eddi-user` | Conversations (`/agents/{agentId}/start`, `/agents/{conversationId}`) |
   | `eddi-approver` | HITL decisions (`/agents/{conversationId}/resume`, `/approval-status`, `/cancel`, `/agents/pending-approvals`) |
   | `eddi-viewer` | Mainly the MCP read tools; over REST only a few read endpoints (documentation, usage, conversation-store reads, workspaces, team budgets, cluster status, update check) accept it |

@@ -23,7 +23,7 @@ public record SecretKeyView(String keyName, State state, String description) {
 
     /** Whether an author can use a key, and what stands in the way if not. */
     public enum State {
-        /** Open to the asking agent, and limited to named hosts. */
+        /** Usable as it is for the purpose the caller named. */
         AVAILABLE,
         /** Granted to particular agents, and the asking one is not among them. */
         AGENT_NOT_GRANTED,
@@ -39,7 +39,10 @@ public record SecretKeyView(String keyName, State state, String description) {
      * @param incomplete
      *            true when keys may exist that are not listed here, so a client
      *            must not report one it does not find as missing
+     * @param workspacesEnforced
+     *            true when members can store keys of their own in a workspace, so a
+     *            client can point there and not only to an administrator
      */
-    public record Listing(List<SecretKeyView> keys, boolean incomplete) {
+    public record Listing(List<SecretKeyView> keys, boolean incomplete, boolean workspacesEnforced) {
     }
 }

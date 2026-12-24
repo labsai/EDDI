@@ -41,7 +41,7 @@ The **backend** decides what each request may do; the Manager only stops offerin
 | Role | Typical use in the Manager |
 | --- | --- |
 | `eddi-admin` | Everything, and required for the admin screens: secrets vault, connections, tenant quotas, GDPR, logs, audit trail, coordinator, orphan cleanup, and the agent setup wizard / Platform Operator activation (both call the admin-only `/administration/agents/setup` endpoints) |
-| `eddi-editor` | Authoring agents, workflows and resources; global variables, schedules, import/export |
+| `eddi-editor` | Authoring agents, workflows and resources, picking stored API keys by name; global variables, schedules, import/export |
 | `eddi-approver` | Deciding human-in-the-loop approvals across all conversations |
 | `eddi-user` | Talking to agents and handling their own conversations and approvals |
 | `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User Data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints — among them its own conversations (read, rename, pin and delete, owner-checked) and the cluster status; the complete list is in [Security → Role Tiers](security.md#role-tiers) — not by the configuration stores, so every other screen shows a "not available for your role" page |

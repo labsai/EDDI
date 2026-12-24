@@ -1072,8 +1072,11 @@
     "lockedNoHostLimit": "\"{{key}}\" could be sent to any server. An administrator has to limit its hosts first.",
     "noneAvailable": "No keys are shared with you yet. Ask an administrator.",
     "requestGrant": "Please allow the agent {{agent}} to use the vault key \"{{key}}\".",
-    "requestGrantNewAgent": "I would like to use the vault key \"{{key}}\" for a new agent. Can you allow that?",
-    "requestHostLimit": "Please limit the hosts the vault key \"{{key}}\" may be sent to, so that I can use it for an agent.",
+    "requestGrantAnyAgent": "I would like to use the vault key \"{{key}}\" for an agent. Can you allow that?",
+    "lockedKnowledgeBase": "\"{{key}}\" is reserved for certain agents. A knowledge base needs a key that every agent may use.",
+    "requestKnowledgeBase": "I need a vault key for a knowledge base. \"{{key}}\" is reserved for certain agents, but a knowledge base needs a key that every agent may use.",
+    "ownKeyHint": "You can also store a key of your own on the Workspaces page and enter its reference here.",
+    "requestHostLimit": "Please limit the hosts the vault key \"{{key}}\" may be sent to, so that I can use it.",
     "keysUnavailable": "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}."
   },
   "Workforce": {

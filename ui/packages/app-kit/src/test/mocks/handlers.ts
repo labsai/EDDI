@@ -4655,7 +4655,7 @@ export const secretsHandlers = [
         const state = !granted ? "AGENT_NOT_GRANTED" : s.allowedHosts?.length ? "AVAILABLE" : "NO_HOST_LIMIT";
         return { keyName: s.keyName, state, ...(state === "AVAILABLE" ? { description: s.description } : {}) };
       });
-    return HttpResponse.json({ keys, incomplete: false });
+    return HttpResponse.json({ keys, incomplete: false, workspacesEnforced: false });
   }),
 
   // List secrets (tenant-scoped, no agentId)

@@ -22,6 +22,7 @@ import { agentKeys } from "../../lib/query-keys";
 import {
   SecretsError,
   VAULT_NOT_CONFIGURED,
+  type SecretKeyUsage,
   SECRET_EXISTS,
   grantsAllAgents,
   ALL_AGENTS,
@@ -46,6 +47,7 @@ import {
   referenceLabel,
 } from "../../lib/secret-reference";
 import { ConnectionReferenceButton } from "./connection-reference-picker";
+import { copyToClipboard } from "../../lib/copy-to-clipboard";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -120,6 +122,12 @@ interface SecretKeyPickerProps {
    * agent is one of the allowed ones.
    */
   agentId?: string;
+  /**
+   * What the key is for. A channel's credentials and signing secrets follow other
+   * rules than an agent's keys, and so does a knowledge base. Only changes which
+   * keys are locked for someone who does not manage the vault.
+   */
+  usage?: SecretKeyUsage;
   /**
    * The URL the secret in this field will be sent to, when the caller knows it
    * (an MCP server, an A2A agent, a model's base URL). Opt-in: its host
@@ -460,48 +468,81 @@ function RestrictedBadge({
 /**
  * What a locked key needs, with the request to send to an administrator. The
  * copied text names the key and the agent, and never carries a credential.
+ *
+ * Mounted while no locked key is picked too: a live region that appears together
+ * with its text is often not announced.
  */
-function LockedKeyNote({ secret, agentId, testId }: { secret: PickerSecret; agentId?: string; testId: string }) {
+function LockedKeyNote({
+  secret,
+  agentId,
+  usage,
+  testId,
+  copyingRef,
+}: {
+  secret?: PickerSecret;
+  agentId?: string;
+  usage: SecretKeyUsage;
+  testId: string;
+  /** Set while copying: the fallback for plain http moves the focus for a moment. */
+  copyingRef: React.RefObject<boolean>;
+}) {
   const { t } = useTranslation();
-  const noHostLimit = secret.lock === "NO_HOST_LIMIT";
-  const request = noHostLimit
-    ? t("secretPicker.requestHostLimit", {
-        key: secret.keyName,
-        defaultValue:
-          'Please limit the hosts the vault key "{{key}}" may be sent to, so that I can use it for an agent.',
-      })
-    : agentId
+  /** The request that could not be copied, shown so it can be selected by hand. */
+  const [failedRequest, setFailedRequest] = useState<string | null>(null);
+  if (!secret?.lock) return <div role="status" />;
+
+  const key = secret.keyName;
+  let reason: string;
+  let request: string;
+  if (secret.lock === "NO_HOST_LIMIT") {
+    reason = t("secretPicker.lockedNoHostLimit", {
+      key,
+      defaultValue: '"{{key}}" could be sent to any server. An administrator has to limit its hosts first.',
+    });
+    request = t("secretPicker.requestHostLimit", {
+      key,
+      defaultValue: 'Please limit the hosts the vault key "{{key}}" may be sent to, so that I can use it.',
+    });
+  } else if (usage === "knowledge-base") {
+    reason = t("secretPicker.lockedKnowledgeBase", {
+      key,
+      defaultValue: '"{{key}}" is reserved for certain agents. A knowledge base needs a key that every agent may use.',
+    });
+    request = t("secretPicker.requestKnowledgeBase", {
+      key,
+      defaultValue:
+        'I need a vault key for a knowledge base. "{{key}}" is reserved for certain agents, but a knowledge base needs a key that every agent may use.',
+    });
+  } else {
+    reason = t("secretPicker.lockedNotGranted", {
+      key,
+      defaultValue: '"{{key}}" is reserved for certain agents. Ask an administrator for access.',
+    });
+    request = agentId
       ? t("secretPicker.requestGrant", {
-          key: secret.keyName,
+          key,
           agent: agentId,
-          defaultValue:
-            'Please allow the agent {{agent}} to use the vault key "{{key}}".',
+          defaultValue: 'Please allow the agent {{agent}} to use the vault key "{{key}}".',
         })
-      : t("secretPicker.requestGrantNewAgent", {
-          key: secret.keyName,
-          defaultValue: 'I would like to use the vault key "{{key}}" for a new agent. Can you allow that?',
+      : t("secretPicker.requestGrantAnyAgent", {
+          key,
+          defaultValue: 'I would like to use the vault key "{{key}}" for an agent. Can you allow that?',
         });
+  }
+
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(request);
-      toast.success(t("secretPicker.requestCopied", "Request copied"));
-    } catch {
-      toast.error(t("secretPicker.requestCopyFailed", "Could not copy the request"));
-    }
+    copyingRef.current = true;
+    const copied = await copyToClipboard(request);
+    copyingRef.current = false;
+    setFailedRequest(copied ? null : request);
+    if (copied) toast.success(t("secretPicker.requestCopied", "Request copied"));
+    else toast.error(t("secretPicker.requestCopyFailed", "Could not copy the request"));
   };
   return (
-    <div className="border-t border-border bg-muted/40 px-3 py-2 text-xs" role="status" data-testid={testId}>
-      <p className="text-foreground">
-        {noHostLimit
-          ? t("secretPicker.lockedNoHostLimit", {
-              key: secret.keyName,
-              defaultValue: '"{{key}}" could be sent to any server. An administrator has to limit its hosts first.',
-            })
-          : t("secretPicker.lockedNotGranted", {
-              key: secret.keyName,
-              defaultValue: '"{{key}}" is reserved for certain agents. Ask an administrator for access.',
-            })}
-      </p>
+    <div className="border-t border-border bg-muted/40 px-3 py-2 text-xs [overflow-wrap:anywhere]" data-testid={testId}>
+      <div role="status" className="text-foreground">
+        {reason}
+      </div>
       <button
         type="button"
         onClick={copy}
@@ -510,6 +551,11 @@ function LockedKeyNote({ secret, agentId, testId }: { secret: PickerSecret; agen
       >
         {t("secretPicker.copyRequest", "Copy request for an administrator")}
       </button>
+      {failedRequest === request && (
+        <p className="mt-1.5 select-text text-muted-foreground" data-testid={`${testId}-request`}>
+          {request}
+        </p>
+      )}
     </div>
   );
 }
@@ -520,6 +566,10 @@ interface VaultPopupProps {
   /** The locked key the user last picked; its note explains what to ask for. */
   lockedSecret?: PickerSecret;
   agentId?: string;
+  usage: SecretKeyUsage;
+  copyingRef: React.RefObject<boolean>;
+  /** Members can store keys of their own in a workspace. */
+  ownKeysPossible: boolean;
   /** Some keys were left out of the list, so an empty one is not an empty vault. */
   incomplete: boolean;
   /**
@@ -567,6 +617,9 @@ function VaultPopup({
   onFocusLeave,
   lockedSecret,
   agentId,
+  usage,
+  copyingRef,
+  ownKeysPossible,
   incomplete,
 }: VaultPopupProps) {
   const { t } = useTranslation();
@@ -707,6 +760,11 @@ function VaultPopup({
               : incomplete
                 ? t("secretPicker.noneAvailable", "No keys are shared with you yet. Ask an administrator.")
                 : t("secretPicker.emptyVault", "No secrets stored yet")}
+            {ownKeysPossible && !filter.trim() && (
+              <span className="mt-1 block">
+                {t("secretPicker.ownKeyHint", "You can also store a key of your own on the Workspaces page and enter its reference here.")}
+              </span>
+            )}
           </div>
         ) : (
           filtered.map((secret, idx) => (
@@ -732,7 +790,7 @@ function VaultPopup({
                 <KeyRound className="mt-0.5 h-3 w-3 shrink-0 text-warn-500" />
               )}
               <div className="min-w-0 flex-1">
-                <span className="block truncate font-mono font-medium">
+                <span className="block truncate font-mono font-medium" title={secret.keyName}>
                   {secret.keyName}
                 </span>
                 {secret.description && (
@@ -740,12 +798,12 @@ function VaultPopup({
                     {secret.description}
                   </span>
                 )}
+                {secret.lock && (
+                  <span className="block text-[10px] text-muted-foreground" data-testid={`vault-key-locked-${secret.keyName}`}>
+                    {t("secretPicker.askAdmin", "Ask an administrator")}
+                  </span>
+                )}
               </div>
-              {secret.lock && (
-                <span className="shrink-0 text-[10px] text-muted-foreground" data-testid={`vault-key-locked-${secret.keyName}`}>
-                  {t("secretPicker.askAdmin", "Ask an administrator")}
-                </span>
-              )}
               <RestrictedBadge
                 allowed={restrictedTo(secret)}
                 agentName={agentName}
@@ -756,7 +814,13 @@ function VaultPopup({
         )}
       </div>
 
-      {lockedSecret?.lock && <LockedKeyNote secret={lockedSecret} agentId={agentId} testId="vault-popup-locked" />}
+      <LockedKeyNote
+        secret={lockedSecret}
+        agentId={agentId}
+        usage={usage}
+        copyingRef={copyingRef}
+        testId="vault-popup-locked"
+      />
 
       {/* Create button — only for whoever may write to the vault */}
       {vaultAvailable && onCreate && (
@@ -803,6 +867,7 @@ export function SecretKeyPicker({
   referenceOnly = false,
   connections = false,
   agentId,
+  usage = "agent",
   destinationUrl,
 }: SecretKeyPickerProps) {
   const { t } = useTranslation();
@@ -835,6 +900,7 @@ export function SecretKeyPicker({
   const containerRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const copyingRef = useRef(false);
   /** Set by the create dialog's success path, so closing it does not re-normalise over the new key. */
   const createdFromDialogRef = useRef(false);
 
@@ -853,9 +919,10 @@ export function SecretKeyPicker({
     data: keyListing,
     isLoading: keysLoading,
     error: keysError,
-  } = useSecretKeys(agentId, { enabled: authorView });
+  } = useSecretKeys(agentId, { enabled: authorView, usage });
   // A failed refresh keeps the list it had; only a list that never came is a failure.
   const keysFailed = keysError !== null && !keyListing;
+  const ownKeysPossible = authorView && keyListing?.workspacesEnforced === true;
   const secretsLoading = authorView ? keysLoading : storeLoading;
 
   const vaultAvailable = authorView ? !keysFailed : vaultHealth?.available !== false;
@@ -938,6 +1005,10 @@ export function SecretKeyPicker({
    */
   const editedHere = typedValue !== null && typedValue === value;
   const maskStoredLiteral = literalRejected && !editedHere && !hasReferencePrefix(value);
+  /** Appended to the texts that send someone to an administrator. */
+  const ownKeyHint = ownKeysPossible
+    ? ` ${t("secretPicker.ownKeyHint", "You can also store a key of your own on the Workspaces page and enter its reference here.")}`
+    : "";
   /**
    * The warning's own id, appended to `aria-describedby` when it is showing.
    *
@@ -982,7 +1053,7 @@ export function SecretKeyPicker({
   const agentNotGranted =
     Boolean(agentId) &&
     (authorView
-      ? currentSecret?.lock === "AGENT_NOT_GRANTED"
+      ? usage === "agent" && currentSecret?.lock === "AGENT_NOT_GRANTED"
       : currentRestriction !== null && !currentRestriction.includes(agentId!));
 
   /* Names for a grant's ids. Fetched only once a restricted key is on screen,
@@ -1151,6 +1222,13 @@ export function SecretKeyPicker({
     if (focusWasInPopup) inputRef.current?.focus();
   }, [closePopup]);
 
+  // The reason a list never came is written under the field, where the popup
+  // would cover it, and the button to close the popup is gone by then.
+  const listUnavailable = authorView && keysFailed;
+  useEffect(() => {
+    if (popupOpen && listUnavailable) dismissPopup();
+  }, [popupOpen, listUnavailable, dismissPopup]);
+
   /**
    * Focus left something inside the popup. Tabbing out of it (anywhere but back
    * to the input) leaves the field, so close the popup and normalise — the
@@ -1164,7 +1242,7 @@ export function SecretKeyPicker({
   const handlePopupFocusLeave = useCallback(
     (e: React.FocusEvent) => {
       const next = e.relatedTarget;
-      if (!(next instanceof Node)) return;
+      if (!(next instanceof Node) || copyingRef.current) return;
       if (popupRef.current?.contains(next) || next === inputRef.current) return;
       closePopup();
       canonicalizeValue();
@@ -1481,7 +1559,7 @@ export function SecretKeyPicker({
               ? t(
                   "secretPicker.mustBeReferenceAuthor",
                   "This field takes a reference to a stored key, not the secret itself. Pick a key, or ask an administrator to store it.",
-                )
+                ) + ownKeyHint
               : t(
                   "secretPicker.mustBeReference",
                   "This field takes a vault reference, not the secret itself. Pick a key, or store the value in the vault first.",
@@ -1507,7 +1585,7 @@ export function SecretKeyPicker({
                 ? t(
                     "secretPicker.literalNudgeAuthor",
                     "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Pick a stored key, or ask an administrator to store this one.",
-                  )
+                  ) + ownKeyHint
                 : t(
                     "secretPicker.literalNudge",
                     "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Store it in the vault and reference it instead.",
@@ -1582,6 +1660,9 @@ export function SecretKeyPicker({
           }
           lockedSecret={secretList.find((s) => s.keyName === lockedKey)}
           agentId={agentId}
+          usage={usage}
+          copyingRef={copyingRef}
+          ownKeysPossible={ownKeysPossible}
           incomplete={authorView && keyListing?.incomplete === true}
           vaultError={vaultError}
           popupRef={popupRef}

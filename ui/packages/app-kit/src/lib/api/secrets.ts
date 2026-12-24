@@ -387,15 +387,28 @@ export interface SecretKeyListing {
   keys: SecretKeyView[];
   /** Keys may exist that are not listed, so an unlisted key is not a missing one. */
   incomplete: boolean;
+  /** Members can store keys of their own on the Workspaces page. */
+  workspacesEnforced?: boolean;
 }
+
+/**
+ * What a key is wanted for; each use has its own checks on the server.
+ *
+ * - `agent`: the agent must be granted, and the hosts limited
+ * - `knowledge-base`: runs outside an agent, so the key must be open to all
+ * - `channel`: agent grants do not apply
+ * - `signing`: the same, and the secret is never sent anywhere
+ */
+export type SecretKeyUsage = "agent" | "knowledge-base" | "channel" | "signing";
 
 /**
  * The key names of the shared vault, for whoever builds agents (admin and editor).
  * With `agentId`, a key granted to that agent counts as available.
  */
-export async function listSecretKeys(agentId?: string): Promise<SecretKeyListing> {
-  const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
-  const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys${query}`, {
+export async function listSecretKeys(agentId?: string, usage: SecretKeyUsage = "agent"): Promise<SecretKeyListing> {
+  const query = new URLSearchParams({ usage });
+  if (agentId) query.set("agentId", agentId);
+  const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys?${query}`, {
     headers: api.getAuthHeader(),
   });
   if (!res.ok) {

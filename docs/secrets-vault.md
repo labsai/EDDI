@@ -925,7 +925,8 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
     { "keyName": "billing-key", "state": "AGENT_NOT_GRANTED" },
     { "keyName": "old-key", "state": "NO_HOST_LIMIT" }
   ],
-  "incomplete": false
+  "incomplete": false,
+  "workspacesEnforced": false
 }
 ```
 
@@ -935,12 +936,23 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | `AGENT_NOT_GRANTED` | Granted to other agents only | [Adds the agent](#adding-one-agent-to-a-grant) |
 | `NO_HOST_LIMIT` | May be sent to any host | Sets [`allowedHosts`](#destination-allow-list-allowedhosts) |
 
+What a key is for decides which checks apply, so a client names it in `?usage=`:
+
+| `usage` | Agent grant | Host limit |
+| --- | --- | --- |
+| `agent` (default) | The agent in `agentId` must be granted | Required |
+| `knowledge-base` | The key must be open to every agent, because ingestion runs outside one | Required |
+| `channel` | Not checked | Required |
+| `signing` | Not checked | Not checked: a signing secret is never sent anywhere |
+
 - It never returns a value, a grant list or a host list. The description comes only with an `AVAILABLE` key.
 - `agentId` counts only if the caller may edit that agent.
-- With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
+- With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys, nor keys reserved for other agents under any `usage`, nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
 - Never listed: secrets that users typed into a conversation, agents' private signing keys, and a space's own secrets, which its members see on the space endpoints.
 - `incomplete` is `true` when keys may exist that are not in the answer. A client must not call such a key missing.
 - `AGENT_NOT_GRANTED` appears only while `eddi.vault.grant-enforcement` is `enforce`. In the other modes a grant does not stop an agent from deploying or running. Group-level models and agent-test secrets check it in every mode.
+- `workspacesEnforced` tells a client that members can store keys of their own in a workspace.
+- `AVAILABLE` does not say that the key suits the provider you chose. A key limited to one provider's host fails at run time with another provider.
 - The state is advice for the person choosing a key, not a control. A reference typed by hand is still checked at deploy time and whenever it is resolved, by the rules above.
 
 ### Response Examples

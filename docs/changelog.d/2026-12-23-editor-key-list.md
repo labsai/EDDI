@@ -11,7 +11,12 @@ admin-only secret store. The store answered 403 and the dropdown disappeared wit
   with a state, `AVAILABLE`, `AGENT_NOT_GRANTED` or `NO_HOST_LIMIT`. No values, grants or hosts.
 - `SecretKeyPicker` uses it for anyone who does not manage the vault. A locked key is shown but not inserted, and the picker
   offers a request text to copy for an administrator. If the list cannot be read, the field says so.
+- A field says what its key is for (`usage`): channel credentials, signing secrets and knowledge bases follow other rules than an agent's
+  keys. The Dream key field now also knows its agent.
 - An editor is no longer offered "Create new secret" or "Store in vault", which the server refused.
+- The Platform Operator knows where editors find key names (revision note).
+- `email-self-test.test.tsx` failed now and then on a busy machine: it moved the clock before the panel had started its poll timer. The
+  four tests that move the clock now wait for that timer.
 - The permission map has a new `secrets.list` capability, pinned to the endpoint's roles.
 
 **Decisions**
@@ -22,5 +27,9 @@ admin-only secret store. The store answered 403 and the dropdown disappeared wit
   a hand-typed reference may do is unchanged.
 - Secrets typed into conversations are left out, because their names carry a hash of the user's id. Agents' signing keys are left out
   too, since no reference may resolve them. With workspaces enforced, so are keys that agent setup named after an agent.
+
+**Known limits:** HTTP call configurations have no key picker for anybody, so an editor still types the reference there. A workspace's own
+keys are not listed in the picker; it points to the Workspaces page. Keys stored before `allowedHosts` existed show as locked until an
+administrator limits their hosts.
 
 **Next:** opening the setup wizard to editors, then sending the request to administrators inside EDDI.

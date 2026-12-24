@@ -1080,8 +1080,11 @@
     "lockedNoHostLimit": "«{{key}}» podría enviarse a cualquier servidor. Un administrador debe limitar antes sus hosts.",
     "noneAvailable": "Todavía no hay claves compartidas con usted. Consulte a un administrador.",
     "requestGrant": "Permita que el agente {{agent}} use la clave «{{key}}» del almacén, por favor.",
-    "requestGrantNewAgent": "Me gustaría usar la clave «{{key}}» del almacén para un agente nuevo. ¿Puede autorizarlo?",
-    "requestHostLimit": "Limite, por favor, los hosts a los que puede enviarse la clave «{{key}}» del almacén para que pueda usarla en un agente.",
+    "requestGrantAnyAgent": "Me gustaría usar la clave «{{key}}» del almacén para un agente. ¿Puede autorizarlo?",
+    "lockedKnowledgeBase": "«{{key}}» está reservada para ciertos agentes. Una base de conocimiento necesita una clave que todos los agentes puedan usar.",
+    "requestKnowledgeBase": "Necesito una clave del almacén para una base de conocimiento. «{{key}}» está reservada para ciertos agentes, pero una base de conocimiento necesita una clave que todos los agentes puedan usar.",
+    "ownKeyHint": "También puede guardar una clave propia en la página de espacios de trabajo e introducir aquí su referencia.",
+    "requestHostLimit": "Limite, por favor, los hosts a los que puede enviarse la clave «{{key}}» del almacén para que pueda usarla.",
     "keysUnavailable": "La lista de claves guardadas no está disponible para usted. Pida el nombre de la clave a un administrador y escriba {{example}}."
   },
   "Workforce": {
