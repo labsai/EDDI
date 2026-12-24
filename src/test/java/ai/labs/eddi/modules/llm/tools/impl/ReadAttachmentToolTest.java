@@ -14,6 +14,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -111,7 +112,7 @@ class ReadAttachmentToolTest {
         when(store.listAccessible(CONV)).thenReturn(List.of(notes));
 
         String refused = tool.readAttachment("1", 0);
-        assertTrue(refused.contains("Number 1 of the list is no longer available"), refused);
+        assertTrue(refused.contains("number 1 of the list is no longer available"), refused);
         assertTrue(tool.readAttachment("2", 0).contains("the notes"));
     }
 
@@ -172,8 +173,8 @@ class ReadAttachmentToolTest {
 
     @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
-        var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV,
-                () -> new WithheldFiles(Set.of("r-blocked"), false), null);
+        var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), new ConversationMemory(CONV, null, null, null),
+                () -> new WithheldFiles(Set.of("r-blocked"), false));
         when(store.listAccessible(CONV)).thenReturn(List.of(
                 att("r-blocked", "payload.txt", "text/plain", 40),
                 att("r2", "notes.txt", "text/plain", 12)));
@@ -191,7 +192,7 @@ class ReadAttachmentToolTest {
     @Test
     void unresolvedWithheldFiles_listAndReadNothing_untilTheStoreAnswers() throws Exception {
         var answer = new AtomicReference<>(new WithheldFiles(Set.of("r-slice"), true));
-        var guarded = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, answer::get, null);
+        var guarded = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), new ConversationMemory(CONV, null, null, null), answer::get);
         when(store.listAccessible(CONV)).thenReturn(List.of(
                 att("r-root", "payload.txt", "text/plain", 40),
                 att("r2", "notes.txt", "text/plain", 12)));

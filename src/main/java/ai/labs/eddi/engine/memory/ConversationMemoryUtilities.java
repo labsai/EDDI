@@ -396,7 +396,9 @@ public class ConversationMemoryUtilities {
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
                 || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key())
-                || key.equals(MemoryKeys.RESTRICTED_TASK_ERRORS.key());
+                || key.equals(MemoryKeys.RESTRICTED_TASK_ERRORS.key())
+                // Storage references of files the caller may not have uploaded.
+                || key.equals(MemoryKeys.ATTACHMENTS_NUMBERING.key());
     }
 
     /**

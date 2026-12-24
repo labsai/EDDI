@@ -551,6 +551,16 @@ public final class MemoryKeys {
     public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
 
     /**
+     * What the numbers of this turn's attachment listing stand for, in order
+     * ({@code ConversationListing.Entry#key}), as {@link AttachmentListings} keeps
+     * it. Holds storage references: non-public, never sent to a model, and left out
+     * of the {@code returnDetailed} view.
+     *
+     * @since 6.8.0
+     */
+    public static final MemoryKey<List<String>> ATTACHMENTS_NUMBERING = MemoryKey.of("attachments:numbering");
+
+    /**
      * Documents too large to send whole that this turn sent as a card, or whose
      * background processing changed state since the last turn: one row per
      * document, with {@code storageRef} (the root, which the conversation's

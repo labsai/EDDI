@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -170,8 +171,7 @@ public final class AttachmentShareBinding {
         String source = memory.getConversationId();
         // The parts this conversation recorded (readDocumentUnit) are listed too, so
         // a part can be handed on by the name the tool reported.
-        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);
         ShareResult result = service.share(source, listing, resolution.selectors(), targetConversationId, ShareReason.DELEGATION, policy,
@@ -206,8 +206,7 @@ public final class AttachmentShareBinding {
             return refuseAll(requested, WITHHELD_UNKNOWN);
         }
         String source = memory.getConversationId();
-        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Resolution resolution = service.resolveNames(listing, requested);
         ShareResult vetted = service.vet(source, listing, resolution.selectors(), ShareReason.GROUP_DELEGATION, policy);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());

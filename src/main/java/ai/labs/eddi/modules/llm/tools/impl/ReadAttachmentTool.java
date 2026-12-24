@@ -10,6 +10,9 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
+import ai.labs.eddi.engine.memory.AttachmentListings;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.agent.tool.P;
@@ -17,15 +20,12 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * Built-in LLM tool for reading the current conversation's uploaded attachments
@@ -62,7 +62,7 @@ public class ReadAttachmentTool {
     private final AttachmentTextExtractor textExtractor;
     private final String conversationId;
     private final Supplier<WithheldFiles> withheldFiles;
-    private final Function<Set<String>, ConversationListing> listing;
+    private final IConversationMemory memory;
     /**
      * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
      * with its card instead of being loaded.
@@ -71,39 +71,29 @@ public class ReadAttachmentTool {
     /** Whether the agent has the document tools, which the card then names. */
     private boolean documentTools;
     private BooleanSupplier filesCanBeHandedOn = () -> false;
-    /**
-     * The entries whose numbers this tool last gave the model; {@code null} before
-     * the first. A number is resolved against these, because a part recorded or a
-     * file granted since then shifts the numbers of a new listing.
-     */
-    private volatile List<ConversationListing.Entry> shown;
 
+    /** For a conversation of which nothing is recorded or withheld (tests). */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
-        this(attachmentStore, textExtractor, conversationId, () -> new WithheldFiles(Set.of(), false), null);
+        this(attachmentStore, textExtractor, new ConversationMemory(conversationId, null, null, null), () -> new WithheldFiles(Set.of(), false));
     }
 
     /**
+     * @param memory
+     *            the conversation: its listing ({@link AttachmentListings}) has the
+     *            parts recorded on its steps, and keeps the turn's numbers
      * @param withheldFiles
      *            the storage references never listed nor read — the files of turns
      *            an input guardrail refused. Asked on every call; while it is
      *            {@link WithheldFiles#unresolved}, nothing is listed or read
-     * @param listing
-     *            builds the conversation's {@link ConversationListing} without the
-     *            given withheld references, on each {@code listAttachments} call,
-     *            so that parts recorded earlier in the turn
-     *            ({@code readDocumentUnit}) are listed; {@code null} lists the
-     *            roots only
      */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
-            String conversationId, Supplier<WithheldFiles> withheldFiles, Function<Set<String>, ConversationListing> listing) {
+            IConversationMemory memory, Supplier<WithheldFiles> withheldFiles) {
         this.attachmentStore = attachmentStore;
         this.textExtractor = textExtractor;
-        this.conversationId = conversationId;
+        this.memory = Objects.requireNonNull(memory, "memory");
+        this.conversationId = memory.getConversationId();
         this.withheldFiles = Objects.requireNonNull(withheldFiles, "withheldFiles");
-        this.listing = listing != null
-                ? listing
-                : withheld -> ConversationListing.of(this.conversationId, this.attachmentStore, withheld, List.of());
     }
 
     /**
@@ -151,8 +141,7 @@ public class ReadAttachmentTool {
         if (withheld.unresolved()) {
             return WITHHELD_UNKNOWN;
         }
-        List<ConversationListing.Entry> entries = listing.apply(withheld.refs()).entries();
-        shown = entries;
+        List<ConversationListing.Entry> entries = AttachmentListings.renumbered(memory, attachmentStore, withheld.refs()).entries();
         if (entries.isEmpty()) {
             return "No attachments are available in this conversation.";
         }
@@ -277,10 +266,10 @@ public class ReadAttachmentTool {
 
     /**
      * An exact storage reference, then a file name as the listing shows it (exact,
-     * then ignoring case), then the number in the listing the model was shown. A
-     * name several files share is refused with their numbers, never answered with
-     * the first of them; a number whose file is gone is refused, never answered
-     * with the file that has the number now.
+     * then ignoring case), then a number of the turn's numbering
+     * ({@link AttachmentListings}). A name several files share is refused with
+     * their numbers, never answered with the first of them; a number whose file is
+     * gone is refused, never answered with another file.
      */
     private Lookup resolve(String nameOrRef, Set<String> withheldRefs) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
@@ -306,46 +295,32 @@ public class ReadAttachmentTool {
             return new Lookup(named.get(0), null);
         }
         // The number listAttachments shows; a recorded part's number reads its file.
-        if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
-            List<ConversationListing.Entry> listed = shown;
-            List<ConversationListing.Entry> entries = listed != null ? listed : listing.apply(withheldRefs).entries();
-            int n = Integer.parseInt(wanted);
-            if (n >= 1 && n <= entries.size()) {
-                String root = entries.get(n - 1).rootRef();
-                for (Attachment a : attachments) {
-                    if (a.storageRef().equals(root)) {
-                        return new Lookup(a, null);
-                    }
-                }
-                return new Lookup(null, "Number " + n + " of the list is no longer available. Call listAttachments again and use its numbers.");
-            }
+        ConversationListing.Numbered numbered = AttachmentListings.current(memory, attachmentStore, withheldRefs).byNumber(wanted).orElse(null);
+        if (numbered == null) {
+            return new Lookup(null, null);
         }
-        return new Lookup(null, null);
+        Attachment file = numbered.entry() == null
+                ? null
+                : attachments.stream().filter(a -> a.storageRef().equals(numbered.entry().rootRef())).findFirst().orElse(null);
+        return file != null ? new Lookup(file, null) : new Lookup(null, "No file was read: " + numbered.gone());
     }
 
     /**
      * The refusal for a name several files share. A number that is itself a file
-     * name is not offered: the name would win over it. The numbers are those of the
-     * listing already shown when it has all of the files, so that both answers
-     * agree.
+     * name is not offered: the name would win over it.
      */
     private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
-        List<ConversationListing.Entry> entries = shown;
-        if (entries == null || !entries.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet())
-                .containsAll(named.stream().map(Attachment::storageRef).toList())) {
-            entries = listing.apply(withheldRefs).entries();
-            shown = entries;
+        ConversationListing listing = AttachmentListings.current(memory, attachmentStore, withheldRefs);
+        List<ConversationListing.Entry> files = listing.entries().stream()
+                .filter(e -> !e.derived() && named.stream().anyMatch(a -> a.storageRef().equals(e.rootRef()))).toList();
+        String refusal = "'" + wanted + "' is ambiguous: " + named.size() + " files have this name";
+        if (listing.numbersOf(files).isEmpty()) {
+            return refusal + ". Call listAttachments and use the number of the one you want.";
         }
-        List<String> displayNames = entries.stream().map(ConversationListing.Entry::displayName).toList();
-        List<String> candidates = new ArrayList<>();
-        for (int i = 0; i < entries.size(); i++) {
-            ConversationListing.Entry entry = entries.get(i);
-            if (!entry.derived() && named.stream().anyMatch(a -> a.storageRef().equals(entry.rootRef()))
-                    && !displayNames.contains(String.valueOf(i + 1))) {
-                candidates.add((i + 1) + ": " + entry.mimeType() + ", " + entry.sizeBytes() + " bytes");
-            }
-        }
-        return "'" + wanted + "' is ambiguous: " + named.size() + " files have this name"
+        List<String> displayNames = listing.displayNames();
+        List<String> candidates = files.stream().filter(e -> !displayNames.contains(String.valueOf(listing.numberOf(e))))
+                .map(e -> listing.numberOf(e) + ": " + e.mimeType() + ", " + e.sizeBytes() + " bytes").toList();
+        return refusal
                 + (candidates.isEmpty()
                         ? "; they cannot be told apart here, so ask the user to rename one."
                         : ". Call readAttachment with the number of the one you want (" + String.join("; ", candidates) + ").");

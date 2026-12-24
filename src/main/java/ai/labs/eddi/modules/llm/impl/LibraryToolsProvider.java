@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -232,8 +233,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             // Not known to be clear of a refused turn: no file is named to the approver.
             return Optional.empty();
         }
-        ConversationListing listing = ConversationListing.of(offer.memory().getConversationId(), attachmentStore, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(offer.memory()));
+        ConversationListing listing = AttachmentListings.current(offer.memory(), attachmentStore, withheld.refs());
         ConversationListing.Entry root = LibrarySaveTool.lookup(null, file, listing, "Not added").root();
         return root == null ? Optional.empty() : Optional.of(new AddFile(root.rootRef(), root.displayName(), root.sizeBytes()));
     }
