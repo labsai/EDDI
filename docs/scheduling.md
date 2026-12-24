@@ -871,9 +871,14 @@ Each fire, on whichever node holds the schedule's claim:
    (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today; then its status says that it continues after midnight UTC. A job
    whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead. A node that is shutting down claims none, and a drained one no index job; another
-   node finds it with its own look at the queue (below). One node counts and claims one look at a time,
-   but two nodes that look at the same moment do not see each other's claims until they are made: the
-   per-user and per-team limits can then be exceeded briefly, until the extra jobs end.
+   node finds it with its own look at the queue (below).
+   The per-user and per-team limits are part of the claim: a claimed job takes one of its user's and one of
+   its team's numbered places, and a unique index gives each place to one running job. So nodes that claim
+   at the same moment do not pass a limit together, and the one that finds no place leaves the job queued
+   without using an attempt. A limit can be passed for a while in three cases: a running job whose document
+   moves into a team library does not stop for that team's limit; a node still on an earlier release during a
+   rolling upgrade only counts the running jobs; and so does every node when MongoDB cannot build the unique
+   indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace` (the log warns about it, and new jobs are refused until they exist).
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same
