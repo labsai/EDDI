@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -242,12 +243,7 @@ public class OAuthTokenService implements AccessTokenSupplier {
         }
 
         ConnectionGrant grant = existing.get();
-        if (grant.getStatus() == ConnectionGrant.Status.REVOKED) {
-            // Terminal for every flow, service accounts included: somebody decided
-            // this grant should stop working, and re-minting would undo that.
-            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
-                    + "' is REVOKED. The user must reconnect the account.");
-        }
+        refuseRevoked(connection, grant);
         if (grant.getStatus() == ConnectionGrant.Status.REFRESH_FAILED) {
             if (serviceAccount) {
                 // Re-authenticating IS the service-account renewal path — there is
@@ -265,6 +261,20 @@ public class OAuthTokenService implements AccessTokenSupplier {
             return servedFrom(tenantId, grant, connection);
         }
         return refreshSingleFlight(connection, tenantId, principal);
+    }
+
+    /**
+     * REVOKED is terminal for every flow, service accounts included: somebody
+     * decided this grant should stop working, and renewing or re-minting it would
+     * undo that. Asked of every read a token request or a write is decided on: the
+     * first, the claimant's re-read, and the one before a service token is stored.
+     */
+    private static void refuseRevoked(ConnectionConfiguration connection, ConnectionGrant grant) {
+        if (grant.getStatus() == ConnectionGrant.Status.REVOKED) {
+            boolean serviceAccount = connection.getAuthType() != null && connection.getAuthType().isServiceAccount();
+            throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
+                    + "' is REVOKED" + (serviceAccount ? "; no new token is requested for it." : ". The user must reconnect the account."));
+        }
     }
 
     /**
@@ -497,6 +507,11 @@ public class OAuthTokenService implements AccessTokenSupplier {
                 increment("eddi.connection.token.refresh.claim.count", "outcome", "awaited");
                 return awaited.token();
             }
+            if (awaited.grantGone() && connection.getAuthType() != null && connection.getAuthType().isServiceAccount()) {
+                // Dropped because the provider refused it (discardRejected). There is no
+                // account to connect again: the connection's own credentials obtain a new one.
+                return mintServiceGrant(connection, tenantId, principal);
+            }
             if (awaited.grantGone()) {
                 // The grant was deleted mid-refresh — a disconnect, or the connection
                 // itself being removed. Retrying the claim can never succeed (the
@@ -595,9 +610,13 @@ public class OAuthTokenService implements AccessTokenSupplier {
                 return AwaitOutcome.grantRemoved();
             }
             ConnectionGrant current = reread.get();
-            if (current.getStatus() == ConnectionGrant.Status.REFRESH_FAILED || current.getStatus() == ConnectionGrant.Status.REVOKED) {
+            refuseRevoked(connection, current);
+            if (current.getStatus() == ConnectionGrant.Status.REFRESH_FAILED) {
                 throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
-                        + "' became unusable during a refresh. The user must reconnect the account.");
+                        + "' became unusable during a refresh. "
+                        + (connection.getAuthType() != null && connection.getAuthType().isServiceAccount()
+                                ? "The provider refused the connection's own credentials; the next use tries again."
+                                : "The user must reconnect the account."));
             }
             if (current.getRefreshInProgress() == null) {
                 if (servable(connection, current)) {
@@ -629,8 +648,12 @@ public class OAuthTokenService implements AccessTokenSupplier {
             // Re-read INSIDE the claim: between the caller's read and the claim landing,
             // another node may have completed a refresh, in which case there is nothing
             // to do and the newest refresh token is the one to use.
-            grant = grantStore.find(tenantId, connection.getName(), principal).orElseThrow(() -> new ConnectionException(
+            ConnectionGrant reread = grantStore.find(tenantId, connection.getName(), principal).orElseThrow(() -> new ConnectionException(
                     ConnectionException.Reason.NOT_CONNECTED, "The grant for connection '" + connection.getName() + "' disappeared mid-refresh."));
+            // Revoked since the first read. Before `grant` is set, so that the failure
+            // handling below does not mark the row REFRESH_FAILED over the revocation.
+            refuseRevoked(connection, reread);
+            grant = reread;
             if (servable(connection, grant)) {
                 return servedFrom(tenantId, grant, connection);
             }
@@ -1174,6 +1197,9 @@ public class OAuthTokenService implements AccessTokenSupplier {
             increment("eddi.connection.token.refresh.count", "outcome", "credential_changed");
             throw credentialChanged(connection);
         }
+        // The upsert replaces whatever holds the key, so a rejected grant revoked
+        // during the exchange is read again first.
+        grantStore.find(tenantId, connection.getName(), principal).ifPresent(current -> refuseRevoked(connection, current));
         ConnectionGrant stored = persistNew(connection, tenantId, principal, token, token.refreshToken(), binding);
         String afterWrite;
         boolean identityKept;
@@ -1293,6 +1319,86 @@ public class OAuthTokenService implements AccessTokenSupplier {
         // After the tokens are sealed: the binding is tied to this access token's IV.
         grant.bindTo(credentialBinding);
         return grant;
+    }
+
+    /**
+     * Youngest age at which a refused service token is dropped. A new token that is
+     * refused at once is not stale: the provider refuses the account, and dropping
+     * it on every request would call the token endpoint on every request.
+     */
+    static final Duration MIN_REJECTED_AGE = Duration.ofSeconds(60);
+    private static final Duration REJECTED_POLL_INTERVAL = Duration.ofMillis(50);
+    /** How long {@link #awaitReplaced} waits; shortened by a test. */
+    volatile Duration rejectedAwait = Duration.ofSeconds(5);
+
+    @Override
+    public boolean discardRejected(ConnectionConfiguration connection, String principal, String rejectedToken) {
+        if (rejectedToken == null || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()) {
+            return false;
+        }
+        String tenantId = tenantOf(connection);
+        ConnectionGrant grant = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+        if (grant == null) {
+            // Dropped by another request already.
+            return true;
+        }
+        if (grant.getStatus() != ConnectionGrant.Status.ACTIVE) {
+            return false;
+        }
+        if (!rejectedToken.equals(unsealAccessToken(tenantId, grant, connection))) {
+            // Replaced since the refused request was sent.
+            return true;
+        }
+        Instant obtained = grant.getLastRefreshAt();
+        if (obtained != null && obtained.plus(MIN_REJECTED_AGE).isAfter(Instant.now())) {
+            return false;
+        }
+        // Under the refresh claim, as a refresh needs the row: whoever holds it is
+        // replacing the token already.
+        String claimId = newClaimId();
+        if (!grantStore.claimRefresh(tenantId, connection.getName(), principal, claimId, REFRESH_LEASE)) {
+            awaitReplaced(tenantId, connection, principal, grant.getAccessTokenIv());
+            return true;
+        }
+        try {
+            // Only this token: one stored meanwhile stays.
+            ConnectionGrant claimed = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+            if (claimed != null && claimed.getStatus() != ConnectionGrant.Status.ACTIVE) {
+                // Revoked (or marked failed) since the read above: that row stays.
+                return false;
+            }
+            if (claimed == null || !grantStore.deleteIfClaimed(tenantId, connection.getName(), principal, claimId, claimed.getVersion(),
+                    grant.getAccessTokenIv())) {
+                return true;
+            }
+        } finally {
+            releaseQuietly(tenantId, connection.getName(), principal, claimId);
+        }
+        increment("eddi.connection.token.refresh.count", "outcome", "rejected_early");
+        LOGGER.infof("The provider refused the stored access token of connection '%s' before it expired; a new one is requested",
+                sanitize(connection.getName()));
+        return true;
+    }
+
+    /**
+     * Waits until the refused token is gone, a few seconds at most. The caller
+     * resolves again at once and tries only once more: it must not get the same
+     * token back.
+     */
+    private void awaitReplaced(String tenantId, ConnectionConfiguration connection, String principal, String refusedIv) {
+        Instant deadline = Instant.now().plus(rejectedAwait);
+        while (Instant.now().isBefore(deadline)) {
+            ConnectionGrant current = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+            if (current == null || !Objects.equals(refusedIv, current.getAccessTokenIv())) {
+                return;
+            }
+            try {
+                Thread.sleep(REJECTED_POLL_INTERVAL.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     @Override

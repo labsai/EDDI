@@ -19,6 +19,7 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.mcp.client.McpToolMetadataKeys;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.jboss.logging.Logger;
 
@@ -59,6 +60,12 @@ class McpToolsProvider implements ToolSourceProvider {
     private static final Logger LOGGER = Logger.getLogger(McpToolsProvider.class);
     private static final String MCPCALLS_TYPE = "eddi://ai.labs.mcpcalls";
 
+    /**
+     * The endpoint half of a read-only tool's address: with the source it reads
+     * {@code mcp.readonly:<name>} ({@code ToolApprovalGate#addressesOf}).
+     */
+    private static final String READ_ONLY_ENDPOINT = "readonly:";
+
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
     private final IResourceClientLibrary resourceClientLibrary;
@@ -85,9 +92,21 @@ class McpToolsProvider implements ToolSourceProvider {
         }
         var resolvers = new HashMap<String, ToolRequestResolver>();
         var groups = new HashMap<String, ToolGroup>();
-        var result = discover(ctx.memory(), resolvers, groups);
-        return new ToolContribution(result.toolSpecs(), result.executors(), Map.of(), Map.of(),
+        var endpoints = new HashMap<String, String>();
+        var result = discover(ctx.memory(), resolvers, groups, endpoints);
+        return new ToolContribution(result.toolSpecs(), result.executors(), Map.of(), endpoints,
                 asProviderFailures(result.failures()), Map.of(), resolvers, groups);
+    }
+
+    /**
+     * Whether the server marks this tool read-only. Anything but a plain
+     * {@code true} is no: a missing hint, another type, or a tool that also calls
+     * itself destructive.
+     */
+    static boolean claimsReadOnly(ToolSpecification spec) {
+        Map<String, Object> metadata = spec.metadata();
+        return metadata != null && Boolean.TRUE.equals(metadata.get(McpToolMetadataKeys.READ_ONLY_HINT))
+                && !Boolean.TRUE.equals(metadata.get(McpToolMetadataKeys.DESTRUCTIVE_HINT));
     }
 
     /**
@@ -167,6 +186,16 @@ class McpToolsProvider implements ToolSourceProvider {
      */
     McpToolProviderManager.McpToolsResult discover(IConversationMemory memory, Map<String, ToolRequestResolver> resolversOut,
                                                    Map<String, ToolGroup> groupsOut) {
+        return discover(memory, resolversOut, groupsOut, new HashMap<>());
+    }
+
+    /**
+     * As {@link #discover(IConversationMemory, Map, Map)}, additionally recording
+     * in {@code endpointsOut} the {@code readonly:<name>} address of each tool a
+     * trusted server marks read-only ({@code trustToolHints}).
+     */
+    McpToolProviderManager.McpToolsResult discover(IConversationMemory memory, Map<String, ToolRequestResolver> resolversOut,
+                                                   Map<String, ToolGroup> groupsOut, Map<String, String> endpointsOut) {
         List<ToolSpecification> toolSpecs = new ArrayList<>();
         Map<String, ToolExecutor> executors = new HashMap<>();
         // Accumulated across servers so a misconfigured or unreachable one has a
@@ -193,6 +222,7 @@ class McpToolsProvider implements ToolSourceProvider {
                 serverConfig.setApiKey(mcpCallsConfig.getApiKey());
                 serverConfig.setTimeoutMs(mcpCallsConfig.getTimeoutMs());
                 var group = new ToolGroup(groupId(mcpCallsConfig), null);
+                boolean trustHints = Boolean.TRUE.equals(mcpCallsConfig.getTrustToolHints());
 
                 // Discover tools from this MCP server
                 McpToolProviderManager.McpToolsResult result = mcpToolProviderManager.discoverTools(List.of(serverConfig),
@@ -252,6 +282,9 @@ class McpToolsProvider implements ToolSourceProvider {
                     resolversOut.put(name, RemoteToolRequestResolvers.forMcp(mcpCallsConfig.getMcpServerUrl(), name,
                             mcpCallsConfig.getApiKey() != null && !mcpCallsConfig.getApiKey().isBlank()));
                     groupsOut.put(name, group);
+                    if (trustHints && claimsReadOnly(spec)) {
+                        endpointsOut.put(name, READ_ONLY_ENDPOINT + name);
+                    }
                 }
                 if (droppedByCap > 0) {
                     LOGGER.warnf("MCP server '%s' offers this agent %d tools after its whitelist/blacklist — keeping the first %d, "
@@ -279,6 +312,11 @@ class McpToolsProvider implements ToolSourceProvider {
                             resolversOut.put(spec.name(), RemoteToolRequestResolvers.forMcp(mcpCallsConfig.getMcpServerUrl(), spec.name(),
                                     mcpCallsConfig.getApiKey() != null && !mcpCallsConfig.getApiKey().isBlank()));
                             groupsOut.put(spec.name(), group);
+                            if (trustHints) {
+                                // Listing and reading resources, synthesized by EDDI: read-only
+                                // for the same trusted server.
+                                endpointsOut.put(spec.name(), READ_ONLY_ENDPOINT + spec.name());
+                            }
                         }
                     } catch (IllegalArgumentException e) {
                         // Same static-configuration rejection discoverTools reports for

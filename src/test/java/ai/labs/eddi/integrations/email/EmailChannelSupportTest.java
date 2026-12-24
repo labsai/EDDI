@@ -470,6 +470,185 @@ class EmailChannelSupportTest {
         }
 
         @Test
+        @DisplayName("another folder, another processed action and a changed send-out need USE; switching send-out off does not")
+        void newUsesOfTheMailboxNeedUse() throws Exception {
+            denyEveryConnection();
+            var stored = conversation();
+            var one = withSendOut("*@partner.com");
+            for (var changed : List.of(withPlatformConfig(conversation(), "folder", "HR/Confidential"),
+                    withPlatformConfig(conversation(), "processedAction", "move:Elsewhere"), one)) {
+                var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(changed, "int-1", stored));
+                assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+            }
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(withSendOut("*@elsewhere.com"), "int-1", one));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(withSendOut("*@partner.com"), "int-1", one));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(stored, "int-1", one));
+        }
+
+        @Test
+        @DisplayName("with send-out on, letting another agent or role send needs USE; fewer recipients or a lower limit do not")
+        void wideningSendOutNeedsUse() throws Exception {
+            denyEveryConnection();
+            var stored = sendOut(List.of("*@partner.com", "*@other.com"), 10);
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com", "*@partner.com"), 10), "int-1", stored));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 5), "int-1", stored));
+            assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 11), "int-1", stored));
+
+            var target = sendOut(List.of("*@other.com"), 10);
+            target.getTargets().getFirst().setSendOutTarget(true);
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(target, "int-1", stored));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 10), "int-1", target));
+
+            var role = sendOut(List.of("*@other.com"), 10);
+            role.getEmailControl().setRolePolicies(Map.of("staff", new EmailControl.RolePolicy(null, null, null, true, null)));
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(role, "int-1", stored));
+        }
+
+        @Test
+        @DisplayName("with send-out on, every edit that lets another sender ask for a send needs USE")
+        void widerSendOutSendersNeedUse() throws Exception {
+            denyEveryConnection();
+            var guest = role("guest", "bob@contoso.com");
+            var staff = role("staff", "alice@contoso.com", "*@team.contoso.com");
+            var stored = reach(List.of(guest, staff));
+
+            for (var roles : List.of(
+                    // a new sender, a domain, subdomains
+                    List.of(guest, role("staff", "alice@contoso.com", "*@team.contoso.com", "carol@contoso.com")),
+                    List.of(guest, role("staff", "alice@contoso.com", "*@team.contoso.com", "*@partner.com")),
+                    List.of(guest, role("staff", "alice@contoso.com", "*@team.contoso.com", "*@*.team.contoso.com")),
+                    // a sender moved to the send-out role
+                    List.of(role("guest", "dave@contoso.com"), role("staff", "alice@contoso.com", "*@team.contoso.com", "bob@contoso.com")))) {
+                assertNeedsUse(reach(roles), stored);
+            }
+
+            // Roles are first match: losing or moving the earlier role is a new assignment.
+            var wide = role("staff", "*@contoso.com");
+            var shadowed = reach(List.of(guest, wide));
+            assertNeedsUse(reach(List.of(wide)), shadowed);
+            assertNeedsUse(reach(List.of(wide, guest)), shadowed);
+            assertNeedsUse(reach(List.of(role("guest", "dave@contoso.com"), wide)), shadowed);
+        }
+
+        @Test
+        @DisplayName("sender lists, target senders and a role's targets or tools that let another sender ask for a send need USE")
+        void widerSendOutGatesNeedUse() throws Exception {
+            denyEveryConnection();
+            var roles = List.of(role("staff", "*@contoso.com"));
+            var open = reach(roles);
+            var allowed = withPlatformConfig(reach(roles), "senderAllowlist", "alice@contoso.com");
+            assertNeedsUse(withPlatformConfig(reach(roles), "senderAllowlist", "alice@contoso.com, carol@contoso.com"), allowed);
+            assertNeedsUse(open, allowed);
+            assertNeedsUse(open, withPlatformConfig(reach(roles), "senderBlocklist", "mallory@contoso.com"));
+
+            var restricted = reach(roles);
+            restricted.getTargets().getFirst().setAllowedSenders(List.of("alice@contoso.com"));
+            assertNeedsUse(open, restricted);
+
+            var otherTarget = withPolicy(reach(roles), new EmailControl.RolePolicy(List.of("other"), null, null, true, null));
+            assertNeedsUse(open, otherTarget);
+            var noTools = withPolicy(reach(roles), new EmailControl.RolePolicy(null, List.of(), null, true, null));
+            assertNeedsUse(open, noTools);
+        }
+
+        @Test
+        @DisplayName("where not-allowlisted mail is held for review, the allowlist keeps nobody from asking for a send")
+        void reviewedAllowlistIsNoGate() throws Exception {
+            denyEveryConnection();
+            var guest = role("guest", "dave@contoso.com");
+            var dropped = withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com");
+            var reviewed = heldForReview(withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com"));
+            var wider = heldForReview(withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com", "carol@contoso.com"))),
+                    "senderAllowlist", "alice@contoso.com"));
+
+            // A reviewer can release anyone's held mail, which then runs under its role.
+            assertNeedsUse(wider, reviewed);
+            var wideRole = withPlatformConfig(reach(List.of(role("staff", "*@contoso.com"))), "senderAllowlist", "alice@contoso.com");
+            assertNeedsUse(heldForReview(wideRole), withPlatformConfig(reach(List.of(role("staff", "*@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com"));
+            // Switching it on lets nobody new in while only listed senders may send.
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(reviewed, "int-1", dropped));
+        }
+
+        private ChannelIntegrationConfiguration heldForReview(ChannelIntegrationConfiguration config) {
+            config.getEmailControl().setOnRefused(new EmailControl.OnRefused(EmailControl.OnRefused.REVIEW, null, null));
+            return config;
+        }
+
+        @Test
+        @DisplayName("with send-out on, edits that add nobody who can ask for a send need no USE")
+        void narrowerSendOutNeedsNoUse() throws Exception {
+            var access = denyEveryConnection();
+            var guest = role("guest", "bob@contoso.com");
+            var staff = role("staff", "alice@contoso.com", "*@team.contoso.com");
+            var stored = reach(List.of(guest, staff));
+            clearInvocations(access);
+
+            for (var roles : List.of(
+                    List.of(guest, role("staff", "alice@contoso.com")),
+                    List.of(role("guest", "bob@contoso.com", "alice@contoso.com"), staff),
+                    List.of(guest, staff, role("late", "*@partner.com")),
+                    // already covered by the domain
+                    List.of(guest, role("staff", "alice@contoso.com", "*@team.contoso.com", "eve@team.contoso.com")),
+                    // no longer listed: role default, which never sends out
+                    List.of(staff, role("guest", "zed@contoso.com")))) {
+                assertDoesNotThrow(() -> support.validateAgainstDeployment(reach(roles), "int-1", stored));
+            }
+            var narrowed = withPlatformConfig(reach(List.of(guest, staff)), "senderAllowlist", "alice@contoso.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(narrowed, "int-1", stored));
+            var unprivileged = withPlatformConfig(reach(List.of(guest, staff)), "senderAllowlist", "alice@contoso.com, zed@partner.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(unprivileged, "int-1", narrowed));
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+        }
+
+        private void assertNeedsUse(ChannelIntegrationConfiguration changed, ChannelIntegrationConfiguration stored) {
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(changed, "int-1", stored));
+            assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+        }
+
+        private static EmailControl.SenderRole role(String name, String... senders) {
+            return new EmailControl.SenderRole(name, List.of(senders));
+        }
+
+        /** Send-out on, one send-out target; every role but guest and late may send. */
+        private ChannelIntegrationConfiguration reach(List<EmailControl.SenderRole> roles) {
+            var config = withSendOut("*@partner.com");
+            var target = EmailInboundProcessorTest.target("intake", EmailInboundProcessorTest.AGENT);
+            target.setSendOutTarget(true);
+            config.setTargets(List.of(target, EmailInboundProcessorTest.target("other", "another-agent")));
+            Map<String, EmailControl.RolePolicy> policies = new HashMap<>();
+            for (var role : roles) {
+                boolean sends = !role.role().equals("guest") && !role.role().equals("late");
+                policies.put(role.role(), new EmailControl.RolePolicy(null, null, null, sends, null));
+            }
+            config.getEmailControl().setSenderRoles(roles);
+            config.getEmailControl().setRolePolicies(policies);
+            return config;
+        }
+
+        private ChannelIntegrationConfiguration withPolicy(ChannelIntegrationConfiguration config, EmailControl.RolePolicy staff) {
+            config.getEmailControl().setRolePolicies(Map.of("staff", staff));
+            return config;
+        }
+
+        private ChannelIntegrationConfiguration sendOut(List<String> recipients, int maxPerDay) {
+            var config = withSendOut("x");
+            config.getEmailControl().setSendOut(new EmailControl.SendOut(true, recipients, null, null, maxPerDay, null, null, null));
+            return config;
+        }
+
+        private ChannelIntegrationConfiguration withSendOut(String recipients) {
+            var config = conversation();
+            var control = config.getEmailControl() == null ? new EmailControl() : config.getEmailControl();
+            control.setSendOut(new EmailControl.SendOut(true, List.of(recipients), null, null, null, null, null, null));
+            config.setEmailControl(control);
+            return config;
+        }
+
+        @Test
         @DisplayName("when the USE check is unavailable, a changed connection is refused and a kept one is not")
         @SuppressWarnings("unchecked")
         void useCheckUnavailable() {

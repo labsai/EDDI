@@ -27,6 +27,22 @@ function confirmInDialog(name: string | RegExp) {
 }
 
 describe("ApprovalBanner", () => {
+  it("shows why a rule demands the approval, and offers no amendment on that call only", () => {
+    const pause = toolPause();
+    pause.calls[0] = {
+      ...pause.calls[0]!,
+      gateReason: "mandatory:tool-call-guardrail",
+      mandatoryReasonCode: "tool-call-guardrail",
+      mandatorySummary: "Refunds above 100 need a person.",
+    };
+    renderWithProviders(<ApprovalBanner surface="regular" pauseDetails={pause} onDecide={vi.fn()} />);
+
+    expect(screen.getByTestId("tool-mandatory-c1")).toHaveTextContent("Refunds above 100 need a person.");
+    expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tool-mandatory-c2")).not.toBeInTheDocument();
+    expect(screen.getByTestId("tool-amend-toggle-c2")).toBeInTheDocument();
+  });
+
   it("submits an APPROVED decision (no note, no task approvals) on the regular surface", () => {
     const onDecide = vi.fn();
     renderWithProviders(<ApprovalBanner surface="regular" onDecide={onDecide} />);

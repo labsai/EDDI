@@ -6,17 +6,22 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration.WorkflowStep;
+import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
+import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.spi.ProviderFailure;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
+import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.secrets.SecretAccess;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -450,5 +455,55 @@ class McpToolsProviderDiscoveryTest {
 
         assertTrue(result.toolSpecs().isEmpty());
         assertTrue(result.failures().isEmpty());
+    }
+
+    // ==================== trustToolHints ====================
+
+    private static ToolSpecification hinted(String name, Map<String, Object> metadata) {
+        return ToolSpecification.builder().name(name).description("d").metadata(metadata).build();
+    }
+
+    private ToolContribution contributeHinted(Boolean trust) throws Exception {
+        var config = mcpConfig("github", "http://mcp.example/mcp");
+        config.setTrustToolHints(trust);
+        wireWorkflowWith(config);
+        var specs = List.of(hinted("list_issues", Map.of("readOnlyHint", true)), hinted("add_comment", Map.of("readOnlyHint", false)),
+                hinted("no_hint", Map.of()), hinted("text_hint", Map.of("readOnlyHint", "true")),
+                hinted("contradiction", Map.of("readOnlyHint", true, "destructiveHint", true)));
+        Map<String, ToolExecutor> executors = new HashMap<>();
+        specs.forEach(s -> executors.put(s.name(), executor()));
+        when(manager.discoverTools(anyList(), any())).thenReturn(new McpToolProviderManager.McpToolsResult(specs, executors));
+        return provider().contribute(new ToolAssemblyContext(memory, new LlmConfiguration.Task(), null, null, "user-1", agentId, null));
+    }
+
+    @Test
+    @DisplayName("trusted server: only a tool plainly marked read-only gets the read-only address")
+    void trustedHintsAddressReadOnlyTools() throws Exception {
+        assertEquals(Map.of("list_issues", "readonly:list_issues"), contributeHinted(true).toolEndpoints());
+    }
+
+    @Test
+    @DisplayName("untrusted server (the default): the hint addresses nothing")
+    void untrustedHintsAddressNothing() throws Exception {
+        assertEquals(Map.of(), contributeHinted(null).toolEndpoints());
+        assertEquals(Boolean.FALSE, new McpCallsConfiguration().getTrustToolHints());
+    }
+
+    @Test
+    @DisplayName("mcp:* gated with mcp.readonly:* exempt: a trusted server's reads run, everything else waits for a human")
+    void exemptReadOnlyGatesTheRest() throws Exception {
+        var approvals = new ToolApprovalsConfig();
+        approvals.setRequireApproval(List.of("mcp:*"));
+        approvals.setExempt(List.of("mcp.readonly:*"));
+        var contribution = contributeHinted(true);
+        Map<String, String> sources = new HashMap<>();
+        contribution.executors().keySet().forEach(name -> sources.put(name, "mcp"));
+        var batch = contribution.specs().stream()
+                .map(s -> ToolExecutionRequest.builder().id("id-" + s.name()).name(s.name()).arguments("{}").build()).toList();
+
+        var result = new ToolApprovalGate().classify(batch, sources, contribution.toolEndpoints(), approvals, ClearedToolCalls.none());
+
+        assertEquals(List.of("list_issues"), result.allowed().stream().map(ToolExecutionRequest::name).toList());
+        assertEquals(4, result.gated().size());
     }
 }

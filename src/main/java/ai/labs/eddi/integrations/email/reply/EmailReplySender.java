@@ -74,6 +74,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -249,6 +250,9 @@ public class EmailReplySender {
      * evicted, never the lot.
      */
     private final Cache<String, Request> groupReplies;
+
+    /** When a send failed, for a provider's Retry-After; replaced by tests. */
+    Supplier<Instant> clock = Instant::now;
 
     @Inject
     public EmailReplySender(IEmailMessageLedger ledger, IEmailSuppressionStore suppressions, EmailIntegrationDirectory directory,
@@ -1514,7 +1518,9 @@ public class EmailReplySender {
                 return;
             }
             String error = e.getCategory() + ": " + truncate(e.getMessage());
-            retry.deferOrFail(row, error, e.isPermanent(), now, () -> fail(row, prepared.settings(), error, now), () -> {
+            // A Retry-After counts from the failure, and the send may have taken minutes.
+            Instant failedAt = e.getRetryAfter() == null || clock.get().isBefore(now) ? now : clock.get();
+            retry.deferOrFail(row, error, e.isPermanent(), e.getRetryAfter(), failedAt, () -> fail(row, prepared.settings(), error, now), () -> {
                 metrics.reply("retry");
                 LOGGER.infof("Email integration %s: reply %s deferred after attempt %d: %s", sanitize(row.integrationId()), row.id(),
                         row.attempts(), e.getCategory());

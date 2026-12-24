@@ -50,6 +50,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -650,6 +652,180 @@ class MultimodalIngestionPipelineTest {
 
         assertTrue(imageEntries().isEmpty(), "what the source no longer indexes is not retrievable");
         assertFalse(embeddingStore.segmentsOf("txt1").isEmpty(), "the text document is untouched");
+    }
+
+    /**
+     * Lists the image with media on, and leaves it queued: the provider throttles.
+     */
+    private void queueTheImage() {
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        assertTrue(imageEntries().isEmpty(), "queued, not indexed");
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+    }
+
+    private void drainOnly() {
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+    }
+
+    @ParameterizedTest(name = "change feed {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an image queued with media on and drained with media off is indexed once media is on again")
+    void imageDrainedWhileMediaWasOffIsIndexedLater(boolean changeFeed) {
+        source.getGoogleDrive().setChangeFeed(changeFeed);
+        queueTheImage();
+        var media = source.settings().getMedia();
+
+        source.settings().setMedia(null);
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "media is off");
+        assertEquals(0, stateStore.workCounts(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), pipeline.clock.get())
+                .outstanding(), "and nothing waits for it");
+
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
+    @DisplayName("an uploaded image queued with media on and drained with media off is indexed once media is on again")
+    void uploadDrainedWhileMediaWasOffIsIndexedLater() throws Exception {
+        String key = useUpload();
+        fileStore.store(key, "bike.png", "image/png", ImageSegmenterTest.image(16, 16, "png"));
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        var media = source.settings().getMedia();
+        source.settings().setMedia(null);
+        drainOnly();
+        assertTrue(embeddingStore.segments().isEmpty());
+
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, embeddingStore.segments().size());
+    }
+
+    @ParameterizedTest(name = "change feed {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an image drained under a lowered maxMediaBytes is indexed once the limit is raised again")
+    void imageDrainedOverALoweredLimitIsIndexedLater(boolean changeFeed) {
+        source.getGoogleDrive().setChangeFeed(changeFeed);
+        queueTheImage();
+
+        source.settings().getMedia().setMaxMediaBytes(10L);
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "over the limit");
+
+        source.settings().getMedia().setMaxMediaBytes(null);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
+    @DisplayName("an image drained under a lowered googleDrive.maxFileBytes is indexed once that limit is raised again")
+    void imageDrainedOverALoweredFileLimitIsIndexedLater() {
+        Long limit = source.getGoogleDrive().getMaxFileBytes();
+        queueTheImage();
+
+        source.getGoogleDrive().setMaxFileBytes(10L);
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "over the limit");
+
+        source.getGoogleDrive().setMaxFileBytes(limit);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
+    @DisplayName("an image over the current version's lower limit, drained by a run of the older version, is indexed once it is raised again")
+    void imageOverTheCurrentVersionsLimitIsIndexedLater() {
+        queueTheImage();
+
+        currentPolicy(Set.of(MediaModality.IMAGE), 10);
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "over the limit");
+
+        currentPolicy(Set.of(MediaModality.IMAGE), Long.MAX_VALUE);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @ParameterizedTest(name = "lowered limit {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an edited image whose removal fails in that drain is indexed once the setting is back")
+    void imageWhoseRemovalFailedInTheDrainIsIndexedLater(boolean loweredLimit) throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        assertEquals(2, imageEntries().size());
+        drive.file("img1", "bike.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 40, "png"));
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        var media = source.settings().getMedia();
+        if (loweredLimit) {
+            media.setMaxMediaBytes(10L);
+        } else {
+            source.settings().setMedia(null);
+        }
+        embeddingStore.withFailingRemovals(1);
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        drainOnly();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(2));
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "the queued removal went through");
+
+        media.setMaxMediaBytes(null);
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
+    @DisplayName("a run that can no longer owe the listing queues no removal in the image's place: the image stays queued")
+    void noRemovalWithoutTheListing() throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        drive.file("img1", "bike.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 40, "png"));
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        var media = source.settings().getMedia();
+        source.settings().setMedia(null);
+        embeddingStore.withFailingRemovals(1);
+        cursorClearRefused = true;
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        drainOnly();
+        cursorClearRefused = false;
+        for (int day = 2; day <= 3; day++) {
+            Duration later = Duration.ofDays(day);
+            pipeline.clock = () -> Instant.now().plus(later);
+            drainOnly();
+        }
+        assertTrue(imageEntries().isEmpty(), "media is off");
+
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
+    @DisplayName("with media off, a drained image is not read again by every later run")
+    void forgottenImageIsNotFetchedForEver() {
+        queueTheImage();
+        source.settings().setMedia(null);
+        drainOnly();
+        run();
+        long fetched = drive.countRequests("files/img1?alt=media");
+
+        run();
+        run();
+
+        assertEquals(fetched, drive.countRequests("files/img1?alt=media"));
     }
 
     @Test

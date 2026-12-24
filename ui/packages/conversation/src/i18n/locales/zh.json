@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "已拦截",
   "conversation.guardrail.actionRedact": "已脱敏",
   "conversation.guardrail.actionReprompt": "已重新询问模型",
+  "conversation.guardrail.actionRequireApproval": "已提交审批",
   "conversation.guardrail.actionWarn": "已标记",
   "conversation.stop.finished": "停止得太晚了：回复已在服务器上完成，并且有效。以下是完整回复。",
   "conversation.stop.stillRunning": "停止未能作用于这一轮：它仍在另一台服务器上运行，其执行的操作依然有效。重新打开对话后即可看到它的回复。",

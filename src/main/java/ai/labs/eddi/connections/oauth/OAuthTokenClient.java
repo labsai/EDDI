@@ -365,8 +365,12 @@ public class OAuthTokenClient {
         LOGGER.warnf("Token endpoint for connection '%s' returned HTTP %d (%s)", sanitize(connection.getName()), response.status(),
                 sanitize(errorCode));
         if (terminal) {
+            boolean serviceAccount = connection.getAuthType() != null && connection.getAuthType().isServiceAccount();
             return new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The provider rejected the grant for connection '"
-                    + connection.getName() + "' (" + errorCode + "). The user must reconnect.");
+                    + connection.getName() + "' (" + errorCode + "). " + (serviceAccount
+                            ? "This connection signs in as an application: check its client id and its secret or private key, and that the "
+                                    + "account still exists at the provider. The next use tries again."
+                            : "The user must reconnect."));
         }
         // 5xx and rate limiting are the provider having a bad day, not a dead grant.
         return new ConnectionException(ConnectionException.Reason.TOKEN_ENDPOINT_UNAVAILABLE, "Token endpoint for connection '"

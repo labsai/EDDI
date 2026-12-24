@@ -28,6 +28,26 @@ describe("McpCallsEditor: resources of the server", () => {
   });
 });
 
+describe("McpCallsEditor: the server's read-only marks", () => {
+  const stored: McpCallsConfig = { name: "docs", mcpServerUrl: "https://mcp.example.com/mcp", mcpCalls: [] };
+
+  it("is off until the author turns it on, and writes only its own field", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<McpCallsEditor data={stored} onChange={onChange} />);
+    await user.click(screen.getByTestId("mcp-governance-toggle"));
+    expect(screen.getByTestId("mcp-trust-tool-hints")).not.toBeChecked();
+    await user.click(screen.getByTestId("mcp-trust-tool-hints"));
+    expect(onChange).toHaveBeenCalledWith({ ...stored, trustToolHints: true });
+  });
+
+  it("opens the section when the setting is on, so it is not hidden", () => {
+    renderWithProviders(<McpCallsEditor data={{ ...stored, trustToolHints: true }} onChange={vi.fn()} readOnly />);
+    expect(screen.getByTestId("mcp-trust-tool-hints")).toBeChecked();
+    expect(screen.getByTestId("mcp-trust-tool-hints")).toBeDisabled();
+  });
+});
+
 describe("PropertySetterEditor: properties sent by a client", () => {
   // As the server returns it: a primitive boolean, so always present.
   const stored: PropertySetterConfig = { setOnActions: [], acceptClientProperties: false };

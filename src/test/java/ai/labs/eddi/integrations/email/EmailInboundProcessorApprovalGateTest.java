@@ -491,6 +491,67 @@ class EmailInboundProcessorApprovalGateTest {
         assertEquals(false, gateOf(inputs.get(1).getContext()).get("preRun"), "an earlier answered mail is a contact");
     }
 
+    /**
+     * Alice's approved first mail, in {@code state}, whose conversation is the
+     * target agent's.
+     */
+    private void approvedFirstMail(State state, String approvalState) throws Exception {
+        Instant earlier = Instant.now().minus(Duration.ofMinutes(1));
+        ledger.put(new LedgerEntry("first", INTEGRATION, Kind.TRIGGER, Direction.IN, "<first@supplier.com>", "conv-first", "imap:INBOX:0:0",
+                "in:first", "alice@supplier.com", state, 1, null, null, null, null, earlier, earlier, earlier.plus(Duration.ofDays(30)),
+                approvalState, (String) null));
+        var sameAgent = new SimpleConversationMemorySnapshot();
+        sameAgent.setAgentId(AGENT);
+        when(conversations.readConversation(eq("conv-first"), any(), any(), any())).thenReturn(sameAgent);
+    }
+
+    @Test
+    @DisplayName("firstContact: a mail that arrives while the sender's approved first mail runs waits for it, and is not held")
+    void waitsForTheApprovedFirstMail() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        for (State state : List.of(State.RECEIVED, State.TURN_SUBMITTED)) {
+            approvedFirstMail(state, EmailApprovalNotes.START_APPROVED);
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now()), state.name());
+        }
+        assertTrue(inputs.isEmpty());
+
+        approvedFirstMail(State.DONE, EmailApprovalNotes.START_APPROVED);
+        processor.process(ctx, EmailTestMail.mail().polled(2), Instant.now());
+
+        assertEquals(false, gateOf(inputs.get(0).getContext()).get("preRun"), "answered: a contact now");
+    }
+
+    @Test
+    @DisplayName("firstContact: an earlier mail whose conversation cannot be read does not hide the approved one that runs")
+    void unreadableConversationDoesNotEndTheCheck() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        Instant earlier = Instant.now().minus(Duration.ofMinutes(1));
+        for (int i = 0; i < 8; i++) {
+            ledger.put(new LedgerEntry("broken" + i, INTEGRATION, Kind.TRIGGER, Direction.IN, "<broken" + i + "@supplier.com>", "conv-broken",
+                    "imap:INBOX:0:" + (100 + i), "in:broken" + i, "alice@supplier.com", State.TURN_SUBMITTED, 1, null, null, null, null, earlier,
+                    earlier, earlier.plus(Duration.ofDays(30)), EmailApprovalNotes.START_APPROVED, (String) null));
+        }
+        when(conversations.readConversation(eq("conv-broken"), any(), any(), any())).thenThrow(new IllegalStateException("unreadable"));
+        approvedFirstMail(State.TURN_SUBMITTED, EmailApprovalNotes.START_APPROVED);
+
+        assertEquals(Disposition.DEFERRED, processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now()));
+    }
+
+    @Test
+    @DisplayName("firstContact: the wait ends after a while, and a first mail nobody approved is not waited for")
+    void waitForTheApprovedFirstMailIsBounded() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        approvedFirstMail(State.TURN_SUBMITTED, EmailApprovalNotes.START_APPROVED);
+        EmailTestMail second = EmailTestMail.mail();
+        assertEquals(Disposition.DEFERRED, processor.process(ctx, second.polled(1), Instant.now()));
+        processor.process(ctx, second.polled(1), Instant.now().plus(EmailInboundProcessor.MAX_APPROVED_CONTACT_WAIT).plusSeconds(5));
+        assertEquals(true, gateOf(inputs.get(0).getContext()).get("preRun"));
+
+        approvedFirstMail(State.TURN_SUBMITTED, null);
+        processor.process(ctx, EmailTestMail.mail().polled(2), Instant.now());
+        assertEquals(true, gateOf(inputs.get(1).getContext()).get("preRun"));
+    }
+
     @Test
     @DisplayName("firstContact: an earlier contact with another agent, or a rejected one, does not count")
     void firstContactPerTargetAndAnswered() throws Exception {

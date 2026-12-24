@@ -1275,8 +1275,8 @@ public class McpToolProviderManager {
         //
         // autoHealthCheck(false): langchain4j otherwise gives every client its own
         // single-thread scheduler pinging the server every 30 s for as long as the
-        // client lives — one thread per URL ever named. A dead session is noticed on
-        // the next request instead, and the transport reconnects then.
+        // client lives — one thread per URL ever named. The next request notices a
+        // dead session instead, and the transport initializes a new one then.
         try {
             return buildClient(transport);
         } catch (RuntimeException | Error e) {
@@ -1307,7 +1307,10 @@ public class McpToolProviderManager {
                 // The client is shared by callers whose credential can differ (a variable-
                 // backed key may select a PER_USER or caller-supplied connection), and its
                 // own resource-list cache answers before the call's credential is used.
-                .cacheResourceList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+                // cacheToolList(false): the client otherwise answers every listing from its
+                // own copy until the server announces a change, and eddi.mcp.tool-cache.ttl-ms
+                // refreshed nothing. It still keeps the last list for the Mcp-Param headers.
+                .cacheResourceList(false).cacheToolList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
     }
 
     /**
@@ -2774,7 +2777,7 @@ public class McpToolProviderManager {
         if (sanitized.equals(description)) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).build();
+        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).metadata(spec.metadata()).build();
     }
 
     /**
@@ -2820,7 +2823,8 @@ public class McpToolProviderManager {
         if (!result.changed()) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).build();
+        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).metadata(spec.metadata())
+                .build();
     }
 
     private static int utf8Length(String text) {
