@@ -366,11 +366,11 @@ describe("MailControlTab — one section's save and the others' edits", () => {
     renderTab({ onDirtyChange });
     const user = userEvent.setup();
     await user.type(screen.getByTestId("mail-control-gate-budget"), "3");
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true, true));
     await user.click(screen.getByTestId("mail-control-gate-discard"));
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false, false));
     await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
-    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true, true));
   });
 });
 
@@ -448,10 +448,12 @@ describe("MailControlTab — a 409 conflict", () => {
     expect(screen.getByTestId("mail-control-approval-apply")).toBeDisabled();
     expect(screen.getByTestId("mail-control-approval-unmatched")).toHaveTextContent("support – Approval before acting");
     // Applying another field does not settle it.
-    captureWholeSaves();
+    const saves = captureWholeSaves();
     await user.click(screen.getByTestId("target-send-out-0"));
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves.map((save) => save.version)).toEqual(["7"]);
+    expect(saves[0]!.body.targets[0]).toMatchObject({ name: "support", targetId: "agent9", approvalPolicy: "actions", sendOutTarget: true });
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
     await user.click(screen.getByTestId("mail-control-approval-discard"));
     expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull();
@@ -475,8 +477,8 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
-    expect(saves).toHaveLength(1);
-    expect(saves[0]!.body.targets).toEqual([{ ...moved, approvalPolicy: "firstContact" }, STORED.targets[1]]);
+    expect(saves.map((save) => save.version)).toEqual(["7"]);
+    expect(saves[0]!.body.targets[0]).toMatchObject({ name: moved.name, targetId: moved.targetId, approvalPolicy: "firstContact" });
     await waitFor(() => expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull());
     expect(screen.queryByTestId("mail-control-approval-apply")).toBeNull();
   });
@@ -498,8 +500,8 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
-    expect(saves).toHaveLength(1);
-    expect(saves[0]!.body.targets).toEqual([{ ...targets[0]!, approvalPolicy: "firstContact" }, targets[1]]);
+    expect(saves.map((save) => save.version)).toEqual(["7"]);
+    expect(saves[0]!.body.targets).toMatchObject([{ name: "support", targetId: "agent2", approvalPolicy: "firstContact" }, { name: "helpdesk", targetId: "agent1", approvalPolicy: "actions" }]);
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
   });
 
@@ -519,8 +521,8 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
-    expect(saves).toHaveLength(1);
-    expect(saves[0]!.body.targets).toEqual([{ ...other, approvalPolicy: "firstContact" }]);
+    expect(saves.map((save) => save.version)).toEqual(["7"]);
+    expect(saves[0]!.body.targets).toMatchObject([{ name: "billing", targetId: "agent1", approvalPolicy: "firstContact" }]);
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
   });
 

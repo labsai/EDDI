@@ -7055,7 +7055,8 @@
     "saved": "Enregistré comme version {{version}}.",
     "conflict": "Quelqu’un a modifié cette intégration entre-temps. Elle a été rechargée en conservant vos modifications ; vérifiez-les et appliquez à nouveau.",
     "targetsRemoved": "Supprimées, renommées ou confiées à un autre agent dans la version enregistrée, mais encore présentes dans vos Paramètres non enregistrés : {{targets}}. L'enregistrement rétablit votre version ; vérifiez-les d'abord.",
-    "approvalReplaced": "Une valeur d'approbation enregistrée entre-temps a remplacé celle, différente, que vous aviez définie dans les Paramètres pour : {{targets}}. Vérifiez-les dans l'onglet Contrôle du courrier.",
+    "approvalReplaced": "Une règle enregistrée entre-temps a remplacé celle de vos Paramètres non enregistrés pour : {{targets}}. Vérifiez-la avant d'enregistrer.",
+    "policyKept": "Conservé de vos Paramètres non enregistrés, bien que la version enregistrée ait d'autres règles : {{targets}}. L'enregistrement réécrit votre version ; comparez-les d'abord.",
     "discard": "Annuler",
     "senders": {
       "title": "Listes d’expéditeurs",

@@ -6999,7 +6999,8 @@
     "saved": "Saved as version {{version}}.",
     "conflict": "Someone changed this integration meanwhile. It was reloaded with your changes kept; check them and apply again.",
     "targetsRemoved": "Removed, renamed or given another agent in the stored version, but still in your unsaved Settings: {{targets}}. Saving writes your version back; check them first.",
-    "approvalReplaced": "An approval value stored meanwhile replaced the different one you had set in Settings for: {{targets}}. Check them in the Mail control tab.",
+    "approvalReplaced": "A rule stored meanwhile replaced the one in your unsaved Settings for: {{targets}}. Check it before you save.",
+    "policyKept": "Kept from your unsaved Settings although the stored version has different rules: {{targets}}. Saving writes yours back; compare them first.",
     "discard": "Discard",
     "senders": {
       "title": "Sender lists",

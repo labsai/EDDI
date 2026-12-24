@@ -42,19 +42,21 @@ export function MailControlTab({
   const saving = useIsMutating({ mutationKey: CHANNEL_WRITE_KEY }) > 0 || applyingSenders;
 
   // Which sections hold an unapplied edit; the page's guard reads the union.
-  const [dirty, setDirty] = useState<Record<string, boolean>>({});
-  const anyDirty = Object.values(dirty).some(Boolean);
+  const [dirty, setDirty] = useState<Record<string, { dirty: boolean; blocksSave: boolean }>>({});
+  const anyDirty = Object.values(dirty).some((section) => section.dirty);
+  const anyBlocksSave = Object.values(dirty).some((section) => section.blocksSave);
   const { onDirtyChange } = ctx;
   useEffect(() => {
-    onDirtyChange?.(anyDirty);
-  }, [anyDirty, onDirtyChange]);
+    onDirtyChange?.(anyDirty, anyBlocksSave);
+  }, [anyDirty, anyBlocksSave, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   const reportDirty = useCallback(
-    (id: string, value: boolean) => setDirty((prev) => (prev[id] === value ? prev : { ...prev, [id]: value })),
+    (id: string, value: boolean, blocksSave: boolean) =>
+      setDirty((prev) => (prev[id]?.dirty === value && prev[id].blocksSave === blocksSave ? prev : { ...prev, [id]: { dirty: value, blocksSave } })),
     [],
   );
   const reporters = useMemo(
-    () => Object.fromEntries(sections.map((s) => [s.id, (value: boolean) => reportDirty(s.id, value)])),
+    () => Object.fromEntries(sections.map((s) => [s.id, (value: boolean, blocksSave = value) => reportDirty(s.id, value, blocksSave)])),
     [sections, reportDirty],
   );
 

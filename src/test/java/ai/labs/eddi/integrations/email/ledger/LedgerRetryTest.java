@@ -99,6 +99,31 @@ class LedgerRetryTest {
         }
 
         @Test
+        @DisplayName("a provider's longer Retry-After replaces the backoff, a shorter one does not, and an hour is the most")
+        void retryAfter() {
+            for (Duration[] c : new Duration[][]{{Duration.ofSeconds(90), Duration.ofSeconds(90)}, {Duration.ofSeconds(5), Duration.ofMinutes(1)},
+                    {Duration.ofHours(3), LedgerRetry.MAX_BACKOFF}, {null, Duration.ofMinutes(1)}}) {
+                IEmailMessageLedger fresh = mock(IEmailMessageLedger.class);
+                new LedgerRetry(fresh, 6, Duration.ofMinutes(1)).deferOrFail(row(1), "OTHER: throttled", false, c[0], NOW,
+                        () -> calls.add("fail"), () -> calls.add("retry"));
+                verify(fresh).reschedule("row-1", "claim-1", NOW.plus(c[1]), "OTHER: throttled", NOW);
+            }
+        }
+
+        @Test
+        @DisplayName("a retry that would run only after the row expires fails now: an expired row is deleted without a word")
+        void retryAfterTheRowExpires() {
+            LedgerEntry row = new LedgerEntry("row-1", "int-1", Kind.REPLY, Direction.OUT, "<m@contoso.com>", "conv-1", "in-1|reply|1", "reply:k",
+                    "alice@supplier.com", State.PENDING, 3, NOW.plusSeconds(300), "claim-1", null, null, NOW, NOW, NOW.plus(Duration.ofHours(1)));
+
+            new LedgerRetry(ledger, 6, Duration.ofMinutes(1)).deferOrFail(row, "OTHER: throttled", false, Duration.ofHours(1), NOW,
+                    () -> calls.add("fail"), () -> calls.add("retry"));
+
+            assertEquals(List.of("fail"), calls);
+            verify(ledger, never()).reschedule(anyString(), anyString(), any(), anyString(), any());
+        }
+
+        @Test
         @DisplayName("an attempt with attempts left is rescheduled after its backoff and counted as a retry")
         void deferred() {
             when(ledger.reschedule("row-1", "claim-1", NOW.plus(Duration.ofMinutes(2)), "CONNECT: down", NOW)).thenReturn(true);

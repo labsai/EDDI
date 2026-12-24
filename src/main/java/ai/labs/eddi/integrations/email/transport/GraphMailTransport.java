@@ -19,6 +19,7 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.InternetHeaders;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -26,6 +27,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
@@ -78,6 +80,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class GraphMailTransport implements MailTransport {
 
     private static final Logger LOGGER = Logger.getLogger(GraphMailTransport.class);
+    private static final String NOT_LISTED = "Email integration %s: not listing mail received before %s (the listing should reach back to %s): "
+            + "the ledger may have forgotten it, and it could run twice. Such mail still in the folder is not processed";
 
     /** Sent on every request: ids survive a move. */
     static final String PREFER_IMMUTABLE_ID = "IdType=\"ImmutableId\"";
@@ -85,6 +89,12 @@ public class GraphMailTransport implements MailTransport {
     static final int PAGE_SIZE = 50;
     /** Delta pages one listing follows at most. */
     static final int MAX_PAGES_PER_LISTING = 5;
+    /**
+     * How far a new delta chain reaches back at most. Never beyond the ledger's
+     * retention ({@link #known}), or a message that could not be moved would run
+     * again.
+     */
+    static final Duration RENEWAL_OVERLAP = Duration.ofDays(7);
     /** {@code sendMail} takes a request of at most 4 MB. */
     static final int MAX_SEND_BASE64_BYTES = 4 * 1024 * 1024;
     /** The ledger's sourceRef column holds this many characters. */
@@ -94,6 +104,9 @@ public class GraphMailTransport implements MailTransport {
 
     private final GraphClient graph;
     private final Supplier<Instant> clock;
+
+    @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d")
+    Duration ledgerRetention = Duration.ofDays(30);
 
     /**
      * Signs outgoing mail as {@code emailControl.smime} says. Field-injected so the
@@ -350,6 +363,8 @@ public class GraphMailTransport implements MailTransport {
             case BAD_REQUEST, NOT_FOUND, TOO_LARGE -> new MailSendException(MailSendException.Category.REJECTED, true,
                     "Graph rejected the reply: " + e.getMessage(), e);
             case TRANSPORT -> new MailSendException(MailSendException.Category.CONNECT, false, e.getMessage(), e);
+            case THROTTLED -> new MailSendException(MailSendException.Category.OTHER, false, e.getMessage(), e)
+                    .withRetryAfter(e.retryAfter() == null ? Duration.ZERO : e.retryAfter());
             default -> new MailSendException(MailSendException.Category.OTHER, false, e.getMessage(), e);
         };
     }
@@ -417,7 +432,7 @@ public class GraphMailTransport implements MailTransport {
                 long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
                         .map(GraphCursor::floor)
                         .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0, -1, 0);
                 reset = true;
             }
             try {
@@ -435,7 +450,7 @@ public class GraphMailTransport implements MailTransport {
                 }
                 LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",
                         sanitize(integrationId), sanitize(e.graphCode() == null ? Integer.toString(e.status()) : e.graphCode()));
-                GraphCursor restart = new GraphCursor(current.mailbox(), current.folderId(), current.floor(), Set.of(), null);
+                GraphCursor restart = current.restarted();
                 try {
                     return list(restart, restart.toMailboxCursor(), Math.max(1, max), true);
                 } catch (GraphException again) {
@@ -450,7 +465,11 @@ public class GraphMailTransport implements MailTransport {
             MailboxCursor start = reset ? from.toMailboxCursor() : asked;
             MailboxCursor end = start;
             for (int page = 0; page < MAX_PAGES_PER_LISTING && entries.size() < max; page++) {
+                if (position.link() == null) {
+                    position = withinLedger(position);
+                }
                 String request = position.link() != null ? position.link() : initialRequest(position);
+                Instant asOf = clock.get();
                 JsonNode body;
                 try {
                     body = graph.getJson(
@@ -473,6 +492,13 @@ public class GraphMailTransport implements MailTransport {
                 // What an earlier poll settled of this very page is skipped, by key: the page
                 // may come back in another order, or with other messages, and none is lost.
                 Set<String> done = new LinkedHashSet<>(position.settled());
+                GraphCursor after = position.counting(body.path("value").size()).at(following, Set.of());
+                if (nextLink == null) {
+                    after = after.atEnd(asOf);
+                    if (after.dueForRenewal(asOf)) {
+                        after = renewed(after, position.endedAt(), asOf);
+                    }
+                }
                 List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
                 // This page's own link: what a stop inside the page keeps.
                 String pageLink = position.link();
@@ -480,13 +506,13 @@ public class GraphMailTransport implements MailTransport {
                     Listed message = listed.get(i);
                     boolean lastOfPage = i == listed.size() - 1;
                     done.add(GraphCursor.key(message.id()));
-                    GraphCursor settles = lastOfPage ? position.at(following, Set.of()) : position.at(pageLink, done);
+                    GraphCursor settles = lastOfPage ? after : position.at(pageLink, done);
                     entries.add(new Entry(new GraphMessage(settings, message), settles.toMailboxCursor()));
                     if (entries.size() >= max && !lastOfPage) {
                         return new Batch(entries, start, settles.toMailboxCursor(), reset);
                     }
                 }
-                position = position.at(following, Set.of());
+                position = after;
                 end = position.toMailboxCursor();
                 if (nextLink == null) {
                     // A delta link: this round is done until new mail arrives.
@@ -494,6 +520,69 @@ public class GraphMailTransport implements MailTransport {
                 }
             }
             return new Batch(entries, start, end, reset);
+        }
+
+        /**
+         * The chain that follows one which has caught up after many messages. Microsoft
+         * caps a filtered delta at 5,000 messages without saying whether per round or
+         * per chain; under the second reading an old chain would go silent for good.
+         * The new chain reaches {@link #RENEWAL_OVERLAP} back, not just to
+         * {@code asOf}: a message released from quarantine or moved into the folder
+         * keeps its old received time. What was processed has been moved away, and the
+         * ledger deduplicates the rest. After a pause in polling the reach counts from
+         * {@code endedBefore}, the last time the old chain was at its end: the round
+         * that ended the pause may have been cut short.
+         * <p>
+         * A chain that reached the cap before it caught up (a long outage) may have
+         * been cut short. The same floor then lists what has not been moved yet, as far
+         * back as the ledger remembers.
+         */
+        private GraphCursor renewed(GraphCursor chain, long endedBefore, Instant asOf) {
+            if (!chain.cutShort()) {
+                Instant complete = endedBefore == 0 ? asOf : Instant.ofEpochSecond(endedBefore);
+                Instant oldest = asOf.minus(known());
+                if (complete.isBefore(oldest)) {
+                    // The round that ended the pause may have left mail out from before that.
+                    LOGGER.warnf(NOT_LISTED, sanitize(integrationId), oldest, complete);
+                }
+                long reach = Math.max(complete.minus(RENEWAL_OVERLAP).getEpochSecond(), oldest.getEpochSecond());
+                return chain.renewed(Math.max(chain.floor(), reach), asOf);
+            }
+            long floor = Math.max(chain.floor(), asOf.minus(known()).getEpochSecond());
+            LOGGER.warnf("Email integration %s: one Graph delta returned %d messages, the most Microsoft documents; listing again from %s for "
+                    + "any it left out", sanitize(integrationId), chain.listed(), Instant.ofEpochSecond(floor));
+            return chain.renewed(floor, asOf);
+        }
+
+        /**
+         * The floor of a chain that is about to be listed from its start, raised to
+         * what the ledger still knows: a renewal or a reset may run long after the
+         * floor was chosen, and a message the ledger forgot would run again. Older mail
+         * stays in the folder, unprocessed.
+         */
+        private GraphCursor withinLedger(GraphCursor chain) {
+            // Cut only what is older than the retention itself: a floor set to the window
+            // a poll ago is a moment older than the window now, and nothing is forgotten.
+            Instant now = clock.get().truncatedTo(ChronoUnit.SECONDS);
+            if (chain.floor() >= now.minus(retention()).getEpochSecond()) {
+                return chain;
+            }
+            Instant oldest = now.minus(known());
+            LOGGER.warnf(NOT_LISTED, sanitize(integrationId), oldest, Instant.ofEpochSecond(chain.floor()));
+            return chain.floored(oldest.getEpochSecond());
+        }
+
+        /** The ledger's retention: zero or negative means the default, as there. */
+        private Duration retention() {
+            return ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(30) : ledgerRetention;
+        }
+
+        /** How long the ledger surely still knows a processed message. */
+        private Duration known() {
+            Duration retention = retention();
+            Duration known = retention.minusDays(1);
+            known = known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
+            return known.compareTo(retention) > 0 ? retention : known;
         }
 
         private String initialRequest(GraphCursor position) {

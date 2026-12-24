@@ -389,8 +389,14 @@ public class TeamCadenceService {
             // the discussion carries it and hands it to every member turn, so their
             // tool calls and rule-driven calls are gated. Bound like the taint, for
             // createGroupConversation to stamp.
+            Map<String, Object> gate = EmailApprovalGate.carriedByCadence(metadata);
+            if (gate != null && EmailApprovalGate.carriedIn(metadata) == null) {
+                LOGGER.warnf("Cadence %s for group %s was added, fired or enabled by a mail-started turn and carries no approval gate: its members "
+                        + "run without tools that need approval. To change that, a person deletes it and adds it again.",
+                        LogSanitizer.sanitize(cadenceId), LogSanitizer.sanitize(groupId));
+            }
             GroupConversationService.CadenceDiscussion prepared = TurnOrigin.callWith(runOrigin,
-                    () -> EmailApprovalGate.callWithDiscussionGate(EmailApprovalGate.carriedIn(metadata),
+                    () -> EmailApprovalGate.callWithDiscussionGate(gate,
                             () -> groupConversationService.prepareCadenceDiscussion(groupId, question, userId, taskDefinitions,
                                     cadence.maxCostPerRun(), null)));
             GroupConversation gc = prepared.conversation();

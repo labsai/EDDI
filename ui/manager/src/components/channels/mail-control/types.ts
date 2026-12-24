@@ -40,9 +40,10 @@ export interface MailControlContext {
   versionLoading?: boolean;
   /**
    * The section (to the tab) or the tab (to the page) holds an edit that is not
-   * applied yet — what the unsaved-changes guard and the tab's marker read.
+   * applied yet — what the unsaved-changes guard and the tab's marker read. `blocksSave`
+   * (default: `dirty`) is false when nothing of it can be applied, only discarded.
    */
-  onDirtyChange?: (dirty: boolean) => void;
+  onDirtyChange?: (dirty: boolean, blocksSave?: boolean) => void;
   /**
    * A section stored a new version, or learnt on a 409 which version is current:
    * the page moves to it and reseeds, so its next save cannot write old values back.

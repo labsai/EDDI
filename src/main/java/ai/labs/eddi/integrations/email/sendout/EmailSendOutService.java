@@ -83,6 +83,16 @@ public class EmailSendOutService {
     static final int MAX_BODY_BYTES = PendingToolCallBatch.PREVIEW_BODY_MAX_BYTES;
     /** The ledger note of a send refused because the day's cap was reached. */
     static final String DAILY_CAP = "sendout:daily_cap";
+    /**
+     * Starts the ledger note of a failed send the mail server may still have
+     * accepted ({@link MailSendException#mayHaveBeenDelivered()}).
+     */
+    static final String OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN";
+
+    /** Whether {@code row} is a failed send the recipient may still have got. */
+    public static boolean outcomeUnknown(LedgerEntry row) {
+        return row.state() == State.FAILED && row.lastError() != null && row.lastError().startsWith(OUTCOME_UNKNOWN);
+    }
 
     /**
      * The {@code lastError} of a send dropped because another run of its mail sent.
@@ -374,7 +384,10 @@ public class EmailSendOutService {
                 // In flight, or its worker died: the mail server may have it.
                 case PENDING -> result("UNKNOWN", "This mail was already attempted and its outcome is not recorded: it may have been sent. "
                         + "It is not sent again.");
-                default -> result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
+                default -> outcomeUnknown(earlier.get())
+                        ? result("UNKNOWN", "This mail was already attempted and the connection to the mail server failed: it may have been sent. "
+                                + "It is not sent again.")
+                        : result("NOT_SENT", "This mail was already attempted and not sent (" + earlier.get().state() + ").");
             };
         }
         // An erasure strips the row's key to the call alone, so what the call sent
@@ -423,14 +436,21 @@ public class EmailSendOutService {
                     ? transport.send(grant.integrationId(), settings, mail.mime(), List.of(decision.recipient(), copy))
                     : transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
         } catch (MailSendException e) {
-            complete(grant.integrationId(), row, State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()));
+            boolean unknown = e.mayHaveBeenDelivered();
+            complete(grant.integrationId(), row, State.FAILED, null,
+                    (unknown ? OUTCOME_UNKNOWN + ": " : "") + e.getCategory() + ": " + clip(e.getMessage()));
             LOGGER.warnf("Email integration %s: send-out %s failed: %s", sanitize(grant.integrationId()), row.id(), e.getCategory());
+            if (unknown) {
+                return result("UNKNOWN", "The mail server did not confirm the mail (" + e.getCategory() + "): it may have been sent. "
+                        + "It is not sent again.");
+            }
             return result("FAILED", "The mail server did not accept the mail (" + e.getCategory() + "); it was not sent.");
         } catch (RuntimeException e) {
-            complete(grant.integrationId(), row, State.FAILED, null, "OTHER: " + e.getClass().getSimpleName());
+            complete(grant.integrationId(), row, State.FAILED, null, OUTCOME_UNKNOWN + ": OTHER: " + e.getClass().getSimpleName());
             LOGGER.warnf("Email integration %s: send-out %s failed unexpectedly: %s", sanitize(grant.integrationId()), row.id(),
                     e.getClass().getSimpleName());
-            return result("FAILED", "The mail could not be sent.");
+            // Nobody knows how far it got.
+            return result("UNKNOWN", "Sending the mail failed unexpectedly: it may have been sent. It is not sent again.");
         }
         recordSent(grant.integrationId(), row, provider);
         LOGGER.infof("Email integration %s: send-out %s sent for conversation %s", sanitize(grant.integrationId()), row.id(),
