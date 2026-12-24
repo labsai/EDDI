@@ -69,6 +69,8 @@ Closes #1577.
 - An event refused only because the nonce replay cache is full triggered a cache resync, which does not repair what is
   in no cache. Handlers registered with the new `IClusterEventBus.subscribeIdempotent` now receive such an event itself;
   the audit ledger's mark for an erased user is the only one. An expired or badly signed event still reaches no handler.
+  Such an event can be delivered again and again, so the mark's one-hour window ends where the first delivery of that
+  event put it (remembered by event id), and no delivery shortens a window that is open.
 - `eddi.cluster.signing.max-remembered-nonces`, when not set, follows `eddi.cluster.events.max-age`: 500,000 up to an
   hour as before, in proportion for a longer retention, at most 2,000,000 (some 400 MB of heap if it ever fills). A
   value that is set is used as it is.
