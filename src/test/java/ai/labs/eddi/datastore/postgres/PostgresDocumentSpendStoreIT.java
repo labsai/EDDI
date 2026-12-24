@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.documents.spend.DocumentSpendStoreContract;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendStoreException;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
@@ -14,11 +15,16 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,6 +47,47 @@ class PostgresDocumentSpendStoreIT extends PostgresTestBase implements DocumentS
     @Override
     public IDocumentSpendStore store() {
         return store;
+    }
+
+    @Test
+    @DisplayName("a charge whose removal failed while deleting the empty bucket is finished by a retry, and taken off once")
+    void removalIsRetrySafe() {
+        String user = DocumentSpendStoreContract.fresh("user-");
+        String other = DocumentSpendStoreContract.fresh("user-");
+        String charge = DocumentSpendStoreContract.fresh("charge-");
+        store.addOnce(charge, SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+        store.addOnce(DocumentSpendStoreContract.fresh("charge-"), SubjectKind.USER, other, TODAY, 2.0, TODAY - 34);
+        IDocumentSpendStore failing = failingFirstDeletion();
+
+        assertThrows(DocumentSpendStoreException.class, () -> failing.removeUserCharge(charge, TODAY, 1.0));
+        failing.removeUserCharge(charge, TODAY, 1.0);
+
+        assertTrue(store.findBySubject(SubjectKind.USER, user, 1).isEmpty(), "no empty bucket is left with the user's id");
+        assertEquals(2.0, store.spent(SubjectKind.USER, other, TODAY), 1e-12);
+    }
+
+    private static IDocumentSpendStore failingFirstDeletion() {
+        AtomicBoolean failed = new AtomicBoolean();
+        return new PostgresDocumentSpendStore(instanceOf(HookedDataSource.beforeUpdate(DATA_SOURCE, sql -> {
+            if (sql.startsWith("DELETE FROM document_spend_days") && failed.compareAndSet(false, true)) {
+                throw new SQLException("connection lost");
+            }
+        })));
+    }
+
+    @Test
+    void onlyAChargeWithAnIdIsRemembered() throws Exception {
+        String root = DocumentSpendStoreContract.fresh("root-");
+        store.add(SubjectKind.DOCUMENT, root, TODAY, 0.0, TODAY - 34);
+        store.addOnce("charge-1", SubjectKind.DOCUMENT, root, TODAY, 0.0, TODAY - 34);
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement count = conn.prepareStatement("SELECT count(*) FROM document_spend_charges WHERE subject = ?")) {
+            count.setString(1, root);
+            try (ResultSet rs = count.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(1L, rs.getLong(1));
+            }
+        }
     }
 
     @Test

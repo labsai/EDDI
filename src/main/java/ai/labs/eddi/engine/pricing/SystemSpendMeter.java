@@ -9,7 +9,6 @@ import ai.labs.eddi.engine.internal.groups.GroupCostLedger;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
-import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import ai.labs.eddi.modules.llm.pricing.PricedSpend;
@@ -21,10 +20,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -68,7 +63,7 @@ public class SystemSpendMeter {
     static final String DOCUMENT_SITE = "document";
 
     private final TenantQuotaService tenantQuotaService;
-    private final SpendSinks sinks;
+    private final SpendOutbox outbox;
     private final DocumentSpendGate documentSpend;
 
     /** Without daily document counters (tests of the group path). */
@@ -76,10 +71,15 @@ public class SystemSpendMeter {
         this(tenantQuotaService, sinks, null);
     }
 
-    @Inject
+    /** With an outbox in memory only (tests). */
     public SystemSpendMeter(TenantQuotaService tenantQuotaService, SpendSinks sinks, DocumentSpendGate documentSpend) {
+        this(tenantQuotaService, new SpendOutbox(tenantQuotaService, null, sinks, null), documentSpend);
+    }
+
+    @Inject
+    public SystemSpendMeter(TenantQuotaService tenantQuotaService, SpendOutbox outbox, DocumentSpendGate documentSpend) {
         this.tenantQuotaService = tenantQuotaService;
-        this.sinks = sinks;
+        this.outbox = outbox;
         this.documentSpend = documentSpend;
     }
 
@@ -167,8 +167,8 @@ public class SystemSpendMeter {
         double delta = usd - previous;
         SystemSpendMeter meter = instance;
         if (meter != null && Double.isFinite(delta) && delta > 0.0) {
-            meter.chargeTenant(new Pending(null, SpendEvent.Kind.GROUP_SYSTEM, null, gc.getGroupId(), gc.getId(), detail, delta,
-                    priced.unpricedCalls(), asLong(usage, "inputTokens"), asLong(usage, "outputTokens")), "Group " + sanitize(gc.getId()));
+            meter.chargeTenant(meter.defaultTenant(), SpendEvent.Kind.GROUP_SYSTEM, null, gc.getGroupId(), gc.getId(), detail, delta,
+                    priced.unpricedCalls(), usage);
         }
         return usd;
     }
@@ -218,9 +218,8 @@ public class SystemSpendMeter {
         boolean positive = Double.isFinite(usd) && usd > 0.0;
         if (documentSpend != null) {
             // Before the tenant, and whatever the tenant counter answers: the daily
-            // ceilings must see every charge, and a carried tenant charge is never
-            // added to them a second time. Guarded on its own, so a failure here (a
-            // store outage, a malformed ceiling property) never costs the tenant charge.
+            // ceilings must see every charge. Guarded on its own, so a failure here never
+            // costs the tenant charge.
             try {
                 documentSpend.record(owner, positive ? usd : 0.0);
             } catch (RuntimeException e) {
@@ -231,9 +230,21 @@ public class SystemSpendMeter {
             // The key the gate admitted and will release against: an owner without an
             // explicit
             // tenant resolves to the bound org's key (OrgQuotaKeys), not the deployment
-            // default, and is resolved HERE so a carried charge keeps it on retry.
-            chargeTenant(new Pending(chargeTenantOf(owner), SpendEvent.Kind.DOCUMENT, owner.userId(), null, null, detail, usd, priced.unpricedCalls(),
-                    asLong(usage, "inputTokens"), asLong(usage, "outputTokens")), "Document work " + sanitize(key));
+            // default, and is resolved HERE so a charge kept for later keeps it.
+            chargeTenant(chargeTenantOf(owner), SpendEvent.Kind.DOCUMENT, owner.userId(), null, null, detail, usd, priced.unpricedCalls(), usage);
+        }
+    }
+
+    /**
+     * The default tenant, or null when it cannot be resolved now (the outbox then
+     * resolves it when it posts).
+     */
+    private String defaultTenant() {
+        try {
+            return tenantQuotaService != null ? tenantQuotaService.getDefaultTenantId() : null;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("The default tenant of a system charge could not be resolved yet: %s", sanitize(e.getMessage()));
+            return null;
         }
     }
 
@@ -245,94 +256,19 @@ public class SystemSpendMeter {
     }
 
     /**
-     * One system charge, with the attribution its spend event reports.
-     *
-     * @param tenantId
-     *            the tenant to charge; null means the default tenant
+     * Charges {@code tenantId} (null: the default tenant) through the
+     * {@link SpendOutbox}, which keeps a charge the tenant counter cannot take and
+     * posts it later into the month it was incurred in. The sinks see a charge once
+     * the counter has taken it.
      */
-    private record Pending(String tenantId, SpendEvent.Kind kind, String userId, String groupId, String groupConversationId, String detail,
-            double usd, int unpricedCalls, long inputTokens, long outputTokens) {
+    private void chargeTenant(String tenantId, SpendEvent.Kind kind, String userId, String groupId, String groupConversationId, String detail,
+                              double usd, int unpricedCalls, Map<?, ?> usage) {
+        Instant now = outbox.now();
+        outbox.post(new SpendCharge(SpendCharge.newId(), SpendCharge.Target.TENANT_MONTH, tenantId, now.getEpochSecond() / SECONDS_PER_DAY, now, usd,
+                0, kind, userId, groupId, groupConversationId, detail, unpricedCalls, asLong(usage, "inputTokens"), asLong(usage, "outputTokens")));
     }
 
-    /**
-     * A cap on carried charges, so a long store outage cannot grow memory without
-     * bound.
-     */
-    static final int MAX_PENDING = 256;
-
-    /**
-     * Charges the tenant counter has not recorded yet (store outage), oldest first.
-     */
-    private final ArrayDeque<Pending> pending = new ArrayDeque<>();
-
-    private void chargeTenant(Pending fresh, String origin) {
-        // Charges the tenant counter could not take are carried to the next one, as
-        // DreamService does: the ledger delta (or the daily buckets) has already
-        // advanced, so without this the amount would be lost for good. Each carries
-        // its own attribution and tenant, so a recovery reports every charge under
-        // what incurred it and charges every tenant only its own amounts.
-        List<Pending> batch = takePending();
-        batch.add(fresh);
-        Map<String, List<Pending>> byTenant = new LinkedHashMap<>();
-        for (Pending entry : batch) {
-            byTenant.computeIfAbsent(entry.tenantId(), ignored -> new ArrayList<>()).add(entry);
-        }
-        for (Map.Entry<String, List<Pending>> group : byTenant.entrySet()) {
-            chargeTenant(group.getKey(), group.getValue(), group.getValue().contains(fresh) ? origin : "Carried system charges");
-        }
-    }
-
-    private void chargeTenant(String requestedTenantId, List<Pending> entries, String origin) {
-        double charge = entries.stream().mapToDouble(Pending::usd).sum();
-        String tenantId = requestedTenantId;
-        try {
-            if (tenantQuotaService != null) {
-                if (tenantId == null) {
-                    tenantId = tenantQuotaService.getDefaultTenantId();
-                }
-                QuotaCheckResult result = tenantQuotaService.recordCost(tenantId, charge);
-                if (result != null && result.accountingUnavailable()) {
-                    // An unreadable quota store is a returned result, not an exception. The tenant
-                    // counter did not take the charge, so no sink may see it ("a sink sees exactly
-                    // the charges the tenant counter saw").
-                    restorePending(entries);
-                    LOGGER.warnf("%s: system spend of $%.6f was not charged to the tenant — quota accounting unavailable; "
-                            + "carried to the next system charge", origin, charge);
-                    return;
-                }
-            }
-        } catch (RuntimeException e) {
-            // The work already ran; a denied or unavailable result must not fail it.
-            restorePending(entries);
-            LOGGER.warnf("%s: system spend of $%.6f could not be charged to the tenant (carried to the next charge): %s", origin, charge,
-                    sanitize(e.getMessage()));
-            return;
-        }
-        for (Pending entry : entries) {
-            sinks.fire(new SpendEvent(tenantId, null, null, null, entry.userId(), entry.groupId(), entry.groupConversationId(), entry.kind(),
-                    entry.detail(), entry.usd(), entry.unpricedCalls(), entry.inputTokens(), entry.outputTokens(), Instant.now()));
-        }
-    }
-
-    private synchronized List<Pending> takePending() {
-        var taken = new ArrayList<>(pending);
-        pending.clear();
-        return taken;
-    }
-
-    private synchronized void restorePending(List<Pending> batch) {
-        // oldest first; once over the cap the oldest are dropped (their tenant charge
-        // is lost,
-        // which the warning below states)
-        for (Pending entry : batch) {
-            pending.addLast(entry);
-        }
-        while (pending.size() > MAX_PENDING) {
-            Pending dropped = pending.pollFirst();
-            LOGGER.warnf("Dropping a carried system charge of $%.6f: more than %d are waiting for the quota store",
-                    dropped.usd(), MAX_PENDING);
-        }
-    }
+    private static final long SECONDS_PER_DAY = 86_400L;
 
     private static long asLong(Map<?, ?> usage, String key) {
         return usage != null && usage.get(key) instanceof Number n ? n.longValue() : 0L;

@@ -4,10 +4,15 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
 
@@ -183,6 +188,43 @@ public interface ITenantQuotaStore {
      */
     QuotaCheckResult tryAddCost(String tenantId, double cost, double limit);
 
+    /** How long after its month has ended a charge can still be posted. */
+    Duration LATE_CHARGES = Duration.ofDays(30);
+
+    /**
+     * How much longer than that its id is kept: far more than two nodes' clocks can
+     * differ or a posting can take.
+     */
+    Duration CHARGE_ID_MARGIN = Duration.ofDays(10);
+
+    /** Whether no counter takes a charge of {@code month} any more. */
+    static boolean tooLate(YearMonth month, Instant now) {
+        return now.isAfter(endOf(month).plus(LATE_CHARGES));
+    }
+
+    /**
+     * When the ids of the charges of {@code month} may be forgotten. By then
+     * {@link #tooLate} refuses those charges, so none of them can be added again,
+     * however long it waited and whoever posts it.
+     */
+    static Instant chargeIdsExpireAt(YearMonth month) {
+        return endOf(month).plus(LATE_CHARGES).plus(CHARGE_ID_MARGIN);
+    }
+
+    private static Instant endOf(YearMonth month) {
+        return month.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
+
+    /**
+     * {@link #tryAddCost} for a charge that may be posted again: adds {@code cost}
+     * to the counter of {@code month} exactly once per {@code chargeId}. The id and
+     * the amount are written atomically. A counter still in an earlier month is
+     * rolled to {@code month}; one already in a later month is left alone, and so
+     * is every counter once {@link #tooLate}. The id is kept until
+     * {@link #chargeIdsExpireAt}, and a {@link #resetUsage} does not forget it.
+     */
+    CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit);
+
     /**
      * Atomically holds {@code amountUsd} of the monthly budget for a call that has
      * not been charged yet, when {@code monthlyCost + everything already held +
@@ -265,7 +307,8 @@ public interface ITenantQuotaStore {
     double getMonthlyCost(String tenantId);
 
     /**
-     * Reset all usage counters for a tenant (admin operation).
+     * Reset all usage counters for a tenant (admin operation). Charges counted
+     * before stay known: posted again, they are not added to the new total.
      *
      * @param tenantId
      *            tenant identifier

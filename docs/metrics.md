@@ -610,14 +610,16 @@ eddi_tenant_cost_metering_total{outcome}    # Settle-time cost charges: recorded
 eddi_conversation_titles_total{outcome}     # Conversation titles: auto / auto_skipped (already titled) / llm / llm_skipped (owner renamed meanwhile) / llm_empty / llm_busy / llm_refused_budget / llm_refused_unpriced / llm_error / error
 eddi_tenant_cost_reservation_total{outcome} # Hard-ceiling reservations (opt-in): reserved / refused / unavailable / release_failed
 eddi_tenant_cost_reservation_usd_total{direction} # USD held (held) and given back (released) by those reservations
-eddi_llm_spend_refused_total{reason}        # Paid LLM calls skipped by the spend checks — a task's model call, a re-ask, a cascade escalation, a guardrail reprompt, a `classifier` or `judge` guardrail call (tenant_budget / tenant_accounting_unavailable / conversation_ceiling / tenant_check_error — the budget check threw, a defect). Tool calls are counted only when the tool loop stops on the conversation ceiling (conversation_ceiling) or the tenant budget check throws (tenant_check_error); a tool call refused because the tenant budget is spent or its accounting is unavailable returns an error to the model without incrementing it
+eddi_llm_spend_refused_total{reason}        # Paid LLM calls skipped by the spend checks — a task's model call, a re-ask, a cascade escalation, a guardrail reprompt, a `classifier` or `judge` guardrail call (tenant_budget / tenant_accounting_unavailable / conversation_ceiling / delegation_accounting_unavailable — a ceiling applies and the stored delegation allowances cannot be read / tenant_check_error — the budget check threw, a defect). Tool calls are counted only when the tool loop stops on the conversation ceiling (conversation_ceiling, delegation_accounting_unavailable) or the tenant budget check throws (tenant_check_error); a tool call refused because the tenant budget is spent or its accounting is unavailable returns an error to the model without incrementing it
 ```
 
 `eddi_tenant_usage_cost_total` moves whenever a settled turn (or a Dream run) with
 **priced** spend is charged to an enabled tenant quota — see
 [Tenant Quotas → The monthly cost budget](tenant-quotas.md#the-monthly-cost-budget).
 An unpriced model meters $0, so a flat line on a busy deployment usually means
-the models carry no `inputPricePer1M` / `outputPricePer1M`. A rising
+the models carry no `inputPricePer1M` / `outputPricePer1M`. A
+[system charge](tenant-quotas.md#charges-the-store-could-not-take) that had to be posted more than once
+moves it once, when it is settled. A rising
 `outcome="unavailable"` means turns spent money the counter could not record at
 the time — the quota store was down when they settled. The amount is carried on the
 conversation (`audit:pending_cost`) and charged at its next settle.

@@ -35,6 +35,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -173,6 +174,13 @@ public class GdprComplianceService {
      */
     @Inject
     ErasureGuard erasureGuard;
+
+    /**
+     * Stored allowances of delegations between conversations. Field-injected; null
+     * when the service is built by hand.
+     */
+    @Inject
+    Instance<DelegationLedger> delegationLedger;
 
     /**
      * The keyed pseudonym for database logs, log lines and compliance records (L9).
@@ -863,6 +871,20 @@ public class GdprComplianceService {
         if (checkpointsDeleted > 0) {
             LOGGER.infof("[GDPR] Deleted %d conversation checkpoints [%s]",
                     checkpointsDeleted, pseudonym);
+        }
+
+        // 4b-0. Delete the stored allowances of the user's conversations' delegations,
+        // and settle those of delegations to them (from their steps, so before the
+        // snapshots go). They hold conversation ids and amounts.
+        if (delegationLedger != null && delegationLedger.isResolvable()) {
+            for (String convId : conversationIds) {
+                try {
+                    delegationLedger.get().conversationDeleted(convId);
+                } catch (Exception e) {
+                    dependentCleanupIncomplete = true;
+                    recordFailure(failedSteps, "delegationAllowances", e, pseudonym);
+                }
+            }
         }
 
         // 4b-bis. Delete the vault slots holding the user's scope:"secret" property

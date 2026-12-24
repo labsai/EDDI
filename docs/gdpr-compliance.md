@@ -505,13 +505,23 @@ each of their conversations, and every node drains its asynchronous writers — 
     buckets are deleted when the store next writes a charge, after
     `eddi.documents.spend.retention-days` (35); MongoDB also has a TTL index that removes them on its
     own, PostgreSQL has none, so while no charge is written an old bucket stays and is still exported.
-    Team buckets hold a team space id
+    A charge that a counter could not take yet waits in the `spend_outbox` collection or table; erasure
+    deletes the user's waiting daily charges and removes the user id from tenant charges attributed to
+    them, which keep their amount because the tenant still owes it. The export lists both under
+    `pendingCharges`. Team buckets hold a team space id
     and amounts, no user id, and are kept. Document buckets (one per document and UTC day, counting the
     summary jobs started for it) hold the document's storage reference and a count, no user id, and
-    are kept until the retention removes them. The participant has no in-flight work of its own to stop.
+    are kept until the retention removes them.
+    Charges are written by turns that read documents and by a sweep that posts the waiting ones, on any
+    node, so they take part in [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data):
+    the erasure waits for charges being written, and one that a node still holds in memory is checked
+    against the erasure before it is written. For an erased user the daily charge is dropped and the
+    tenant's charge is counted without the user id. While the tombstones cannot be read, a user's charge
+    waits and is not dropped.
     Background summary jobs charge the buckets; a job still running when the user is erased could write
     a new bucket for the erased id, so those jobs have their own participant (`documentJobs`) that
-    stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
+    stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next).
+    The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
 20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
@@ -874,10 +884,13 @@ consequence of a deployment condition the guarantee states it relies on:
    conversation is gone — and it holds only the conversation id and a time.
    **Upgrade every node before relying on the guarantee**, and re-run erasures
    made during the rollout (or after such a rollback) on an upgraded node where
-   they must complete immediately.
+   they must complete immediately. The same applies to the spend outbox: an erasure
+   coordinated by a release without it neither deletes nor exports the charges still
+   queued there, so finish the rollout before erasing, and before a rollback let the
+   outbox drain.
 
-**For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
+**For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
+document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every

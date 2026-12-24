@@ -13,7 +13,9 @@ import java.util.List;
  * <b>Every write is one atomic increment</b> on the database ({@code $inc}
  * upsert on MongoDB, {@code INSERT … ON CONFLICT DO UPDATE} on PostgreSQL), so
  * concurrent charges on any node add up exactly; nothing reads a counter to
- * write it back. Reads ({@link #spent}) serve the admission check only.
+ * write it back. The charge's id is part of that write, so posting a charge
+ * again ({@code SpendOutbox}) does not count it twice. Reads ({@link #spent})
+ * serve the admission check only.
  * <p>
  * <b>Retention</b> is applied by the store on write: {@link #add} deletes the
  * same subject's buckets older than the oldest retained day and, at most every
@@ -54,16 +56,47 @@ public interface IDocumentSpendStore {
     }
 
     /**
+     * The answer to {@link #addOnce}.
+     *
+     * @param after
+     *            the bucket after the call
+     * @param added
+     *            whether this call added the charge; false when an earlier one had
+     */
+    record DayPosting(DaySpend after, boolean added) {
+    }
+
+    /** {@link #addOnce} for a charge that is never posted again: it has no id. */
+    default DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
+        return addOnce(null, kind, subject, epochDay, usd, oldestRetainedDay).after();
+    }
+
+    /**
      * Adds {@code usd} and one call to the subject's bucket for {@code epochDay},
-     * creating it if needed, and deletes the subject's buckets before
+     * creating it if needed — unless the bucket already took {@code chargeId}, in
+     * which case nothing changes. The id and the amount are written atomically, and
+     * the id is kept exactly as long as the bucket, so a charge posted again
+     * however late either finds its id or is too old to be posted
+     * ({@code SpendOutbox}). Also deletes the subject's buckets before
      * {@code oldestRetainedDay}.
      *
+     * @param chargeId
+     *            identifies the charge across retries and nodes; null for one that
+     *            is never posted again
      * @param usd
      *            dollars to add; a non-finite or negative value adds nothing (the
      *            call is still counted)
-     * @return the bucket after the increment
      */
-    DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
+    DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
+
+    /**
+     * Undoes one {@link #addOnce} to a {@link SubjectKind#USER} bucket and deletes
+     * the bucket when that was its only charge. Does nothing when no bucket of
+     * {@code epochDay} took {@code chargeId}. When it fails, calling it again
+     * finishes it: the charge is taken off once, and a bucket the first attempt
+     * left without a charge is still deleted.
+     */
+    void removeUserCharge(String chargeId, long epochDay, double usd);
 
     /**
      * Takes one call off the subject's bucket for {@code epochDay}: for a slot that

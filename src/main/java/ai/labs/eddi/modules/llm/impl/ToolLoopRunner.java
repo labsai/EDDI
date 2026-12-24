@@ -536,17 +536,17 @@ class ToolLoopRunner {
                 if (ceilingApplies && (modelAnswered || resumed)) {
                     // Re-read every round, not once before the loop: a delegation tool
                     // charges its callee's spend back onto this step mid-loop
-                    // (audit:delegated_cost), and that spend counts too.
-                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
+                    // (audit:delegated_cost), and that spend counts too — as does the
+                    // allowance of a callee that may still be running.
+                    double spent = LlmSpendGate.committedSpend(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
-                        String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
-                                spent);
-                        LlmSpendGate.countMidLoop(conversationId, detail);
+                        LlmSpendGate.Refusal refusal = LlmSpendGate.ceilingRefusal(costCeiling.getAsDouble(), spent);
+                        LlmSpendGate.countMidLoop(conversationId, refusal);
                         Map<String, Object> ceilingStep = new HashMap<>();
                         ceilingStep.put("type", "cost_ceiling");
-                        ceilingStep.put("error", detail);
+                        ceilingStep.put("error", refusal.detail());
                         trace.add(ceilingStep);
-                        return finish(currentMessages, transcriptOut, costCeilingReachedMessage());
+                        return finish(currentMessages, transcriptOut, Double.isInfinite(spent) ? costUnknownMessage() : costCeilingReachedMessage());
                     }
                 }
 
@@ -1530,6 +1530,12 @@ class ToolLoopRunner {
     static String costCeilingReachedMessage() {
         return "I stopped before finishing because this conversation reached its cost limit. Everything I already did has "
                 + "taken effect — completed calls are not rolled back.";
+    }
+
+    /** As above, when what the conversation has spent cannot be determined. */
+    static String costUnknownMessage() {
+        return "I stopped before finishing because what this conversation has spent could not be checked against its cost limit. "
+                + "Everything I already did has taken effect — completed calls are not rolled back. Try again later.";
     }
 
     /**

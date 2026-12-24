@@ -6,12 +6,15 @@ package ai.labs.eddi.engine.documents.spend;
 
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.ReturnDocument;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
@@ -34,6 +37,8 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.lte;
+import static com.mongodb.client.model.Filters.ne;
 
 /**
  * MongoDB {@link IDocumentSpendStore}: one document per (kind, subject, day)
@@ -43,9 +48,12 @@ import static com.mongodb.client.model.Filters.lt;
  * A charge is one {@code findOneAndUpdate} with {@code $inc} and
  * {@code upsert}; the duplicate-key error two callers can get when both create
  * the first bucket of a day is retried once, as in
- * {@code MongoTeamBudgetStore}. The indexes are created on first use, the whole
- * pass bounded by {@link #INDEX_TIMEOUT_SECONDS}; a failure is logged and
- * lookups still work.
+ * {@code MongoTeamBudgetStore}. The same update puts the charge's id into the
+ * bucket's document. All ids stay there: a bucket takes one day's charges of
+ * one subject, and MongoDB's 16 MB document limit holds over 300,000 of them.
+ * Past that the bucket refuses further charges rather than forget an id. The
+ * indexes are created on first use, the whole pass bounded by
+ * {@link #INDEX_TIMEOUT_SECONDS}; a failure is logged and lookups still work.
  */
 @ApplicationScoped
 @DefaultBean
@@ -62,6 +70,10 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
     private static final String F_SPENT = "spentUsd";
     private static final String F_CALLS = "calls";
     private static final String F_EXPIRES = "expiresAt";
+    /** The ids of the charges the bucket took. */
+    private static final String F_CHARGES = "charges";
+    /** Of no use to a reader. */
+    private static final Bson WITHOUT_CHARGES = Projections.exclude(F_CHARGES);
 
     private final MongoCollection<Document> days;
     /** How long after a failed index pass the next one is tried. */
@@ -116,16 +128,23 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
-    public DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
+    public DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
         ensureIndexes();
         double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
         long retainedDays = Math.max(1L, epochDay - oldestRetainedDay + 1);
         Date expiresAt = Date.from(LocalDate.ofEpochDay(epochDay + retainedDays).atStartOfDay(ZoneOffset.UTC).toInstant());
-        Bson filter = eq("_id", id(kind, subject, epochDay));
-        Bson update = Updates.combine(Updates.inc(F_SPENT, amount), Updates.inc(F_CALLS, 1L), Updates.setOnInsert(F_KIND, kind.name()),
+        Bson byId = eq("_id", id(kind, subject, epochDay));
+        // A bucket that already took the charge does not match; the upsert then
+        // collides
+        // with it on _id, which is how a repeated posting shows.
+        Bson filter = chargeId != null ? and(byId, ne(F_CHARGES, chargeId)) : byId;
+        Bson amounts = Updates.combine(Updates.inc(F_SPENT, amount), Updates.inc(F_CALLS, 1L), Updates.setOnInsert(F_KIND, kind.name()),
                 Updates.setOnInsert(F_SUBJECT, subject), Updates.setOnInsert(F_DAY, epochDay), Updates.setOnInsert(F_EXPIRES, expiresAt));
-        FindOneAndUpdateOptions upsert = new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER);
+        Bson update = chargeId != null ? Updates.combine(amounts, Updates.push(F_CHARGES, chargeId)) : amounts;
+        FindOneAndUpdateOptions upsert = new FindOneAndUpdateOptions().upsert(true).returnDocument(ReturnDocument.AFTER)
+                .projection(WITHOUT_CHARGES);
         Document after;
+        boolean added = true;
         try {
             try {
                 after = days.findOneAndUpdate(filter, update, upsert);
@@ -133,9 +152,14 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
                 if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
                     throw e;
                 }
-                // Two callers created the first bucket of the day at once; the document
-                // exists now, so the same update applies to it.
-                after = days.findOneAndUpdate(filter, update, upsert);
+                // The bucket exists: either two callers created the first bucket of the day at
+                // once, and the same update now applies to it, or it already took this charge.
+                after = days.findOneAndUpdate(filter, update,
+                        new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER).projection(WITHOUT_CHARGES));
+                if (after == null) {
+                    added = false;
+                    after = days.find(byId).projection(WITHOUT_CHARGES).first();
+                }
             }
         } catch (MongoException e) {
             throw new DocumentSpendStoreException("Could not record document spend", e);
@@ -148,7 +172,7 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
             LOGGER.debugf("Could not delete expired document spend buckets; retried on a later write: %s", sanitize(e.getMessage()));
         }
         sweepIfDue(oldestRetainedDay);
-        return toDaySpend(after);
+        return new DayPosting(after != null ? toDaySpend(after) : new DaySpend(kind, subject, epochDay, 0.0, 0L), added);
     }
 
     @Override
@@ -174,10 +198,26 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
+    public void removeUserCharge(String chargeId, long epochDay, double usd) {
+        double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+        try {
+            days.updateOne(and(eq(F_DAY, epochDay), eq(F_KIND, SubjectKind.USER.name()), eq(F_CHARGES, chargeId)),
+                    Updates.combine(Updates.inc(F_SPENT, -amount), Updates.inc(F_CALLS, -1L), Updates.pull(F_CHARGES, chargeId)));
+            // Any empty user bucket of the day, also when the charge was not found: an
+            // earlier attempt may have stopped here, and it could not record whose bucket
+            // it
+            // had emptied. Only a removal empties one, so none of them is needed.
+            days.deleteMany(and(eq(F_DAY, epochDay), eq(F_KIND, SubjectKind.USER.name()), lte(F_CALLS, 0L)));
+        } catch (MongoException e) {
+            throw new DocumentSpendStoreException("Could not take back document spend", e);
+        }
+    }
+
+    @Override
     public double spent(SubjectKind kind, String subject, long epochDay) {
         ensureIndexes();
         try {
-            Document found = days.find(eq("_id", id(kind, subject, epochDay))).first();
+            Document found = days.find(eq("_id", id(kind, subject, epochDay))).projection(WITHOUT_CHARGES).first();
             return found == null ? 0.0 : number(found, F_SPENT);
         } catch (MongoException e) {
             throw new DocumentSpendStoreException("Could not read document spend", e);
@@ -203,8 +243,10 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
         ensureIndexes();
         try {
             List<DaySpend> found = new ArrayList<>();
-            for (Document document : days.find(and(eq(F_KIND, kind.name()), eq(F_SUBJECT, subject))).sort(Sorts.descending(F_DAY))
-                    .limit(max)) {
+            // Primary and majority: an erasure verifies with this read.
+            for (Document document : days.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                    .find(and(eq(F_KIND, kind.name()), eq(F_SUBJECT, subject))).projection(WITHOUT_CHARGES)
+                    .sort(Sorts.descending(F_DAY)).limit(max)) {
                 found.add(toDaySpend(document));
             }
             return found;
