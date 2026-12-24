@@ -71,6 +71,8 @@ public final class RenderFixtures {
         public final Set<Integer> broken = ConcurrentHashMap.newKeySet();
         /** The pages each read began to draw, in that order. */
         public final List<List<Integer>> reads = Collections.synchronizedList(new ArrayList<>());
+        /** The time each read was given to draw in. */
+        public final List<RenderTime> times = Collections.synchronizedList(new ArrayList<>());
         /** Runs once, while the next read draws; null: nothing does. */
         public Runnable meanwhile;
 
@@ -82,6 +84,7 @@ public final class RenderFixtures {
         }
 
         private Result draw(List<Request> requests, RenderTime time) {
+            times.add(time);
             // Whole seconds: what the test passed, without what has passed since.
             Duration given = Duration.ofSeconds(Math.round(time.drawingAfter(Duration.ZERO).toMillis() / 1000.0));
             given = given.compareTo(time.limit()) >= 0 ? time.limit() : given;

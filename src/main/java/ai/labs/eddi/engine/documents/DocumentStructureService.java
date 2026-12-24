@@ -583,7 +583,7 @@ public class DocumentStructureService {
                         Set.copyOf(manifest.repeatedImages() != null ? manifest.repeatedImages() : List.of()), sink)
                 : null;
         BlockOptions.Renders renders = withRenders
-                ? renders(pages, tableRegions, images, manifest, sink, time.forRenders(),
+                ? renders(pages, tableRegions, images, manifest, sink, time,
                         unit.firstPage() == unit.lastPage())
                 : null;
         BlockOptions.Tables tableOptions = tableOptions(tables);
@@ -797,7 +797,7 @@ public class DocumentStructureService {
     }
 
     private BlockOptions.Renders renders(BlockOptions.Pages pages, boolean tableRegions, EffectiveDocumentsConfig.Images images,
-                                         DocumentManifest manifest, StoringSink sink, Duration renderTime, boolean singlePage) {
+                                         DocumentManifest manifest, StoringSink sink, ReadTime turn, boolean singlePage) {
         int maxDpi = settings.renderMaxDpi();
         int asked = images != null && images.renderDpi() > 0 ? images.renderDpi() : DEFAULT_RENDER_DPI;
         int dpi = Math.min(asked, maxDpi);
@@ -825,9 +825,8 @@ public class DocumentStructureService {
             }
             maxRenders = Math.max(0, Math.min(maxRenders, Math.min(left, imagesLeft)));
         }
-        RenderTime time = new RenderTime(settings.renderDeadline(), renderTime);
-        Duration atBest = time.drawingAfter(Duration.ZERO);
-        if (limitReached == null && time.shortened(atBest) && atBest.compareTo(MIN_RENDER_TIME) < 0) {
+        RenderTime time = new RenderTime(settings.renderDeadline(), turn.forRenders(), turn.rendersUntil());
+        if (limitReached == null && time.noTimeLeft()) {
             limitReached = PdfStructureExtractor.RENDER_NO_TIME;
         }
         sink.time = time;
@@ -840,9 +839,6 @@ public class DocumentStructureService {
         return new BlockOptions.Renders(pages, tableRegions, dpi, sink.maxEdgePx, settings.imagesMaxPixels(), maxRenders, time, maxReached,
                 limitReached, sink);
     }
-
-    /** Below this, a turn's rest is not worth opening the file again for. */
-    static final Duration MIN_RENDER_TIME = Duration.ofSeconds(1);
 
     /** The built-in {@code images.renderDpi}. */
     static final int DEFAULT_RENDER_DPI = 110;

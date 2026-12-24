@@ -146,6 +146,18 @@ class RenderOrderTest {
     }
 
     @Test
+    @DisplayName("the renderer is told when the turn wants the renderings done, not only how long that was before the file was read")
+    void rendererGetsTheEndOfTheShare() {
+        open(2);
+        Instant end = Instant.now().plus(TURN);
+        service.blocks(new AttachmentSelector(PDF, "1-2", null, null), OWNER, SplitConfig.defaults(),
+                new EffectiveDocumentsConfig.Images(null, PageRender.ALWAYS, 20, 1568, 48, 72), null,
+                new EffectiveDocumentsConfig.Tables(TableImage.NEVER, TableFormat.MARKDOWN, 60), ExtractionLimits.defaults(),
+                new ReadTime(end, end.plus(TURN)));
+        assertEquals(end, played.times.getLast().until());
+    }
+
+    @Test
     @DisplayName("one page that is too slow for a turn costs three reads their rest of time; the pages behind it come with the second")
     void oneSlowPage() {
         open(12);

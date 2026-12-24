@@ -15,6 +15,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
@@ -1951,12 +1952,14 @@ public class PdfStructureExtractor {
             for (PdfPageRenderer.Request later : pending.subList(now.size(), pending.size())) {
                 failures.put(later.imageId(), maxReached());
             }
-            String all = null;
-            var outcome = pageRenderer.render(pdf, now, renders.time(), limits, renders.maxPixels());
+            // What reading the file took of the turn is no longer there to draw in.
+            RenderTime time = renders.time().startingAt(Instant.now());
+            String all = time.noTimeLeft() ? RENDER_NO_TIME : null;
+            var outcome = all == null ? pageRenderer.render(pdf, now, time, limits, renders.maxPixels()) : null;
             if (outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null) {
                 PdfPageRenderer.Cut cut = done.value().cut();
-                boolean shortened = renders.time().shortened(done.value().given());
-                boolean wholeLimit = !shortened && cut != null && renders.time().nearlyWhole(cut.had());
+                boolean shortened = time.shortened(done.value().given());
+                boolean wholeLimit = !shortened && cut != null && time.nearlyWhole(cut.had());
                 for (PdfPageRenderer.Rendered one : done.value().images()) {
                     PdfPageRenderer.Request request = one.request();
                     if (one.failure() != null) {
@@ -1978,7 +1981,7 @@ public class PdfStructureExtractor {
                 }
                 done.value().failedPages().forEach(sink::renderFailed);
                 if (cut != null && cut.page() == 0) {
-                    all = notOpened(done.value().given());
+                    all = notOpened(time, done.value().given());
                 } else if (cut != null) {
                     sink.renderCut(cut.page(), cut.had(), cut.alone(), done.value().given());
                     // "Ask again" only where asking again brings something.
@@ -1994,10 +1997,10 @@ public class PdfStructureExtractor {
                 }
             } else if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result> late) {
                 // Before any page: the document itself could not be opened in this time.
-                all = notOpened(renders.time().drawingAfter(late.waited()));
+                all = notOpened(time, time.drawingAfter(late.waited()));
             } else if (outcome instanceof RenderExecutor.Failed<PdfPageRenderer.Result>) {
                 all = PdfPageRenderer.COULD_NOT_RENDER;
-            } else {
+            } else if (all == null) {
                 // Busy, or started only once the caller had gone
                 all = RENDER_BUSY;
             }
@@ -2025,9 +2028,9 @@ public class PdfStructureExtractor {
         }
 
         /** The document could not be opened in this time: what to say of its pages. */
-        private String notOpened(Duration given) {
+        private String notOpened(RenderTime time, Duration given) {
             renders.sink().renderCut(0, given, true, given);
-            return renders.time().shortened(given) ? RENDER_NO_TIME : RENDER_TIMED_OUT;
+            return time.shortened(given) ? RENDER_NO_TIME : RENDER_TIMED_OUT;
         }
 
         /** The blocks read, with a note at the end when the read stopped early. */

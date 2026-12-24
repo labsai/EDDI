@@ -27,11 +27,12 @@ public record ReadTime(Instant rendersUntil, Instant turnEnds) {
 
     /** What the turn of {@code memory} leaves, now. */
     public static ReadTime of(IConversationMemory memory) {
+        // Before the time left is read, so the ends derived from it are never late.
+        Instant now = Instant.now();
         Duration left = DocumentTurnTime.left(memory);
         if (left == null) {
             return NO_TURN;
         }
-        Instant now = Instant.now();
         return new ReadTime(now.plus(left.dividedBy(2)), now.plus(left));
     }
 
