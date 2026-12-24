@@ -12,7 +12,6 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.model.Data;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -26,12 +25,19 @@ import java.util.Set;
  * <p>
  * The numbering is kept on the step that extended it
  * ({@link MemoryKeys#ATTACHMENTS_NUMBERING}), and an undo carries it over
- * ({@link #carryNumbering}). A conversation without one, such as one stored by
- * an earlier release, is numbered in listing order at the first use.
+ * ({@link #carryNumbering}). Two turns that ran at once on two nodes cut off
+ * from each other ({@code eddi.cluster.degraded.turns=local}) can both be
+ * stored and can have given one number to two files. The steps then disagree
+ * ({@link #merged}): that number is refused from then on, and both files get
+ * new ones. A conversation without a numbering, such as one stored by an
+ * earlier release, is numbered in listing order at the first use.
  *
  * @since 6.8.0
  */
 public final class AttachmentListings {
+
+    /** Holds the place of a number two files got; the key of no entry. */
+    private static final String AMBIGUOUS = "";
 
     private AttachmentListings() {
     }
@@ -46,10 +52,9 @@ public final class AttachmentListings {
     public static ConversationListing current(IConversationMemory memory, IAttachmentStore store, Set<String> withheldRootRefs) {
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheldRootRefs,
                 AttachmentContextExtractor.recordedDerived(memory));
-        List<String> known = newestNumbering(memory);
-        Set<String> numbering = new LinkedHashSet<>(known);
-        numbering.addAll(listing.numbering());
-        List<String> numbers = List.copyOf(numbering);
+        List<String> known = numbering(memory);
+        List<String> numbers = new ArrayList<>(known);
+        listing.numbering().stream().filter(key -> !known.contains(key)).forEach(numbers::add);
         if (numbers.size() > known.size()) {
             keep(memory.getCurrentStep(), numbers);
         }
@@ -61,20 +66,41 @@ public final class AttachmentListings {
      * the current step.
      */
     static void carryNumbering(IConversationStep from, IWritableConversationStep to) {
-        List<String> given = numbering(from);
-        if (given.size() > numbering(to).size()) {
-            keep(to, given);
+        List<String> held = numbering(to);
+        List<String> both = merged(held, numbering(from));
+        if (!both.equals(held)) {
+            keep(to, both);
         }
     }
 
-    /** The numbering of the newest step that has one; empty when none has. */
-    private static List<String> newestNumbering(IConversationMemory memory) {
-        List<String> newest = numbering(memory.getCurrentStep());
+    /** What the numbers stand for on all steps together. */
+    private static List<String> numbering(IConversationMemory memory) {
+        List<String> all = numbering(memory.getCurrentStep());
         IConversationStepStack previous = memory.getPreviousSteps();
-        for (int i = 0; newest.isEmpty() && previous != null && i < previous.size(); i++) {
-            newest = numbering(previous.get(i));
+        for (int i = 0; previous != null && i < previous.size(); i++) {
+            all = merged(all, numbering(previous.get(i)));
         }
-        return newest;
+        return all;
+    }
+
+    /**
+     * Two numberings as one. In a conversation whose turns ran one after the other
+     * one is the start of the other. Where they differ, the number was given twice
+     * and stands for {@link #AMBIGUOUS}.
+     */
+    private static List<String> merged(List<String> one, List<String> other) {
+        List<String> longer = one.size() >= other.size() ? one : other;
+        List<String> shorter = longer == one ? other : one;
+        if (longer.subList(0, shorter.size()).equals(shorter)) {
+            return longer;
+        }
+        List<String> both = new ArrayList<>(longer);
+        for (int i = 0; i < shorter.size(); i++) {
+            if (!shorter.get(i).equals(longer.get(i))) {
+                both.set(i, AMBIGUOUS);
+            }
+        }
+        return both;
     }
 
     private static List<String> numbering(IConversationStep step) {

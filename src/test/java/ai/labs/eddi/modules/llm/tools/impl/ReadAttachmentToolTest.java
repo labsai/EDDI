@@ -16,6 +16,7 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.Data;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -153,6 +154,43 @@ class ReadAttachmentToolTest {
 
         assertTrue(undone.contains("\n1. notes.txt") && undone.contains("\n3. budget.txt"), undone);
         assertTrue(redone.contains("\n1. notes.txt") && redone.contains("\n4. clients.txt"), redone);
+    }
+
+    @Test
+    void aNumberTwoStepsGaveToDifferentFiles_isRefused_alsoAfterAnUndo() throws Exception {
+        var memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        var turns = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), memory, () -> new WithheldFiles(Set.of(), false));
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        Attachment agenda = att("r2", "agenda.txt", "text/plain", 10);
+        Attachment budget = att("r3", "budget.txt", "text/plain", 10);
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+        turns.listAttachments();
+        List<String> loadedByBoth = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_NUMBERING).getResult();
+        // The turn of one node, and that of another which had loaded the same history.
+        memory.startNextStep();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, agenda));
+        turns.listAttachments();
+        memory.startNextStep();
+        var elsewhere = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        elsewhere.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS_NUMBERING.key(), loadedByBoth));
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, budget));
+        new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), elsewhere, () -> new WithheldFiles(Set.of(), false)).listAttachments();
+        memory.getCurrentStep().storeData(elsewhere.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_NUMBERING));
+
+        memory.undoLastStep();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, agenda, budget));
+        assertTrue(turns.readAttachment("2", 0).contains("number 2 of the list is no longer available"), "after an undo");
+        memory.redoLastStep();
+        memory.startNextStep();
+
+        assertTrue(turns.readAttachment("2", 0).contains("number 2 of the list is no longer available"));
+        assertTrue(turns.readAttachment("1", 0).contains("the notes"));
+        String list = turns.listAttachments();
+        assertFalse(list.contains("\n2. "), list);
+        assertTrue(list.contains("\n3. agenda.txt") && list.contains("\n4. budget.txt"), list);
+        memory.startNextStep();
+        assertEquals(list, turns.listAttachments(), "and the new numbers stay");
     }
 
     @Test

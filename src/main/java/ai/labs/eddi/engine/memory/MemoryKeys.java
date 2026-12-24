@@ -553,9 +553,9 @@ public final class MemoryKeys {
     /**
      * What the numbers of the conversation's attachment list stand for, in order
      * ({@code ConversationListing.Entry#key}), as {@link AttachmentListings} keeps
-     * it: on every step that added a number, the newest being the longest. Internal
-     * bookkeeping: non-public, never sent to a model, and left out of every
-     * conversation read.
+     * it: on every step that added a number; blank for a number two files got.
+     * Internal bookkeeping: non-public, never sent to a model, and left out of
+     * every conversation read.
      *
      * @since 6.8.0
      */

@@ -96,6 +96,38 @@ class AttachmentNumberingStoreParityTest extends MongoTestBase {
         // report.txt came with this turn, whose input is now refused.
         resumed.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
         assertEquals("No file was read: number 2 of the list is no longer available. Call listAttachments again and use its numbers.",
-                tool(files, resumed).readAttachment("2", 0));
+                tool(files, resumed).readAttachment("2", 0), name);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("ai.labs.eddi.datastore.A2aPeerMarkStoreParityTest#conversationStores")
+    void aNumberTwoMergedTurnsGaveToDifferentFilesIsRefused(String name, Supplier<IConversationMemoryStore> supplier) throws Exception {
+        var store = supplier.get();
+        var started = new ConversationMemory(null, "agent-a", 1, "user-1");
+        started.setConversationState(ConversationState.READY);
+        String id = store.storeConversationMemorySnapshot(convertConversationMemory(started));
+        var here = (ConversationMemory) convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+        var elsewhere = (ConversationMemory) convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+
+        // Two turns at once, each seeing only its own file; both are appended.
+        here.startNextStep();
+        assertTrue(tool(new InMemoryAttachmentStore().put(NOTES, "notes.txt", "text/plain", text("the notes"), id), here).listAttachments()
+                .contains("1. notes.txt"));
+        elsewhere.startNextStep();
+        assertTrue(tool(new InMemoryAttachmentStore().put(REPORT, "report.txt", "text/plain", text("the report"), id), elsewhere)
+                .listAttachments().contains("1. report.txt"));
+        store.storeConversationMemorySnapshot(convertConversationMemory(here));
+        store.storeConversationMemorySnapshot(convertConversationMemory(elsewhere));
+
+        var files = new InMemoryAttachmentStore().put(NOTES, "notes.txt", "text/plain", text("the notes"), id)
+                .put(REPORT, "report.txt", "text/plain", text("the report"), id);
+        var next = (ConversationMemory) convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+        assertEquals(3, next.size(), name + ": both turns are stored");
+        next.startNextStep();
+        assertEquals("No file was read: number 1 of the list is no longer available. Call listAttachments again and use its numbers.",
+                tool(files, next).readAttachment("1", 0), name);
+        String list = tool(files, next).listAttachments();
+        assertTrue(list.contains("\n2. notes.txt") && list.contains("\n3. report.txt"), list);
+        assertTrue(tool(files, next).readAttachment("3", 0).contains("the report"));
     }
 }
