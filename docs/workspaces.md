@@ -170,8 +170,9 @@ team is the space — EDDI keeps no membership list of its own.
 
 - **Which conversations a team's documents reach.** A 1:1 conversation of a
   verified member; a group discussion only when its starter is a verified
-  member and the group is filed in the team space; a token-less run (cadence,
-  schedule) only for a standing team whose group is filed in the space; never a
+  member and the group is filed in the team space; a run without a token only when
+  it is a standing team's own [scheduled run](document-handover.md#a-standing-teams-scheduled-run)
+  and its group is filed in the space, and then only to list and open; never a
   discussion with a HUMAN member who is not a verified member, and never a
   self-asserted user. An agent reads a team's documents only when its
   `library.teams` names the team or it is filed in the team space; it adds only

@@ -240,7 +240,7 @@ public class LibraryTools {
     private record TeamListing(TeamSpace space, DocumentLibraryService.Listing listing) {
     }
 
-    private static String render(List<String> lines, int matched, boolean scanLimited, String first, boolean filtered) {
+    static String render(List<String> lines, int matched, boolean scanLimited, String first, boolean filtered) {
         if (matched == 0) {
             return filtered
                     ? "No document in the library matches that."
@@ -301,15 +301,16 @@ public class LibraryTools {
             return e.getMessage();
         }
         String fileName = fileName(entry);
-        record(entry, fileName);
+        record(memory, entry, fileName);
         String qualifiedName = team != null ? DocumentLibraryService.nameOf(entry, team).format() : DocumentLibraryService.nameOf(entry).format();
-        StringBuilder out = new StringBuilder();
-        out.append("Opened ").append(qualifiedName).append(" in this conversation as the file '").append(fileName).append("'.\n");
-        out.append(TITLES_HEADER).append('\n');
-        out.append("- ").append(team != null ? describe(entry, team) : describe(entry)).append('\n');
-        out.append("It is now a file of this conversation, like an uploaded one: read it with the file tools you have. If none "
-                + "can read it on this turn, they can from the next turn on. Its text is not part of this result.");
-        return out.toString();
+        return opened(qualifiedName, fileName, team != null ? describe(entry, team) : describe(entry));
+    }
+
+    /** The answer to an opening: what the file is called, and how to read it. */
+    static String opened(String qualifiedName, String fileName, String description) {
+        return "Opened " + qualifiedName + " in this conversation as the file '" + fileName + "'.\n" + TITLES_HEADER + "\n- " + description
+                + "\nIt is now a file of this conversation, like an uploaded one. Its text is not part of this result: read it now, on "
+                + "this turn, with readAttachment or, for a PDF, with the document tools you have.";
     }
 
     @Tool("Removes a document from the user's personal library. The document is hidden, not deleted: it can be restored until it "
@@ -401,7 +402,7 @@ public class LibraryTools {
         return s.substring(0, end) + "…";
     }
 
-    private static String fileName(LibraryEntry entry) {
+    static String fileName(LibraryEntry entry) {
         return entry.filename() != null && !entry.filename().isBlank() ? entry.filename().strip() : entry.slug();
     }
 
@@ -420,7 +421,7 @@ public class LibraryTools {
      * releases a root an input guardrail withheld. The listing shows the file
      * through the grant the open wrote. Recorded once per document and step.
      */
-    private void record(LibraryEntry entry, String fileName) {
+    static void record(IConversationMemory memory, LibraryEntry entry, String fileName) {
         IWritableConversationStep step = memory.getCurrentStep();
         if (step == null) {
             return;

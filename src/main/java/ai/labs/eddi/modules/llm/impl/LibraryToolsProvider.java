@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.TeamRun;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
@@ -32,6 +33,7 @@ import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
+import ai.labs.eddi.modules.llm.tools.impl.TeamRunLibraryTools;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -67,8 +69,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * self-asserted only with {@code eddi.documents.library.allow-self-asserted}) —
  * in any conversation, with or without files, because opening a saved document
  * is how a file gets into a new conversation. A self-asserted user gets no
- * library tool at all. The gate reads configuration and memory only; assembling
- * never reaches the attachment store.
+ * library tool at all, with one exception: a member turn of a standing team's
+ * scheduled run gets {@link TeamRunLibraryTools}, which only list and open the
+ * documents of the teams that admit it. The gate reads configuration and memory
+ * only; assembling never reaches the attachment store.
  * <p>
  * A per-turn provider like {@link DocumentToolsProvider}: the tools are bound
  * to one conversation and its verified user, never cached, never taking a
@@ -112,6 +116,12 @@ class LibraryToolsProvider implements ToolSourceProvider {
     private final DocumentLibraryService library;
     private final DocumentSettings settings;
     private final TeamLibraryEnvironment teamEnvironment;
+
+    /**
+     * What {@link #offersOpening} assembled, for the {@link #contribute} after it.
+     */
+    private ToolAssemblyContext assembledFor;
+    private List<Object> assembled;
 
     /** The team add this instance offered on its last {@link #contribute}. */
     private TeamAddOffer teamAddOffer;
@@ -171,10 +181,37 @@ class LibraryToolsProvider implements ToolSourceProvider {
         return "builtin";
     }
 
+    /**
+     * Whether this turn is offered {@code openLibraryDocument}, so a file may
+     * arrive while it runs: the tools that read files are then assembled although
+     * the conversation has none yet. Assembles the library tools, and
+     * {@link #contribute} for the same context hands out those. A failure means no,
+     * and is reported by {@code contribute}.
+     */
+    boolean offersOpening(ToolAssemblyContext ctx) {
+        List<Object> tools = new ArrayList<>();
+        try {
+            addLibraryToolsIfEnabled(tools, ctx.task(), ctx.memory(), ctx.groupConversationId());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("The library tools could not be assembled: %s", e.getClass().getSimpleName());
+            return false;
+        }
+        assembledFor = ctx;
+        assembled = tools;
+        return opensDocuments(tools);
+    }
+
+    /** Whether {@code tools} hold {@code openLibraryDocument}. */
+    static boolean opensDocuments(List<Object> tools) {
+        return tools.stream().anyMatch(tool -> tool instanceof LibraryTools || tool instanceof TeamRunLibraryTools);
+    }
+
     @Override
     public ToolContribution contribute(ToolAssemblyContext ctx) {
-        List<Object> tools = new ArrayList<>();
-        addLibraryToolsIfEnabled(tools, ctx.task(), ctx.memory(), ctx.groupConversationId());
+        List<Object> tools = assembledFor == ctx ? assembled : new ArrayList<>();
+        if (assembledFor != ctx) {
+            addLibraryToolsIfEnabled(tools, ctx.task(), ctx.memory(), ctx.groupConversationId());
+        }
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }
@@ -341,7 +378,9 @@ class LibraryToolsProvider implements ToolSourceProvider {
         }
         Optional<LibraryUser> user = LibraryIdentity.verifiedUser(memory, effectiveSettings.libraryAllowSelfAsserted());
         if (user.isEmpty()) {
-            // I2: a self-asserted user id never reaches anyone's library.
+            // I2: a self-asserted user id never reaches anyone's library. A standing
+            // team's scheduled run has no user at all, and may read its team's.
+            addTeamRunToolsIfAdmitted(tools, config, effectiveSettings, memory, groupConversationId);
             return;
         }
         String agentId = memory.getAgentId();
@@ -397,6 +436,28 @@ class LibraryToolsProvider implements ToolSourceProvider {
     }
 
     /**
+     * The library of a member turn without a library user: only listing and
+     * opening, and only the teams the token-less rule admits, which takes a cadence
+     * run the engine itself vouches for
+     * ({@link TeamLibraryEnvironment#isCadenceRunOf}). An ordinary discussion, a
+     * 1:1 turn, a schedule's own conversation and an A2A peer's add nothing.
+     */
+    private void addTeamRunToolsIfAdmitted(List<Object> tools, EffectiveDocumentsConfig.Library config, DocumentSettings effectiveSettings,
+                                           IConversationMemory memory, String groupConversationId) {
+        String conversationId = memory.getConversationId();
+        if (memory.isA2aPeer() || groupConversationId == null || groupConversationId.isBlank() || conversationId == null
+                || conversationId.isBlank() || !library.available()) {
+            return;
+        }
+        Supplier<TeamLibraryTurn> teams = teamTurns(config, effectiveSettings, memory, groupConversationId, List.of());
+        if (teams.get().readable().isEmpty()) {
+            return;
+        }
+        tools.add(new TeamRunLibraryTools(memory, attachmentStore, library, new TeamRun(groupConversationId, conversationId),
+                TurnCounter.onStep(memory, LibraryTools.KEY_OPENS), effectiveSettings.libraryMaxOpensPerTurn(), teams));
+    }
+
+    /**
      * The turn's team libraries for a user who is a member of
      * {@code memberSpaceIds}, as a question that can be asked again:
      * {@link TeamLibraryTurn#none()} without a team environment, with team
@@ -417,7 +478,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             GroupFacts group = null;
             if (groupConversationId != null && !groupConversationId.isBlank()) {
                 // A discussion that cannot be read has a roster nobody can vouch for.
-                group = teamEnvironment.group(groupConversationId).orElse(GroupFacts.unreadable());
+                group = teamEnvironment.group(groupConversationId, memory.getConversationId()).orElse(GroupFacts.unreadable());
             }
             return TeamLibraryTurn.of(new TeamLibraryTurn.Facts(true, teamScope, config.teams(), agentSpace, memory.getUserId(),
                     memory.getResolutionProvenance(), memberSpaceIds, group));

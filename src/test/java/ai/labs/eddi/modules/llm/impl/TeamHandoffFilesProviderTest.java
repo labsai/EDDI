@@ -137,6 +137,11 @@ class TeamHandoffFilesProviderTest {
         }
 
         @Override
+        protected boolean isCadenceRunOf(String groupConversationId, String memberConversationId) {
+            return group(groupConversationId).map(GroupFacts::cadenceRun).orElse(false);
+        }
+
+        @Override
         public CallerIdentity identity() {
             return identity;
         }
@@ -705,12 +710,12 @@ class TeamHandoffFilesProviderTest {
             env.identity = null; // a cadence run carries no user token
             LlmConfiguration.Task reader = task(null, List.of(TEAM), List.of("self"));
             ConversationMemory runMemory = memory(CONV_2, "team-creator");
+            runMemory.setResolutionProvenance(Provenance.SELF_ASSERTED); // as a schedule's run has it
             ToolContribution contribution = new LibraryToolsProvider(store, library, DocumentSettings.none(), env)
                     .contribute(new ToolAssemblyContext(runMemory, reader, null, null, "team-creator", AGENT, "gc-run"));
             var request = ToolExecutionRequest.builder().id("o").name("openLibraryDocument").arguments("{\"name\":\"" + name + "\"}").build();
             var executor = contribution.executors().get("openLibraryDocument");
-            assertNotNull(executor, "the library tools are assembled for the run");
-            return executor.execute(request, null);
+            return executor == null ? "No document: the run is offered no library" : executor.execute(request, null);
         }
 
         @Test

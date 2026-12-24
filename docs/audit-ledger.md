@@ -245,6 +245,8 @@ Every operation on a [team document library](workspaces.md#team-document-librari
 
 **They are best effort.** A record is handed to the ledger after the operation has committed. If the ledger does not take it (its queue is full, or the hand-off fails), the operation stands and no record of it exists; nothing re-creates it later. Every such case is logged at WARN and counted in `eddi_document_library_audit_lost_total`: alert on that counter if the trail has to be complete. A disabled ledger records nothing and counts nothing.
 
+**A standing team's scheduled run has no acting user.** What it opens or searches is recorded with `userId` `system:team-cadence` and `output.discussionId`, the group discussion that did it. The person who set the cadence up is not named: they did not open the document.
+
 | Field | Value |
 | ----- | ----- |
 | `userId` | the acting user — pseudonymised by a GDPR erasure like every other record |

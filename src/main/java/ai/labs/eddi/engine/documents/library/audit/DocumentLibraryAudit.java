@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.library.audit;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -146,6 +147,26 @@ public class DocumentLibraryAudit {
         Map<String, Object> output = base(surface, teamSpaceId, null);
         output.put("matched", matched);
         submit(actor, Event.SEARCHED, output);
+    }
+
+    /**
+     * A standing team's scheduled run opened a document. Nobody signed in for it,
+     * so the record names no person as having opened it: the actor is
+     * {@value TeamCadenceService#FALLBACK_USER_ID}, and the discussion says which
+     * run.
+     */
+    public void openedByRun(String discussionId, String teamSpaceId, String storageRef) {
+        Map<String, Object> output = base(Surface.TOOL, teamSpaceId, storageRef);
+        output.put("discussionId", bounded(discussionId));
+        submit(TeamCadenceService.FALLBACK_USER_ID, Event.OPENED, output);
+    }
+
+    /** {@link #searched} by a standing team's scheduled run. */
+    public void searchedByRun(String discussionId, String teamSpaceId, int matched) {
+        Map<String, Object> output = base(Surface.TOOL, teamSpaceId, null);
+        output.put("matched", matched);
+        output.put("discussionId", bounded(discussionId));
+        submit(TeamCadenceService.FALLBACK_USER_ID, Event.SEARCHED, output);
     }
 
     /** A team document was handed on to another agent, group or peer. */

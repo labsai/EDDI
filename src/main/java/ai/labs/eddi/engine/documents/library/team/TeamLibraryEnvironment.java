@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -52,6 +53,12 @@ public class TeamLibraryEnvironment {
     private final Instance<IGroupConversationStore> groupConversations;
     private final Instance<IAgentGroupStore> groups;
     private final Instance<CallerIdentityContext> identities;
+
+    /**
+     * CDI: the discussions running on this node. Without it no run is a cadence's.
+     */
+    @Inject
+    Instance<LiveDiscussionRegistry> liveDiscussions;
 
     @Inject
     public TeamLibraryEnvironment(Instance<TeamLibrarySettingsService> settings, Instance<IDocumentDescriptorStore> descriptors,
@@ -107,13 +114,48 @@ public class TeamLibraryEnvironment {
             if (discussion == null) {
                 return Optional.empty();
             }
-            Roster roster = roster(discussion);
+            Roster roster = roster(groupConversationId, discussion);
             return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), roster.humans(),
                     discussion.isRequiresGroupLease(), roster.unreadable()));
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group discussion for the team library check: %s", e.getClass().getSimpleName());
             return Optional.empty();
         }
+    }
+
+    /**
+     * As {@link #group(String)}, for the member conversation that asks: whether the
+     * discussion is a cadence run comes from the running discussion alone
+     * ({@link #isCadenceRunOf}). The stored document does not say it: the mark is
+     * first written when the run pauses or ends, and it stays after the run.
+     */
+    public Optional<GroupFacts> group(String groupConversationId, String memberConversationId) {
+        return group(groupConversationId).map(facts -> new GroupFacts(facts.starterUserId(), facts.groupSpaceId(), facts.humanMemberIds(),
+                isCadenceRunOf(groupConversationId, memberConversationId), facts.rosterUnreadable()));
+    }
+
+    /**
+     * Whether {@code memberConversationId} is taking its turn in a standing team's
+     * scheduled run. Such a run reads the team's library without anybody's token,
+     * so the fact comes only from what the engine itself keeps, never from the
+     * discussion id alone, which reaches a turn as a context value:
+     * <ul>
+     * <li>the discussion is <b>running</b> on this node, and the conversation is
+     * one the engine started for one of its members
+     * ({@link LiveDiscussionRegistry#getForMember});</li>
+     * <li>it was started by the team's cadence: {@code requiresGroupLease} is set
+     * only where a cadence starts its discussion, and no client can send it;</li>
+     * <li>it is still in its first round. A later round answers a question somebody
+     * asked of the finished discussion ({@code continueDiscussion}), which is that
+     * person's run, not the schedule's.</li>
+     * </ul>
+     */
+    protected boolean isCadenceRunOf(String groupConversationId, String memberConversationId) {
+        if (liveDiscussions == null || !liveDiscussions.isResolvable()) {
+            return false;
+        }
+        return liveDiscussions.get().getForMember(groupConversationId, memberConversationId)
+                .filter(running -> running.isRequiresGroupLease() && running.getRound() == 1).isPresent();
     }
 
     private record Roster(List<String> humans, boolean unreadable) {
@@ -126,7 +168,7 @@ public class TeamLibraryEnvironment {
      * cannot be read marks the roster unreadable: the discussion is then treated as
      * having a member outside the team.
      */
-    private Roster roster(GroupConversation discussion) {
+    private Roster roster(String groupConversationId, GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
         boolean unreadable = false;
         try {
@@ -145,11 +187,19 @@ public class TeamLibraryEnvironment {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
             unreadable = true;
         }
+        addJoined(humans, discussion);
+        // The running discussion knows of a member who joined since it was stored.
+        if (liveDiscussions != null && liveDiscussions.isResolvable()) {
+            liveDiscussions.get().get(groupConversationId).ifPresent(running -> addJoined(humans, running));
+        }
+        return new Roster(new ArrayList<>(humans), unreadable);
+    }
+
+    private static void addJoined(Set<String> humans, GroupConversation discussion) {
         addHumans(humans, discussion.getDynamicMembers());
         if (discussion.getHumanMemberIds() != null) {
             humans.addAll(discussion.getHumanMemberIds());
         }
-        return new Roster(new ArrayList<>(humans), unreadable);
     }
 
     private static void addHumans(Set<String> humans, List<GroupMember> members) {

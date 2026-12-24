@@ -83,4 +83,14 @@ class TeamLibraryTurnTest {
                 new GroupFacts("system:team-cadence", "team:sales", List.of(), true));
         assertTrue(TeamLibraryTurn.of(elsewhere).isEmpty());
     }
+
+    @Test
+    void cadenceRun_withItsCreatorAsHumanMember_readsOnlyWhenTheCreatorIsAVerifiedMember() {
+        GroupFacts group = new GroupFacts("alice", ENG, List.of("alice"), true);
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.SELF_ASSERTED, List.of(ENG), group)).isEmpty());
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(), group)).isEmpty());
+        assertFalse(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(ENG), group)).isEmpty());
+        assertFalse(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.SELF_ASSERTED, List.of(),
+                new GroupFacts("alice", ENG, List.of(), true))).isEmpty(), "no HUMAN member");
+    }
 }

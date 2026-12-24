@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,6 +73,39 @@ class TeamLibraryEnvironmentTest {
         var config = new AgentGroupConfiguration();
         config.setMembers(List.of(members));
         return config;
+    }
+
+    @Test
+    void aCadenceRun_isOnlyTheRunningDiscussionsOwnMembersInItsFirstRound() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        discussion.setRequiresGroupLease(true);
+        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "without the registry nobody vouches for it");
+
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "not running");
+
+        var running = new GroupConversation();
+        running.setId(GC);
+        running.setGroupId(GROUP);
+        running.setRequiresGroupLease(true);
+        running.getMemberConversationIds().put("agent-1", "conv-1");
+        registry.register(running);
+        assertTrue(env.group(GC, "conv-1").orElseThrow().cadenceRun());
+        discussion.setRequiresGroupLease(false);
+        assertTrue(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "the mark is stored only when the run pauses or ends");
+        assertFalse(env.group(GC, "conv-2").orElseThrow().cadenceRun(), "not a member's conversation");
+        assertFalse(env.group(GC, null).orElseThrow().cadenceRun());
+
+        assertEquals(List.of(), env.group(GC, "conv-1").orElseThrow().humanMemberIds());
+        running.getDynamicMembers().add(new GroupMember("erin", "Erin", 2, null, MemberType.HUMAN));
+        assertEquals(List.of("erin"), env.group(GC, "conv-1").orElseThrow().humanMemberIds(), "joined since the discussion was stored");
+
+        running.setRound(2);
+        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "somebody's question to the finished discussion");
+        running.setRound(1);
+        running.setRequiresGroupLease(false);
+        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "not started by a cadence");
     }
 
     @Test

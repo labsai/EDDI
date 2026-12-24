@@ -197,8 +197,12 @@ public final class TeamLibraryTurn {
                 && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId())));
         if (group.cadenceRun()) {
             // A cadence run is started by a schedule, not by a token: only a standing
-            // team filed in the space, and membership is never consulted.
-            return Situation.tokenless(true, filed, outside);
+            // team filed in the space, and nobody's membership opens it. A HUMAN member
+            // is inside only when verified: the creator a cadence runs under is a stored
+            // id, not a signed-in user.
+            boolean unverified = group.humanMemberIds() != null && !group.humanMemberIds().isEmpty()
+                    && !(member && group.humanMemberIds().stream().allMatch(id -> id != null && id.equals(facts.userId())));
+            return Situation.tokenless(true, filed, outside || unverified);
         }
         boolean starterIsUser = group.starterUserId() != null && group.starterUserId().equals(facts.userId());
         return Situation.groupDiscussion(facts.provenance(), starterIsUser && member, filed, outside);

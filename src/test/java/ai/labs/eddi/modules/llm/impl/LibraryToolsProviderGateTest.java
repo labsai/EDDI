@@ -24,6 +24,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
+import ai.labs.eddi.modules.llm.tools.impl.TeamRunLibraryTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -163,6 +164,7 @@ class LibraryToolsProviderGateTest {
     void conversationBound() {
         assertTrue(ToolCacheService.isConversationBound(LibraryTools.class));
         assertTrue(ToolCacheService.isConversationBound(LibrarySaveTool.class));
+        assertTrue(ToolCacheService.isConversationBound(TeamRunLibraryTools.class));
     }
 
     @Test
