@@ -200,9 +200,11 @@ class MongoResourceStorageTest {
     @Test
     @DisplayName("removeHistory — deletes the history rows and keeps the current document")
     void removeHistory() {
+        ArgumentCaptor<Document> filter = ArgumentCaptor.forClass(Document.class);
         storage.removeHistory(VALID_ID);
         verify(currentCollection, never()).deleteOne(any(Document.class));
-        verify(historyCollection).deleteMany(any(Document.class));
+        verify(historyCollection).deleteMany(filter.capture());
+        assertEquals(new ObjectId(VALID_ID), filter.getValue().get("_id._id"), "only this resource's history");
     }
 
     /**

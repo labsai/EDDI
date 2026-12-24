@@ -26,6 +26,7 @@ import org.mockito.Answers;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -88,7 +89,7 @@ class ConnectionResolverIngestionTest {
         assertEquals(reason, assertThrows(ConnectionException.class, () -> resolve(target, source)).getReason());
         verifyNoInteractions(tokens);
         assertEquals(1.0, meters.counter("eddi.connection.resolve.count", "authType", connection.getAuthType().name(), "binding",
-                connection.getBinding().name(), "outcome", reason.name().toLowerCase(), "purpose", "ingestion").count());
+                connection.getBinding().name(), "outcome", reason.name().toLowerCase(Locale.ROOT), "purpose", "ingestion").count());
     }
 
     @Test
