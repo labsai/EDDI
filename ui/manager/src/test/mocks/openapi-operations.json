@@ -182,6 +182,7 @@
     "GET /connectionstore/connections/{id}",
     "GET /connectionstore/connections/{id}/currentversion",
     "GET /connectionstore/settings",
+    "GET /conversations/attachment-limits",
     "GET /conversations/{conversationId}/attachments",
     "GET /conversations/{conversationId}/attachments/{storageRef}",
     "GET /conversations/{conversationId}/attachments/{storageRef}/structure",

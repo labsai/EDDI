@@ -1272,8 +1272,8 @@ export const MAX_GROUP_ATTACHMENTS = 50;
  * as base64 (which inflates by a third) and then serialized into a single JSON
  * body: the tab dies long before the server gets a chance to reject it.
  *
- * Necessarily larger than {@link MAX_ATTACHMENT_BYTES}, or a single legal file
- * could not be attached. 32 MiB (~43 MiB encoded) leaves room for one maximal
+ * Independent of the per-file limit the server reports: with a larger one, this
+ * total still holds. 32 MiB (~43 MiB encoded) leaves room for one maximal
  * file plus several ordinary ones, and stays under the body limit a default
  * reverse proxy imposes.
  */

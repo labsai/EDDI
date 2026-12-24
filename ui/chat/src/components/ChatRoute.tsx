@@ -6,21 +6,31 @@
    available" state instead; unbranded it is unchanged.
    ────────────────────────────────────────────── */
 
+import { lazy, Suspense } from "react";
 import { MessagesSquare } from "lucide-react";
 
 import { getBrand } from "@/api/brand";
-import { isDemoMode } from "@/api/demo-api";
+import { isDemoMode } from "@/api/demo-mode";
 import { ChatHeader } from "@/components/ChatHeader";
 import { ChatWidget } from "@/components/ChatWidget";
 import { t } from "@/i18n";
 import { useChatRoute } from "@/location";
 
+// The script is only for the demo route: not in the widget's first load.
+const DemoWidget = lazy(async () => {
+  const demo = await import("@/api/demo-api");
+  return { default: () => <ChatWidget demo={demo} /> };
+});
+
 export function ChatRoute() {
   const { environment, agentId } = useChatRoute().params;
-  if (isDemoMode(environment, agentId) && getBrand().branded) {
-    return <DemoUnavailable />;
-  }
-  return <ChatWidget />;
+  if (!isDemoMode(environment, agentId)) return <ChatWidget />;
+  if (getBrand().branded) return <DemoUnavailable />;
+  return (
+    <Suspense fallback={<div className="chat-root" />}>
+      <DemoWidget />
+    </Suspense>
+  );
 }
 
 function DemoUnavailable() {

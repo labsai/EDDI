@@ -97,11 +97,9 @@
       "artifactsHint": "팀 멤버가 도구로 작성합니다. 서버에 남아 있는 모든 버전을 읽을 수 있습니다."
     },
     "thread": {
-      "fileTooLarge": "파일은 20MB 미만이어야 합니다",
       "fileTypeNotAllowed": "이 파일 유형은 지원되지 않습니다",
       "attachmentLimit": "메시지당 최대 {{max}}개 첨부 파일",
       "notForwarded": "파일이 저장되었지만 모델에 전송하기에 너무 큽니다",
-      "uploadFailed": "업로드 실패: {{error}}",
       "noResponse": "응답 없음",
       "attachFile": "파일 첨부",
       "emptySubtitle": "메시지를 보내 {{name}}와의 채팅을 시작하세요.",
@@ -110,7 +108,6 @@
       "fromSession": "{{boardName}} 세션에서",
       "placeholder": "메시지를 입력하세요…",
       "questionLabel": "질문",
-      "removeAttachment": "첨부 파일 제거",
       "responseLabel": "응답",
       "send": "보내기",
       "sendError": "죄송합니다. 오류가 발생했습니다. 다시 시도해 주세요.",
