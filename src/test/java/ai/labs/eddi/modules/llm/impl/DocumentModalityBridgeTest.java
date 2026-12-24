@@ -1045,6 +1045,18 @@ class DocumentModalityBridgeTest {
         assertEquals(1, describeCalls.get());
     }
 
+    @Test
+    @DisplayName("a call without an answer is charged at the estimate of its configured prompt")
+    void longPromptsAreCharged() {
+        failure.set(new IllegalStateException("broken answer"));
+        var model = prompted("x".repeat(4_000), "y".repeat(400));
+        part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(model, null, 0.25), true).describe(figure("i-1"), LOADER);
+
+        // (tokens per image + 4,400 characters / 4 in, 300 out) at $1/M each
+        double estimate = (DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_IMAGE + 1_100 + 300) / 1_000_000.0;
+        assertEquals(estimate, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
+    }
+
     private static Bridge.Model prompted(String instructions, String request) {
         return new Bridge.Model(VISION.type(), VISION.parameters(), 1.0, 1.0, 300, null, instructions, request);
     }

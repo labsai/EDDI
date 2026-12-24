@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
@@ -420,6 +421,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     DocumentStructureService documentStructureService;
+
+    /**
+     * Says why the background job that reads a large PDF ended; {@code null} (a
+     * directly constructed instance) leaves the size as the reason.
+     */
+    @Inject
+    DocumentProcessing documentProcessing;
 
     /**
      * Self-continuation ({@code CONTINUE_CONVERSATION}): decides before a turn is
@@ -3985,16 +3993,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             @Override
             public AttachmentContextExtractor.PartResolver getAttachmentPartResolver(IConversationMemory memory) {
-                // No task is known when a turn arrives: the receiving split is the one an
-                // agent gets without split settings - every agent's while no split.* key
-                // is available to designers.
-                // Resolved per part, so a turn without parts never reads the settings.
-                DocumentStructureService structure = documentStructureService;
-                return structure == null
-                        ? null
-                        : (storageRef, conversationId, unit, pages, split) -> structure
-                                .partResolver(structure.deploymentSplit(), ReadTime.of(memory))
-                                .resolve(storageRef, conversationId, unit, pages, split);
+                return attachmentPartResolver(memory);
             }
 
             @Override
@@ -4007,6 +4006,22 @@ public class ConversationService implements IConversationService, UserErasurePar
                 ConversationService.this.countLongTermWrite(outcome);
             }
         };
+    }
+
+    /** The resolver of the parts a turn's attachments name, or {@code null}. */
+    AttachmentContextExtractor.PartResolver attachmentPartResolver(IConversationMemory memory) {
+        // No task is known when a turn arrives: the receiving split is the one an
+        // agent gets without split settings - every agent's while no split.* key
+        // is available to designers.
+        // Resolved per part, so a turn without parts never reads the settings.
+        DocumentStructureService structure = documentStructureService;
+        if (structure == null) {
+            return null;
+        }
+        AttachmentContextExtractor.PartResolver resolver = (storageRef, conversationId, unit, pages, split) -> structure
+                .partResolver(structure.deploymentSplit(), ReadTime.of(memory))
+                .resolve(storageRef, conversationId, unit, pages, split);
+        return documentProcessing == null ? resolver : resolver.namingEndedJob(documentProcessing::ended);
     }
 
     /** Whether a standing team's scheduled run starts this conversation. */

@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -78,6 +79,7 @@ public class ReadAttachmentTool {
     private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
     /** Whether the agent has the document tools, which the card then names. */
     private boolean documentTools;
+    private UnaryOperator<String> endedJob = root -> null;
     private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     /** For a conversation of which nothing is recorded or withheld (tests). */
@@ -117,6 +119,16 @@ public class ReadAttachmentTool {
             this.memoryGuardBytes = memoryGuardBytes;
         }
         this.documentTools = documentTools;
+        return this;
+    }
+
+    /**
+     * How the background job that reads a PDF too large to load ended when it
+     * brought no result ({@code DocumentProcessing#ended}), else {@code null}: the
+     * card says it. Returns this tool.
+     */
+    public ReadAttachmentTool withEndedJobs(UnaryOperator<String> endedJob) {
+        this.endedJob = endedJob != null ? endedJob : root -> null;
         return this;
     }
 
@@ -273,11 +285,14 @@ public class ReadAttachmentTool {
 
     /**
      * The card of a file too large to load: for a PDF and an agent with the
-     * document tools, the card that names them; otherwise the fixed note.
+     * document tools, the card that names them, and why the job that reads the file
+     * ended without a result; otherwise the fixed note.
      */
     private String largeCard(Attachment match, String mime) {
         boolean tools = documentTools && mime.startsWith("application/pdf");
-        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools).text();
+        String ended = tools ? endedJob.apply(match.storageRef()) : null;
+        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools)
+                .state(ended != null ? StringUtilities.endSentence(ended) : null).text();
     }
 
     /**

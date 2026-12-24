@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Extracts {@link Attachment} objects from the conversation context map.
@@ -262,6 +264,33 @@ public final class AttachmentContextExtractor {
          *             with a model-safe message when the part cannot be resolved
          */
         AttachmentSelector resolve(String storageRef, String conversationId, String unit, String pages, String split);
+
+        /**
+         * This resolver, naming why the background job that reads a file ended without
+         * a result, where a part cannot be resolved because the file is too large to
+         * load. The store has handed out neither that size nor this reason to a
+         * conversation that may not read the file.
+         *
+         * @param endedJob
+         *            how the reading job of a root ended, or {@code null}
+         *            ({@code DocumentProcessing#ended})
+         */
+        default PartResolver namingEndedJob(UnaryOperator<String> endedJob) {
+            return (storageRef, conversationId, unit, pages, split) -> {
+                try {
+                    return resolve(storageRef, conversationId, unit, pages, split);
+                } catch (SelectorException e) {
+                    // Only a root is loaded to resolve a part: the reference is the job's.
+                    String ended = e.getCause() instanceof IAttachmentStore.AttachmentTooLargeForMemoryException
+                            ? endedJob.apply(storageRef)
+                            : null;
+                    if (ended == null) {
+                        throw e;
+                    }
+                    throw new SelectorException(e.reason(), DocumentProcessing.ENDED + ended, e);
+                }
+            };
+        }
     }
 
     /**
