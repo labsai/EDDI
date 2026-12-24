@@ -228,6 +228,28 @@ public class DocumentLibraryService {
     }
 
     /**
+     * A standing team's scheduled run: the one caller without a library user. It
+     * lists and opens the documents of a team that admitted it, and nothing else
+     * takes one. It carries no user id, because the one such a run has is a stored
+     * id nobody signed in with.
+     *
+     * @param discussionId
+     *            the cadence discussion, for the audit record
+     * @param conversationId
+     *            the member conversation acting, which gets the grant on open
+     */
+    public record TeamRun(String discussionId, String conversationId) {
+        public TeamRun {
+            if (discussionId == null || discussionId.isBlank()) {
+                throw new IllegalArgumentException("A team run needs its discussion");
+            }
+            if (conversationId == null || conversationId.isBlank()) {
+                throw new IllegalArgumentException("A team run needs a conversation");
+            }
+        }
+    }
+
+    /**
      * What a listing found.
      *
      * @param entries
@@ -790,10 +812,31 @@ public class DocumentLibraryService {
      * search — the count, never the query.
      */
     public Listing listTeam(Caller caller, TeamSpace team, String query, int maxShown, Surface surface) throws LibraryRefusal {
-        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
+        Listing listing = listTeam(caller.conversationId(), team, query, maxShown);
+        if (filtered(query)) {
+            audit().searched(caller.user().userId(), surface, team.spaceId(), listing.matched());
+        }
+        return listing;
+    }
+
+    /** {@link #listTeam(Caller, TeamSpace, String, int, Surface)} for a run. */
+    public Listing listTeam(TeamRun run, TeamSpace team, String query, int maxShown) throws LibraryRefusal {
+        Listing listing = listTeam(run.conversationId(), team, query, maxShown);
+        if (filtered(query)) {
+            audit().searchedByRun(run.discussionId(), team.spaceId(), listing.matched());
+        }
+        return listing;
+    }
+
+    private static boolean filtered(String query) {
+        return query != null && !query.isBlank();
+    }
+
+    private Listing listTeam(String conversationId, TeamSpace team, String query, int maxShown) throws LibraryRefusal {
+        requireNoA2aPeer(conversationId, NO_LIBRARY_FOR_PEERS);
         requireTeam(team);
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
-        Scan scan = scan(team.ownerKey(), null, caller.conversationId());
+        Scan scan = scan(team.ownerKey(), null, conversationId);
         List<LibraryEntry> shown = new ArrayList<>();
         int matched = 0;
         for (LibraryEntry entry : scan.entries()) {
@@ -809,9 +852,6 @@ public class DocumentLibraryService {
                 shown.add(entry);
             }
         }
-        if (!q.isEmpty()) {
-            audit().searched(caller.user().userId(), surface, team.spaceId(), matched);
-        }
         return new Listing(shown, matched, scan.limited());
     }
 
@@ -822,13 +862,17 @@ public class DocumentLibraryService {
      * them that team's).
      */
     public LibraryEntry resolveTeam(Caller caller, TeamSpace team, String name) throws LibraryRefusal {
-        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
+        return resolveTeam(caller.conversationId(), team, name);
+    }
+
+    private LibraryEntry resolveTeam(String conversationId, TeamSpace team, String name) throws LibraryRefusal {
+        requireNoA2aPeer(conversationId, NO_LIBRARY_FOR_PEERS);
         requireTeam(team);
         if (name == null || name.isBlank()) {
             throw teamNotFound();
         }
         String text = name.strip();
-        List<LibraryEntry> visible = scan(team.ownerKey(), null, caller.conversationId()).entries().stream()
+        List<LibraryEntry> visible = scan(team.ownerKey(), null, conversationId).entries().stream()
                 .filter(e -> e.scope() == OwnerScope.TEAM).toList();
         if (QualifiedName.isQualified(text)) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
@@ -865,10 +909,23 @@ public class DocumentLibraryService {
      * would follow a member out of the team. The team listing is how it is found.
      */
     public LibraryEntry openTeam(Caller caller, TeamSpace team, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
+        LibraryEntry entry = openTeam(caller.conversationId(), team, name, withheldRootRefs);
+        audit().opened(caller.user().userId(), Surface.TOOL, team.spaceId(), entry.storageRef());
+        return entry;
+    }
+
+    /** {@link #openTeam(Caller, TeamSpace, String, Set)} for a run. */
+    public LibraryEntry openTeam(TeamRun run, TeamSpace team, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
+        LibraryEntry entry = openTeam(run.conversationId(), team, name, withheldRootRefs);
+        audit().openedByRun(run.discussionId(), team.spaceId(), entry.storageRef());
+        return entry;
+    }
+
+    private LibraryEntry openTeam(String conversationId, TeamSpace team, String name, Set<String> withheldRootRefs) throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
-        LibraryEntry entry = resolveTeam(caller, team, name);
+        LibraryEntry entry = resolveTeam(conversationId, team, name);
         if (withheldRootRefs.contains(entry.storageRef())) {
             throw refuse(Reason.WITHHELD, "This document was part of a message that was refused here, so it cannot be opened in this "
                     + "conversation.");
@@ -877,11 +934,11 @@ public class DocumentLibraryService {
         try {
             // Only a reference just resolved under the team's own owner key is granted,
             // and the store refuses one that has left the team since.
-            store.grantAccessIfOwnedBy(entry.storageRef(), caller.conversationId(), team.ownerKey());
+            store.grantAccessIfOwnedBy(entry.storageRef(), conversationId, team.ownerKey());
         } catch (AttachmentNotFoundException e) {
             throw teamNotFound();
         } catch (AttachmentStoreException | RuntimeException e) {
-            LOGGER.warnf("Opening a team library document in conversation '%s' failed: %s", sanitize(caller.conversationId()),
+            LOGGER.warnf("Opening a team library document in conversation '%s' failed: %s", sanitize(conversationId),
                     e.getClass().getSimpleName());
             throw refuse(Reason.UNAVAILABLE, "The document could not be opened right now.");
         }
@@ -890,7 +947,6 @@ public class DocumentLibraryService {
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not record the opening of a team library document: %s", e.getClass().getSimpleName());
         }
-        audit().opened(caller.user().userId(), Surface.TOOL, team.spaceId(), entry.storageRef());
         return entry;
     }
 

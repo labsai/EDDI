@@ -37,16 +37,28 @@ import java.util.Map;
  * <p>
  * Delegates the actual construction back to {@link ContextualToolsProvider}
  * rather than duplicating it: the enablement rule (blob-backed attachments on
- * this or any earlier turn) is subtle and belongs in exactly one place.
- * Constructed fresh per call for the same reason that class is — its stores are
- * field-injected on {@code AgentOrchestrator} and null at construction time.
+ * this or any earlier turn, or a library to open one from) is subtle and
+ * belongs in exactly one place. Constructed fresh per call for the same reason
+ * that class is — its stores are field-injected on {@code AgentOrchestrator}
+ * and null at construction time.
  */
 class AttachmentToolsProvider implements ToolSourceProvider {
 
     private final ContextualToolsProvider contextualToolsProvider;
+    private final boolean openableFiles;
 
     AttachmentToolsProvider(ContextualToolsProvider contextualToolsProvider) {
+        this(contextualToolsProvider, false);
+    }
+
+    /**
+     * @param openableFiles
+     *            whether the turn is offered {@code openLibraryDocument}, so a file
+     *            can arrive while it runs
+     */
+    AttachmentToolsProvider(ContextualToolsProvider contextualToolsProvider, boolean openableFiles) {
         this.contextualToolsProvider = contextualToolsProvider;
+        this.openableFiles = openableFiles;
     }
 
     @Override
@@ -57,7 +69,7 @@ class AttachmentToolsProvider implements ToolSourceProvider {
     @Override
     public ToolContribution contribute(ToolAssemblyContext ctx) {
         List<Object> tools = new ArrayList<>();
-        contextualToolsProvider.addReadAttachmentToolIfEnabled(tools, ctx.memory(), ctx.task());
+        contextualToolsProvider.addReadAttachmentToolIfEnabled(tools, ctx.memory(), ctx.task(), openableFiles);
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }

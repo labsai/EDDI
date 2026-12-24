@@ -51,6 +51,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
@@ -61,6 +63,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Optional;
 import java.util.Set;
@@ -922,12 +925,198 @@ class IngestionBudgetPipelineTest {
         stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
                 0, 0, 0, 0, 0, 0, 0.0, null));
         list("a");
+        listing.deleted = List.of("doc-7");
 
         IngestionReport report = run(source(null, null));
 
         assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
         assertTrue(report.message().contains("holds or has queued more than 20000"), report.message());
         assertTrue(embedded.isEmpty());
+        assertTrue(stateStore.lookup(sourceKey(), "doc-7").orElseThrow().tombstoned(), "a deletion needs no room");
+    }
+
+    /** The in-memory store cannot take a source of this size, whatever it holds. */
+    private static RagConfiguration oversized(IngestionSource source) {
+        source.getWeb().setMaxPages(KnowledgeBaseSizing.LARGE_SOURCE_DOCUMENTS + 1);
+        RagConfiguration config = knowledgeBase();
+        config.setSources(List.of(source));
+        return config;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a source refused for its size lists and removes, embeds and queues nothing, and fails with the reason")
+    void aSourceRefusedForItsSizeStillRemoves(boolean crawled) {
+        listing.prefetched = crawled;
+        list("a", "b");
+        assertEquals(2, run(source(null, null)).documentsIngested());
+        embedded.clear();
+        listing.fetched.clear();
+        armed.clear();
+        listing.versions.clear();
+        listing.versions.put("a", "v2");
+        listing.bodies.put("a", "Changed");
+        listing.versions.put("c", "v1");
+        IngestionSource refused = source(null, null);
+
+        IngestionReport report = pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.SCHEDULED);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertEquals(IngestionRun.Status.FAILED, lastRun().status());
+        assertTrue(report.message().contains("in-memory vector store cannot hold"), report.message());
+        assertNull(report.stopReason());
+        assertEquals(1, report.documentsTombstoned());
+        assertTrue(embeddingStore.segmentsOf("b").isEmpty(), "gone from the source, gone from retrieval");
+        assertEquals(1, embeddingStore.segmentsOf("a").size(), "a changed document keeps what it has");
+        assertEquals(2, report.documentsThrottled());
+        assertTrue(embedded.isEmpty());
+        assertTrue(listing.fetched.isEmpty());
+        assertEquals(0, counts().outstanding());
+        assertTrue(armed.stream().noneMatch(Objects::nonNull) || armed.getLast() == null, "no continuation");
+
+        // Once it fits, what waited is embedded.
+        IngestionReport fits = run(source(null, null));
+        assertEquals(2, fits.documentsIngested());
+        assertEquals(List.of("a", "c"), embedded);
+    }
+
+    @Test
+    @DisplayName("a continuation of a source refused for its size applies queued deletions and leaves queued documents")
+    void aRefusedContinuationOnlyDeletes() {
+        list("a", "b");
+        run(source(null, null));
+        embedded.clear();
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("a", IngestionWorkQueue.DELETE_TOKEN,
+                WorkPayloads.encode(WorkItem.delete("a", Partition.IMPLICIT))), clock);
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("b", "v2",
+                WorkPayloads.encode(WorkItem.upsert("b", "v2", Partition.IMPLICIT, Map.of(), null))), clock);
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        IngestionSource refused = source(null, null);
+
+        IngestionReport report = pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(embedded.isEmpty());
+        assertEquals(1, counts().outstanding());
+        assertNull(armed.getLast(), "no continuation");
+    }
+
+    @Test
+    @DisplayName("a source refused for its size still wakes for a deletion the vector store failed to make")
+    void aRefusedRunKeepsTheRetryOfAFailedDeletion() {
+        list("a", "b");
+        run(source(null, null));
+        embedded.clear();
+        armed.clear();
+        list("a");
+        embeddingStore.withFailingRemoval();
+        IngestionSource refused = source(null, null);
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.SCHEDULED);
+
+        assertEquals(1, counts().waiting(), "the deletion waits for its retry");
+        assertEquals(clock.plus(IngestionPipeline.WORK_RETRY_BACKOFF), armed.getLast(), "and the source is woken for it");
+        assertTrue(embedded.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a source refused for its size wakes for deletions its run had no time for")
+    void aRefusedRunOutOfTimeWakesForTheDeletionsLeft() {
+        list("a", "b", "c");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        for (String id : List.of("a", "b")) {
+            stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest(id, IngestionWorkQueue.DELETE_TOKEN,
+                    WorkPayloads.encode(WorkItem.delete(id, Partition.IMPLICIT))), clock);
+        }
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        armed.clear();
+        IngestionSource refused = source(null, null);
+        refused.settings().setTimeBudgetMinutes(10);
+        embeddingStore.beforeNextRemoval(() -> clock = clock.plus(Duration.ofMinutes(30)));
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, counts().queued(), "one deletion was not reached");
+        assertEquals(clock.plus(IngestionPipeline.CONTINUATION_DELAY), armed.getLast());
+    }
+
+    @Test
+    @DisplayName("a source refused for its size wakes for a removal it still owes, though documents wait")
+    void aRefusedRunWakesForAnOwedRemoval() {
+        list("a", "b");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("b", "v2",
+                WorkPayloads.encode(WorkItem.upsert("b", "v2", Partition.IMPLICIT, Map.of(), null))), clock);
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        stateStore.oweRemovals(sourceKey(), null, List.of(IIngestionStateStore.OwedRemoval.run(run)));
+        armed.clear();
+        embeddingStore.withFailingRemoval();
+        IngestionSource refused = source(null, null);
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, stateStore.owedRemovals(sourceKey()).size());
+        assertEquals(clock.plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF), armed.getLast());
+    }
+
+    @Test
+    @DisplayName("a run ceiling does not take the wake-up of a removal still owed, and the woken run embeds nothing")
+    void aRunCeilingStopStillWakesForAnOwedRemoval() {
+        assertAnOwedRemovalWakesTheSource(source(0.0025, null));
+    }
+
+    @Test
+    @DisplayName("a removal still owed does not wait for the month a monthly ceiling waits for")
+    void aMonthlyCeilingStopStillWakesForAnOwedRemoval() {
+        IngestionSource source = source(null, null);
+        source.settings().setMaxCostPerMonthUsd(0.0025);
+        assertAnOwedRemovalWakesTheSource(source);
+    }
+
+    private void assertAnOwedRemovalWakesTheSource(IngestionSource source) {
+        list("a", "b", "c", "d");
+        run(source);
+        assertEquals(List.of("a", "b"), embedded);
+        assertEquals(2, counts().outstanding(), "what did not fit waits");
+        stateStore.oweRemovals(sourceKey(), null,
+                List.of(IIngestionStateStore.OwedRemoval.run(lastRun().runId())));
+        embeddingStore.withFailingRemoval();
+        embedded.clear();
+        armed.clear();
+
+        pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, stateStore.owedRemovals(sourceKey()).size(), "the store still refuses");
+        assertTrue(embedded.isEmpty(), "the ceiling still holds");
+        assertEquals(clock.plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF), armed.getLast());
+    }
+
+    @Test
+    @DisplayName("a deletion an older node gave up on is taken up again by the source's next run")
+    void aDeletionGivenUpByAnOlderNodeIsTakenUpAgain() {
+        list("a", "b");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("a", IngestionWorkQueue.DELETE_TOKEN,
+                WorkPayloads.encode(WorkItem.delete("a", Partition.IMPLICIT))), clock);
+        var claim = stateStore.claimWork(sourceKey(), run, 1, clock, clock.plus(Duration.ofMinutes(30))).getFirst();
+        // As a node from before deletions were retried for ever leaves it.
+        stateStore.failWork(sourceKey(), "a", run, claim.workVersion(), "vector store down", clock, 1);
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        assertEquals(1, counts().failed());
+
+        pipeline().run(KB, knowledgeBase(), source(null, null), Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(0, counts().failed());
     }
 
     // === the tenant's spend event, and the turn of the day ===

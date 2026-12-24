@@ -180,7 +180,9 @@ class ChromaReplacementIT {
         IngestionReport report = pipeline(new FakeSite()).run(ragConfigId, knowledgeBase(), upload, Mode.INGEST);
         assertEquals(2, report.documentsIngested(), report.message());
 
-        ForgetOutcome outcome = pipeline(new FakeSite()).forgetDocument(ragConfigId, knowledgeBase(), upload, deleted.fileId());
+        IngestionPipeline pipeline = pipeline(new FakeSite());
+        ForgetOutcome outcome = pipeline.forgetDocument(ragConfigId, knowledgeBase(), upload, deleted.fileId(),
+                pipeline.claimForMaintenance(ragConfigId, upload).orElseThrow());
 
         assertEquals(ForgetOutcome.REMOVED, outcome);
         List<String> texts = storedTexts();

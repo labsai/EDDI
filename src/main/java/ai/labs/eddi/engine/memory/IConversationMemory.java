@@ -109,6 +109,38 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * The group discussion whose engine started the turn now running, or
+     * {@code null} for any other turn, a rerun or a message somebody sends into a
+     * member's conversation included. Unlike the {@code groupConversationId}
+     * context value it does not come from the turn's data. Transient, set per turn,
+     * never persisted.
+     *
+     * @since 6.8.0
+     */
+    default String getDiscussionTurnOf() {
+        return null;
+    }
+
+    /**
+     * Whether the engine started this turn for a standing team's scheduled run.
+     * Kept from the start of the turn, so it still holds for a turn that outlives
+     * its run. Transient like {@link #getDiscussionTurnOf()}.
+     *
+     * @since 6.8.0
+     */
+    default boolean isCadenceTurn() {
+        return false;
+    }
+
+    /**
+     * Sets (or, with {@code null} and {@code false}, clears)
+     * {@link #getDiscussionTurnOf()} and {@link #isCadenceTurn()}.
+     */
+    default void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
+        // no-op by default
+    }
+
+    /**
      * The wall-clock deadline of the turn now running, or {@code null} when none
      * applies (the default — today's behaviour). Transient: it describes this
      * request, is set by the engine before each turn and is never persisted.

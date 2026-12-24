@@ -1656,7 +1656,7 @@ With `large.summary.llm` naming an LLM configuration, the agent also gets `summa
 
 ### The personal library (`library.enabled`)
 
-With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). The tools that read files come with them, so a document is read on the turn it is opened. A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 

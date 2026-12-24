@@ -1067,6 +1067,10 @@ class AgentOrchestrator implements IAgentOrchestrator {
         // one is a provider now, so a single
         // failing source costs the turn only its own tools.
         var contextual = contextualToolsProvider();
+        // Asked first, contributed in its place: a turn that can open a library
+        // document gets the tools that read files, although it has no file yet.
+        var libraryTools = libraryToolsProvider();
+        boolean openableFiles = libraryTools.offersOpening(ctx);
         var phaseOne = new ArrayList<ToolSourceProvider>(List.of(builtinToolsProvider, contextual, dynamicAgentToolsProvider(),
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService,
@@ -1074,7 +1078,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
                         maxAttachmentsPerTurn),
-                documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
+                documentToolsProvider().withOpenableFiles(openableFiles), libraryTools, new AttachmentToolsProvider(contextual, openableFiles)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
         }
@@ -1386,9 +1390,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
             // See the note there for why neither the switch nor the whitelist gates
             // it. The document tools are part of the same support and come just
             // before it, as in buildToolSetup.
-            documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
-            libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-            addReadAttachmentToolIfEnabled(tools, memory, task);
+            addFileTools(tools, task, memory);
             return tools;
         }
 
@@ -1477,9 +1479,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         //
         // The document tools (documents.structure) are part of the same support and
         // come just before it, as in buildToolSetup, and so do the library tools.
-        documentToolsProvider().addDocumentToolsIfEnabled(tools, task, memory);
-        libraryToolsProvider().addLibraryToolsIfEnabled(tools, task, memory);
-        addReadAttachmentToolIfEnabled(tools, memory, task);
+        addFileTools(tools, task, memory);
 
         return tools;
     }
@@ -1552,8 +1552,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
     }
 
     /**
-     * The library tools ({@code documents.library.enabled} and a verified user).
-     * Constructed per call for the same reason as {@link #documentToolsProvider()}.
+     * The library tools ({@code documents.library.enabled} and a verified user, or
+     * a standing team's scheduled run). Constructed per call for the same reason as
+     * {@link #documentToolsProvider()}.
      */
     private LibraryToolsProvider libraryToolsProvider() {
         return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment);
@@ -1571,8 +1572,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
         contextualToolsProvider().addConversationRecallToolIfEnabled(tools, task, memory);
     }
 
-    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
-        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory, task);
+    /** The document tools, the library tools and {@code readAttachment}. */
+    private void addFileTools(List<Object> tools, LlmConfiguration.Task task, IConversationMemory memory) {
+        List<Object> libraryTools = new ArrayList<>();
+        libraryToolsProvider().addLibraryToolsIfEnabled(libraryTools, task, memory);
+        boolean openableFiles = LibraryToolsProvider.opensDocuments(libraryTools);
+        documentToolsProvider().withOpenableFiles(openableFiles).addDocumentToolsIfEnabled(tools, task, memory);
+        tools.addAll(libraryTools);
+        contextualToolsProvider().addReadAttachmentToolIfEnabled(tools, memory, task, openableFiles);
     }
 
     /**

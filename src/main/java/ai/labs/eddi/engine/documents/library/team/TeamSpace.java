@@ -65,8 +65,9 @@ public record TeamSpace(String spaceId, String path, String ownerKey) {
      * {@code ownerKey}; empty when the caller is in no such team.
      *
      * @param teamSubjects
-     *            the current token's team subjects — never a directory's last-seen
-     *            memberships
+     *            the current token's team subjects, never a directory's last-seen
+     *            memberships; for a cadence run, which has no token, the teams
+     *            recorded for its creator
      */
     public static Optional<TeamSpace> memberTeamFor(Collection<String> teamSubjects, String ownerKey) {
         if (teamSubjects == null || ownerKey == null || ownerKey.isBlank()) {

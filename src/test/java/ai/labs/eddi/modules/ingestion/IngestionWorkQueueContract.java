@@ -316,6 +316,27 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a poisoned deletion is re-armed for the run that owns it, and nothing else is")
+    default void aPoisonedDeletionIsRearmed() {
+        String run = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, run, request("doc-a", IngestionWorkQueue.DELETE_TOKEN), at);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-b", "v1"), at);
+        for (WorkClaim claim : claimAll(WORK_SOURCE, run, at)) {
+            store().failWork(WORK_SOURCE, claim.documentId(), run, claim.workVersion(), "boom", at, 1);
+        }
+        assertEquals(2, store().workCounts(WORK_SOURCE, at).failed());
+
+        assertEquals(0, store().rearmFailedDeletions(WORK_SOURCE, run + "-other", at), "fenced");
+        assertEquals(1, store().rearmFailedDeletions(WORK_SOURCE, run, at));
+
+        List<WorkClaim> claims = claimAll(WORK_SOURCE, run, at);
+        assertEquals(List.of("doc-a"), claims.stream().map(WorkClaim::documentId).toList());
+        assertEquals(1, claims.getFirst().attempts(), "its attempts stand, so it goes on to be tried once a day");
+        assertEquals(1, store().workCounts(WORK_SOURCE, at).failed(), "the upsert stays poisoned");
+    }
+
+    @Test
     @DisplayName("releasing a run's claims returns them unchanged; counts are by state")
     default void releaseAndCounts() {
         String run = openRun(WORK_SOURCE);
@@ -781,7 +802,7 @@ public interface IngestionWorkQueueContract {
         String second = openRun("src-removal");
 
         store().recordContentVersion("src-removal", "gone", second, null, null, null);
-        store().markTombstoned("src-removal", List.of("gone"));
+        store().markTombstoned("src-removal", second, List.of("gone"));
         assertTrue(store().cancelWork("src-removal", "gone", second));
 
         var state = store().lookup("src-removal", "gone").orElseThrow();

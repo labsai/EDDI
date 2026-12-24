@@ -889,30 +889,52 @@ public class ScheduleFireExecutor {
      * fresher to go on.
      */
     List<String> currentCreatorTeams(ScheduleConfiguration schedule) {
-        List<String> snapshot = schedule.getCreatorTeams();
-        if (snapshot == null || snapshot.isEmpty() || userDirectory == null || schedule.getCreatedAt() == null) {
-            return snapshot;
-        }
         try {
-            if (!userDirectory.isActive()) {
-                return snapshot;
-            }
-            DirectoryUser seen = userDirectory.lookup(List.of(schedule.getCreatedBy())).get(schedule.getCreatedBy());
-            if (seen == null || seen.lastSeen() == null || seen.lastSeen().isBefore(schedule.getCreatedAt())) {
-                return snapshot;
-            }
-            Set<String> current = new HashSet<>(seen.teams());
-            List<String> narrowed = snapshot.stream().filter(current::contains).toList();
-            if (narrowed.size() < snapshot.size()) {
-                LOGGER.infof("[SCHEDULE] Creator of schedule %s no longer lists team(s) %s at their last sign-in — not counted",
-                        sanitize(schedule.getId()),
-                        sanitize(String.valueOf(snapshot.stream().filter(t -> !current.contains(t)).toList())));
-            }
-            return narrowed;
+            return narrowedCreatorTeams(schedule);
         } catch (RuntimeException e) {
             LOGGER.debugf(e, "[SCHEDULE] Could not read the user directory for schedule %s", sanitize(schedule.getId()));
+            return schedule.getCreatorTeams();
+        }
+    }
+
+    /**
+     * The creator as a team cadence's fire hands them over, by the teams of
+     * {@link #currentCreatorTeams} with one difference: these admit the run to a
+     * team's documents, which its creator can read afterwards, so a directory that
+     * cannot be read is no answer here and the snapshot does not stand in for it.
+     */
+    TeamCadenceService.Creator cadenceCreator(ScheduleConfiguration schedule) {
+        try {
+            return new TeamCadenceService.Creator(narrowedCreatorTeams(schedule), schedule.isCreatorAdmin());
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "[SCHEDULE] Could not read the user directory for schedule %s", sanitize(schedule.getId()));
+            return TeamCadenceService.Creator.unconfirmed(schedule.isCreatorAdmin());
+        }
+    }
+
+    /**
+     * See {@link #currentCreatorTeams}.
+     *
+     * @throws RuntimeException
+     *             when the user directory cannot be read
+     */
+    private List<String> narrowedCreatorTeams(ScheduleConfiguration schedule) {
+        List<String> snapshot = schedule.getCreatorTeams();
+        if (snapshot == null || snapshot.isEmpty() || userDirectory == null || schedule.getCreatedAt() == null || !userDirectory.isActive()) {
             return snapshot;
         }
+        DirectoryUser seen = userDirectory.findForAccessCheck(schedule.getCreatedBy()).orElse(null);
+        if (seen == null || seen.lastSeen() == null || seen.lastSeen().isBefore(schedule.getCreatedAt())) {
+            return snapshot;
+        }
+        Set<String> current = new HashSet<>(seen.teams());
+        List<String> narrowed = snapshot.stream().filter(current::contains).toList();
+        if (narrowed.size() < snapshot.size()) {
+            LOGGER.infof("[SCHEDULE] Creator of schedule %s no longer lists team(s) %s at their last sign-in — not counted",
+                    sanitize(schedule.getId()),
+                    sanitize(String.valueOf(snapshot.stream().filter(t -> !current.contains(t)).toList())));
+        }
+        return narrowed;
     }
 
     private static String revokedReason(ScheduleConfiguration schedule) {
@@ -1450,7 +1472,8 @@ public class ScheduleFireExecutor {
         boolean interrupted = false;
 
         try {
-            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata());
+            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata(),
+                    cadenceCreator(schedule));
             conversationId = result.discussionId();
             if (result.isSuccess()) {
                 status = ScheduleConfiguration.FireStatus.COMPLETED.name();

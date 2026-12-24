@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.api.IConversationService.DiscussionTurnHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -618,7 +619,8 @@ public class MemberTurnExecutor {
                     // Outside the ledger's monitor by construction — see announceCost.
                     announceCost(gc, convKey, member.displayName(), listener);
                 };
-                ConversationResponseHandler memberHandler = new ConversationResponseHandler() {
+                ConversationResponseHandler memberHandler = new DiscussionTurnHandler(gc.getId(),
+                        LiveDiscussionRegistry.isCadenceRun(gc)) {
                     @Override
                     public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                         // The turn was processed (not merely queued, and not skipped): only
@@ -1048,7 +1050,8 @@ public class MemberTurnExecutor {
                                                      DiscussionPhase phase, TranscriptEntryType entryType,
                                                      String targetAgentId, String costKey,
                                                      GroupConversationService.MemberTurnCancellation cancellation) {
-        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId, costKey, cancellation, 0);
+        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId, costKey, cancellation, 0,
+                LiveDiscussionRegistry.isCadenceRun(gc));
     }
 
     /**
@@ -1056,13 +1059,16 @@ public class MemberTurnExecutor {
      * after: a resume that times out is asked to stop and gets up to
      * {@code drainSeconds} to settle, so that its spend and the agents it created
      * are booked before that write. 0 does not wait: a phase turn's discussion
-     * lives on and is written again.
+     * lives on and is written again. {@code cadenceTurn} says whether the resumed
+     * turn is a cadence run's: a follow-up to a finished one is not, although the
+     * discussion keeps its marks.
      */
     TranscriptEntry tryResolveMemberToolPause(GroupMember member, GroupConversation gc, String convId,
                                               int timeoutSeconds, int phaseIdx,
                                               DiscussionPhase phase, TranscriptEntryType entryType,
                                               String targetAgentId, String costKey,
-                                              GroupConversationService.MemberTurnCancellation cancellation, int drainSeconds) {
+                                              GroupConversationService.MemberTurnCancellation cancellation, int drainSeconds,
+                                              boolean cadenceTurn) {
         LOGGER.infof("Member agent '%s' TOOL_CALL-paused during group discussion %s (phase %d) — "
                 + "auto-rejecting the gated tool call(s) (system:group) and resuming for a tool-less answer",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
@@ -1090,7 +1096,7 @@ public class MemberTurnExecutor {
             // dynamic-agent tracking keys, so agents created during the resumed run
             // would never reach the group's cleanup registry.
             conversationService.resumeConversation(convId, decision,
-                    new ConversationResponseHandler() {
+                    new DiscussionTurnHandler(gc.getId(), cadenceTurn) {
                         @Override
                         public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                             try {
@@ -1236,7 +1242,7 @@ public class MemberTurnExecutor {
     public TranscriptEntry rejectFollowUpToolPause(GroupMember member, GroupConversation gc, String convId, int timeoutSeconds,
                                                    DiscussionPhase phase) {
         return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, -1, phase, TranscriptEntryType.FOLLOW_UP, null,
-                member.agentId(), null, Math.max(1, Math.min(RETRY_DRAIN_SECONDS, timeoutSeconds)));
+                member.agentId(), null, Math.max(1, Math.min(RETRY_DRAIN_SECONDS, timeoutSeconds)), false);
     }
 
     /**

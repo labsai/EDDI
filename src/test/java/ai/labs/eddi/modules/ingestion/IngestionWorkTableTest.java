@@ -7,9 +7,12 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkRequest;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryResult;
@@ -137,6 +140,8 @@ class IngestionWorkTableTest {
         final List<String> deletesBefore = new ArrayList<>();
         /** Documents discovery has already read, so they are processed in place. */
         final List<String> inline = new ArrayList<>();
+        /** Those documents have no text. */
+        boolean blank;
 
         @Override
         public String type() {
@@ -152,7 +157,7 @@ class IngestionWorkTableTest {
         public DiscoveryResult discover(DiscoveryContext context) {
             discoveries++;
             deletesBefore.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
-            inline.forEach(id -> context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text("Body of " + id),
+            inline.forEach(id -> context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text(blank ? "" : "Body of " + id),
                     "v1", null, false, Map.of(SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition())));
             versions.forEach((id, version) -> context.accept(WorkItem.upsert(id, version, context.partition(),
                     Map.of("name", id + ".txt"), new WorkItem.Citation("T-" + id, "doc:" + id, FOLDERS))));
@@ -195,12 +200,362 @@ class IngestionWorkTableTest {
         return pipeline;
     }
 
+    // === removals that are delayed or fail (#1573, #1745) ===
+
+    /** Takes the source from the run in flight, as the reaper does. */
+    private void reap() {
+        String stale = stateStore.activeRun(sourceKey()).orElseThrow().runId();
+        stateStore.finishRun(new IngestionRun(stale, sourceKey(), IngestionRun.Status.CANCELLED, null, clock,
+                0, 0, 0, 0, 0, 0, 0.0, "reaped"));
+    }
+
+    private boolean tombstoned(String documentId) {
+        return stateStore.lookup(sourceKey(), documentId).orElseThrow().tombstoned();
+    }
+
+    @Test
+    @DisplayName("a deletion that reaches the vector store after a later run published the document again leaves it alone")
+    void aDelayedDeletionSparesTheSuccessorsDocument() {
+        list("v1", "a", "b");
+        run();
+        // The first run that misses nothing sweeps what a purge may have left.
+        run();
+        list("v1", "b");
+        embeddingStore.beforeNextRemoval(() -> {
+            reap();
+            list("v2", "a", "b");
+            assertEquals(IngestionReport.Outcome.COMPLETED, run().outcome());
+        });
+
+        run();
+
+        assertEquals(1, embeddingStore.segmentsOf("a").size(), "the version the successor published");
+        assertTrue(embeddingStore.segmentsOf("a").get(0).text().contains("v2"));
+        assertFalse(tombstoned("a"), "nor is it marked gone");
+    }
+
+    @Test
+    @DisplayName("the same for a deletion the change feed reported")
+    void aDelayedFeedDeletionSparesTheSuccessorsDocument() {
+        list("v1", "a");
+        run();
+        list("v1");
+        drive.coverage = Coverage.INCREMENTAL;
+        drive.deletes.add("a");
+        embeddingStore.beforeNextRemoval(() -> {
+            reap();
+            drive.deletes.clear();
+            list("v2", "a");
+            run();
+        });
+
+        run();
+
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertFalse(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("what a stalled run stores of a known document after its successor is taken back at once")
+    void aLatePublishIsTakenBack() {
+        list("v1", "a");
+        run();
+        // As ingested by a release that kept no list of runs.
+        stateStore.forgetChunkRuns(sourceKey(), "a");
+        list("v2", "a");
+        embeddingStore.beforeNextAdd(() -> {
+            reap();
+            list("v3", "a");
+            run();
+        });
+        run();
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertTrue(embeddingStore.segmentsOf("a").getFirst().text().contains("v3"));
+        assertFalse(tombstoned("a"));
+
+        list("v3");
+        run();
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("replacing a document late does not take the chunks of the run that took over")
+    void aDelayedReplacementSparesTheSuccessorsDocument() {
+        list("v1", "a");
+        run();
+        list("v2", "a");
+        embeddingStore.beforeNextRemoval(() -> {
+            reap();
+            list("v3", "a");
+            run();
+        });
+
+        run();
+
+        assertTrue(embeddingStore.segmentsOf("a").stream().anyMatch(segment -> segment.text().contains("v3")));
+    }
+
+    @Test
+    @DisplayName("a document from before its runs were recorded: what a delayed deletion takes is embedded again")
+    void aDelayedDeletionOfAnOlderRowIsRepaired() {
+        list("v1", "a");
+        run();
+        run();
+        list("v1");
+        stateStore.forgetChunkRuns(sourceKey(), "a");
+        embeddingStore.beforeNextRemoval(() -> {
+            reap();
+            list("v2", "a");
+            run();
+        });
+        run();
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty(), "matched by its id alone, as before");
+
+        run();
+
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertFalse(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("a delayed sweep names no run it may remove: what it takes from the run that took over is embedded again")
+    void aDelayedSweepIsRepaired() {
+        list("v1", "a");
+        run();
+        embeddingStore.beforeNextRemoval(() -> {
+            reap();
+            list("v2", "a");
+            run();
+        });
+        run();
+
+        run();
+
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertFalse(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("a removal that fails after a complete listing is queued and finished by a continuation")
+    void aFailedReconciledRemovalIsRetried() {
+        list("v1", "a", "b");
+        run();
+        list("v1", "b");
+        embeddingStore.withFailingRemoval();
+        run();
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertFalse(tombstoned("a"), "still retrievable, so not reported gone");
+        assertEquals(1, counts().outstanding());
+
+        embeddingStore.withWorkingRemoval();
+        clock = clock.plus(Duration.ofHours(1));
+        drive.discoveries = 0;
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(0, drive.discoveries);
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+        assertEquals(0, counts().outstanding());
+    }
+
+    @Test
+    @DisplayName("a page that became empty and could not be removed is finished by a continuation")
+    void aFailedBlankedRemovalIsRetried() {
+        drive.inline.add("a");
+        drive.coverage = Coverage.INCREMENTAL;
+        run();
+        drive.blank = true;
+        embeddingStore.withFailingRemoval();
+        run();
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+
+        embeddingStore.withWorkingRemoval();
+        clock = clock.plus(Duration.ofHours(1));
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+    }
+
+    @Test
+    @DisplayName("a queued removal is out of date once the page is crawled again with text")
+    void aPageThatCameBackDropsItsQueuedRemoval() {
+        drive.inline.add("a");
+        drive.coverage = Coverage.INCREMENTAL;
+        run();
+        drive.blank = true;
+        embeddingStore.withFailingRemoval();
+        run();
+        drive.blank = false;
+        embeddingStore.withWorkingRemoval();
+        clock = clock.plus(Duration.ofHours(1));
+
+        run();
+
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertFalse(tombstoned("a"));
+        assertEquals(0, counts().outstanding());
+    }
+
+    @Test
+    @DisplayName("a deletion is never given up: past the attempts other work gets, it is tried once a day")
+    void deletionsAreNotPoisoned() {
+        maxAttempts = 2;
+        list("v1", "a");
+        run();
+        list("v1");
+        drive.coverage = Coverage.INCREMENTAL;
+        drive.deletes.add("a");
+        embeddingStore.withFailingRemoval();
+        run();
+        for (int day = 0; day < 4; day++) {
+            clock = clock.plus(IngestionPipeline.DELETION_RETRY_INTERVAL);
+            run(IngestionRun.Trigger.CONTINUATION);
+        }
+        assertEquals(0, counts().failed());
+        assertEquals(1, counts().waiting());
+        assertEquals(clock.plus(IngestionPipeline.DELETION_RETRY_INTERVAL), counts().nextAttemptAt());
+
+        embeddingStore.withWorkingRemoval();
+        clock = clock.plus(IngestionPipeline.DELETION_RETRY_INTERVAL);
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(tombstoned("a"));
+    }
+
+    /** "a" is queued with a change nobody got to, then reported deleted. */
+    private void aQueuedChangeThenADeletion() {
+        list("v1", "a");
+        run();
+        throttles = id -> true;
+        list("v2", "a");
+        run();
+        throttles = id -> false;
+        clock = clock.plus(Duration.ofHours(1));
+        assertEquals(1, counts().outstanding());
+        list("v2");
+        drive.coverage = Coverage.PARTIAL;
+        drive.deletes.add("a");
+        embedded.clear();
+        recordContinuations();
+    }
+
+    @Test
+    @DisplayName("a deletion that could not be queued is applied by a continuation, which never indexes the older work")
+    void anUnqueuedDeletionIsOwed() {
+        aQueuedChangeThenADeletion();
+        stateStore.queueingDeletionsFails = true;
+        run();
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+        assertTrue(embedded.isEmpty());
+        assertNotNull(armed.getLast(), "a source without a schedule is woken for it");
+
+        stateStore.queueingDeletionsFails = false;
+        clock = clock.plus(Duration.ofHours(1));
+        drive.discoveries = 0;
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(0, drive.discoveries);
+        assertTrue(embedded.isEmpty(), "the queued change is older than the deletion");
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+        assertEquals(List.of(), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("while the deletion still cannot be queued, no later run indexes the older work")
+    void anOwedDeletionHoldsTheOlderWorkBack() {
+        aQueuedChangeThenADeletion();
+        stateStore.queueingDeletionsFails = true;
+        stateStore.cancelFails = true;
+        run();
+        clock = clock.plus(Duration.ofHours(1));
+
+        run(IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embedded.isEmpty());
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("an owed deletion is not settled by withdrawing the older work while the deletion itself cannot be queued")
+    void aWithdrawalAloneDoesNotSettleADeletion() {
+        list("v1", "a");
+        run();
+        list("v1");
+        drive.coverage = Coverage.PARTIAL;
+        recordContinuations();
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        assertTrue(stateStore.oweRemovals(sourceKey(), run, List.of(OwedRemoval.document("a"))));
+        reap();
+        stateStore.queueingDeletionsFails = true;
+
+        run();
+
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+        stateStore.queueingDeletionsFails = false;
+        clock = clock.plus(Duration.ofHours(1));
+        run(IngestionRun.Trigger.CONTINUATION);
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(List.of(), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("an owed deletion the work table did not take stays owed")
+    void aFencedDeletionStaysOwed() {
+        aQueuedChangeThenADeletion();
+        stateStore.queueingDeletionsFails = true;
+        run();
+        stateStore.queueingDeletionsFails = false;
+        stateStore.deletionsAreFenced = true;
+        clock = clock.plus(Duration.ofHours(1));
+
+        run();
+
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("a document listed live after its owed deletion is indexed, and the deletion is dropped")
+    void aDocumentThatCameBackSettlesItsOwedDeletion() {
+        aQueuedChangeThenADeletion();
+        stateStore.queueingDeletionsFails = true;
+        run();
+        stateStore.queueingDeletionsFails = false;
+        clock = clock.plus(Duration.ofHours(1));
+        drive.deletes.clear();
+        list("v3", "a");
+
+        run();
+
+        assertEquals(List.of("a"), embedded);
+        assertFalse(tombstoned("a"));
+        assertEquals(List.of(), stateStore.owedRemovals(sourceKey()));
+    }
+
     /**
      * What the pipeline armed and withdrew, in order: an instant, or null for a
      * withdrawal.
      */
     private final List<Instant> armed = new ArrayList<>();
     private RagIngestionContinuations continuations = null;
+
+    @Test
+    @DisplayName("a page that fails to queue owes no deletion for a document listed live again after it")
+    void aDeletionSupersededOnTheSamePageIsNotOwed() {
+        list("v1", "a", "b");
+        run();
+        list("v2", "a");
+        drive.deletesBefore.add("a");
+        drive.deletesBefore.add("b");
+        stateStore.enqueueFailure = new IllegalStateException("page failed");
+
+        assertEquals(IngestionReport.Outcome.FAILED, run().outcome());
+
+        assertEquals(List.of(OwedRemoval.document("b")), stateStore.owedRemovals(sourceKey()));
+    }
 
     private void recordContinuations() {
         continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
@@ -250,6 +605,7 @@ class IngestionWorkTableTest {
         source.setWeb(web);
         var settings = new IngestionSource.IngestionSettings();
         settings.setTombstoneAfterMissedRuns(1);
+        settings.setVisibleTextOnly(true);
         source.setSettings(settings);
         return source;
     }
@@ -598,6 +954,38 @@ class IngestionWorkTableTest {
      */
     private static final class MortalStore extends InMemoryIngestionStateStore {
         boolean dead;
+
+        /**
+         * Withdrawing queued work fails, as when the database is briefly unreachable.
+         */
+        boolean cancelFails;
+        /** So does queueing a page that holds a deletion. */
+        boolean queueingDeletionsFails;
+        /** A queued deletion is reported as fenced. */
+        boolean deletionsAreFenced;
+
+        @Override
+        public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
+            if (cancelFails) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            return super.cancelWork(sourceId, documentId, runId);
+        }
+
+        @Override
+        public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
+                                                             Instant notBefore) {
+            if (queueingDeletionsFails
+                    && requests.stream().anyMatch(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))) {
+                throw new IllegalStateException("state store is unwell");
+            }
+            List<EnqueueOutcome> outcomes = super.enqueueWork(sourceId, runId, requests, notBefore);
+            return !deletionsAreFenced
+                    ? outcomes
+                    : requests.stream().map(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken())
+                            ? EnqueueOutcome.FENCED
+                            : EnqueueOutcome.QUEUED).toList();
+        }
 
         /** The release does not land, as when the database is briefly unreachable. */
         boolean releaseFails;
