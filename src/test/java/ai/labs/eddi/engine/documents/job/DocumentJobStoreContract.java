@@ -12,8 +12,8 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
-import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -41,7 +41,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
-import jakarta.enterprise.inject.Instance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -531,6 +530,21 @@ public interface DocumentJobStoreContract {
         } finally {
             store.deleteByRoot(root);
         }
+    }
+
+    @Test
+    @DisplayName("an owner change keeps how often the job was re-opened")
+    default void rekeyKeepsReopens() {
+        String root = fresh("root-");
+        String conv = fresh("conv-");
+        DocumentJob job = created(conv, root, "u");
+        store().cancel(job.id(), "no");
+        store().reopen(job.id(), ActingAs.NOBODY, "u", Instant.now()).orElseThrow();
+
+        assertTrue(store().rekeyJob(job.id(), conv, fresh("team-"), OwnerScope.TEAM));
+        assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved by the job");
+        assertEquals(1, store().rekeyOwner(root, fresh("tenant-"), OwnerScope.USER));
+        assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved with its root");
     }
 
     @Test
