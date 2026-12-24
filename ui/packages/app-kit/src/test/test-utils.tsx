@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import type { ReactElement } from "react";
-import { GrantRequiredDialogHost } from "../components/secrets/grant-required-dialog";
+import { GrantRequiredDialogHost } from "../components/secrets/grant-required-host";
 import { EndMemberConversationsPromptSlot } from "../components/groups/end-member-conversations-slot";
 import { AuthContext, GUEST_CONTEXT } from "../components/auth/auth-context";
 

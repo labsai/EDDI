@@ -37,6 +37,19 @@
     "signedIn": "Angemeldet",
     "initFailedBodyWorkforce": "Workforce konnte die Anmeldung nicht abschließen. Der Anmeldedienst ist möglicherweise nicht erreichbar oder Ihre Sitzung wurde abgelehnt."
   },
+  "changeNote": {
+    "labelOptional": "Grund für diese Änderung (optional)",
+    "labelRequired": "Grund für diese Änderung (erforderlich)",
+    "placeholder": "Zum Beispiel: Temperatur für den Support-Bot senken",
+    "hint": "Wird mit Ihrem Namen im Änderungsverlauf gespeichert. Geben Sie keine Passwörter oder Schlüssel ein.",
+    "missing": "Geben Sie vor dem Speichern an, warum Sie diese Änderung vornehmen.",
+    "tooLong": "Der Grund darf höchstens {{max}} Zeichen lang sein.",
+    "cancelled": "Diese Änderung wurde nicht vorgenommen: Diese Installation verlangt für jede Änderung einen Grund.",
+    "promptTitle": "Warum nehmen Sie diese Änderung vor?",
+    "promptText": "Diese Installation speichert zu jeder Konfigurationsänderung einen Grund.",
+    "promptConfirm": "Weiter",
+    "refusedCredential": "Dieser Grund scheint ein Passwort oder einen Schlüssel zu enthalten. Beschreiben Sie die Änderung ohne diese Angabe."
+  },
   "nav": {
     "modeManager": "Manager",
     "modeWorkforce": "Workforce",
@@ -1265,6 +1278,7 @@
     "message": "Dein Team-Setup, einschließlich eingegebener Prompts und API-Schlüssel, wurde noch nicht erstellt und geht verloren."
   },
   "grantRequired": {
+    "loadFailed": "Die Frage zum Vault-Schlüssel konnte nicht geladen werden, daher wurde das Deployment abgebrochen. Laden Sie die Seite neu und versuchen Sie es erneut.",
     "title": "Diesem Agenten sind seine Vault-Schlüssel nicht freigegeben",
     "titleRefused": "Bereitstellung abgelehnt: Vault-Schlüssel nicht freigegeben",
     "copied": "Anfrage kopiert — senden Sie sie an einen Administrator",

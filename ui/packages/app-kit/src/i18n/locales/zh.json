@@ -37,6 +37,19 @@
     "signedIn": "已登录",
     "initFailedBodyWorkforce": "Workforce 无法完成登录。登录服务可能无法访问，或你的会话已被拒绝。"
   },
+  "changeNote": {
+    "labelOptional": "此更改的原因（可选）",
+    "labelRequired": "此更改的原因（必填）",
+    "placeholder": "例如：降低客服机器人的温度",
+    "hint": "将与您的姓名一起保存在更改历史中。请勿输入密码或密钥。",
+    "missing": "保存前请说明为何进行此更改。",
+    "tooLong": "原因最多可包含 {{max}} 个字符。",
+    "cancelled": "未进行此更改：此部署要求每次更改都提供原因。",
+    "promptTitle": "您为何进行此更改？",
+    "promptText": "此部署会为每次配置更改记录原因。",
+    "promptConfirm": "继续",
+    "refusedCredential": "该原因似乎包含密码或密钥。请在不包含它的情况下说明此更改。"
+  },
   "nav": {
     "modeManager": "管理器",
     "modeWorkforce": "团队",
@@ -1265,6 +1278,7 @@
     "message": "你的团队设置（包括输入的提示词和 API 密钥）尚未创建，离开后将丢失。"
   },
   "grantRequired": {
+    "loadFailed": "无法加载保险库密钥确认窗口，因此部署已取消。请重新加载页面后重试。",
     "title": "此智能体未获授权使用其保管库密钥",
     "titleRefused": "部署被拒绝：保管库密钥未授权",
     "copied": "请求已复制 — 请发送给管理员",

@@ -59,6 +59,8 @@ export interface IngestionSourcesPanelProps {
    * screen.
    */
   hasUnsavedChanges?: boolean;
+  /** Only its owner reads this knowledge base, so a source may read the owner's own OneDrive. */
+  ownerOnly?: boolean;
   /**
    * The knowledge base's multimodal block and embedding model, from which each
    * file source's media status is worked out.
@@ -110,6 +112,7 @@ export function IngestionSourcesPanel({
   version,
   readOnly,
   hasUnsavedChanges,
+  ownerOnly,
   knowledgeBase,
 }: IngestionSourcesPanelProps) {
   const { t } = useTranslation();
@@ -213,6 +216,7 @@ export function IngestionSourcesPanel({
             version={version}
             readOnly={readOnly}
             hasUnsavedChanges={hasUnsavedChanges}
+            ownerOnly={ownerOnly}
             knowledgeBase={knowledgeBase}
             testId={`ingestion-source-${index}`}
           />
@@ -244,6 +248,7 @@ function SourceCard({
   version,
   readOnly,
   hasUnsavedChanges,
+  ownerOnly,
   knowledgeBase,
   testId,
 }: {
@@ -261,6 +266,7 @@ function SourceCard({
   version: number;
   readOnly?: boolean;
   hasUnsavedChanges?: boolean;
+  ownerOnly?: boolean;
   knowledgeBase?: KnowledgeBaseMedia;
   testId: string;
 }) {
@@ -370,6 +376,14 @@ function SourceCard({
         : { type: next },
     );
   };
+
+  const ownDrive = source.microsoft365Files?.drive === "me";
+  const library = source.microsoft365Files;
+  const libraryScoped =
+    Boolean(library?.folders?.length || library?.excludeFolders?.length) || library?.includeSubfolders === false;
+  /** A folder scope and `startFromLatest` exclude each other: the server refuses both. */
+  const changeLibraryScope = (patch: Partial<NonNullable<IngestionSource["microsoft365Files"]>>) =>
+    onChangeMicrosoft365Files({ ...patch, startFromLatest: undefined });
 
   /** The source types, in the order the type choice shows them and the arrow keys move. */
   const typeOrder: NonNullable<IngestionSource["type"]>[] = [
@@ -668,10 +682,17 @@ function SourceCard({
               <>
                 <Field
                   label={t("ragEditor.sources.sharePointConnection", "Connection")}
-                  hint={t(
-                    "ragEditor.sources.sharePointConnectionHint",
-                    "A SERVICE connection to Entra (client credentials) whose app has Sites.Selected or Lists.SelectedOperations.Selected",
-                  )}
+                  hint={
+                    ownDrive
+                      ? t(
+                          "ragEditor.sources.ownDriveConnectionHint",
+                          "A per-user connection with Files.Read that you have linked your account to",
+                        )
+                      : t(
+                          "ragEditor.sources.sharePointConnectionHint",
+                          "A SERVICE connection to Entra (client credentials) whose app has Sites.Selected or Lists.SelectedOperations.Selected",
+                        )
+                  }
                 >
                   <Input
                     value={source.microsoft365Files?.connection ?? ""}
@@ -681,6 +702,8 @@ function SourceCard({
                     data-testid={`${testId}-sharepoint-connection`}
                   />
                 </Field>
+                {!ownDrive && (
+                <>
                 <Field
                   label={t("ragEditor.sources.sharePointSite", "Site")}
                   hint={t(
@@ -732,6 +755,8 @@ function SourceCard({
                     data-testid={`${testId}-sharepoint-drive-id`}
                   />
                 </Field>
+                </>
+                )}
                 <Field
                   label={t("ragEditor.sources.maxFiles", "Max files")}
                   hint={t("ragEditor.sources.sharePointMaxFilesHint", "Files one run downloads; unchanged files do not count")}
@@ -918,6 +943,35 @@ function SourceCard({
                 testId={`${testId}-drive-include-subfolders`}
               />
             )}
+            {isSharePoint && (ownerOnly || ownDrive) && (
+              <Toggle
+                label={t("ragEditor.sources.ownDrive", "My OneDrive")}
+                hint={t(
+                  "ragEditor.sources.ownDriveHint",
+                  "Read your own OneDrive instead of a SharePoint library",
+                )}
+                checked={ownDrive}
+                onChange={(checked) =>
+                  // The server refuses a library's fields next to the own drive.
+                  onChangeMicrosoft365Files(
+                    checked
+                      ? { drive: "me", site: undefined, driveName: undefined, driveId: undefined }
+                      : { drive: undefined, driveName: "Documents" },
+                  )
+                }
+                disabled={readOnly}
+                testId={`${testId}-own-drive`}
+              />
+            )}
+            {isSharePoint && (
+              <Toggle
+                label={t("ragEditor.sources.driveIncludeSubfolders", "Include subfolders")}
+                checked={source.microsoft365Files?.includeSubfolders !== false}
+                onChange={(checked) => changeLibraryScope({ includeSubfolders: checked ? undefined : false })}
+                disabled={readOnly}
+                testId={`${testId}-sharepoint-include-subfolders`}
+              />
+            )}
             {isSharePoint && (
               <Toggle
                 label={t("ragEditor.sources.startFromLatest", "Start from now")}
@@ -927,7 +981,7 @@ function SourceCard({
                 )}
                 checked={source.microsoft365Files?.startFromLatest === true}
                 onChange={(checked) => onChangeMicrosoft365Files({ startFromLatest: checked })}
-                disabled={readOnly}
+                disabled={readOnly || libraryScoped}
                 testId={`${testId}-start-from-latest`}
               />
             )}
@@ -954,6 +1008,22 @@ function SourceCard({
               </>
             )}
           </div>
+
+          {isSharePoint && (
+            <DriveFolderScope
+              drive={source.microsoft365Files}
+              onChange={({ folders, excludeFolders }) =>
+                changeLibraryScope({
+                  ...(folders ? { folders } : {}),
+                  ...(excludeFolders ? { excludeFolders } : {}),
+                })
+              }
+              browsable={false}
+              version={version}
+              readOnly={readOnly}
+              testId={testId}
+            />
+          )}
 
           {isDrive && (
             <>
