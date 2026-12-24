@@ -217,11 +217,16 @@ class UnreadableFileToolsTest {
                     AttachmentContextExtractor.recordedDerived(memory));
             var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false), listing);
             assertFalse(tool.listAttachments().contains(AWAY));
+            String part = listing.apply(Set.of()).entries().stream().filter(ConversationListing.Entry::derived).findFirst().orElseThrow()
+                    .displayName();
+            assertEquals(BOOK, LibrarySaveTool.lookup(null, part, listing.apply(Set.of()), "Not saved").root().rootRef());
 
             doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).rootOf(any(), any());
 
             String listed = tool.listAttachments();
             assertTrue(listed.contains("1. book.pdf [") && listed.contains(AWAY), listed);
+            assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, part, listing.apply(Set.of()), "Not saved").refusal());
+            assertEquals("Could not look up '" + part + "': " + AWAY, plain().searchDocument(part, "chapter", 3));
             assertEquals("Could not look up '1': " + AWAY, plain().searchDocument("1", "chapter", 3));
             assertEquals("Could not read attachment '1': " + AWAY, tool.readAttachment("1", 0));
             assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, "1", listing.apply(Set.of()), "Not saved").refusal());
@@ -319,6 +324,12 @@ class UnreadableFileToolsTest {
             assertEquals(expected, large().readDocumentUnit("book.pdf", "u1"));
             assertEquals(expected, large().readDocumentUnit("book.pdf", "p1-2"));
             assertEquals(expected, large().describeDocument("book.pdf"));
+        }
+
+        @Test
+        @DisplayName("the structure: named for a search of a unit")
+        void structureOfAUnitSearch() throws Exception {
+            partFails(Derivation.Kind.MANIFEST_PART, new MongoGridFSException("chunk"));
             assertEquals("Could not search u1 of 'book.pdf': its structure was stored, but cannot be read: " + LOST
                     + " Search the whole file, or pages such as \"book.pdf#p1-50\".", large().searchDocument("book.pdf#u1", "stored", 3));
         }
