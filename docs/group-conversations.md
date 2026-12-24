@@ -1853,12 +1853,13 @@ asked again after 5 seconds. Conversations without a ceiling are not affected.
 - A call that is admitted below the ceiling completes, so a conversation can end above its ceiling by one call, and
   so can each callee above its allowance.
 - A new callee conversation has its id only once its start turn ran. If the id cannot be recorded with the
-  allowance (two attempts), the allowance is held until it expires and then settles at nothing: what the callee
-  spends after the caller stopped waiting is not counted.
+  allowance (two attempts), it is sent no message. Only when its start turn paused for approval, or its spend could
+  not be read, can what it spends later go uncounted after the allowance expires.
 - A callee that is still running when its allowance expires can spend after that without it being counted. Keep
   `eddi.delegation.allowance-ttl` above the longest turn you expect.
 - Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the
-  conversation has no id yet to store an allowance under.
+  conversation has no id yet to store an allowance under. What such a callee spends after the caller stopped
+  waiting is not counted.
 - If a callee's own turn is not stored although it answered, what its finished delegations cost can count twice for
   the original caller, which errs toward stopping early.
 - The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's

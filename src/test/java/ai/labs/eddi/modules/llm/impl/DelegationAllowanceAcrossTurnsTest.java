@@ -350,6 +350,75 @@ class DelegationAllowanceAcrossTurnsTest {
     }
 
     @Test
+    @DisplayName("cost another turn discarded is not the delegation's, also after its own turn is replaced")
+    void unrelatedDiscardedCostIsNotTheDelegations() {
+        Map<String, Context> context = timedOut(turn(1), CALLEE, 0.0);
+        ConversationMemory callee = new ConversationMemory(CALLEE, "agent-b", 1, "user-1");
+        step(callee, context, 0.0);
+        callee.startNextStep();
+        step(callee, Map.of(), 7.0);
+        callee.undoLastStep();
+        callee.startNextStep();
+        step(callee, context, 0.25);
+        callee.setConversationState(ConversationState.AWAITING_HUMAN);
+        stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(callee));
+        assertEquals(0.2, left(turn(2)), 1e-9, "paused: the allowance stays");
+
+        callee.undoLastStep();
+        callee.startNextStep();
+        step(callee, Map.of(), 1.0);
+        callee.setConversationState(ConversationState.READY);
+        stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(callee));
+        assertEquals(0.75, left(turn(3)), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a callee deleted while its delegation is being read keeps the spend the deletion recorded")
+    void calleeDeletedDuringTheRead() throws Exception {
+        timedOut(turn(1), CALLEE, 0.0);
+        String id = store.rows().getFirst().id();
+        doAnswer(_ -> {
+            store.finish(id, 0.3);
+            return null;
+        }).when(conversations).loadConversationMemorySnapshot(CALLEE);
+
+        assertEquals(0.7, left(turn(2)), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a callee that is gone with nothing recorded still settles")
+    void goneCalleeSettles() {
+        timedOut(turn(1), CALLEE, 0.0);
+        stored.remove(CALLEE);
+
+        assertEquals(1.0, left(turn(2)), 1e-9);
+        assertTrue(store.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a new callee that cannot be recorded with the allowance is sent no message, by either tool")
+    void newCalleeNotRecorded() throws Exception {
+        when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+            calleeRan(CALLEE, call.getArgument(3), 0.05, 0.0, ConversationState.READY);
+            return new ConversationResult(CALLEE, null);
+        });
+        for (boolean create : List.of(false, true)) {
+            var rows = attachFails(Integer.MAX_VALUE);
+            ConversationMemory caller = turn(1);
+
+            String result = create
+                    ? creator(caller).createSubAgent("helper", "You help.", null, null, "hello", false)
+                    : tool(caller).converseWithAgent("agent-b", "hello", null);
+
+            assertTrue(result.contains("could not be recorded"), result);
+            assertEquals(0.95, left(caller), 1e-9, "the start turn's spend, and nothing held");
+            store(caller);
+            assertTrue(rows.rows().isEmpty());
+        }
+        verify(service, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
     @DisplayName("the charge and the note of what it was charged for are one write")
     void chargeAndEntryTogether() {
         ConversationMemory caller = turn(1);

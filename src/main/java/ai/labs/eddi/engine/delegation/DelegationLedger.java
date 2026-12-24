@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.SpendReservations.OutstandingDelegations;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -25,6 +26,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.UUID;
 
@@ -358,6 +360,17 @@ public class DelegationLedger {
                 return new Amount(known ? Math.max(open, rest(row.calleeSpentUsd(), charged)) : open, false);
             }
         }
+        if (!known && callee == null) {
+            // A deletion records the spend before the conversation goes, possibly since
+            // the row was read: without this, that spend would be settled as nothing.
+            Optional<DelegationAllowance> again = store.find(row.id());
+            if (again.isEmpty()) {
+                return new Amount(0.0, true);
+            }
+            if (again.get().calleeSpentUsd() != null || again.get().settledUsd() != null) {
+                return evaluate(again.get(), charged, depth);
+            }
+        }
         if (children == null) {
             children = store.findByParent(row.id());
         }
@@ -427,17 +440,23 @@ public class DelegationLedger {
     }
 
     /**
-     * What of {@code step}'s spend is {@code id}'s: all of a step that ran for it,
-     * less what it inherited from discarded turns of other delegations; of another
-     * step, what it inherited from discarded turns of this one.
+     * What of {@code step}'s spend is {@code id}'s: its own cost when it ran for
+     * it, and what it inherited from discarded turns noted as that delegation's.
+     * Other inherited cost stays the conversation's alone.
      */
     private static double spentFor(ConversationStepSnapshot step, String id, boolean belongs) {
-        Map<String, Double> discarded = DelegationCharges.discardedSpend(step);
-        if (!belongs) {
-            return discarded.getOrDefault(id, 0.0);
+        double inherited = DelegationCharges.discardedSpend(step).getOrDefault(id, 0.0);
+        return belongs ? Math.max(0.0, ConversationMemoryUtilities.stepCost(step) - discardedCost(step)) + inherited : inherited;
+    }
+
+    private static double discardedCost(ConversationStepSnapshot step) {
+        if (step == null || step.getWorkflows() == null) {
+            return 0.0;
         }
-        double others = discarded.entrySet().stream().filter(entry -> !entry.getKey().equals(id)).mapToDouble(Map.Entry::getValue).sum();
-        return Math.max(0.0, ConversationMemoryUtilities.stepCost(step) - others);
+        return step.getWorkflows().stream().filter(run -> run != null && run.getLifecycleTasks() != null)
+                .flatMap(run -> run.getLifecycleTasks().stream())
+                .filter(data -> data != null && MemoryKeys.AUDIT_DISCARDED_COST.equals(data.getKey()))
+                .mapToDouble(data -> data.getResult() instanceof Number cost && cost.doubleValue() > 0.0 ? cost.doubleValue() : 0.0).sum();
     }
 
     private static boolean belongsTo(ConversationStepSnapshot step, String id) {

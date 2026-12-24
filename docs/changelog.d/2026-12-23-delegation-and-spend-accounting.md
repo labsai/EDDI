@@ -54,6 +54,13 @@
 - A delegation's charge and the note of what it was charged for are one write, which a snapshot reads whole.
 - A continued conversation is sent no message when its id cannot be recorded with the allowance; for a new one the
   record is tried twice.
+- A new callee whose id cannot be recorded is sent no message either; its start turn is charged.
+- Cost another turn discarded is no longer counted as a delegation's.
+- A callee deleted while its delegation is read keeps the spend the deletion recorded.
+- A daily charge posted late keeps its bucket for the full retention. Failing daily postings no longer hold up
+  tenant charges, and two flushes of the charges held in memory cannot run at once.
+- **Upgrading:** an erasure coordinated by a node of the previous release does not reach queued spend charges.
+  Finish the rollout before erasing, and let the outbox drain before a rollback.
 - A turn is marked stored as soon as its snapshot is written, before the delegation records are touched.
 - Replaying a user's daily charge first cancels a removal an earlier attempt recorded because its erasure check
   failed, which would otherwise delete the settled charge.

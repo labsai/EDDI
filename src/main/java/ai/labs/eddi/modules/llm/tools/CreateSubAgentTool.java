@@ -748,7 +748,7 @@ public class CreateSubAgentTool {
                         throw startFailure;
                     }
                     conversationId = convResult.conversationId();
-                    hold.started(conversationId);
+                    boolean calleeRecorded = hold.started(conversationId);
 
                     // One allowance for both turns: the start turn's spend is not handed to
                     // the message turn again.
@@ -771,6 +771,14 @@ public class CreateSubAgentTool {
                             charged = true;
                             throw new IConversationService.ConversationAwaitingApprovalException(
                                     "the sub-agent's start turn is awaiting approval");
+                        }
+                        if (!calleeRecorded) {
+                            // As converse_with_agent: no message, and the start turn's spend
+                            // charged.
+                            hold.charge(budget, startCost);
+                            hold.finish(startCost);
+                            charged = true;
+                            throw new IllegalStateException("the sub-agent's budget could not be recorded, so the message was not sent");
                         }
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {

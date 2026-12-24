@@ -545,6 +545,7 @@ public class ConverseWithAgentTool {
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;
+            boolean calleeRecorded = true;
             messageAllowance = remaining;
             delegatedAllowance = remaining;
             if (conversationId == null || conversationId.isBlank()) {
@@ -553,7 +554,7 @@ public class ConverseWithAgentTool {
                             DEFAULT_ENV, agentId, scope != null ? scope.delegateUserId() : userId, delegationContext);
                     conversationId = convResult.conversationId();
                     startedHere = true;
-                    hold.started(conversationId);
+                    calleeRecorded = hold.started(conversationId);
                     // Recorded before anything else can fail: this conversation started
                     // it, so it — and only it — may receive this conversation's files.
                     if (shareBinding != null) {
@@ -601,6 +602,18 @@ public class ConverseWithAgentTool {
                             return refuseScopedPause(agentId, conversationId, startCost, hold);
                         }
                         return pausedForApprovalMessage(conversationId, null);
+                    }
+                    if (!calleeRecorded) {
+                        // As for a continued conversation, the message is not sent. The start turn
+                        // ran: its spend is charged.
+                        hold.charge(budget, startCost);
+                        hold.finish(startCost);
+                        settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_unrecorded");
+                        }
+                        return "⚠️ Agent '%s' was started but not sent the message: the delegation's budget could not be recorded. Try again later."
+                                .formatted(agentId);
                     }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {

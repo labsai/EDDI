@@ -49,9 +49,12 @@ public final class DelegationCharges {
             IData<Object> reachedBy = step.getData(CONTEXT_ID);
             String own = reachedBy != null ? contextValue(reachedBy.getResult()) : null;
             if (own != null) {
-                spend.remove(own);
-                double others = spend.values().stream().mapToDouble(Double::doubleValue).sum();
-                spend.put(own, Math.max(0.0, ConversationMemory.recordedSpend(step) - others));
+                // Cost it inherited is this delegation's only where noted above.
+                IData<Object> discarded = step.getData(MemoryKeys.AUDIT_DISCARDED_COST);
+                double unnoted = discarded != null && discarded.getResult() instanceof Number cost && cost.doubleValue() > 0.0
+                        ? cost.doubleValue()
+                        : 0.0;
+                spend.merge(own, Math.max(0.0, ConversationMemory.recordedSpend(step) - unnoted), Double::sum);
             }
             spend.forEach((id, usd) -> {
                 if (usd > 0.0) {

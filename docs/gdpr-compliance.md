@@ -839,7 +839,10 @@ consequence of a deployment condition the guarantee states it relies on:
    conversation is gone — and it holds only the conversation id and a time.
    **Upgrade every node before relying on the guarantee**, and re-run erasures
    made during the rollout (or after such a rollback) on an upgraded node where
-   they must complete immediately.
+   they must complete immediately. The same applies to the spend outbox: an erasure
+   coordinated by a release without it neither deletes nor exports the charges still
+   queued there, so finish the rollout before erasing, and before a rollback let the
+   outbox drain.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
 document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
