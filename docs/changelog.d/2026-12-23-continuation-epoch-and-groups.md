@@ -23,6 +23,7 @@ write and enable the schedule again; the job then carried on although the cancel
   takes the new epoch and arms a job while the cancel is still deleting keeps that job's schedule, and it is not
   counted as cancelled. The end of a conversation and a user's erasure still delete everything. No store change.
   A schedule row that cannot be decoded is no longer removed by a cancel; the end of the conversation removes it.
+  The cancel reads every row of the conversation, not the first 100, so none without an epoch is left behind.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.

@@ -209,9 +209,10 @@ public class ConversationContinuations {
     public static final String DISABLED_ABANDONED = "continuation-abandoned";
 
     /**
-     * How many of a conversation's continuation rows {@link #disarm} reads to fence
-     * the recoveries in flight: a conversation holds at most its latest spent
-     * continuation, the pending one and a recovery's row or two.
+     * How many of a conversation's continuation rows {@link #disarm} reads at first
+     * ({@link #allRows} reads on when that is not all): a conversation holds at
+     * most its latest spent continuation, the pending one and a recovery's row or
+     * two.
      */
     static final int FENCE_SCAN_LIMIT = 100;
 
@@ -1292,37 +1293,44 @@ public class ConversationContinuations {
         String name = scheduleName(conversationId);
         int pending = 0;
         int stuck = 0;
-        List<ScheduleConfiguration> rows;
-        int removed;
-        do {
-            removed = 0;
-            rows = scheduleStore.readSchedulesByName(name, FENCE_SCAN_LIMIT);
-            for (ScheduleConfiguration row : rows) {
-                if (!before.contains(row.getId()) && (withdrawal == null || !withdrawal.covers(armOf(row)))) {
-                    continue;
-                }
-                boolean canFire = row.isEnabled() || ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(row.getDisabledReason());
-                try {
-                    scheduleStore.deleteSchedule(row.getId());
-                    removed++;
-                    pending += canFire ? 1 : 0;
-                } catch (Exception e) {
-                    LOGGER.warnf("Could not delete a continuation schedule of conversation %s: %s", sanitize(conversationId), e.getMessage());
-                    stuck += canFire ? 1 : 0;
-                }
+        for (ScheduleConfiguration row : allRows(name)) {
+            if (!before.contains(row.getId()) && (withdrawal == null || !withdrawal.covers(armOf(row)))) {
+                continue;
             }
-            // A full page may hide more rows; go on while it shrinks.
-        } while (removed > 0 && rows.size() >= FENCE_SCAN_LIMIT);
+            boolean canFire = row.isEnabled() || ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(row.getDisabledReason());
+            try {
+                scheduleStore.deleteSchedule(row.getId());
+                pending += canFire ? 1 : 0;
+            } catch (Exception e) {
+                LOGGER.warnf("Could not delete a continuation schedule of conversation %s: %s", sanitize(conversationId), e.getMessage());
+                stuck += canFire ? 1 : 0;
+            }
+        }
         if (stuck > 0) {
             throw new IResourceStore.ResourceStoreException(stuck + " continuation schedule(s) that can still fire were not deleted");
         }
         return pending;
     }
 
+    /**
+     * Every row under {@code name}. The store has no offset, so the read is widened
+     * until it is not cut off: a row left unread would not be fenced or listed, and
+     * one without an epoch is not covered by the recorded withdrawal either.
+     */
+    private List<ScheduleConfiguration> allRows(String name) throws IResourceStore.ResourceStoreException {
+        int limit = FENCE_SCAN_LIMIT;
+        List<ScheduleConfiguration> rows = scheduleStore.readSchedulesByName(name, limit);
+        while (rows.size() >= limit) {
+            limit *= 4;
+            rows = scheduleStore.readSchedulesByName(name, limit);
+        }
+        return rows;
+    }
+
     /** Adds the ids of the rows the conversation has now. Never throws. */
     private void rememberRows(String conversationId, KnownDecisions known) {
         try {
-            for (ScheduleConfiguration row : scheduleStore.readSchedulesByName(scheduleName(conversationId), FENCE_SCAN_LIMIT)) {
+            for (ScheduleConfiguration row : allRows(scheduleName(conversationId))) {
                 known.rows.add(row.getId());
             }
         } catch (Exception e) {
@@ -1448,7 +1456,7 @@ public class ConversationContinuations {
                 // Every other recovery in flight too: one that read an older decision just
                 // before a newer turn replaced it has its row already, still disabled, and
                 // must not enable it after this cancel.
-                for (ScheduleConfiguration row : scheduleStore.readSchedulesByName(scheduleName(conversationId), FENCE_SCAN_LIMIT)) {
+                for (ScheduleConfiguration row : allRows(scheduleName(conversationId))) {
                     boolean arming = !row.isEnabled() && DISABLED_ARMING.equals(row.getDisabledReason());
                     Long epoch = armOf(row).epoch();
                     known.rows.add(row.getId());

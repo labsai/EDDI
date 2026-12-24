@@ -940,6 +940,24 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("backends")
+    @DisplayName("cancel removes rows without an epoch beyond the first page too")
+    void cancelRemovesMoreRowsWithoutAnEpochThanOnePage(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                                        Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = scheduleFactory.get();
+        String id = storeDecidingTurn(store);
+        for (int i = 0; i < 105; i++) {
+            assertTrue(schedules.createScheduleIfAbsent(schedule(UUID.randomUUID().toString(), id)));
+        }
+
+        assertNotEquals(ConversationContinuations.WITHDRAWAL_FAILED, continuationsOver(schedules, store).disarm(id), backend);
+
+        assertEquals(List.of(), schedules.readSchedulesByName(ConversationContinuations.scheduleName(id), 1000), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
     @DisplayName("the end of a conversation removes every row, one of the current epoch included")
     void endRemovesEveryRow(String backend, Supplier<IConversationMemoryStore> conversationFactory,
                             Supplier<IScheduleStore> scheduleFactory)
