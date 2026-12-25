@@ -785,6 +785,7 @@ class ComposeStackTest {
             List.of("docker-compose.yml", "docker-compose.ollama.yml", "docker-compose.ollama-nvidia.yml"),
             List.of("docker-compose.yml", "docker-compose.chroma.yml"),
             List.of("docker-compose.yml", "docker-compose.mcp-sidecar.yml"),
+            List.of("docker-compose.yml", "docker-compose.auth.yml", "docker-compose.mcp-sidecar.yml"),
             List.of("docker-compose.cluster.yml"),
             List.of("docker-compose.openwebui.yml"));
 
