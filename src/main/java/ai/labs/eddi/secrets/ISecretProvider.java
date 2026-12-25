@@ -9,6 +9,7 @@ import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -542,6 +543,43 @@ public interface ISecretProvider {
 
     // === Exception types ===
 
+    /**
+     * The metadata of a secret exactly as it is stored, without the check
+     * {@link #getMetadata} makes on its grant.
+     * <p>
+     * For showing a secret to an administrator, who has to be able to look at a
+     * grant in order to repair it. <b>Never for an access decision</b>: use
+     * {@link #getMetadata} or {@link #resolveWithMetadata} for those.
+     */
+    default SecretMetadata getStoredMetadata(SecretReference reference) throws SecretNotFoundException, SecretProviderException {
+        return getMetadata(reference);
+    }
+
+    /**
+     * The key names of {@code tenantId} whose grant is not believed and which are
+     * therefore not handed out until an administrator confirms them — see
+     * {@link GrantIntegrityException}. Empty when the provider makes no such check.
+     */
+    default Set<String> unverifiedGrantKeys(String tenantId) throws SecretProviderException {
+        return Set.of();
+    }
+
+    /**
+     * An administrator's confirmation that grants are right as they are stored: the
+     * secrets named become usable again with exactly the stored
+     * {@code allowedAgents} and {@code allowedHosts}.
+     *
+     * @param tenantId
+     *            the tenant, or {@code null} for every tenant
+     * @param keyName
+     *            one key of {@code tenantId}, or {@code null} for all of its keys
+     * @return the metadata of every secret whose grant was confirmed by this call;
+     *         empty when none needed it
+     */
+    default List<SecretMetadata> acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+        return List.of();
+    }
+
     class SecretNotFoundException extends Exception {
         public SecretNotFoundException(String message) {
             super(message);
@@ -563,6 +601,18 @@ public interface ISecretProvider {
      * Carries the grant as it now stands, so the caller can show it rather than
      * re-read it.
      */
+    /**
+     * A secret's grant — who may use it, or where it may be sent — is stored in a
+     * state this deployment did not write, so it is not believed and the secret is
+     * not handed out. The message is written for an administrator and names the
+     * call that confirms the stored grant.
+     */
+    class GrantIntegrityException extends SecretProviderException {
+        public GrantIntegrityException(String message) {
+            super(message);
+        }
+    }
+
     class GrantConflictException extends SecretProviderException {
         private final List<String> currentAllowedAgents;
 

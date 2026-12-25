@@ -96,6 +96,61 @@ class ConnectionGrantResealerTest {
         return store.find(TENANT, connectionName, principal).orElseThrow();
     }
 
+    /**
+     * Stands in for the vault's binding pass: a ciphertext starting with
+     * {@code unbound:} is one sealed before context binding and comes back bound on
+     * the same generation; anything else is bound already and comes back as the
+     * very same instance.
+     */
+    private static Resealer bind() {
+        return (sealed, context) -> {
+            if (sealed == null || sealed.ciphertext() == null || !sealed.ciphertext().startsWith("unbound:")) {
+                return sealed;
+            }
+            if (sealed.ciphertext().contains("corrupt")) {
+                throw new IllegalStateException("cannot be opened");
+            }
+            return new SealedValue("bound:" + sealed.ciphertext().substring("unbound:".length()), "iv-bound", sealed.dekId());
+        };
+    }
+
+    @Test
+    @DisplayName("the binding pass rewrites only grants that hold an unbound token, on the generation they are on")
+    void bindsUnboundTokensInPlace() {
+        ConnectionGrant unbound = grant("jira", "alice", GEN_1, true);
+        unbound.setEncryptedAccessToken("unbound:access-alice");
+        unbound.setEncryptedRefreshToken("unbound:refresh-alice");
+        store.upsert(unbound);
+        store.upsert(grant("drive", "bob", GEN_1, true));
+        long bobVersion = stored("drive", "bob").getVersion();
+
+        assertEquals(0, resealer.rebindAll(TENANT, bind()));
+
+        var alice = stored("jira", "alice");
+        assertEquals("bound:access-alice", alice.getEncryptedAccessToken());
+        assertEquals("bound:refresh-alice", alice.getEncryptedRefreshToken());
+        assertEquals("iv-bound", alice.getAccessTokenIv());
+        assertEquals(GEN_1, alice.getDekId(), "binding is not a rotation");
+        assertEquals(bobVersion, stored("drive", "bob").getVersion(), "a grant that is bound already is not written");
+        assertEquals(0, resealer.rebindAll(TENANT, bind()), "a second pass has nothing to do");
+    }
+
+    @Test
+    @DisplayName("a grant the binding pass cannot open is counted and the rest of the tenant goes on")
+    void bindingPassSkipsWhatItCannotOpen() {
+        ConnectionGrant corrupt = grant("jira", "alice", GEN_1, false);
+        corrupt.setEncryptedAccessToken("unbound:corrupt");
+        store.upsert(corrupt);
+        ConnectionGrant unbound = grant("drive", "bob", GEN_1, false);
+        unbound.setEncryptedAccessToken("unbound:access-bob");
+        store.upsert(unbound);
+
+        assertEquals(1, resealer.rebindAll(TENANT, bind()));
+
+        assertEquals("unbound:corrupt", stored("jira", "alice").getEncryptedAccessToken());
+        assertEquals("bound:access-bob", stored("drive", "bob").getEncryptedAccessToken());
+    }
+
     @Test
     @DisplayName("a fully swept tenant reports nothing outstanding")
     void movesEveryGrantOntoTheActiveGeneration() {

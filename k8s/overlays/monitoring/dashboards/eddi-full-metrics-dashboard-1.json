@@ -5124,7 +5124,7 @@
 ,"type":"timeseries"
 ,"title":"MCP approvals cancelled"
 ,"datasource":{"type":"prometheus","uid":"${datasource}"}
-,"description":"`eddi_mcp_hitl_cancelled_total`"
+,"description":"`eddi_mcp_hitl_cancelled_total`, and `eddi_mcp_session_refused_total`: MCP requests that named a session another account opened."
 ,"gridPos":{"h":7,"w":8,"x":8,"y":35}
 ,"targets":[
 {
@@ -5134,6 +5134,14 @@
 ,"editorMode":"code"
 ,"range":true
 ,"legendFormat":"{{surface}}"
+}
+,{
+"refId":"B"
+,"expr":"sum(rate(eddi_mcp_session_refused_total{job=~\"$job\"}[$__rate_interval])) or on() vector(0)"
+,"datasource":{"type":"prometheus","uid":"${datasource}"}
+,"editorMode":"code"
+,"range":true
+,"legendFormat":"session named by another account (404)"
 }
 ]
 ,"fieldConfig":{

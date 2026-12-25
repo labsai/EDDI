@@ -94,6 +94,62 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
     }
 
     /**
+     * Binds grants whose tokens were sealed before context binding existed, on the
+     * generation they are on. The same guarded write as {@link #resealAll}, for the
+     * same reason: a refresh that completes meanwhile must win.
+     */
+    @Override
+    public int rebindAll(String tenantId, Resealer rebinder) {
+        int left = 0;
+        for (ConnectionGrant grant : grantStore.findByTenant(tenantId)) {
+            try {
+                if (!rebind(tenantId, grant, rebinder)) {
+                    left++;
+                }
+            } catch (RuntimeException e) {
+                // Cannot be opened at all, or is not opened under the current setting:
+                // counted, and the rest of the tenant goes on.
+                left++;
+                LOGGER.debugf("The grant for connection '%s' of tenant '%s' could not be bound to its row (%s)",
+                        sanitize(grant.getConnectionName()), sanitize(tenantId), e.getClass().getSimpleName());
+            }
+        }
+        return left;
+    }
+
+    /** @return whether both tokens of the grant are bound when this returns */
+    private boolean rebind(String tenantId, ConnectionGrant grant, Resealer rebinder) {
+        ConnectionGrant current = grant;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (current == null) {
+                return true; // Disconnected meanwhile: nothing left to bind.
+            }
+            SealedValue storedAccess = sealedAccessToken(current);
+            SealedValue storedRefresh = sealedRefreshToken(current);
+            SealedValue access = rebinder.reseal(storedAccess,
+                    ConnectionGrant.accessTokenContext(current.getConnectionName(), current.getPrincipal()));
+            SealedValue refresh = rebinder.reseal(storedRefresh,
+                    ConnectionGrant.refreshTokenContext(current.getConnectionName(), current.getPrincipal()));
+            if (access == storedAccess && refresh == storedRefresh) {
+                return true;
+            }
+            long expectedVersion = current.getVersion();
+            // As in migrate(): the credential binding is tied to the access token's IV.
+            String binding = current.boundFingerprint();
+            current.setEncryptedAccessToken(access == null ? null : access.ciphertext());
+            current.setAccessTokenIv(access == null ? null : access.iv());
+            current.setEncryptedRefreshToken(refresh == null ? null : refresh.ciphertext());
+            current.setRefreshTokenIv(refresh == null ? null : refresh.iv());
+            current.bindTo(binding);
+            if (grantStore.updateSealedTokens(current, expectedVersion)) {
+                return true;
+            }
+            current = grantStore.find(tenantId, grant.getConnectionName(), grant.getPrincipal()).orElse(null);
+        }
+        return false;
+    }
+
+    /**
      * Deletes the tenant's grants when its vault is reset. Their tokens were sealed
      * with DEKs that are about to be deleted; a user who had linked an account sees
      * it as disconnected and links it again, which is the only honest outcome once

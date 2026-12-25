@@ -182,14 +182,54 @@ public interface IRestSecretStore {
      * @param tenantId
      *            the tenant namespace
      * @return a {@link SecretListing} per secret: its metadata without the
-     *         checksum, plus {@code unrestrictedDestination} and, once a startup
-     *         scan has run, {@code referencedBy}
+     *         checksum, plus {@code unrestrictedDestination}, once a startup scan
+     *         has run {@code referencedBy}, and {@code grantUnverified} on a secret
+     *         whose grant must be confirmed before it is handed out again
      */
     @GET
     @Path("/{tenantId}")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "List all secrets for a tenant")
     Response listSecrets(@PathParam("tenantId") String tenantId);
+
+    /**
+     * Confirm the grant of one secret as it is stored.
+     * <p>
+     * A secret whose {@code allowedAgents} or {@code allowedHosts} was changed
+     * outside EDDI is not handed out (the listing marks it
+     * {@code grantUnverified}). After looking at the two lists, an administrator
+     * confirms them here and the secret works again with exactly those lists. To
+     * change a list instead, use {@code PUT …/grant}. A secret that needs no
+     * confirmation is left as it is.
+     *
+     * @return 200 with {@code accepted} (whether anything had to be confirmed) and
+     *         the secret's metadata, 404 if it does not exist
+     */
+    @POST
+    @Path("/{tenantId}/{keyName}/grant/accept")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(summary = "Confirm a secret's stored grant",
+               description = "For a secret the listing marks grantUnverified: its allowedAgents or allowedHosts were changed outside "
+                       + "EDDI, so it is not handed out. Confirms both lists as stored. Review them first (GET on the secret).")
+    Response acceptStoredGrant(@PathParam("tenantId") String tenantId, @PathParam("keyName") String keyName);
+
+    /**
+     * Confirm the stored grant of every secret that needs it, in every tenant — for
+     * after a restore of the secrets from another copy, or a rollback to an EDDI
+     * version that did not tag grant lists.
+     *
+     * @return 200 with the secrets that were confirmed and the lists that now count
+     *         for each, so the caller sees what was accepted
+     */
+    @POST
+    @Path("/admin/accept-stored-grants")
+    @Produces(MediaType.APPLICATION_JSON)
+    @RolesAllowed("eddi-admin")
+    @Operation(summary = "Confirm the stored grants of all secrets",
+               description = "Confirms allowedAgents and allowedHosts as stored for every secret marked grantUnverified, in every "
+                       + "tenant, and returns them. Use after restoring secrets from another copy; review the returned lists.")
+    Response acceptStoredGrants();
 
     /**
      * Health check for the vault.

@@ -7,6 +7,7 @@ import {
   getVaultHealth,
   rotateSecret,
   rotateDek,
+  acceptStoredGrant,
   rotateKek,
   resetTenant,
   findSecret,
@@ -224,6 +225,22 @@ export function useRotateSecret() {
       return rotateSecret(args.tenantId, args.keyName, args.newValue);
     },
     onSettled: (_data, _err, vars) => {
+      qc.invalidateQueries({
+        queryKey: secretKeys.list(vars.tenantId),
+      });
+    },
+  });
+}
+
+/**
+ * Confirm the stored grant of a secret the listing marks `grantUnverified`.
+ * Invalidates the tenant list, where the mark then disappears.
+ */
+export function useAcceptStoredGrant() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { tenantId: string; keyName: string }) => acceptStoredGrant(args.tenantId, args.keyName),
+    onSuccess: (_data, vars) => {
       qc.invalidateQueries({
         queryKey: secretKeys.list(vars.tenantId),
       });

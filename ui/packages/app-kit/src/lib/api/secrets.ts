@@ -20,6 +20,13 @@ export interface SecretMetadata {
    * than the field.
    */
   allowedHosts?: string[];
+  /**
+   * `true` when the stored grant (allowed agents or allowed hosts) was changed
+   * outside EDDI, so the vault does not hand the secret out until an
+   * administrator has confirmed it ({@link acceptStoredGrant}). Only on the
+   * tenant listing, and absent otherwise.
+   */
+  grantUnverified?: boolean;
 }
 
 export interface SecretStoreRequest {
@@ -626,6 +633,21 @@ export async function findSecret(
 }
 
 /* ─── Key lifecycle (crypto-key operations) ─── */
+
+/**
+ * Confirm a secret's grant as it is stored, for a secret the listing marks
+ * `grantUnverified`. The secret is handed out again to exactly the allowed
+ * agents and hosts it shows. Maps to `POST /{tenantId}/{keyName}/grant/accept`.
+ */
+export async function acceptStoredGrant(tenantId: string, keyName: string): Promise<void> {
+  const res = await api.authorizedFetch(
+    `${api.getBaseUrl()}${secretPath(tenantId, keyName)}/grant/accept`,
+    { method: "POST", headers: api.getAuthHeader() },
+  );
+  if (!res.ok) {
+    await throwVaultError(res, "confirm the grant");
+  }
+}
 
 /**
  * Rotate the Data Encryption Key (DEK) for a tenant.

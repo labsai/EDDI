@@ -220,7 +220,7 @@ class VaultLegacySealingRetirementTest {
     @DisplayName("with eddi.vault.accept-unbound-legacy-data=false a legacy row no longer opens, and is not re-sealed")
     void unboundFallbackCanBeRetiredForSecrets() throws Exception {
         seedLegacy("legacy", "legacy-value");
-        provider.acceptUnboundLegacyData = false;
+        provider.acceptUnboundLegacyData = Optional.of(false);
 
         assertThrows(ISecretProvider.SecretProviderException.class, () -> provider.resolve(new SecretReference("acme", "legacy")));
         assertEquals(0, persistence.resealInPlaceCalls);
