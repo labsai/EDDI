@@ -65,6 +65,10 @@ export interface UserDataExport {
   conversationsTruncated: boolean;
   /** Conversations the exporter could not load, and which are therefore absent. */
   failedConversationIds: string[];
+  /** Sections a database error left empty or incomplete; a new export may fill them. */
+  failedCategories: string[];
+  /** Whether the user has more audit entries than the bundle may hold. */
+  auditEntriesTruncated: boolean;
   /**
    * Personal-data categories this exporter does not reach yet.
    *
@@ -153,16 +157,22 @@ function normaliseDeletion(
 function normaliseExport(data: UserDataExport, status: number): UserDataExport {
   const omittedCategories = data?.omittedCategories ?? [];
   const failedConversationIds = data?.failedConversationIds ?? [];
+  const failedCategories = data?.failedCategories ?? [];
+  const auditEntriesTruncated = data?.auditEntriesTruncated ?? false;
   const truncated = data?.conversationsTruncated ?? false;
   return {
     ...data,
     omittedCategories,
     failedConversationIds,
+    failedCategories,
+    auditEntriesTruncated,
     conversationsTruncated: truncated,
     complete:
       data?.complete ??
       (status !== MULTI_STATUS &&
         !truncated &&
+        !auditEntriesTruncated &&
+        failedCategories.length === 0 &&
         omittedCategories.length === 0 &&
         failedConversationIds.length === 0),
   };

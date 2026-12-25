@@ -4762,6 +4762,18 @@
     "sharedArtifactsDeleted": "साझा आर्टिफ़ैक्ट हटाए गए",
     "schedulesDeleted": "शेड्यूल हटाए गए",
     "teamDocumentsDeleted": "टीम दस्तावेज़ हटाए गए",
+    "failedCategories": "डेटाबेस पढ़ा नहीं जा सका, इसलिए अनुपस्थित: {{sections}}। कुछ मिनट बाद फिर से निर्यात करें; फिर भी अनुपस्थित हो तो सर्वर लॉग देखें।",
+    "auditEntriesTruncated": "केवल नवीनतम 10,000 ऑडिट प्रविष्टियाँ शामिल हैं। पुरानी प्रविष्टियाँ ऑडिट लेजर में हैं।",
+    "section": {
+      "memories": "स्मृतियाँ",
+      "conversations": "वार्तालाप",
+      "managedConversations": "प्रबंधित वार्तालाप",
+      "auditEntries": "ऑडिट प्रविष्टियाँ",
+      "groupConversations": "समूह चर्चाएँ",
+      "sharedArtifacts": "साझा आर्टिफ़ैक्ट",
+      "attachments": "अनुलग्नक",
+      "connectionGrants": "लिंक किए गए खाते"
+    },
     "conversationsTruncated_one": "वार्तालापों की सीमा लगी — उपयोगकर्ता के कुल {{count}} हैं।",
     "conversationsTruncated_other": "वार्तालापों की सीमा लगी — उपयोगकर्ता के कुल {{count}} हैं।",
     "failedConversations_one": "{{count}} वार्तालाप पढ़ा नहीं जा सका और बंडल में अनुपस्थित है।",

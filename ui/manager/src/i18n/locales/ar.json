@@ -4910,6 +4910,18 @@
     "sharedArtifactsDeleted": "تم حذف العناصر المشتركة",
     "schedulesDeleted": "تم حذف الجداول الزمنية",
     "teamDocumentsDeleted": "تم حذف مستندات الفريق",
+    "failedCategories": "مفقود لأن قاعدة البيانات تعذّرت قراءتها: {{sections}}. أعد التصدير بعد بضع دقائق؛ وإن ظل مفقودًا فراجع سجل الخادم.",
+    "auditEntriesTruncated": "لا تتضمن الحزمة سوى أحدث 10,000 إدخال تدقيق. تجد الأقدم في سجل التدقيق.",
+    "section": {
+      "memories": "الذكريات",
+      "conversations": "المحادثات",
+      "managedConversations": "المحادثات المُدارة",
+      "auditEntries": "إدخالات التدقيق",
+      "groupConversations": "نقاشات المجموعات",
+      "sharedArtifacts": "المخرجات المشتركة",
+      "attachments": "المرفقات",
+      "connectionGrants": "الحسابات المرتبطة"
+    },
     "conversationsTruncated_zero": "لم تُقتطع أي محادثات.",
     "conversationsTruncated_one": "اقتُطعت المحادثات — لدى المستخدم محادثة واحدة إجمالاً.",
     "conversationsTruncated_two": "اقتُطعت المحادثات — لدى المستخدم محادثتان إجمالاً.",

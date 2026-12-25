@@ -4762,6 +4762,18 @@
     "sharedArtifactsDeleted": "ลบอาร์ติแฟกต์ที่แชร์แล้ว",
     "schedulesDeleted": "ลบกำหนดการแล้ว",
     "teamDocumentsDeleted": "ลบเอกสารของทีมแล้ว",
+    "failedCategories": "ขาดหายไปเพราะอ่านฐานข้อมูลไม่ได้: {{sections}} โปรดส่งออกอีกครั้งในอีกไม่กี่นาที หากยังขาดอยู่ ให้ตรวจสอบบันทึกของเซิร์ฟเวอร์",
+    "auditEntriesTruncated": "มีเฉพาะรายการตรวจสอบล่าสุด 10,000 รายการ รายการที่เก่ากว่าดูได้จากบัญชีแยกประเภทการตรวจสอบ",
+    "section": {
+      "memories": "ความทรงจำ",
+      "conversations": "การสนทนา",
+      "managedConversations": "การสนทนาที่จัดการ",
+      "auditEntries": "รายการตรวจสอบ",
+      "groupConversations": "การอภิปรายกลุ่ม",
+      "sharedArtifacts": "อาร์ติแฟกต์ที่แชร์",
+      "attachments": "ไฟล์แนบ",
+      "connectionGrants": "บัญชีที่เชื่อมโยง"
+    },
     "conversationsTruncated_other": "การสนทนาถูกจำกัด — ผู้ใช้มีทั้งหมด {{count}} รายการ",
     "failedConversations_other": "ไม่สามารถอ่านการสนทนา {{count}} รายการ และไม่อยู่ในชุดข้อมูล",
     "conversationsTruncated_one": "การสนทนาถูกจำกัด — ผู้ใช้มีทั้งหมด {{count}} รายการ",

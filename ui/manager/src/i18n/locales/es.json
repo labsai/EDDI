@@ -4799,6 +4799,18 @@
     "sharedArtifactsDeleted": "Artefactos compartidos eliminados",
     "schedulesDeleted": "Programaciones eliminadas",
     "teamDocumentsDeleted": "Documentos de equipo eliminados",
+    "failedCategories": "Falta porque no se pudo leer la base de datos: {{sections}}. Vuelva a exportar en unos minutos; si sigue faltando, revise el registro del servidor.",
+    "auditEntriesTruncated": "Solo se incluyen las 10.000 entradas de auditoría más recientes. Las anteriores están en el registro de auditoría.",
+    "section": {
+      "memories": "Recuerdos",
+      "conversations": "Conversaciones",
+      "managedConversations": "Conversaciones gestionadas",
+      "auditEntries": "Entradas de auditoría",
+      "groupConversations": "Debates de grupo",
+      "sharedArtifacts": "Artefactos compartidos",
+      "attachments": "Archivos adjuntos",
+      "connectionGrants": "Cuentas vinculadas"
+    },
     "conversationsTruncated_one": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "conversationsTruncated_other": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "failedConversations_one": "No se pudo leer {{count}} conversación y falta en el paquete.",

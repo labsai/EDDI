@@ -4762,6 +4762,18 @@
     "sharedArtifactsDeleted": "已删除共享工件",
     "schedulesDeleted": "已删除计划任务",
     "teamDocumentsDeleted": "已删除团队文档",
+    "failedCategories": "由于无法读取数据库，缺少以下内容：{{sections}}。请几分钟后重新导出；如果仍然缺少，请查看服务器日志。",
+    "auditEntriesTruncated": "仅包含最新的 10,000 条审计条目。更早的条目请从审计账本获取。",
+    "section": {
+      "memories": "记忆",
+      "conversations": "会话",
+      "managedConversations": "托管会话",
+      "auditEntries": "审计条目",
+      "groupConversations": "群组讨论",
+      "sharedArtifacts": "共享工件",
+      "attachments": "附件",
+      "connectionGrants": "关联账户"
+    },
     "conversationsTruncated_other": "会话已被截断 — 该用户共有 {{count}} 个。",
     "failedConversations_other": "有 {{count}} 个会话无法读取，未包含在数据包中。",
     "conversationsTruncated_one": "会话已被截断 — 该用户共有 {{count}} 个。",

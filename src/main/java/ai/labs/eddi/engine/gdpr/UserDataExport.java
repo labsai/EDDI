@@ -76,14 +76,19 @@ import java.util.Map;
  * @param sharedArtifactsTruncated
  *            true when that cap bit — the bundle is then incomplete
  * @param failedCategories
- *            categories whose export failed outright (a store error), so they
- *            are absent rather than empty. Counts against {@link #complete()}
+ *            sections a store error left empty or incomplete, by the name of
+ *            the section; exporting again may fill them. Counts against
+ *            {@link #complete()}
  * @param notices
  *            what the caller must act on although nothing failed — data a
  *            participant deliberately did not export (an unverified directory
  *            e-mail address, say) and the remedy, each prefixed with the
  *            participant's name; never an identifier. Does not affect
  *            {@link #complete()}
+ * @param auditEntriesTruncated
+ *            true when the user has more audit entries than the cap, so
+ *            {@code auditEntries} holds only the newest — the bundle is then
+ *            incomplete
  *
  * @author ginccc
  * @since 6.0.0
@@ -106,7 +111,25 @@ public record UserDataExport(
         List<SharedArtifactExportEntry> sharedArtifacts,
         boolean sharedArtifactsTruncated,
         List<String> failedCategories,
-        List<String> notices) {
+        List<String> notices,
+        boolean auditEntriesTruncated) {
+
+    /**
+     * Backward-compatible constructor for the shape that predates
+     * {@code auditEntriesTruncated} — not truncated.
+     */
+    public UserDataExport(String userId, Instant exportedAt, List<UserMemoryEntry> memories,
+            List<ConversationExportEntry> conversations, List<UserConversation> managedConversations,
+            List<AuditExportEntry> auditEntries, List<AttachmentExportEntry> attachments,
+            int totalConversations, boolean conversationsTruncated, List<String> failedConversationIds,
+            List<ConnectionGrantExportEntry> connectionGrants, Map<String, Object> additionalData,
+            List<GroupConversationExportEntry> groupConversations, boolean groupConversationsTruncated,
+            List<SharedArtifactExportEntry> sharedArtifacts, boolean sharedArtifactsTruncated, List<String> failedCategories,
+            List<String> notices) {
+        this(userId, exportedAt, memories, conversations, managedConversations, auditEntries, attachments, totalConversations,
+                conversationsTruncated, failedConversationIds, connectionGrants, additionalData, groupConversations,
+                groupConversationsTruncated, sharedArtifacts, sharedArtifactsTruncated, failedCategories, notices, false);
+    }
 
     /**
      * Backward-compatible constructor for the shape that predates {@code notices} —
@@ -271,13 +294,14 @@ public record UserDataExport(
      * conversation the exporter could not load is missing from the bundle whether
      * the cap or a failed read is why. That third term is masked today by the
      * omitted categories always being non-empty — it becomes the load-bearing one
-     * the moment the remaining exporters land. So do the group-conversation and
-     * shared-artifact caps and {@link #failedCategories()}.
+     * the moment the remaining exporters land. So do the audit, group-conversation
+     * and shared-artifact caps and {@link #failedCategories()}.
      */
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public boolean complete() {
         return !conversationsTruncated && failedConversationIds.isEmpty() && omittedCategories().isEmpty()
                 && !additionalData.containsValue(EXPORT_FAILED) && !groupConversationsTruncated && !sharedArtifactsTruncated
+                && !auditEntriesTruncated
                 && failedCategories.isEmpty() && additionalData.values().stream().noneMatch(UserDataExport::isSectionTruncated);
     }
 

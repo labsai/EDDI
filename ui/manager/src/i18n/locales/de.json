@@ -4762,6 +4762,18 @@
     "sharedArtifactsDeleted": "Geteilte Artefakte gelöscht",
     "schedulesDeleted": "Zeitpläne gelöscht",
     "teamDocumentsDeleted": "Teamdokumente gelöscht",
+    "failedCategories": "Fehlt, weil die Datenbank nicht gelesen werden konnte: {{sections}}. Exportieren Sie in ein paar Minuten erneut; fehlt es dann immer noch, prüfen Sie das Serverprotokoll.",
+    "auditEntriesTruncated": "Nur die neuesten 10.000 Audit-Einträge sind enthalten. Die älteren finden Sie im Audit-Ledger.",
+    "section": {
+      "memories": "Erinnerungen",
+      "conversations": "Gespräche",
+      "managedConversations": "Verwaltete Gespräche",
+      "auditEntries": "Audit-Einträge",
+      "groupConversations": "Gruppendiskussionen",
+      "sharedArtifacts": "Geteilte Artefakte",
+      "attachments": "Anhänge",
+      "connectionGrants": "Verknüpfte Konten"
+    },
     "conversationsTruncated_one": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "conversationsTruncated_other": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "failedConversations_one": "{{count}} Gespräch konnte nicht gelesen werden und fehlt im Paket.",

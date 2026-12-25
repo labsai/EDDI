@@ -1538,11 +1538,16 @@ public class GdprComplianceService {
      * compliance entry the caller writes.
      */
     private UserDataExport assembleExport(String userId, String pseudonym, Map<String, Object> exportDetails) {
+        // Sections a store error left empty or short. Named in the bundle and in the
+        // audit entry: an empty section otherwise reads as "nothing held".
+        var failedCategories = new LinkedHashSet<String>();
+
         // 1. User memories
         var memories = new ArrayList<UserMemoryEntry>();
         try {
             memories.addAll(userMemoryStore.getAllEntries(userId));
         } catch (Exception e) {
+            failedCategories.add("memories");
             LOGGER.errorf(e, "[GDPR] Failed to export memories [%s]", pseudonym);
         }
 
@@ -1553,6 +1558,9 @@ public class GdprComplianceService {
         try {
             conversationIds = conversationMemoryStore.getConversationIdsByUserId(userId);
         } catch (Exception e) {
+            failedCategories.add("conversations");
+            // Attachments are found through the conversations.
+            failedCategories.add("attachments");
             LOGGER.errorf(e, "[GDPR] Failed to resolve conversation ids for export [%s]", pseudonym);
         }
 
@@ -1625,19 +1633,24 @@ public class GdprComplianceService {
         try {
             managedConversations.addAll(userConversationStore.getAllForUser(userId));
         } catch (Exception e) {
+            failedCategories.add("managedConversations");
             LOGGER.errorf(e, "[GDPR] Failed to export managed conversations [%s]",
                     pseudonym);
         }
         // 4. Audit entries (capped at 10,000 to avoid excessive export size)
+        boolean auditEntriesTruncated = false;
         var auditExportEntries = new ArrayList<UserDataExport.AuditExportEntry>();
         try {
-            var auditEntries = auditStore.getEntriesByUserId(userId, 0, AUDIT_EXPORT_LIMIT);
-            for (var ae : auditEntries) {
+            // One more than the cap, so a full page tells "exactly the cap" from "more".
+            var auditEntries = auditStore.getEntriesByUserId(userId, 0, AUDIT_EXPORT_LIMIT + 1);
+            auditEntriesTruncated = auditEntries.size() > AUDIT_EXPORT_LIMIT;
+            for (var ae : auditEntries.subList(0, Math.min(auditEntries.size(), AUDIT_EXPORT_LIMIT))) {
                 auditExportEntries.add(new UserDataExport.AuditExportEntry(
                         ae.conversationId(), ae.agentId(), ae.taskType(),
                         ae.durationMs(), ae.llmDetail(), ae.timestamp()));
             }
         } catch (Exception e) {
+            failedCategories.add("auditEntries");
             LOGGER.errorf(e, "[GDPR] Failed to export audit entries [%s]",
                     pseudonym);
         }
@@ -1645,7 +1658,6 @@ public class GdprComplianceService {
         // 4b. Group discussions the user started (Art. 15/20 — erased as theirs by
         // step 5c of the cascade, so exported as theirs too), capped like the
         // conversations and reported as truncated when the cap bites.
-        var failedCategories = new ArrayList<String>();
         var groupConversationEntries = new ArrayList<UserDataExport.GroupConversationExportEntry>();
         boolean groupConversationsTruncated = false;
         Set<String> blobOwnerIds = new LinkedHashSet<>(conversationIds);
@@ -1713,12 +1725,14 @@ public class GdprComplianceService {
                     } catch (Exception e) {
                         // Isolate per conversation so one bad lookup doesn't truncate
                         // the whole export (mirrors the conversation-snapshot block above).
+                        failedCategories.add("attachments");
                         LOGGER.warnf("[GDPR] Skipping attachments for conversation %s during export: %s",
                                 convId, e.getMessage());
                     }
                 }
             }
         } catch (Exception e) {
+            failedCategories.add("attachments");
             LOGGER.errorf(e, "[GDPR] Failed to export attachment metadata [%s]", pseudonym);
         }
 
@@ -1735,6 +1749,7 @@ public class GdprComplianceService {
                 }
             }
         } catch (Exception e) {
+            failedCategories.add("connectionGrants");
             LOGGER.errorf(e, "[GDPR] Failed to export connection grants [%s]", pseudonym);
         }
 
@@ -1757,6 +1772,7 @@ public class GdprComplianceService {
         exportDetails.put("conversationsFailed", failedConversationIds.size());
         exportDetails.put("managedConversationsExported", managedConversations.size());
         exportDetails.put("auditEntriesExported", auditExportEntries.size());
+        exportDetails.put("auditEntriesTruncated", auditEntriesTruncated);
         exportDetails.put("attachmentsExported", attachmentEntries.size());
         exportDetails.put("connectionGrantsExported", connectionGrants.size());
         exportDetails.put("groupConversationsExported", groupConversationEntries.size());
@@ -1794,7 +1810,7 @@ public class GdprComplianceService {
                 conversations, managedConversations, auditExportEntries, attachmentEntries,
                 totalConversations, conversationsTruncated, failedConversationIds, connectionGrants, additionalData,
                 groupConversationEntries, groupConversationsTruncated, sharedArtifactEntries, sharedArtifactsTruncated,
-                failedCategories, notices);
+                List.copyOf(failedCategories), notices, auditEntriesTruncated);
     }
 
     // === Right to Restriction of Processing (GDPR Art. 18) ===

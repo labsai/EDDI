@@ -4799,6 +4799,18 @@
     "sharedArtifactsDeleted": "Artefactos partilhados eliminados",
     "schedulesDeleted": "Agendamentos eliminados",
     "teamDocumentsDeleted": "Documentos de equipa eliminados",
+    "failedCategories": "Em falta porque não foi possível ler a base de dados: {{sections}}. Exporte novamente dentro de alguns minutos; se continuar em falta, consulte o registo do servidor.",
+    "auditEntriesTruncated": "Só estão incluídas as 10 000 entradas de auditoria mais recentes. As anteriores estão no registo de auditoria.",
+    "section": {
+      "memories": "Memórias",
+      "conversations": "Conversas",
+      "managedConversations": "Conversas geridas",
+      "auditEntries": "Entradas de auditoria",
+      "groupConversations": "Discussões de grupo",
+      "sharedArtifacts": "Artefactos partilhados",
+      "attachments": "Anexos",
+      "connectionGrants": "Contas ligadas"
+    },
     "conversationsTruncated_one": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "conversationsTruncated_other": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "failedConversations_one": "{{count}} conversa não pôde ser lida e está ausente do pacote.",

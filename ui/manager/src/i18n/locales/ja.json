@@ -4762,6 +4762,18 @@
     "sharedArtifactsDeleted": "共有成果物削除数",
     "schedulesDeleted": "スケジュール削除数",
     "teamDocumentsDeleted": "チームドキュメント削除数",
+    "failedCategories": "データベースを読み取れなかったため、次の項目がありません: {{sections}}。数分後にもう一度エクスポートしてください。それでも含まれない場合は、サーバーログを確認してください。",
+    "auditEntriesTruncated": "最新の 10,000 件の監査エントリのみが含まれています。それより古いものは監査台帳から取得してください。",
+    "section": {
+      "memories": "メモリ",
+      "conversations": "会話",
+      "managedConversations": "管理された会話",
+      "auditEntries": "監査エントリ",
+      "groupConversations": "グループディスカッション",
+      "sharedArtifacts": "共有アーティファクト",
+      "attachments": "添付ファイル",
+      "connectionGrants": "連携アカウント"
+    },
     "conversationsTruncated_other": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",
     "failedConversations_other": "{{count}} 件の会話を読み取れず、バンドルに含まれていません。",
     "conversationsTruncated_one": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",
