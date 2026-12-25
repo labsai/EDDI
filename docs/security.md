@@ -1760,7 +1760,9 @@ newest stable release instead of `main`, and stops before creating anything when
 lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
 it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
 release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
-(fail closed; reboot the VM to retry a failed download). For an old release that never
+(fail closed; reboot the VM to retry a failed download). The VM also installs a pinned
+`cosign` and checks that the list carries the signature of the EDDI release workflow at that
+tag (releases from 6.6.0 on are signed; an older one is used with a warning). For an old release that never
 listed `install.sh`, opt in explicitly when provisioning:
 `EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
 warning and runs the installer with TLS as the only check, as it always does for a ref that

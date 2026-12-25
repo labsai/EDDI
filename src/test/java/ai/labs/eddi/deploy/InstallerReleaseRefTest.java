@@ -649,9 +649,14 @@ class InstallerReleaseRefTest {
                   case "$url" in
                     */install.sh) printf '%s\\n' 'echo INSTALLER_RAN "$@"' > "$out" ;;
                     */SHA256SUMS) printf '%s  install.sh\\n' "$STUB_SHA" > "$out" ;;
+                    */SHA256SUMS.sigstore.json) [[ "${STUB_BUNDLE:-ok}" == ok ]] || return 22; echo bundle > "$out" ;;
+                    */cosign-linux-*) echo "not the pinned program" > "$out" ;;
                     *) return 22 ;;
                   esac
                 }
+                if [[ "${STUB_COSIGN:-ok}" != absent ]]; then
+                  cosign() { echo "COSIGN $*"; [[ "${STUB_COSIGN:-ok}" == ok ]]; }
+                fi
                 """, StandardCharsets.US_ASCII);
         Files.writeString(dir.resolve("gen.sh"), "cat stubs.sh\np_allow_unverified=false\np_flags=--from-provisioner\n"
                 + "cat <<STARTUP_SCRIPT\n" + block + "STARTUP_SCRIPT\n", StandardCharsets.US_ASCII);
@@ -665,6 +670,19 @@ class InstallerReleaseRefTest {
         Run match = execute(bash, base + "STUB_SHA=" + sha256(installer) + " bash startup.sh", dir, null);
         assertEquals(0, match.exit(), match.output());
         assertTrue(match.output().contains("INSTALLER_RAN --from-provisioner"), "a matching install.sh must run: " + match.output());
+        assertTrue(match.output().contains("signature of release 9.8.7 is valid"), match.output());
+
+        // The list itself has to be signed by the release workflow at this tag.
+        String signed = base + "STUB_SHA=" + sha256(installer) + " ";
+        for (String broken : List.of("STUB_COSIGN=refuse", "STUB_COSIGN=absent", "STUB_BUNDLE=missing")) {
+            Run refused = execute(bash, signed + broken + " bash startup.sh", dir, null);
+            assertNotEquals(0, refused.exit(), broken + " must stop the startup script: " + refused.output());
+            assertFalse(refused.output().contains("INSTALLER_RAN"), broken + ": " + refused.output());
+        }
+        // Releases before 6.6.0 were published without a signature.
+        Run unsigned = execute(bash, signed.replace("EDDI_BRANCH=9.8.7", "EDDI_BRANCH=6.5.0") + "STUB_BUNDLE=missing bash startup.sh", dir, null);
+        assertEquals(0, unsigned.exit(), unsigned.output());
+        assertTrue(unsigned.output().contains("WARNING: release 6.5.0 predates signed checksums"), unsigned.output());
     }
 
     private static String sha256(String text) throws Exception {
