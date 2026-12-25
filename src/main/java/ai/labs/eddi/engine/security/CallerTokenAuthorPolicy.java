@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -182,6 +183,23 @@ public class CallerTokenAuthorPolicy {
             return CallerIdentityResolver.containsTokenReference(jsonSerialization.serialize(configuration));
         } catch (IOException e) {
             // Not serializable means not inspectable: refuse rather than wave through.
+            return true;
+        }
+    }
+
+    /**
+     * Whether {@code configuration} — a document, or its serialized text — names a
+     * connection in a {@code ${connection:…}} reference. A document that cannot be
+     * serialized counts as naming one.
+     */
+    public boolean containsConnectionReference(Object configuration) {
+        if (configuration instanceof String text) {
+            return ConnectionReference.contains(text);
+        }
+        try {
+            return ConnectionReference.contains(jsonSerialization.serialize(configuration));
+        } catch (IOException e) {
+            // Not serializable means not inspectable: count it rather than wave through.
             return true;
         }
     }

@@ -57,7 +57,14 @@ public class ConnectionException extends RuntimeException {
          * A vault secret behind the connection's credential was being changed and did
          * not settle while its grant was checked; retrying is reasonable.
          */
-        SECRET_CHANGING
+        SECRET_CHANGING,
+        /**
+         * The connection carries a person's own account ({@code PER_USER} or
+         * {@code CALLER_SUPPLIED}) and the agent asking for it has not been approved to
+         * act with such accounts: its agent or workflow version was not saved by an
+         * author role, or the turn runs with the caller's credentials withheld.
+         */
+        NOT_PERMITTED
     }
 
     private final Reason reason;

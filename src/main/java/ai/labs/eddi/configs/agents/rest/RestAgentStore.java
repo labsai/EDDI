@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
@@ -60,6 +65,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
@@ -69,7 +75,9 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -400,6 +408,136 @@ public class RestAgentStore implements IRestAgentStore {
         Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
         return withHealthWarnings(response, agentConfiguration);
+    }
+
+    /**
+     * What an agent version does with people's own accounts, and the author marks
+     * an approval sets. Field-injected so the constructor keeps its shape; null in
+     * hand-built tests, where both calls answer 503.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
+    @Inject
+    IWorkflowStore workflowStore;
+
+    @Override
+    public PersonalAccountAgents.Assessment readPersonalAccountUse(String id, Integer version) {
+        restVersionInfo.requireEditAccess(id);
+        Integer resolved = restVersionInfo.validateParameters(id, version);
+        return assessPersonalAccountUse(id, resolved);
+    }
+
+    private PersonalAccountAgents.Assessment assessPersonalAccountUse(String id, Integer version) {
+        if (personalAccountAgents == null) {
+            throw new ServiceUnavailableException("The use of personal accounts cannot be checked right now.");
+        }
+        try {
+            return personalAccountAgents.assess(id, version);
+        } catch (IllegalStateException e) {
+            log.warnf("Could not tell which personal accounts agent %s v%s uses: %s", sanitize(id), version,
+                    sanitize(e.getMessage()));
+            throw new ServiceUnavailableException("Part of this agent's configuration could not be read, so its use of personal "
+                    + "accounts cannot be checked right now. Try again.");
+        }
+    }
+
+    /**
+     * The explicit re-save an approval is: every workflow of this agent version
+     * that no author saved is stored again, unchanged, as a new version, and the
+     * agent as a new version that uses them. Each store stamps the new version with
+     * the caller's author mark, exactly as an ordinary save by that person does;
+     * nothing is marked in place, and nothing is deployed.
+     */
+    @Override
+    public Response approvePersonalAccountUse(String id, Integer version) {
+        restVersionInfo.requireEditAccess(id);
+        if (callerTokenChainPolicy == null || workflowStore == null) {
+            throw new ServiceUnavailableException("Approvals are not available right now.");
+        }
+        if (callerTokenChainPolicy.isActive() && !Boolean.TRUE.equals(callerTokenChainPolicy.authorMark())) {
+            throw new ForbiddenException("Approving an agent to act with people's own accounts vouches for everything it runs, so it "
+                    + "takes an author role (" + CallerTokenAuthorPolicy.AUTHOR_ROLES_PROPERTY + ", by default eddi-admin). Ask an "
+                    + "administrator to approve agent " + id + ".");
+        }
+        Integer resolved = restVersionInfo.validateParameters(id, version);
+        PersonalAccountAgents.Assessment before = assessPersonalAccountUse(id, resolved);
+        AgentConfiguration agent;
+        try {
+            IResourceStore.IResourceId current = agentStore.getCurrentResourceId(id);
+            if (current == null || !resolved.equals(current.getVersion())) {
+                throw new WebApplicationException(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(Map.of("error", "Version " + resolved + " is not this agent's current version"
+                                + (current == null ? "" : " (" + current.getVersion() + ")")
+                                + ". An approval saves a new version on top of the current one: look at the current version and "
+                                + "approve that."))
+                        .build());
+            }
+            agent = agentStore.read(id, resolved);
+        } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+        if (!before.needsApproval()) {
+            Map<String, Object> unchanged = new LinkedHashMap<>();
+            unchanged.put("agentId", id);
+            unchanged.put("approvedVersion", resolved);
+            unchanged.put("changed", false);
+            unchanged.put("connections", before.connections());
+            unchanged.put("message", before.connections().isEmpty()
+                    ? "This agent version names no connection that carries a person's own account; there is nothing to approve."
+                    : "This agent version and its workflows were saved by an author already; nothing was changed.");
+            return Response.ok(unchanged, MediaType.APPLICATION_JSON).build();
+        }
+        List<Map<String, Object>> resaved = new ArrayList<>();
+        List<URI> workflows = new ArrayList<>(agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows());
+        for (URI workflowUri : callerTokenChainPolicy.workflowsNotSavedByAnAuthor(agent)) {
+            IResourceStore.IResourceId used = RestUtilities.extractResourceId(workflowUri);
+            WorkflowConfiguration workflow;
+            try {
+                IResourceStore.IResourceId newest = workflowStore.getCurrentResourceId(used.getId());
+                if (newest == null || !used.getVersion().equals(newest.getVersion())) {
+                    throw new WebApplicationException(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                            .entity(Map.of("error", "This agent uses workflow " + used.getId() + " at version " + used.getVersion()
+                                    + ", but that workflow's current version is " + (newest == null ? "unknown" : newest.getVersion())
+                                    + ". Point the agent at the current version first (or decide to keep the old one by saving it "
+                                    + "again as the current version), then approve. Nothing was changed."))
+                            .build());
+                }
+                workflow = workflowStore.read(used.getId(), used.getVersion());
+            } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
+                throw sneakyThrow(e);
+            }
+            Response saved = restWorkflowStore.updateWorkflow(used.getId(), used.getVersion(), workflow);
+            URI savedAs = saved.getLocation();
+            workflows.replaceAll(uri -> uri.equals(workflowUri) ? savedAs : uri);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("workflowId", used.getId());
+            entry.put("fromVersion", used.getVersion());
+            entry.put("toVersion", RestUtilities.extractResourceId(savedAs).getVersion());
+            resaved.add(entry);
+        }
+        agent.setWorkflows(workflows);
+        // Compatible: an approval changes nothing the agent runs.
+        Response savedAgent = updateAgent(id, resolved, agent, true);
+        Integer approved = RestUtilities.extractResourceId(savedAgent.getLocation()).getVersion();
+        log.infof("[PERSONAL-ACCOUNT] Agent %s was approved to act with people's own accounts %s: version %s was saved as version %s "
+                + "with %d workflow(s) saved again. The approved version is not deployed by this.", sanitize(id),
+                sanitize(String.valueOf(before.connections())), resolved, approved, resaved.size());
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("agentId", id);
+        answer.put("fromVersion", resolved);
+        answer.put("approvedVersion", approved);
+        answer.put("changed", true);
+        answer.put("connections", before.connections());
+        answer.put("vouchedFor", before.notSavedByAnAuthor());
+        answer.put("workflows", resaved);
+        answer.put("message", "Version " + approved + " is approved and can act with people's own accounts once it is deployed. Deploy "
+                + "it: POST /administration/{environment}/deploy/" + id + "?version=" + approved + ". A later change by someone without "
+                + "an author role needs a new approval; an unchanged agent is never asked again.");
+        return Response.ok(answer, MediaType.APPLICATION_JSON).location(savedAgent.getLocation()).build();
     }
 
     /**

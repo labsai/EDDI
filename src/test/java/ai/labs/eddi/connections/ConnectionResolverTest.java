@@ -14,6 +14,8 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ExecutingChain;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -209,6 +211,26 @@ class ConnectionResolverTest {
 
             assertEquals("x-api-key", credential.headerName());
             assertEquals("key-id:secret", credential.headerValue());
+        }
+
+        @Test
+        @DisplayName("an agent no author assembled does not get the caller's credential; one an author assembled does")
+        void callerSuppliedIsHeldToTheAuthorRule() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var refusing = mock(CallerTokenChainPolicy.class);
+            doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'acme' was not used: not approved", "agent a v1"))
+                    .when(refusing).requireAuthorAssembledForConnection(any(), any());
+            var resolver = resolver(true);
+            resolver.personalAccountPolicy = refusing;
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+
+            resolver.personalAccountPolicy = mock(CallerTokenChainPolicy.class);
+            assertEquals("key-id:secret",
+                    resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
         }
 
         @Test
@@ -668,6 +690,99 @@ class ConnectionResolverTest {
 
             assertEquals("Bearer ya29.token", credential.headerValue());
             verify(accessTokenSupplier).accessToken(any(), eq("alice"));
+        }
+
+        private ConnectionResolver judged(CallerTokenChainPolicy policy) {
+            var resolver = resolver(true);
+            resolver.personalAccountPolicy = policy;
+            return resolver;
+        }
+
+        private CallerTokenChainPolicy refusing() {
+            var policy = mock(CallerTokenChainPolicy.class);
+            doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'drive' was not used: not approved", "agent a v1"))
+                    .when(policy).requireAuthorAssembledForConnection(any(), any());
+            return policy;
+        }
+
+        @Test
+        @DisplayName("an agent no author assembled does not get the user's grant: refused before any token is asked for")
+        void perUserRefusedForEditorAssembledAgent() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> judged(refusing()).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            assertTrue(error.getMessage().contains("not approved"), error.getMessage());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("an agent an author assembled uses the grant, judged by the chain running on this thread")
+        void perUserAllowedForAuthorAssembledAgent() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+            var policy = mock(CallerTokenChainPolicy.class);
+            var chain = new ExecutingChain("agent-a", 1, "workflow-w", 2);
+            var previous = CallerIdentityContext.bindExecutingChain(chain);
+            try {
+                assertEquals("Bearer ya29.token", judged(policy)
+                        .resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+            } finally {
+                CallerIdentityContext.bindExecutingChain(previous);
+            }
+            verify(policy).requireAuthorAssembledForConnection(chain, "drive");
+        }
+
+        @Test
+        @DisplayName("the bare token for a mail login is held to the same rule")
+        void bareTokenIsJudgedToo() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            var error = assertThrows(ConnectionException.class, () -> judged(refusing()).resolveAccessToken("${connection:drive}", ALLOWED_TARGET,
+                    null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a turn that runs with the caller's credentials withheld uses no per-user grant, whatever the chain")
+        void perUserRefusedWhenCredentialsAreWithheld() {
+            register(perUserConnection());
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+            when(callerIdentityContext.current()).thenReturn(new CallerIdentity(null, "alice", "https://eddi.example").withoutCredentials());
+            var policy = mock(CallerTokenChainPolicy.class);
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> judged(policy).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NOT_PERMITTED, error.getReason());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a SERVICE connection is not judged, and nothing is judged with authorization off")
+        void serviceConnectionNotJudged() {
+            var policy = refusing();
+            register(staticConnection());
+            assertEquals("Bearer live-token",
+                    judged(policy).resolve("${connection:jira}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+
+            var off = resolver(false);
+            off.personalAccountPolicy = policy;
+            var connection = perUserConnection();
+            connection.setAllowUnverifiedPrincipal(true);
+            register(connection);
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED);
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+            assertEquals("Bearer ya29.token",
+                    off.resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+            verify(policy, never()).requireAuthorAssembledForConnection(any(), any());
         }
 
         @Test

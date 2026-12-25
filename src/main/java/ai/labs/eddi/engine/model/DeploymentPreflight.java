@@ -10,10 +10,11 @@ import java.util.List;
 
 /**
  * What a deploy of one agent version would run into, asked before deploying —
- * today the vault-grant check, which refuses every NEW agent that uses a
- * restricted secret, because a grant names agent ids and the id did not exist
- * when the grant was written. A UI runs this right after creating an agent, so
- * the grant can be settled before the first deploy instead of after it fails.
+ * the vault-grant check, which refuses every NEW agent that uses a restricted
+ * secret, because a grant names agent ids and the id did not exist when the
+ * grant was written; and {@code notices} for what else the deployer should know
+ * first. A UI runs this right after creating an agent, so the grant can be
+ * settled before the first deploy instead of after it fails.
  *
  * @param agentId
  *            the agent
@@ -32,10 +33,38 @@ import java.util.List;
  * @param grantIssues
  *            every referenced secret this agent is not granted, listed in
  *            {@code WARN} mode too
+ * @param notices
+ *            what else the deployer should know, each with its next step: a
+ *            connection the caller may not use (blocking: the deploy is
+ *            refused, and {@code ready} is false), or personal-account
+ *            connections the agent may not use until an administrator approves
+ *            the version (not blocking). Empty on most agents
  * @since 6.6.0
  */
 public record DeploymentPreflight(String agentId, Integer version, String enforcement, boolean checked, boolean ready,
-        List<GrantIssue> grantIssues) {
+        List<GrantIssue> grantIssues, List<Notice> notices) {
+
+    /** Without notices: the shape before they existed. */
+    public DeploymentPreflight(String agentId, Integer version, String enforcement, boolean checked, boolean ready,
+            List<GrantIssue> grantIssues) {
+        this(agentId, version, enforcement, checked, ready, grantIssues, List.of());
+    }
+
+    /**
+     * Something else whoever deploys should know before they do.
+     *
+     * @param code
+     *            a stable code, such as {@code PERSONAL_ACCOUNTS_NEED_APPROVAL} or
+     *            {@code DEPLOY_NOT_PERMITTED}
+     * @param blocking
+     *            true when the deploy would be refused for this caller, in which
+     *            case {@code ready} is false; false for something that deploys but
+     *            will not work as its author expects until somebody acts
+     * @param message
+     *            what it is, why, and the one next step, naming who can take it
+     */
+    public record Notice(String code, boolean blocking, String message) {
+    }
 
     /**
      * One ungranted secret.

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
@@ -103,6 +104,31 @@ public interface IRestAgentStore extends IRestVersionInfo {
     AgentConfiguration readAgent(@PathParam("id") String id,
                                  @Parameter(name = "version", required = true, example = "1")
                                  @QueryParam("version") Integer version);
+
+    @GET
+    @Path("/{id}/personal-accounts")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "readAgentPersonalAccountUse", description = "Whether this agent version acts with people's own "
+            + "accounts and may: the PER_USER and CALLER_SUPPLIED connections its configuration names, and the agent and workflow "
+            + "versions that were not saved by an author role (eddi.caller-identity.author-roles). With needsApproval true, calls "
+            + "with those connections are refused until the version is approved. Needs edit access to the agent.")
+    PersonalAccountAgents.Assessment readPersonalAccountUse(@PathParam("id") String id,
+                                                            @Parameter(name = "version", required = true, example = "1")
+                                                            @QueryParam("version") Integer version);
+
+    @POST
+    @Path("/{id}/personal-accounts/approval")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "approveAgentPersonalAccountUse", description = "Approves one agent version to act with people's own "
+            + "accounts (PER_USER and CALLER_SUPPLIED connections). The caller vouches for everything the agent runs — every call, "
+            + "and where each one sends its data — so it takes an author role (eddi.caller-identity.author-roles, default "
+            + "eddi-admin). Nothing is changed in place: each of the agent's workflows that no author saved is saved again "
+            + "unchanged as a new version, and the agent is saved as a new version that uses them. The answer names the approved "
+            + "version, which is not deployed by this call. The version must be the agent's current one, and each workflow it uses "
+            + "must be at that workflow's current version (409 otherwise). Never called automatically.")
+    Response approvePersonalAccountUse(@PathParam("id") String id,
+                                       @Parameter(name = "version", required = true, example = "1")
+                                       @QueryParam("version") Integer version);
 
     String COMPATIBLE_DESCRIPTION = "Whether the new version is compatible with the one it replaces. When true, conversations "
             + "running on the previous version switch to the new one on their next turn once it is deployed; when false "
