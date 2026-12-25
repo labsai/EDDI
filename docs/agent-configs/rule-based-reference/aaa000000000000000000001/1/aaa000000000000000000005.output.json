@@ -126,7 +126,7 @@
     }, {
       "valueAlternatives" : [ {
         "type" : "text",
-        "text" : "Your key will be <b>auto-encrypted</b> in the vault when available.",
+        "text" : "Your key <b>stays in this conversation</b> as part of its stored data. Use a key you can revoke, and delete this conversation when the agent is ready.",
         "delay" : 0
       } ]
     }, {
