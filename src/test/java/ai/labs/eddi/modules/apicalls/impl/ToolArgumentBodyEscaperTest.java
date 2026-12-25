@@ -14,12 +14,18 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.NamespaceResolver;
 import org.junit.jupiter.api.Test;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 
+import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +34,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -244,7 +252,7 @@ class ToolArgumentBodyEscaperTest {
     @Test
     void aGuardExistsOnlyWhereThereIsSomethingToGuard() {
         assertNull(ToolArgumentBodyEscaper.guard(call("{requestBody}", "application/json"), Set.of("requestBody"), Map.of()));
-        assertNull(ToolArgumentBodyEscaper.guard(call("a={a}", "application/x-www-form-urlencoded"), Set.of("a"), Map.of()));
+        assertNull(ToolArgumentBodyEscaper.guard(call("a={a}", "text/plain"), Set.of("a"), Map.of()));
         assertNull(ToolArgumentBodyEscaper.guard(call("{\"a\":\"{a}\"}", "application/json"), Set.of(), Map.of()));
         ApiCall optedOut = call("{\"a\":\"{a}\"}", "application/json");
         optedOut.setEscapeToolArguments(false);
@@ -824,5 +832,152 @@ class ToolArgumentBodyEscaperTest {
             used.add(m.group(1));
         }
         assertEquals(new TreeSet<>(ToolArgumentBodyEscaper.REFUSAL_REASONS), used);
+    }
+
+    // ------------------------------------------------ form, XML, nested JSON
+
+    private static String rendered(String contentType, String body, String name, Object value) throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, contentType), Set.of(name), Map.of());
+        var data = new HashMap<String, Object>(Map.of(name, value));
+        if (guard == null || !guard.guardsBody()) {
+            return RENDER.render(body, data);
+        }
+        guard.validate(data);
+        return guard.renderBody(data, jsonRender());
+    }
+
+    /** The pairs a form receiver reads, in order. */
+    private static List<Map.Entry<String, String>> formPairs(String body) {
+        var pairs = new ArrayList<Map.Entry<String, String>>();
+        for (String pair : body.split("&")) {
+            String[] parts = pair.split("=", 2);
+            pairs.add(Map.entry(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
+                    URLDecoder.decode(parts.length > 1 ? parts[1] : "", StandardCharsets.UTF_8)));
+        }
+        return pairs;
+    }
+
+    private static Element xml(String body) throws Exception {
+        return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(new InputSource(new StringReader(body))).getDocumentElement();
+    }
+
+    private static final String FORM_TYPE = "application/x-www-form-urlencoded; charset=utf-8";
+    private static final String FORM_BODY = "q={q}&role=user";
+    private static final String XML_TEXT = "<r><q>{q}</q><role>user</role></r>";
+    private static final String XML_ATTRIBUTE = "<r q=\"{q}\" role=\"user\"/>";
+    private static final String NESTED_JSON = "{\"payload\":\"{\\\"q\\\":\\\"{q}\\\",\\\"role\\\":\\\"user\\\"}\"}";
+
+    @Test
+    void formArgumentCannotAddAPair() throws Exception {
+        String value = "a&role=admin";
+        assertEquals(List.of(Map.entry("q", value), Map.entry("role", "user")), formPairs(rendered(FORM_TYPE, FORM_BODY, "q", value)));
+    }
+
+    @Test
+    void xmlArgumentCannotAddAnElementOrAttribute() throws Exception {
+        String element = "</q><role>admin</role><q>";
+        var text = xml(rendered("application/xml", XML_TEXT, "q", element));
+        assertEquals(2, text.getChildNodes().getLength());
+        assertEquals(element, text.getFirstChild().getTextContent());
+
+        String attribute = "\" role=\"admin\" z=\"";
+        var attributes = xml(rendered("application/soap+xml", XML_ATTRIBUTE, "q", attribute));
+        assertEquals(2, attributes.getAttributes().getLength());
+        assertEquals(attribute, attributes.getAttribute("q"));
+        assertEquals("user", attributes.getAttribute("role"));
+    }
+
+    @Test
+    void ordinaryTextArrivesIntactInFormAndXml() throws Exception {
+        for (String value : List.of("Tom & Jerry", "50% off", "a+b = c", "O'Neil said \"hi\"", "1 < 2 > 0", "line one\nline two\ttab\r\nend",
+                "Grüße 日本 😀", "${vars:x} {y}", "https://a.example/?b=c&d=e#f", "")) {
+            assertEquals(List.of(Map.entry("q", value), Map.entry("role", "user")), formPairs(rendered(FORM_TYPE, FORM_BODY, "q", value)));
+            assertEquals(value, xml(rendered("text/xml", XML_TEXT, "q", value)).getFirstChild().getTextContent());
+            assertEquals(value, xml(rendered("application/xml", XML_ATTRIBUTE, "q", value)).getAttribute("q"));
+        }
+    }
+
+    @Test
+    void anArgumentNeverWritesAReferenceIntoAFormOrXmlBody() throws Exception {
+        assertFalse(rendered(FORM_TYPE, FORM_BODY, "q", "${vault:k}").contains("${"));
+        assertFalse(rendered("application/xml", "<r>${q}</r>", "q", "{vault:k}").contains("{vault:"));
+    }
+
+    @Test
+    void plainArgumentUnchangedInFormBody() throws Exception {
+        assertEquals("q=lunch-2026_a.b~c&role=user", rendered(FORM_TYPE, FORM_BODY, "q", "lunch-2026_a.b~c"));
+        assertEquals("q=5&role=user", rendered(FORM_TYPE, FORM_BODY, "q", 5));
+        assertEquals("a&b=c", rendered(FORM_TYPE, "{q}", "q", "a&b=c"), "a whole-body variable is the model's own document");
+    }
+
+    @Test
+    void nestedValuesInAFormAreEncodedToo() throws Exception {
+        String body = "{#for t in q}t={t}&{/for}role=user";
+        assertEquals("t=a%26role%3Dadmin&t=b&role=user", rendered(FORM_TYPE, body, "q", List.of("a&role=admin", "b")));
+
+        String json = formPairs(rendered(FORM_TYPE, "payload={json:serialize(q)}&role=user", "q", Map.of("k", "a \"b\" & c"))).get(0).getValue();
+        assertEquals("a \"b\" & c", JSON.readTree(json).get("k").asText());
+    }
+
+    @Test
+    void xmlRefusesWhatItCannotCarry() {
+        var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/xml", XML_TEXT, "q", "a" + (char) 1));
+        assertTrue(refused.getMessage().contains("'q'"), refused.getMessage());
+    }
+
+    @Test
+    void jsonInsideAStringKeepsItsStructure() throws Exception {
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/json", NESTED_JSON, "q", "a\",\"role\":\"admin\",\"z\":\""));
+        String bare = "{\"payload\":\"{\\\"n\\\":{q},\\\"role\\\":\\\"user\\\"}\"}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/json", bare, "q", "5,\"role\":\"admin\""));
+
+        for (String value : List.of("lunch", "Tom & Jerry", "50% off", "a: b, c")) {
+            var inner = JSON.readTree(JSON.readTree(rendered("application/json", NESTED_JSON, "q", value)).get("payload").asText());
+            assertEquals(value, inner.get("q").asText());
+            assertEquals("user", inner.get("role").asText());
+        }
+        assertEquals(5, JSON.readTree(JSON.readTree(rendered("application/json", bare, "q", "5")).get("payload").asText()).get("n").asInt());
+        // An argument that is itself the document stays the model's own.
+        assertEquals("{\"a\":[1]}", JSON.readTree(rendered("application/json", "{\"p\":\"{q}\"}", "q", "{\"a\":[1]}")).get("p").asText());
+    }
+
+    @Test
+    void multipartArgumentCannotEndItsPart() throws Exception {
+        String type = "multipart/form-data; boundary=XyZ";
+        String body = "--XyZ\r\nContent-Disposition: form-data; name=\"{n}\"\r\n\r\n{q}\r\n--XyZ--\r\n";
+        assertTrue(rendered(type, body.replace("{n}", "a"), "q", "two\nlines & \"quotes\"").contains("two\nlines & \"quotes\""));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(type, body.replace("{n}", "a"), "q", "x\r\n--XyZ\r\nContent-Disposition: form-data; name=\"role\"\r\n\r\nadmin"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> rendered(type, body.replace("{q}", "v"), "n", "a\r\nX: y"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("multipart/form-data", body.replace("{n}", "a"), "q", "two\nlines"));
+    }
+
+    @Test
+    void optOutSendsRaw() {
+        for (String type : List.of(FORM_TYPE, "application/xml", "application/json")) {
+            var call = call(FORM_BODY, type);
+            call.setEscapeToolArguments(false);
+            assertNull(ToolArgumentBodyEscaper.guard(call, Set.of("q"), Map.of()));
+        }
+    }
+
+    @Test
+    void theContentTypeHeaderDecidesTheKind() {
+        var call = call(FORM_BODY, null);
+        call.getRequest().getHeaders().put("Content-Type", "application/x-www-form-urlencoded");
+        assertEquals(ToolArgumentBodyEscaper.BodyKind.FORM, ToolArgumentBodyEscaper.bodyKind(call.getRequest()));
+        assertEquals(ToolArgumentBodyEscaper.BodyKind.OTHER, ToolArgumentBodyEscaper.bodyKind(call(FORM_BODY, "text/plain").getRequest()));
+    }
+
+    @Test
+    void itemsOfAForEachAreEncodedInAFormToo() throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call("t={item}&role=user", FORM_TYPE), Set.of("items"), Map.of())
+                .forIteration("items", "item");
+        assertEquals("t=a%26role%3Dadmin&role=user",
+                guard.renderBody(new HashMap<>(Map.of("items", List.of("a&role=admin"), "item", "a&role=admin")), RENDER));
     }
 }

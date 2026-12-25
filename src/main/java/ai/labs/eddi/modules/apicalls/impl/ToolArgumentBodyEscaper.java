@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -191,6 +192,12 @@ public final class ToolArgumentBodyEscaper {
     private static final Set<String> HELPER_NAMESPACES = Set.of("encoder", "uuidUtils", "str", "time");
 
     private static final Pattern WHOLE_BODY_TEMPLATE = Pattern.compile("^\\{([A-Za-z_][A-Za-z0-9_]*)}$");
+    /** The boundary parameter of a multipart content type, quoted or not. */
+    private static final Pattern MULTIPART_BOUNDARY = Pattern.compile("(?i);\\s*+boundary\\s*+=\\s*+(?:\"([^\"]++)\"|([^;\\s\"]++))");
+    /**
+     * {@code {json:serialize(name)}} with a plain name, as a form or XML has it.
+     */
+    private static final Pattern PLAIN_SERIALIZE = Pattern.compile("\\{\\s*+json:serialize\\(\\s*+([A-Za-z_][A-Za-z0-9_]*+)\\s*+\\)\\s*+}");
     /** A JSON number, as text. */
     private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
     private static final Pattern NAMESPACE = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*):");
@@ -362,9 +369,63 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /**
+     * How a body reads the text an argument puts into it, by its content type.
+     */
+    enum BodyKind {
+        /** Rendered twice and compared, see {@link Guard#renderBody}. */
+        JSON,
+        /** {@code application/x-www-form-urlencoded}: values are percent-encoded. */
+        FORM,
+        /** XML: values are entity-escaped. */
+        XML,
+        /** {@code multipart/*}: a value may not hold a part delimiter. */
+        MULTIPART,
+        /** Anything else: sent as the template renders it. */
+        OTHER
+    }
+
+    /**
+     * The kind of {@code request}'s body. A literal {@code Content-Type} header
+     * wins over {@code contentType}, as it does on the wire, except that either one
+     * naming JSON makes the body JSON (see {@link #sendsJsonBody}).
+     */
+    static BodyKind bodyKind(Request request) {
+        if (request == null) {
+            return BodyKind.OTHER;
+        }
+        if (sendsJsonBody(request)) {
+            return BodyKind.JSON;
+        }
+        String type = mediaType(effectiveContentType(request));
+        if (type.equals("application/x-www-form-urlencoded")) {
+            return BodyKind.FORM;
+        }
+        if (type.equals("application/xml") || type.equals("text/xml") || type.endsWith("+xml")) {
+            return BodyKind.XML;
+        }
+        return type.startsWith("multipart/") ? BodyKind.MULTIPART : BodyKind.OTHER;
+    }
+
+    private static String effectiveContentType(Request request) {
+        if (request.getHeaders() != null) {
+            for (Map.Entry<String, String> header : request.getHeaders().entrySet()) {
+                if (header.getKey() != null && header.getValue() != null && "content-type".equalsIgnoreCase(header.getKey().trim())
+                        && header.getValue().indexOf('{') < 0) {
+                    return header.getValue();
+                }
+            }
+        }
+        return request.getContentType();
+    }
+
+    private static String mediaType(String contentType) {
+        return contentType == null ? "" : contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * The guard for one tool invocation of {@code call}, or {@code null} when there
      * is nothing to guard: escaping opted out, no request, no model argument, or
-     * neither a JSON body that mentions an argument nor a templated header.
+     * neither a body of a guarded {@link BodyKind} nor a templated header.
      *
      * @param argumentNames
      *            the template-data keys that came from the model
@@ -379,7 +440,8 @@ public final class ToolArgumentBodyEscaper {
             return null;
         }
         String body = request.getBody();
-        boolean bodyGuarded = body != null && !body.isEmpty() && sendsJsonBody(request) && !WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
+        BodyKind kind = bodyKind(request);
+        boolean bodyGuarded = body != null && !body.isEmpty() && kind != BodyKind.OTHER && !isWholeBodyVariable(body);
         boolean headersTemplated = request.getHeaders() != null
                 && request.getHeaders().values().stream().anyMatch(value -> value != null && value.indexOf('{') >= 0);
         if (!bodyGuarded && !headersTemplated) {
@@ -392,7 +454,22 @@ public final class ToolArgumentBodyEscaper {
         if (names.isEmpty()) {
             return null;
         }
-        return new Guard(bodyGuarded ? body : null, Set.copyOf(names), Map.copyOf(typedValues), null);
+        String multipartBoundary = kind == BodyKind.MULTIPART ? multipartBoundary(effectiveContentType(request)) : null;
+        return new Guard(bodyGuarded ? body : null, kind, multipartBoundary, Set.copyOf(names), Map.copyOf(typedValues), null);
+    }
+
+    /** Whether a body template is one {@code {variable}} and nothing else. */
+    static boolean isWholeBodyVariable(String body) {
+        return WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
+    }
+
+    /** The {@code boundary} parameter of a multipart content type, or null. */
+    private static String multipartBoundary(String contentType) {
+        Matcher parameter = MULTIPART_BOUNDARY.matcher(contentType);
+        if (!parameter.find()) {
+            return null;
+        }
+        return parameter.group(1) != null ? parameter.group(1) : parameter.group(2);
     }
 
     /**
@@ -427,6 +504,9 @@ public final class ToolArgumentBodyEscaper {
      */
     public static final class Guard {
         private final String body;
+        private final BodyKind kind;
+        /** The multipart boundary when the content type names one, else null. */
+        private final String boundary;
         private final Set<String> names;
         private final Map<String, JsonNode> typed;
         /** The {@code forEach} item name: a new value per element, never reused. */
@@ -448,8 +528,10 @@ public final class ToolArgumentBodyEscaper {
          */
         private final Map<String, String> inertStrings = new ConcurrentHashMap<>();
 
-        private Guard(String body, Set<String> names, Map<String, JsonNode> typed, String perItem) {
+        private Guard(String body, BodyKind kind, String boundary, Set<String> names, Map<String, JsonNode> typed, String perItem) {
             this.body = body;
+            this.kind = kind;
+            this.boundary = boundary;
             this.names = names;
             this.typed = typed;
             this.perItem = perItem;
@@ -492,8 +574,9 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
-         * Whether the body is rendered through {@link #renderBody}: a JSON body that is
-         * not a single whole-body variable. Otherwise only the headers are judged.
+         * Whether the body is rendered through {@link #renderBody}: a JSON, form, XML
+         * or multipart body that is not a single whole-body variable. Otherwise only
+         * the headers are judged.
          */
         public boolean guardsBody() {
             return body != null;
@@ -515,7 +598,7 @@ public final class ToolArgumentBodyEscaper {
             withItem.add(iterationName.trim());
             // The item differs per element; every other binding is the same object for
             // every element, so its guarded twins are built once (see twins).
-            return new Guard(body, withItem, typed, iterationName.trim());
+            return new Guard(body, kind, boundary, withItem, typed, iterationName.trim());
         }
 
         /**
@@ -527,6 +610,10 @@ public final class ToolArgumentBodyEscaper {
          */
         public void validate(Map<String, Object> data) {
             if (body == null) {
+                return;
+            }
+            if (kind != BodyKind.JSON) {
+                encodedData(data);
                 return;
             }
             requireNoAliasedRawRead();
@@ -598,6 +685,89 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
+         * The data a form, XML or multipart body is rendered against: every argument
+         * written the way that format carries text, so the receiver decodes exactly
+         * what the model sent and none of it is read as markup or as a delimiter.
+         */
+        private Map<String, Object> encodedData(Map<String, Object> data) {
+            Map<String, Object> encoded = withoutReservedKeys(data);
+            for (String name : names) {
+                if (data.containsKey(name)) {
+                    encoded.put(name, mapLeaves(data.get(name), text -> encodeText(name, text)));
+                }
+            }
+            return encoded;
+        }
+
+        private String encodeText(String name, String text) {
+            return switch (kind) {
+                // A dot means something in a path only. A literal "%2E" in the text is
+                // "%252E" here, so this never touches it.
+                case FORM -> ApiCallExecutor.encodePathSegment(text).replace("%2E", ".");
+                case XML -> xmlText(name, text);
+                default -> multipartText(name, text);
+            };
+        }
+
+        /**
+         * A multipart value has no escape form, so it is sent as it is or refused: a
+         * value with a part delimiter would end its part, and one with a line break
+         * would do so too when the boundary is not known here.
+         */
+        private String multipartText(String name, String text) {
+            boolean endsItsPart = boundary != null
+                    ? text.contains("--" + boundary) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader(name)
+                    : text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0;
+            if (endsItsPart || text.indexOf('"') >= 0 && inPartHeader(name)) {
+                throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a line break, a quote or a part "
+                        + "delimiter where the multipart request body cannot carry one. Send the value without it.");
+            }
+            return text;
+        }
+
+        /**
+         * Whether the template reads {@code name} in the header lines of a part: from a
+         * delimiter to the first empty line. A read the scan cannot place (a section
+         * alias) counts by its name only.
+         */
+        private boolean inPartHeader(String name) {
+            Pattern read = Pattern.compile("\\{[^{}]*\\b" + Pattern.quote(name) + "\\b[^{}]*}");
+            boolean header = false;
+            for (String line : body.split("\\r\\n|\\n|\\r", -1)) {
+                if (line.startsWith("--")) {
+                    header = true;
+                } else if (line.isBlank()) {
+                    header = false;
+                } else if (header && read.matcher(line).find()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private String renderEncoded(Map<String, Object> data, Renderer renderer) throws ITemplatingEngine.TemplateEngineException {
+            Map<String, Object> encoded = encodedData(data);
+            // {json:serialize(name)}: the JSON of the argument, encoded as a whole. Left
+            // to the template it would serialise the encoded values, and a quote in one
+            // would reach the receiver unescaped inside that JSON.
+            Matcher serialized = PLAIN_SERIALIZE.matcher(body);
+            StringBuilder template = new StringBuilder(body.length());
+            while (serialized.find()) {
+                String name = serialized.group(1);
+                String replacement = serialized.group();
+                if (names.contains(name)) {
+                    Object live = data.get(name);
+                    JsonNode node = typedFor(name, live);
+                    encoded.put(VALUE_PREFIX + name, encodeText(name, canonicalText(node != null ? node : live)));
+                    replacement = "{" + VALUE_PREFIX + name + "}";
+                }
+                serialized.appendReplacement(template, Matcher.quoteReplacement(replacement));
+            }
+            serialized.appendTail(template);
+            return renderer.render(template.toString(), encoded);
+        }
+
+        /**
          * The body to send.
          *
          * @throws ArgumentRefusedException
@@ -608,6 +778,9 @@ public final class ToolArgumentBodyEscaper {
         public String renderBody(Map<String, Object> data, Renderer renderer) throws ITemplatingEngine.TemplateEngineException {
             if (body == null) {
                 return null;
+            }
+            if (kind != BodyKind.JSON) {
+                return renderEncoded(data, renderer);
             }
             Analysis analysis = analysis();
             requireNoAliasedRawRead();
@@ -1825,23 +1998,65 @@ public final class ToolArgumentBodyEscaper {
      * backslash or control character survives unescaped.
      */
     static Object escapeLeaves(Object value) {
+        return mapLeaves(value, ToolArgumentBodyEscaper::escapeContent);
+    }
+
+    /**
+     * The argument with {@code encode} applied to every string, every map key and
+     * the text a map or list prints.
+     */
+    private static Object mapLeaves(Object value, UnaryOperator<String> encode) {
         if (value == null || value instanceof Number || value instanceof Boolean) {
             return value;
         }
         if (value instanceof String s) {
-            return escapeContent(s);
+            return encode.apply(s);
         }
         if (value instanceof Map<?, ?> map) {
-            TextMap copy = new TextMap(() -> escapeContent(canonicalText(map)));
-            map.forEach((k, v) -> copy.put(escapeContent(String.valueOf(k)), escapeLeaves(v)));
+            TextMap copy = new TextMap(() -> encode.apply(canonicalText(map)));
+            map.forEach((k, v) -> copy.put(encode.apply(String.valueOf(k)), mapLeaves(v, encode)));
             return copy;
         }
         if (value instanceof Iterable<?> items) {
-            TextList copy = new TextList(() -> escapeContent(canonicalText(items)));
-            items.forEach(item -> copy.add(escapeLeaves(item)));
+            TextList copy = new TextList(() -> encode.apply(canonicalText(items)));
+            items.forEach(item -> copy.add(mapLeaves(item, encode)));
             return copy;
         }
-        return escapeContent(String.valueOf(value));
+        return encode.apply(String.valueOf(value));
+    }
+
+    /**
+     * {@code text} as XML character data or a quoted attribute value. Line breaks
+     * and tabs are written as references too, because a parser normalises literal
+     * ones; so are {@code $} and the opening brace, so no {@code ${ns:…}} resolver
+     * that runs on the rendered body finds an opener an argument wrote.
+     */
+    private static String xmlText(String name, String text) {
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        for (int i = 0; i < text.length();) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            switch (c) {
+                case '&' -> out.append("&amp;");
+                case '<' -> out.append("&lt;");
+                case '>' -> out.append("&gt;");
+                case '"' -> out.append("&quot;");
+                case '\'' -> out.append("&#39;");
+                case '{' -> out.append("&#123;");
+                case '$' -> out.append("&#36;");
+                case '\t' -> out.append("&#9;");
+                case '\n' -> out.append("&#10;");
+                case '\r' -> out.append("&#13;");
+                default -> {
+                    if (c < 0x20 || c >= 0xD800 && c <= 0xDFFF || c == 0xFFFE || c == 0xFFFF) {
+                        throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a character XML cannot "
+                                + "carry (a control character). Send the value without it.");
+                    }
+                    out.appendCodePoint(c);
+                }
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -2246,8 +2461,9 @@ public final class ToolArgumentBodyEscaper {
      * render: the same kind of node everywhere; objects with the same keys in the
      * same order (a key may differ only where the inert key is argument-derived);
      * arrays of the same length; author-written leaves equal; and at an
-     * argument-derived string any string. A wildcard leaf is a canonical bare slot:
-     * one value this class serialised itself.
+     * argument-derived string any string — unless the author wrote a JSON document
+     * inside that string, which is compared the same way. A wildcard leaf is a
+     * canonical bare slot: one value this class serialised itself.
      */
     static boolean sameStructure(JsonNode expected, JsonNode actual) {
         if (expected.isTextual() && WILDCARD.equals(expected.textValue())) {
@@ -2257,7 +2473,15 @@ public final class ToolArgumentBodyEscaper {
             return false;
         }
         if (expected.isTextual()) {
-            return isArgumentDerived(expected.textValue()) || expected.textValue().equals(actual.textValue());
+            if (!isArgumentDerived(expected.textValue())) {
+                return expected.textValue().equals(actual.textValue());
+            }
+            JsonNode inner = parseOrNull(bareInertAsWildcards(expected.textValue()));
+            if (inner == null || !inner.isContainerNode()) {
+                return true;
+            }
+            JsonNode actualInner = parseOrNull(actual.textValue());
+            return actualInner != null && sameStructure(inner, actualInner);
         }
         if (expected.isObject()) {
             if (expected.size() != actual.size()) {
@@ -2293,6 +2517,31 @@ public final class ToolArgumentBodyEscaper {
             return true;
         }
         return expected.equals(actual);
+    }
+
+    /**
+     * {@code json}, the inert text of a document inside a string, with every
+     * argument that stands outside a string literal there written as the wildcard
+     * value, so the document parses and that position takes exactly one value.
+     */
+    private static String bareInertAsWildcards(String json) {
+        StringBuilder out = new StringBuilder(json.length() + 16);
+        boolean inString = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString && c == '\\' && i + 1 < json.length()) {
+                out.append(c).append(json.charAt(++i));
+            } else if (!inString && c >= INERT && c <= INERT_LAST) {
+                while (i + 1 < json.length() && json.charAt(i + 1) >= INERT && json.charAt(i + 1) <= INERT_LAST) {
+                    i++;
+                }
+                out.append(WILDCARD_JSON);
+            } else {
+                inString ^= c == '"';
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private static boolean isArgumentDerived(String text) {

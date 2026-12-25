@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -283,6 +284,13 @@ public class ApiCallsTask implements ILifecycleTask {
             boolean jsonByContentType = request != null && request.getContentType() != null
                     && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
             if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
+                List<String> unguarded = unguardedArguments(call);
+                if (!unguarded.isEmpty()) {
+                    LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: the body has content type '%s', for which EDDI knows no "
+                            + "escaping, so %s goes out exactly as the model wrote it and can change the text around it. Use a JSON, form or "
+                            + "XML content type if the receiver accepts one, or limit the argument with an argumentSchema (see "
+                            + "docs/httpcalls.md).", call.getName(), uriObj, request.getContentType(), String.join(", ", unguarded));
+                }
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -310,6 +318,27 @@ public class ApiCallsTask implements ILifecycleTask {
                         String.join("; ", checkedPerCall));
             }
         }
+    }
+
+    /**
+     * The declared tool arguments a body of an unknown content type splices in as
+     * they are. Empty when the whole body is one variable (the model writes the
+     * document there by design) or the call opted out of escaping.
+     */
+    static List<String> unguardedArguments(ApiCall call) {
+        Request request = call.getRequest();
+        if (request == null || request.getBody() == null || !call.escapesToolArguments()
+                || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.OTHER
+                || ToolArgumentBodyEscaper.isWholeBodyVariable(request.getBody())) {
+            return List.of();
+        }
+        List<String> found = new ArrayList<>();
+        for (String name : declaredArgumentNames(call)) {
+            if (Pattern.compile("(?<!\\$)\\{[^{}]*\\b" + Pattern.quote(name) + "\\b[^{}]*}").matcher(request.getBody()).find()) {
+                found.add("{" + name + "}");
+            }
+        }
+        return found;
     }
 
     /**
