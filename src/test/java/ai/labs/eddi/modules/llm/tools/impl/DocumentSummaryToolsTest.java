@@ -185,11 +185,14 @@ class DocumentSummaryToolsTest {
         verify(jobs, never()).request(any());
     }
 
+    private static DocumentJob readingJob(State state, String reason) {
+        return new DocumentJob("65a1b2c3d4e5f60718293a98", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, Progress.NONE, reason, NOW, NOW);
+    }
+
     /** What the tool says of a large file whose pages are not counted. */
     private String askedWithReadingJob(State state, String reason) {
-        DocumentJob reading = new DocumentJob("65a1b2c3d4e5f60718293a98", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h",
-                state, new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, Progress.NONE, reason, NOW, NOW);
-        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(reading));
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(readingJob(state, reason)));
         return askedAsLargeDocument();
     }
 
@@ -210,6 +213,13 @@ class DocumentSummaryToolsTest {
         String failed = askedWithReadingJob(State.FAILED, "the file is damaged");
         assertTrue(failed.startsWith(PAGES_UNKNOWN + "Processing: failed: the file is damaged."), failed);
         assertFalse(failed.contains("describeDocument"), failed);
+
+        // A damaged file: a new request answers with the same ended job.
+        DocumentJob ended = readingJob(State.FAILED, "the stored file is damaged");
+        when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(ended, null, null));
+        String damaged = askedWithReadingJob(State.FAILED, "the stored file is damaged");
+        assertTrue(damaged.startsWith(PAGES_UNKNOWN + "Processing: failed: the stored file is damaged."), damaged);
+        assertFalse(damaged.contains("describeDocument") || damaged.contains("later turn"), damaged);
 
         String cancelled = askedWithReadingJob(State.CANCELLED, null);
         assertTrue(cancelled.startsWith(PAGES_UNKNOWN + "Processing: "), cancelled);

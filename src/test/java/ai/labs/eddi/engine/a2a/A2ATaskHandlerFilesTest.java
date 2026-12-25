@@ -288,6 +288,22 @@ class A2ATaskHandlerFilesTest {
         assertTrue(turns.isEmpty());
     }
 
+    @Test
+    @DisplayName("a store that fails is not the peer's fault: no refusal, and no file or conversation is left")
+    void storeFailureEndsTheFreshConversation() throws Exception {
+        store.failOnStore(2);
+        A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
+
+        // The endpoint answers any exception but a refusal with ERROR_INTERNAL and a
+        // fixed text.
+        assertThrows(IllegalStateException.class,
+                () -> handler.send(AGENT, withFiles("Read these", null, null, List.of(pdf("a.pdf"), pdf("b.pdf")))));
+
+        assertTrue(store.blobs.isEmpty(), "the file stored first is removed again");
+        verify(conversationService).endConversation(eq("conv1"), eq("a2a:" + PEER), anyString());
+        assertTrue(turns.isEmpty());
+    }
+
     private void verifyNoConversationStarted() {
         try {
             verify(conversationService, never()).startConversation(any(), anyString(), anyString(), anyMap());
