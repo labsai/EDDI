@@ -593,9 +593,7 @@ public class McpHitlTools {
                             : null);
             return jsonSerialization.serialize(summary);
         } catch (ForbiddenException e) {
-            return errorJson(GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage()) ? GroupHumanMembers.REMOVED_MESSAGE : "Access denied",
-                    "FORBIDDEN",
-                    null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (ResourceNotFoundException e) {
@@ -812,9 +810,7 @@ public class McpHitlTools {
             meterRegistry.counter("eddi.mcp.hitl.decision", "surface", "group", "verdict", "HUMAN_INPUT").increment();
             return readableSubmission(result);
         } catch (ForbiddenException e) {
-            return errorJson(GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage()) ? GroupHumanMembers.REMOVED_MESSAGE : "Access denied",
-                    "FORBIDDEN",
-                    null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (IResourceStore.ResourceModifiedException e) {

@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.internal.groups.CreatedAgentRecruitGuard;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
@@ -188,6 +189,29 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      * (hand- built tests) means the tool is never assembled.
      */
     private GroupDiscussionLauncher groupLauncher;
+
+    /**
+     * Reads who takes part in the discussion a turn answers into; {@code null}
+     * (none wired) makes every such turn count as read by other people.
+     */
+    private TeamLibraryEnvironment teamEnvironment;
+
+    DynamicAgentToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
+        this.teamEnvironment = teamEnvironment;
+        return this;
+    }
+
+    /**
+     * The discussion {@code memory}'s turn answers into and those it was started
+     * from; just the former without an environment to read the chain through.
+     */
+    private Set<String> discussionChain(IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return Set.of();
+        }
+        return teamEnvironment != null ? teamEnvironment.discussionChain(discussionId) : Set.of(discussionId);
+    }
 
     DynamicAgentToolsProvider withGroupLauncher(GroupDiscussionLauncher groupLauncher) {
         this.groupLauncher = groupLauncher;
@@ -621,6 +645,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
                     ceiling, delegations, delegationBudget, shareBinding, scope)
                     .withHandOverContext(handOverContext(memory))
+                    .continueOnlyHandedOverWhen(() -> TeamLibraryEnvironment.sharedNow(teamEnvironment, memory), () -> discussionChain(memory))
                     .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId));
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.

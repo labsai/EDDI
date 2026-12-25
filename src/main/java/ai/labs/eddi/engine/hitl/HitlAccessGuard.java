@@ -318,14 +318,16 @@ public class HitlAccessGuard {
         }
         String callerId = identity != null && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
         if (isPendingMember(gc, callerId)) {
-            if (!groupConversationService.isPendingMemberRemoved(gc)) {
+            boolean removed = groupConversationService.isPendingMemberRemoved(gc);
+            boolean unchecked = !removed && groupConversationService.isPendingMembershipUnchecked(gc);
+            if (!removed && !unchecked) {
                 return;
             }
-            // Taken out of the group since: only what the owner rule gives them, and
-            // told why when that is nothing.
+            // Taken out of the group since, or nobody can tell right now: only what the
+            // owner rule gives them, and told why when that is nothing.
             if (!ownershipValidator.isAdmin(identity) && !ownershipValidator.isApprover(identity)
                     && !ownershipValidator.isOwner(identity, gc.getUserId())) {
-                throw new ForbiddenException(GroupHumanMembers.REMOVED_MESSAGE);
+                throw new ForbiddenException(removed ? GroupHumanMembers.REMOVED_MESSAGE : GroupHumanMembers.UNCHECKED_MESSAGE);
             }
         }
         ownershipValidator.requireOwnerAdminOrApprover(identity, gc.getUserId(), "group conversation");
@@ -346,7 +348,8 @@ public class HitlAccessGuard {
             return true;
         }
         String callerId = OwnershipValidator.principalName(identity);
-        if (isPendingMember(gc, callerId) && !groupConversationService.isPendingMemberRemoved(gc)) {
+        if (isPendingMember(gc, callerId) && !groupConversationService.isPendingMemberRemoved(gc)
+                && !groupConversationService.isPendingMembershipUnchecked(gc)) {
             return true;
         }
         return gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -399,6 +402,11 @@ public class HitlAccessGuard {
             LOGGER.infof("Human-input submission for %s denied: the pending member is no longer a member of the group",
                     sanitize(groupConversationId));
             throw new ForbiddenException(GroupHumanMembers.REMOVED_MESSAGE);
+        }
+        // The configuration could not be read: refused for now, and told to try again.
+        // The turn stays theirs.
+        if (isPendingMember(gc, callerId) && groupConversationService.isPendingMembershipUnchecked(gc)) {
+            throw new ForbiddenException(GroupHumanMembers.UNCHECKED_MESSAGE);
         }
     }
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.ClientContextGuard;
@@ -116,6 +117,35 @@ public final class DiscussionAudience {
                 STARTED_FROM.set(previous);
             }
         }
+    }
+
+    /**
+     * The discussion a stored conversation was handed over from when it started:
+     * {@value #CONTEXT_KEY} on its first step, where the start context is kept.
+     * {@code null} for a conversation its user started themselves, whatever a later
+     * turn carried.
+     */
+    public static String startedFromDiscussion(ConversationMemorySnapshot snapshot) {
+        if (snapshot == null || snapshot.getConversationSteps() == null || snapshot.getConversationSteps().isEmpty()) {
+            return null;
+        }
+        var first = snapshot.getConversationSteps().get(0);
+        if (first == null || first.getWorkflows() == null) {
+            return null;
+        }
+        for (var workflow : first.getWorkflows()) {
+            if (workflow == null || workflow.getLifecycleTasks() == null) {
+                continue;
+            }
+            for (var result : workflow.getLifecycleTasks()) {
+                if (result != null && HANDED_FROM.equals(result.getKey())) {
+                    // A Context, or the map it is read back as from the store.
+                    Object value = result.getResult() instanceof Map<?, ?> map ? map.get("value") : result.getResult();
+                    return text(value);
+                }
+            }
+        }
+        return null;
     }
 
     /**

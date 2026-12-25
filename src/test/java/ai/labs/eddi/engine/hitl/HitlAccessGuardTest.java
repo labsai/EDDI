@@ -593,4 +593,32 @@ class HitlAccessGuardTest {
         callerNamed("owner1");
         assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
     }
+
+    @Test
+    void uncheckedMembership_isRefusedForNow_withATryAgainText() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.isPendingMembershipUnchecked(gc)).thenReturn(true);
+        callerNamed("hannah");
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+
+        var submit = assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah"));
+        assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE, submit.getMessage());
+        var read = assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1"));
+        assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE, read.getMessage());
+        assertFalse(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void uncheckedMembership_keepsTheTurnInTheInbox() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(false);
+        when(ownershipValidator.isApprover(identity)).thenReturn(false);
+        // The listing marks only a member known to be removed.
+        var turn = new PendingApprovalSummary("gc1", null, "owner1", Instant.now(), "waiting", null);
+        turn.setPendingMemberId("hannah");
+        when(groupConversationService.listGroupPendingApprovals(null, 50)).thenReturn(List.of(turn));
+        callerNamed("hannah");
+
+        assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
+    }
 }

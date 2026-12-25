@@ -1631,7 +1631,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 .withDescriptorStore(documentDescriptorStore)
                 .withChangeContext(configChangeContext)
                 .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext))
-                .withGroupLauncher(groupDiscussionLauncher(groupConversationService, identityContext));
+                .withGroupLauncher(groupDiscussionLauncher(groupConversationService, identityContext))
+                .withTeamEnvironment(teamLibraryEnvironment);
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
     }

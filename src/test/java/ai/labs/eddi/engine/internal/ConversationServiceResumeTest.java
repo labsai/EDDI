@@ -357,6 +357,57 @@ class ConversationServiceResumeTest {
         }
 
         @Test
+        @DisplayName("a decision made by a tool call somebody else approved resumes the turn with nobody's credentials")
+        void decisionMadeFromAnApprovedCall_resumesWithNoCallerAndNoApprover() throws Exception {
+            // An approved call of another conversation decides this pause (in process:
+            // the approver of that call is bound). The decision counts, but that person
+            // saw the one call, not this pause - whoever they are, the owner included.
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            for (String decider : List.of("admin-approver", USER_ID)) {
+                var snapshot = createResumeSnapshot();
+                snapshot.setResolutionProvenance(ResolutionPrincipal.Provenance.VERIFIED);
+                doReturn(snapshot).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+                IAgent agent = mock(IAgent.class);
+                IConversation conversation = mock(IConversation.class);
+                doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+                doReturn(conversation).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+                var seen = new AtomicReference<CallerIdentity[]>();
+                doAnswer(inv -> {
+                    seen.set(new CallerIdentity[]{callerIdentityContext.current(), callerIdentityContext.approver(),
+                            callerIdentityContext.callAsApprover(callerIdentityContext::current)});
+                    return null;
+                }).when(conversation).resume(any());
+                var outerApprover = new CallerIdentity("approver-token", decider, "https://eddi.example:443");
+                @SuppressWarnings("unchecked")
+                ArgumentCaptor<Callable<Void>> callableCaptor = ArgumentCaptor.forClass(Callable.class);
+                HitlDecision decision = new HitlDecision();
+                decision.setVerdict(HitlVerdict.APPROVED);
+
+                try {
+                    callerIdentityContext.withIdentity(null, callerIdentityContext.withApprover(outerApprover, () -> {
+                        callerIdentityContext.callAsApprover(() -> {
+                            try {
+                                conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                            return null;
+                        });
+                        return null;
+                    })).call();
+                    verify(conversationCoordinator, atLeastOnce()).submitInOrder(eq(CONVERSATION_ID), callableCaptor.capture());
+                    callerIdentityContext.clear();
+                    callableCaptor.getValue().call();
+                } finally {
+                    callerIdentityContext.clear();
+                }
+
+                assertArrayEquals(new CallerIdentity[]{null, null, null}, seen.get(), "decided by " + decider);
+            }
+        }
+
+        @Test
         @DisplayName("a decision sent straight to a member's conversation of a withheld group carries no credentials, as owner or as approver")
         void resumeOfWithheldGroupMember_carriesNoCredentials() throws Exception {
             // The group engine resumes a member on its own, withheld thread. A decision

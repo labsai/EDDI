@@ -401,7 +401,8 @@ roster like any agent, but their turn **pauses the discussion**
   pending turns without owning the conversation.
 - **A member taken out of the group** while their turn is pending can no longer read the prompt or answer it:
   the status and the submission answer `403` with a plain text ("You are no longer a member of this group …"),
-  and the turn leaves their inbox. Membership is the group's current configuration plus the members recruited
+  and the turn leaves their inbox. If the group's configuration cannot be read at that moment, nobody can tell:
+  the person is refused for now with a text that says so and asks them to try again, and the turn stays theirs. Membership is the group's current configuration plus the members recruited
   into the running discussion, not the record of who was ever asked. The owner, an administrator and an approver
   see `pendingMemberRemoved: true` on the pending entry and in the approval status (the Manager's inbox says
   so), and end the wait with the controls they already have: cancel the discussion, let `turnTimeout` skip or
@@ -463,11 +464,14 @@ on its document. Discussions stored before this field existed read as started fr
 in the discussion; team lessons. A turn the starter sends into a member's conversation themselves, outside the
 discussion, is their own again.
 
-**Know before you start.** The Manager's group editor says this next to the HUMAN member settings. Limits worth
-knowing: the roster is read once when a turn starts (and again whenever a tool acts on personal data), so a
-person who joins while a turn runs is caught by the tools, not by what the turn was offered; and a private
-conversation of the starter that an agent in the discussion continues by id keeps the history and properties it
-already had.
+**Conversations continued by id.** `converse_with_agent` can continue an earlier conversation. In a shared
+discussion it does so only for a conversation that was itself handed over from this discussion or from one it was
+started from. Any other conversation of the starter is one they held in private, with its own history, and is not
+continued here: the agent is told so and starts a new conversation instead.
+
+**Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
+read once when a turn starts and again whenever a tool acts on personal data, so a person who joins while a turn
+runs is caught by the tools.
 
 ## Facilitator with bounded moves (I12)
 

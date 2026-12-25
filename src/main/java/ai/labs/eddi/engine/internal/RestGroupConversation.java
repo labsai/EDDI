@@ -1114,8 +1114,8 @@ public class RestGroupConversation implements IRestGroupConversation {
      * waited on them; any other refusal is rethrown for the usual 403.
      */
     private static Response removedMemberOrRethrow(ForbiddenException e) {
-        if (GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage())) {
-            return Response.status(Response.Status.FORBIDDEN).type(TEXT_PLAIN).entity(GroupHumanMembers.REMOVED_MESSAGE).build();
+        if (GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage()) || GroupHumanMembers.UNCHECKED_MESSAGE.equals(e.getMessage())) {
+            return Response.status(Response.Status.FORBIDDEN).type(TEXT_PLAIN).entity(e.getMessage()).build();
         }
         throw e;
     }

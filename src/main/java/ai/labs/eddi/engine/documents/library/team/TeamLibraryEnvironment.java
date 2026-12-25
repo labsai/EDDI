@@ -205,6 +205,29 @@ public class TeamLibraryEnvironment {
     }
 
     /**
+     * The ids of the discussion {@code discussionId} and of every discussion it was
+     * started from, as far as they can be read ({@link #MAX_ORIGIN_HOPS} at most).
+     * Empty for {@code null} or blank.
+     */
+    public Set<String> discussionChain(String discussionId) {
+        Set<String> chain = new LinkedHashSet<>();
+        String id = discussionId;
+        while (id != null && !id.isBlank() && chain.size() <= MAX_ORIGIN_HOPS && chain.add(id)) {
+            String next = null;
+            try {
+                GroupConversation discussion = groupConversations != null && groupConversations.isResolvable()
+                        ? groupConversations.get().read(id)
+                        : null;
+                next = discussion == null ? null : discussion.getOriginGroupConversationId();
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read a discussion of the chain: %s", e.getClass().getSimpleName());
+            }
+            id = next;
+        }
+        return chain;
+    }
+
+    /**
      * Whether somebody other than its starter reads the discussion
      * {@code discussionId}; one that cannot be read counts as shared, {@code null}
      * or blank is no discussion.

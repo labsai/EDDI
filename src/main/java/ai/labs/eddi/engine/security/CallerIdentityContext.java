@@ -550,10 +550,21 @@ public class CallerIdentityContext {
      * {@code ${caller:userId}} is not the approver either.
      */
     public CallerIdentity callerForStartedTurn() {
-        if (APPROVER.get() != null || requestStartsTurnsCallerless()) {
+        if (startsTurnsCallerless()) {
             return null;
         }
         return captureOrCurrent();
+    }
+
+    /**
+     * Whether whatever is started <em>or resumed</em> from here runs with no
+     * caller: an approver is bound to this thread, or the request served on it
+     * carries {@link #STARTED_TURNS_CALLERLESS_HEADER}. A decision on a paused
+     * conversation or discussion made from here stays a valid decision; the turn it
+     * resumes carries nobody's credentials, not even for the calls it approves.
+     */
+    public boolean startsTurnsCallerless() {
+        return APPROVER.get() != null || requestStartsTurnsCallerless();
     }
 
     /**

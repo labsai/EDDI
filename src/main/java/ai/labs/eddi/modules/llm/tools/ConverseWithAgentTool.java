@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService.Refusal;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.a2a.A2AConversations;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
@@ -29,6 +30,7 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -175,6 +177,13 @@ public class ConverseWithAgentTool {
      * How this tool learns whether an A2A peer reached the conversation it acts
      * for; asked at each delegation, so a mark stored mid-turn counts.
      */
+    public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
     /**
      * Engine-owned context every conversation this tool starts or continues is
      * given, on the start and on the message turn: what the callee inherits from
@@ -186,10 +195,34 @@ public class ConverseWithAgentTool {
         return this;
     }
 
-    private Map<String, Context> handOverContext = Map.of();
+    /**
+     * What a continuation by id answers when other people take part in the
+     * discussion this turn answers into and the conversation was not handed over
+     * from it.
+     */
+    static final String PRIVATE_CONVERSATION_REFUSAL = "⚠️ Conversation '%s' is not continued here: other people take part in this "
+            + "discussion, and that conversation was not started from it, so it may hold what its user discussed in private. Start a "
+            + "new conversation with the agent instead (leave conversationId empty).";
 
-    public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
-        this.peerOrigin = peerOrigin;
+    private BooleanSupplier sharedDiscussion = () -> false;
+    private Supplier<Set<String>> discussionChain = () -> Set.of();
+
+    /**
+     * In a discussion other people take part in, a conversation is continued by id
+     * only when it was itself handed over from that discussion or one further up
+     * the chain it was started from: any other conversation of the user is one they
+     * held in private, and its history would be answered into the discussion.
+     *
+     * @param sharedDiscussion
+     *            asked at each continuation: whether somebody other than the user
+     *            reads what this turn produces
+     * @param discussionChain
+     *            the ids of the discussion this turn answers into and of those it
+     *            was started from
+     */
+    public ConverseWithAgentTool continueOnlyHandedOverWhen(BooleanSupplier sharedDiscussion, Supplier<Set<String>> discussionChain) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        this.discussionChain = discussionChain != null ? discussionChain : () -> Set.of();
         return this;
     }
 
@@ -1112,6 +1145,15 @@ public class ConverseWithAgentTool {
                         sanitize(conversationId), sanitize(agentId));
                 return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
                         .formatted(conversationId, agentId));
+            }
+            if (sharedDiscussion.getAsBoolean()) {
+                String handedOverFrom = DiscussionAudience.startedFromDiscussion(snapshot);
+                Set<String> chain = discussionChain.get();
+                if (handedOverFrom == null || chain == null || !chain.contains(handedOverFrom)) {
+                    LOGGER.infof("[CONVERSE] Refused continuation of conversation '%s': it was not handed over from the discussion this "
+                            + "turn answers into, which other people read", sanitize(conversationId));
+                    return OwnershipCheck.refused(PRIVATE_CONVERSATION_REFUSAL.formatted(conversationId));
+                }
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));
         } catch (IResourceStore.ResourceNotFoundException e) {

@@ -243,6 +243,15 @@ public interface IGroupConversationService {
     }
 
     /**
+     * Whether nobody can tell at the moment if the member turn {@code gc} waits on
+     * still belongs to that person: the group's configuration could not be read.
+     * The person is refused for now and told to try again; the turn stays theirs.
+     */
+    default boolean isPendingMembershipUnchecked(GroupConversation gc) {
+        return false;
+    }
+
+    /**
      * As {@link #submitHumanInput(String, String, String, String)}, with the
      * {@code choice} a tie-break answer carries ({@code tiePolicy: HUMAN_DECIDES}).
      * A tie-break needs {@code choice} — exactly one of the tied options — and

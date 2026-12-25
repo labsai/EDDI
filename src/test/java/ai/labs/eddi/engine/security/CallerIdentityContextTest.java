@@ -212,6 +212,17 @@ class CallerIdentityContextTest {
     }
 
     @Test
+    @DisplayName("what is started or resumed from an approved call, or from a request that says so, is callerless")
+    void startsTurnsCallerless() throws Exception {
+        var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");
+
+        assertFalse(context.startsTurnsCallerless());
+        assertTrue(context.withApprover(approver, context::startsTurnsCallerless).call());
+        assertTrue(requestWithHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true").startsTurnsCallerless());
+        assertFalse(requestWith(false).startsTurnsCallerless());
+    }
+
+    @Test
     @DisplayName("a discussion started under an approver carries neither the caller nor the approver")
     void discussionStartedUnderAnApproverIsCallerless() throws Exception {
         var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");

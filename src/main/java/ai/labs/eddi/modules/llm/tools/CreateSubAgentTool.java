@@ -89,6 +89,13 @@ public class CreateSubAgentTool {
      * How this tool learns whether an A2A peer reached the conversation it acts
      * for; asked before the sub-agent's conversation is started.
      */
+    public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
+        this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
     /**
      * Engine-owned context the sub-agent's conversation is given, on its start and
      * on the initial message: what it inherits from the creating turn (the
@@ -97,13 +104,6 @@ public class CreateSubAgentTool {
      */
     public CreateSubAgentTool withHandOverContext(Map<String, Context> handOverContext) {
         this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
-        return this;
-    }
-
-    private Map<String, Context> handOverContext = Map.of();
-
-    public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
-        this.peerOrigin = peerOrigin;
         return this;
     }
 

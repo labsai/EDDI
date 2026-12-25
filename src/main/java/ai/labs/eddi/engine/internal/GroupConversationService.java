@@ -4036,6 +4036,11 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     @Override
+    public boolean isPendingMembershipUnchecked(GroupConversation gc) {
+        return GroupHumanMembers.pendingMember(groupStore, gc) == GroupHumanMembers.PendingMember.UNCHECKED;
+    }
+
+    @Override
     public void skipHumanTurnOnTimeout(String groupConversationId, String expectedPauseId) {
         hitlCoordinator.skipHumanTurnOnTimeout(groupConversationId, expectedPauseId);
     }

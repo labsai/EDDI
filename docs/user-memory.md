@@ -246,9 +246,8 @@ person's **group** memories only (see
 - A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
   memory tool and loads no memories at all.
 
-A group whose only human is its starter, and every 1:1 conversation, is unchanged. Before this rule a member
-agent with `enableMemoryTools` read and wrote the starter's personal memories in every discussion; group
-configurations that relied on that with a second human member now see only group-visible memories there.
+A group whose only human is its starter, and every 1:1 conversation, uses the user's memories in full. For a
+team with several people, store what all of them should know with visibility `group`.
 
 ## REST API
 

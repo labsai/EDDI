@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import static org.mockito.Mockito.when;
+import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import java.util.HashMap;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
@@ -297,5 +299,61 @@ class ConverseWithAgentToolDepthPropagationTest {
         new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", null);
 
         assertNull(DiscussionAudience.idOf(capturedInputData().getContext()));
+    }
+
+    private static ConversationMemorySnapshot ownConversation(String startedFromDiscussion) {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setUserId("user-1");
+        snapshot.setAgentId("agent-b");
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        if (startedFromDiscussion != null) {
+            workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("context:" + DiscussionAudience.CONTEXT_KEY,
+                    new Context(Context.ContextType.string, startedFromDiscussion), null, null, null, false));
+        }
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        return snapshot;
+    }
+
+    @Test
+    @DisplayName("in a discussion other people take part in, a conversation the user held in private is not continued")
+    void privateConversationIsNotContinuedFromASharedDiscussion() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-private")).thenReturn(ownConversation(null));
+        when(conversationService.getConversationMemorySnapshot("conv-elsewhere")).thenReturn(ownConversation("gc-other"));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).withHandOverContext(handedOverFrom("gc-1"))
+                .continueOnlyHandedOverWhen(() -> true, () -> Set.of("gc-1", "gc-parent"));
+
+        String refused = tool.converseWithAgent("agent-b", "what did we discuss?", "conv-private");
+        assertTrue(refused.contains("not continued here"), refused);
+        assertTrue(refused.contains("Start a new conversation"), refused);
+        assertTrue(tool.converseWithAgent("agent-b", "more", "conv-elsewhere").contains("not continued here"),
+                "handed over from another discussion");
+
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("...but one handed over from this discussion, or from one it was started from, is")
+    void handedOverConversationIsContinuedFromASharedDiscussion() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-parent"));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).withHandOverContext(handedOverFrom("gc-1"))
+                .continueOnlyHandedOverWhen(() -> true, () -> Set.of("gc-1", "gc-parent"));
+
+        tool.converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertEquals("gc-1", DiscussionAudience.idOf(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("outside a shared discussion any conversation of the user is continued, as before")
+    void anyOwnConversationIsContinuedOutsideASharedDiscussion() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-private")).thenReturn(ownConversation(null));
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).continueOnlyHandedOverWhen(() -> false,
+                () -> Set.of("gc-1"));
+
+        tool.converseWithAgent("agent-b", "more", "conv-private");
+
+        verify(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 }

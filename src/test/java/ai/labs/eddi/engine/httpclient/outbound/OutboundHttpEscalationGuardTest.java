@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.httpclient.outbound;
 
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Hop;
@@ -213,5 +215,30 @@ class OutboundHttpEscalationGuardTest {
         facade(engine).send(post("https://eddi.example.com/agents/a1/start"), text());
 
         assertFalse(OutboundRequest.caseInsensitiveCopy(engine.hops.get(0).headers()).containsKey(TurnOrigin.HEADER));
+    }
+
+    @Test
+    @DisplayName("every hop of a request made under somebody else's approval carries the callerless header; any other request does not")
+    void hopsUnderAForeignApprovalCarryTheCallerlessHeader() throws Exception {
+        var identities = new CallerIdentityContext(null, null);
+        var approver = new CallerIdentity("approver-token", "approver", "https://eddi.example:443");
+        Engine engine = new Engine().respond(307, Map.of("Location", List.of("https://eddi.example.com/agents/a1/start")))
+                .respond(200, Map.of());
+        OutboundRequest start = OutboundRequest.builder(Profile.DEFAULT, URI.create("https://api.example.com/start")).ssrf(SsrfPolicy.NONE)
+                .method("POST", RequestBody.ofString("{}")).redirects(RedirectPolicy.follow(3, MethodRule.JDK_SAFE)).build();
+
+        identities.withApprover(approver, () -> facade(engine).send(start, text())).call();
+
+        assertEquals(2, engine.hops.size());
+        for (var hop : engine.hops) {
+            assertEquals(List.of("true"),
+                    OutboundRequest.caseInsensitiveCopy(hop.headers()).get(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER),
+                    hop.uri().toString());
+        }
+
+        Engine plain = new Engine().respond(200, Map.of());
+        facade(plain).send(post("https://eddi.example.com/agents/a1/start"), text());
+        assertFalse(OutboundRequest.caseInsensitiveCopy(plain.hops.get(0).headers())
+                .containsKey(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER));
     }
 }

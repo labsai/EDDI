@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -107,12 +108,32 @@ class GroupHumanMembersTest {
     }
 
     @Test
-    @DisplayName("a configuration that cannot be read makes nobody a member; nothing pending is never removed")
-    void unreadableAndNothingPending() throws Exception {
+    @DisplayName("a configuration that cannot be read says nothing either way: not removed, but unchecked")
+    void unreadableIsUncheckedNotRemoved() throws Exception {
         when(store.read(anyString(), anyInt())).thenThrow(new IResourceStore.ResourceStoreException("down"));
 
-        assertTrue(GroupHumanMembers.pendingMemberRemoved(store, pausedOn("hannah", 1, null)));
-        assertFalse(GroupHumanMembers.pendingMemberRemoved(store, new GroupConversation()));
+        var pending = pausedOn("hannah", 1, null);
+        assertEquals(GroupHumanMembers.PendingMember.UNCHECKED, GroupHumanMembers.pendingMember(store, pending));
+        assertFalse(GroupHumanMembers.pendingMemberRemoved(store, pending), "the turn is not taken from them for good");
+        assertFalse(new GroupHumanMembers.Lookup(store).pendingMemberRemoved(pending));
+        assertFalse(GroupHumanMembers.isHumanMember(store, GROUP, "hannah"));
+    }
+
+    @Test
+    @DisplayName("a group that no longer exists has no members; nothing pending is never removed")
+    void goneGroupAndNothingPending() throws Exception {
+        when(store.read(anyString(), anyInt())).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+
+        assertEquals(GroupHumanMembers.PendingMember.REMOVED, GroupHumanMembers.pendingMember(store, pausedOn("hannah", 1, null)));
+        assertEquals(GroupHumanMembers.PendingMember.MEMBER, GroupHumanMembers.pendingMember(store, new GroupConversation()));
+    }
+
+    @Test
+    @DisplayName("only the two texts about a person's own turn are passed on")
+    void refusalText() {
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE, GroupHumanMembers.refusalText(GroupHumanMembers.REMOVED_MESSAGE, "Access denied"));
+        assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE, GroupHumanMembers.refusalText(GroupHumanMembers.UNCHECKED_MESSAGE, "Access denied"));
+        assertEquals("Access denied", GroupHumanMembers.refusalText("anything else", "Access denied"));
     }
 
     @Test
