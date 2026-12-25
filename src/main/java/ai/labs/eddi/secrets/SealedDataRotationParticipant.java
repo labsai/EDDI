@@ -72,6 +72,30 @@ public interface SealedDataRotationParticipant {
     int resealAll(String tenantId, String activeDekId, Resealer resealer);
 
     /**
+     * Binds to its row every value this participant still holds sealed
+     * <em>without</em> a context, leaving its DEK generation as it is.
+     * <p>
+     * {@link #resealAll} skips a row that already names the active generation, so a
+     * value sealed before context binding existed stayed unbound until the next DEK
+     * rotation — and a deployment that never rotates kept it for good. The vault
+     * calls this once per start instead. {@code rebinder} answers with the <b>same
+     * instance</b> it was given when the value is bound already, and with a new
+     * sealing under the same generation when it was not; write a row back only when
+     * one of its values came back different, guarded on the state the row was read
+     * in, exactly as in {@link #resealAll}.
+     *
+     * @param rebinder
+     *            valid only for the duration of this call and only for values of
+     *            {@code tenantId}; throws {@link IllegalStateException} for a value
+     *            it cannot open, which must be counted and skipped, never allowed
+     *            to end the pass
+     * @return how many rows still hold a value that is not bound when this returns
+     */
+    default int rebindAll(String tenantId, Resealer rebinder) {
+        return 0;
+    }
+
+    /**
      * Re-seals one value under the active generation.
      */
     @FunctionalInterface

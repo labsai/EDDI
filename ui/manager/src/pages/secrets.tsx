@@ -34,6 +34,7 @@ import {
   useVaultHealth,
   useRotateSecret,
   useRotateDek,
+  useAcceptStoredGrant,
   useRotateKek,
   useResetTenant,
 } from "@eddi/app-kit/hooks/use-secrets";
@@ -117,6 +118,7 @@ export function SecretsPage() {
   const deleteMut = useDeleteSecret();
   const rotateMut = useRotateSecret();
   const rotateDekMut = useRotateDek();
+  const acceptGrantMut = useAcceptStoredGrant();
   const rotateKekMut = useRotateKek();
   const resetTenantMut = useResetTenant();
 
@@ -333,6 +335,27 @@ export function SecretsPage() {
       },
     );
   }, [deleteTarget, deleteMut, t, secretsErrorMessage]);
+
+  /* A secret whose allowed agents or hosts were changed outside EDDI is not
+     handed out until an administrator confirms what the row shows. */
+  const handleAcceptGrant = useCallback(
+    (keyName: string) => {
+      acceptGrantMut.mutate(
+        { tenantId, keyName },
+        {
+          onSuccess: () =>
+            toast.success(
+              t("secrets.confirmGrantSuccess", {
+                key: keyName,
+                defaultValue: `Access to "${keyName}" confirmed`,
+              }),
+            ),
+          onError: (err) => toast.error(secretsErrorMessage(err)),
+        },
+      );
+    },
+    [acceptGrantMut, tenantId, t, secretsErrorMessage],
+  );
 
   /* ─── Key-lifecycle handlers ─── */
   const handleRotateDek = useCallback(() => {
@@ -691,6 +714,36 @@ export function SecretsPage() {
                               {host}
                             </span>
                           ))}
+                        </div>
+                      )}
+                      {/* The lists above did not come from EDDI (a database
+                          change, a restored copy). Said on the row, with the one
+                          step that settles it, instead of first by a failing agent. */}
+                      {s.grantUnverified && (
+                        <div
+                          className="mt-1.5 flex max-w-72 flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-foreground"
+                          role="alert"
+                          data-testid={`grant-unverified-${s.keyName}`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                            {t("secrets.grantUnverified", "Access needs review")}
+                          </span>
+                          <span className="whitespace-normal text-muted-foreground">
+                            {t(
+                              "secrets.grantUnverifiedHint",
+                              "The allowed agents or destinations of this secret were changed outside EDDI. It is not used until you confirm that what is shown here is right, or change it.",
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleAcceptGrant(s.keyName)}
+                            disabled={acceptGrantMut.isPending}
+                            className="self-start rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+                            data-testid={`confirm-grant-${s.keyName}`}
+                          >
+                            {t("secrets.confirmGrant", "Confirm as shown")}
+                          </button>
                         </div>
                       )}
                     </td>

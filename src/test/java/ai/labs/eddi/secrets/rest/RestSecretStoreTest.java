@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -59,7 +60,7 @@ class RestSecretStoreTest {
 
     @Test
     void storeSecret_creates201WhenNew() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         Response resp = rest.storeSecret("default", "myKey",
                 new IRestSecretStore.SecretRequest("secret123", "desc", List.of("*"), List.of("api.example.com")));
@@ -73,7 +74,7 @@ class RestSecretStoreTest {
         // Bug regression: invalidateCache must fire on NEW creation, not just updates.
         // A model may have been cached with a failed (passthrough) vault reference,
         // so creating the secret must evict that stale cache entry.
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         rest.storeSecret("default", "myKey", new IRestSecretStore.SecretRequest("secret123", null, List.of("*"), List.of("*")));
 
@@ -82,7 +83,7 @@ class RestSecretStoreTest {
 
     @Test
     void storeSecret_returns200WhenUpdating() throws Exception {
-        when(secretProvider.getMetadata(any())).thenReturn(new SecretMetadata("default", "myKey", Instant.now(), null, null, "cs", null, null));
+        when(secretProvider.getStoredMetadata(any())).thenReturn(new SecretMetadata("default", "myKey", Instant.now(), null, null, "cs", null, null));
 
         Response resp = rest.storeSecret("default", "myKey", new IRestSecretStore.SecretRequest("newVal", null, null));
 
@@ -142,7 +143,7 @@ class RestSecretStoreTest {
     @SuppressWarnings("unchecked")
     private void givenSecretGrantedTo(List<String> allowedAgents) throws Exception {
         SecretMetadata before = existing(allowedAgents);
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenReturn(before);
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(before);
         when(secretProvider.updateGrant(any(SecretReference.class), any(), any())).thenAnswer(invocation -> {
             List<String> grant = invocation.getArgument(1);
             String description = invocation.getArgument(2);
@@ -240,7 +241,7 @@ class RestSecretStoreTest {
 
     @Test
     void updateGrant_returns404WhenTheSecretDoesNotExist() throws Exception {
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         Response resp = rest.updateGrant("default", "no-such-key", false, new IRestSecretStore.GrantRequest(List.of("*"), null));
 
@@ -252,7 +253,7 @@ class RestSecretStoreTest {
 
     @Test
     void updateGrant_returns404WhenTheSecretIsDeletedMidFlight() throws Exception {
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
         when(secretProvider.updateGrant(any(SecretReference.class), any(), any()))
                 .thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
@@ -335,7 +336,7 @@ class RestSecretStoreTest {
 
     @Test
     void updateGrant_returns500OnAProviderFailure() throws Exception {
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne")));
         when(secretProvider.updateGrant(any(SecretReference.class), any(), any()))
                 .thenThrow(new ISecretProvider.SecretProviderException("boom"));
 
@@ -349,7 +350,7 @@ class RestSecretStoreTest {
         // The write may have committed and only its acknowledgement been lost: a
         // narrowed grant left in this node's cache would keep admitting the removed
         // agent.
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne", "agentTwo")));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenReturn(existing(List.of("agentOne", "agentTwo")));
         when(secretProvider.updateGrant(any(SecretReference.class), any(), any()))
                 .thenThrow(new ISecretProvider.SecretProviderException("acknowledgement lost"));
 
@@ -465,7 +466,7 @@ class RestSecretStoreTest {
 
     @Test
     void updateGrant_dryRunStill404sForAnUnknownKey() throws Exception {
-        when(secretProvider.getMetadata(any(SecretReference.class))).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any(SecretReference.class))).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         Response resp = rest.updateGrant("default", "no-such-key", true, new IRestSecretStore.GrantRequest(List.of("*"), null));
 
@@ -642,7 +643,8 @@ class RestSecretStoreTest {
     @Test
     void getMetadata_returns200WithMetadata() throws Exception {
         Instant now = Instant.now();
-        when(secretProvider.getMetadata(any())).thenReturn(new SecretMetadata("default", "apiKey", now, now, null, "cs123", "my key", List.of("*")));
+        when(secretProvider.getStoredMetadata(any()))
+                .thenReturn(new SecretMetadata("default", "apiKey", now, now, null, "cs123", "my key", List.of("*")));
 
         Response resp = rest.getSecretMetadata("default", "apiKey");
         assertEquals(200, resp.getStatus());
@@ -652,7 +654,7 @@ class RestSecretStoreTest {
     @Test
     void getMetadata_redactsChecksumFromResponse() throws Exception {
         Instant now = Instant.now();
-        when(secretProvider.getMetadata(any()))
+        when(secretProvider.getStoredMetadata(any()))
                 .thenReturn(new SecretMetadata("default", "apiKey", now, now, null, "h1:deadbeef", "my key", List.of("*")));
 
         Response resp = rest.getSecretMetadata("default", "apiKey");
@@ -700,8 +702,88 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("the listing marks a secret whose grant awaits confirmation, and only that one")
+    void listSecrets_marksAnUnverifiedGrant() throws Exception {
+        when(secretProvider.listKeys("default")).thenReturn(List.of(
+                new SecretMetadata("default", "changed", Instant.now(), null, null, null, "d", List.of("*"), null),
+                new SecretMetadata("default", "fine", Instant.now(), null, null, null, "d", List.of("*"), null)));
+        when(secretProvider.unverifiedGrantKeys("default")).thenReturn(Set.of("changed"));
+
+        List<SecretListing> list = (List<SecretListing>) rest.listSecrets("default").getEntity();
+
+        assertEquals(Boolean.TRUE, list.get(0).grantUnverified());
+        assertNull(list.get(1).grantUnverified(), "absent, not false: an unmarked row serialises as before");
+        assertFalse(new ObjectMapper().findAndRegisterModules().writeValueAsString(list.get(1)).contains("grantUnverified"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("confirming one secret's stored grant answers with the grant that now counts and drops cached values")
+    void acceptStoredGrant_confirmsAndAnswersWithTheGrant() throws Exception {
+        SecretMetadata stored = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", List.of("agent-a"),
+                List.of("api.example.com"));
+        when(secretProvider.getStoredMetadata(new SecretReference("default", "changed"))).thenReturn(stored);
+        when(secretProvider.acceptStoredGrants("default", "changed")).thenReturn(List.of(stored));
+
+        Response resp = rest.acceptStoredGrant("default", "changed");
+
+        assertEquals(200, resp.getStatus());
+        Map<String, Object> body = (Map<String, Object>) resp.getEntity();
+        assertEquals(true, body.get("accepted"));
+        SecretMetadata shown = (SecretMetadata) body.get("secret");
+        assertEquals(List.of("api.example.com"), shown.allowedHosts());
+        assertNull(shown.checksum(), "the checksum is withheld here as everywhere else");
+        verify(secretResolver).invalidateAll();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("confirming a secret that needs none says so; an unknown key is 404, not 'nothing to confirm'")
+    void acceptStoredGrant_nothingToConfirmAndNotFound() throws Exception {
+        when(secretProvider.getStoredMetadata(new SecretReference("default", "fine")))
+                .thenReturn(new SecretMetadata("default", "fine", Instant.now(), null, null, null, "d", List.of("*"), null));
+
+        Response fine = rest.acceptStoredGrant("default", "fine");
+        assertEquals(200, fine.getStatus());
+        assertEquals(false, ((Map<String, Object>) fine.getEntity()).get("accepted"));
+
+        when(secretProvider.getStoredMetadata(new SecretReference("default", "typo")))
+                .thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        assertEquals(404, rest.acceptStoredGrant("default", "typo").getStatus());
+        verify(secretProvider, never()).acceptStoredGrants("default", "typo");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("confirming all stored grants returns every secret that was confirmed, so the caller can read through them")
+    void acceptStoredGrants_returnsWhatWasAccepted() throws Exception {
+        when(secretProvider.acceptStoredGrants(null, null)).thenReturn(List.of(
+                new SecretMetadata("default", "a", Instant.now(), null, null, "h1:x", "d", List.of("*"), null),
+                new SecretMetadata("team", "b", Instant.now(), null, null, "h1:y", "d", List.of("agent-1"), List.of("api.example.com"))));
+
+        Response resp = rest.acceptStoredGrants();
+
+        assertEquals(200, resp.getStatus());
+        List<SecretMetadata> accepted = (List<SecretMetadata>) ((Map<String, Object>) resp.getEntity()).get("accepted");
+        assertEquals(List.of("a", "b"), accepted.stream().map(SecretMetadata::keyName).toList());
+        assertTrue(accepted.stream().allMatch(metadata -> metadata.checksum() == null));
+        verify(secretResolver).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("an administrator can look at a secret whose grant is not believed: the single read is the stored one")
+    void getMetadata_readsTheStoredGrant() throws Exception {
+        when(secretProvider.getStoredMetadata(any()))
+                .thenReturn(new SecretMetadata("default", "changed", Instant.now(), null, null, "cs", "d", List.of("*"), null));
+
+        assertEquals(200, rest.getSecretMetadata("default", "changed").getStatus());
+        verify(secretProvider, never()).getMetadata(any());
+    }
+
+    @Test
     void getMetadata_returns404WhenNotFound() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
         Response resp = rest.getSecretMetadata("default", "missing");
         assertEquals(404, resp.getStatus());
     }
@@ -838,7 +920,7 @@ class RestSecretStoreTest {
     @Test
     @SuppressWarnings("unchecked")
     void storeSecret_returnsShortFormRefForDefaultTenant() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         Response resp = rest.storeSecret("default", "openaiKey",
                 new IRestSecretStore.SecretRequest("sk-xxx", "OpenAI key", List.of("*"), List.of("api.openai.com")));
@@ -851,7 +933,7 @@ class RestSecretStoreTest {
     @Test
     @SuppressWarnings("unchecked")
     void storeSecret_returnsFullFormRefForCustomTenant() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
 
         Response resp = rest.storeSecret("acme-corp", "dbPassword", new IRestSecretStore.SecretRequest("pass123", null, List.of("*"), List.of("*")));
 
@@ -869,7 +951,7 @@ class RestSecretStoreTest {
         @Test
         @DisplayName("should return 500 when store throws SecretProviderException")
         void returns500OnProviderException() throws Exception {
-            when(secretProvider.getMetadata(any()))
+            when(secretProvider.getStoredMetadata(any()))
                     .thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
             doThrow(new ISecretProvider.SecretProviderException("IO error"))
                     .when(secretProvider).store(any(), any(), any(), any(), any());
@@ -939,7 +1021,7 @@ class RestSecretStoreTest {
         @Test
         @DisplayName("should return 500 when getMetadata throws SecretProviderException")
         void returns500OnProviderException() throws Exception {
-            when(secretProvider.getMetadata(any()))
+            when(secretProvider.getStoredMetadata(any()))
                     .thenThrow(new ISecretProvider.SecretProviderException("corrupt data"));
 
             Response resp = rest.getSecretMetadata("default", "myKey");
