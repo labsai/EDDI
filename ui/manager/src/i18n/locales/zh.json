@@ -5178,6 +5178,9 @@
         "agentCreatedWithoutGate": "该智能体创建时并未对每种写入方法设置审批关卡。未受关卡约束的写入将在无人监督的情况下执行。",
         "agentCreatedWithBroadEndpoints": "该智能体正在创建时被授予其 API 的写入权限——不限于读取。",
         "agentCreatedWithExternalTools": "该智能体正在创建时被授予外部 MCP 服务器提供的全部工具。具体有哪些工具由该服务器决定，并且它之后可以更改。",
+        "agentGrantedSecrets": "此智能体会被加入其配置所引用的每个受限密钥的访问列表。批准后，它从首次运行起就可以使用这些已存储的凭据。",
+        "agentSecretHostsChosen": "此请求自行指定哪些主机可以接收它存储的凭据，而不是由 {{productName}} 确定。批准后，凭据可以发送到该列表中的每个主机。",
+        "agentSecretHostsUnrestricted": "此请求存储凭据时不限制其发送目的地。批准意味着任何能够编辑该智能体的人都可以将凭据发送到任意服务器。",
         "unchecked": "正文过长,无法扫描是否存在权限授予——请在批准前完整阅读。",
         "inlineCredential": "此请求嵌入了看起来像凭据字面值的内容，而不是 ${vault:…} 引用。直接写入的密钥以明文存储，且无法通过密钥库轮换 — 请拒绝并要求使用密钥库引用。"
       },

@@ -450,3 +450,38 @@ describe("a body the redaction filter left unparseable", () => {
     expect(flags.map((f) => f.id)).toEqual(["inlineCredential"]);
   });
 });
+
+describe("secret access asked for in an agent creation", () => {
+  const ids = (body: string) => detectEscalationFlags(body).map((flag) => flag.id);
+
+  it.each([[true], ["true"], [" TRUE "], [1]])("flags a grant of the referenced secrets: %j", (value) => {
+    expect(ids(setupAgentBody({ grantReferencedSecrets: value }))).toEqual(["agentGrantedSecrets"]);
+    expect(ids(createApiAgentBody({ grantReferencedSecrets: value }))).toEqual(["agentGrantedSecrets"]);
+  });
+
+  it.each([[false], ["false"], [0], [null], [undefined]])("stays quiet when no grant is asked for: %j", (value) => {
+    expect(ids(setupAgentBody({ grantReferencedSecrets: value }))).toEqual([]);
+  });
+
+  it.each([[["*"]], ["*"], [["api.example.com", " * "]]])("says when the stored keys may go anywhere: %j", (value) => {
+    expect(ids(setupAgentBody({ allowedHosts: value }))).toEqual(["agentSecretHostsUnrestricted"]);
+    expect(ids(createApiAgentBody({ allowedHosts: value }))).toEqual(["agentSecretHostsUnrestricted"]);
+  });
+
+  it.each([[["api.example.com"]], ["api.example.com"], [[7]]])("says when the request names the hosts itself: %j", (value) => {
+    expect(ids(setupAgentBody({ allowedHosts: value }))).toEqual(["agentSecretHostsChosen"]);
+  });
+
+  it.each([[[]], [""], [null], [undefined]])("stays quiet when no hosts are named: %j", (value) => {
+    expect(ids(setupAgentBody({ allowedHosts: value }))).toEqual([]);
+  });
+
+  it("raises both, and accepts the name alias", () => {
+    const body = setupAgentBody({ agentName: undefined, name: "Helper", grantReferencedSecrets: true, allowedHosts: ["*"] });
+    expect(ids(body)).toEqual(["agentGrantedSecrets", "agentSecretHostsUnrestricted"]);
+  });
+
+  it("leaves other documents with a field of that name alone", () => {
+    expect(ids(groupBody({ grantReferencedSecrets: true, allowedHosts: ["*"] }))).toEqual([]);
+  });
+});

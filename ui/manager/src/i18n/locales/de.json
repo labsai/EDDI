@@ -5178,6 +5178,9 @@
         "agentCreatedWithoutGate": "Dieser Agent wird ohne Genehmigungs-Gate für jede Schreibmethode erstellt. Nicht abgesicherte Schreibvorgänge werden unbeaufsichtigt ausgeführt.",
         "agentCreatedWithBroadEndpoints": "Dieser Agent wird mit Schreibzugriff auf seine eigene API erstellt — nicht auf Lesevorgänge beschränkt.",
         "agentCreatedWithExternalTools": "Dieser Agent wird mit sämtlichen Tools erstellt, die ein externer MCP-Server anbietet. Welche das sind, entscheidet dieser Server, und er kann sie später ändern.",
+        "agentGrantedSecrets": "Dieser Agent wird in die Zugriffsliste jedes eingeschränkten Secrets aufgenommen, das seine Konfiguration nennt. Mit der Genehmigung kann er diese gespeicherten Zugangsdaten ab dem ersten Lauf verwenden.",
+        "agentSecretHostsChosen": "Diese Anfrage gibt selbst vor, welche Hosts die von ihr gespeicherten Zugangsdaten erhalten dürfen, statt dass {{productName}} sie ermittelt. Mit der Genehmigung dürfen die Zugangsdaten an jeden Host dieser Liste gesendet werden.",
+        "agentSecretHostsUnrestricted": "Diese Anfrage speichert ihre Zugangsdaten ohne jede Einschränkung, wohin sie gesendet werden dürfen. Mit der Genehmigung könnte jeder, der den Agenten bearbeiten kann, sie an einen beliebigen Server senden.",
         "unchecked": "Der Body war zu lang, um ihn auf Berechtigungserweiterungen zu prüfen — lesen Sie ihn vor der Freigabe vollständig.",
         "inlineCredential": "Diese Anfrage enthält offenbar fest eingetragene Zugangsdaten statt einer ${vault:…}-Referenz. Ein eingebettetes Secret liegt im Klartext vor und kann nicht über den Vault rotiert werden — ablehnen und die Vault-Referenz verlangen."
       },

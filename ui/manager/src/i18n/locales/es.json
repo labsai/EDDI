@@ -5219,6 +5219,9 @@
         "agentCreatedWithoutGate": "Este agente se está creando sin puerta de aprobación en cada método de escritura. Las escrituras que no cubra se ejecutarán sin supervisión.",
         "agentCreatedWithBroadEndpoints": "Este agente se está creando con acceso de escritura a su API — no limitado a lecturas.",
         "agentCreatedWithExternalTools": "Este agente se está creando con todas las herramientas que ofrece un servidor MCP externo. Ese servidor decide cuáles son y puede cambiarlas más adelante.",
+        "agentGrantedSecrets": "Este agente se añade a la lista de acceso de cada secreto restringido que nombra su configuración. Al aprobar, podrá usar esas credenciales guardadas desde su primera ejecución.",
+        "agentSecretHostsChosen": "Esta solicitud indica por sí misma qué hosts pueden recibir las credenciales que guarda, en lugar de que {{productName}} los determine. Al aprobar, las credenciales podrán enviarse a todos los hosts de esa lista.",
+        "agentSecretHostsUnrestricted": "Esta solicitud guarda sus credenciales sin ningún límite sobre adónde pueden enviarse. Al aprobar, cualquiera que pueda editar el agente podría enviarlas a cualquier servidor.",
         "unchecked": "El cuerpo era demasiado largo para analizarlo en busca de concesiones de capacidad — léalo completo antes de aprobar.",
         "inlineCredential": "Esta solicitud incrusta lo que parece una credencial literal en lugar de una referencia ${vault:…}. Un secreto escrito directamente se almacena en texto plano y no puede rotarse desde la bóveda — recházala y pide la referencia de la bóveda."
       },
