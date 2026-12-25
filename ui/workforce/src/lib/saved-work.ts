@@ -54,48 +54,46 @@ const isPin = (value: unknown): value is string => typeof value === "string" && 
 const parseTemplates = (raw: string | null) => parseList(raw).filter(isTemplate);
 const parsePinned = (raw: string | null) => new Set(parseList(raw).filter(isPin));
 
-export function readTemplates(): DiscussionTemplate[] {
-  try {
-    return parseTemplates(readPersonal(SAVED_TEMPLATES_KEY));
-  } catch {
-    return [];
-  }
-}
+/** One of the person's lists. */
+function savedList<T>(base: string, parse: (raw: string | null) => T, items: (list: T) => unknown[]) {
+  /** Changes the browser could not store, by the key they belong to; made again on top of what is stored. */
+  const unsaved = new Map<string, Array<(list: T) => T>>();
 
-export function readPinned(): Set<string> {
-  try {
-    return parsePinned(readPersonal(PINNED_TEAMS_KEY));
-  } catch {
-    return new Set();
-  }
-}
-
-/** Throw when the browser does not store it (full, or storage is off). */
-const writeTemplates = (templates: DiscussionTemplate[]) => writePersonal(SAVED_TEMPLATES_KEY, JSON.stringify(templates));
-const writePinned = (pinned: Set<string>) => writePersonal(PINNED_TEAMS_KEY, JSON.stringify([...pinned]));
-
-/**
- * Apply one change to the list as it is stored now, not as this tab last saw it:
- * another tab may have added to it since. Returns the list to show, which is
- * `shown` with the change where the browser stores nothing.
- */
-function change<T>(base: string, read: () => T, write: (list: T) => void, shown: T, apply: (list: T) => T): T {
-  try {
-    if (personalKey(base) !== null) {
-      const next = apply(read());
-      write(next);
-      return next;
+  const stored = (): T => {
+    try {
+      return parse(readPersonal(base));
+    } catch {
+      return parse(null);
     }
-  } catch {
-    // full, or unavailable (private browsing)
-  }
-  return apply(shown);
+  };
+  /** Throws when the browser does not store it (full, or storage is off). */
+  const write = (list: T) => writePersonal(base, JSON.stringify(items(list)));
+  const read = (): T => (unsaved.get(personalKey(base) ?? "") ?? []).reduce((list, apply) => apply(list), stored());
+  /**
+   * Apply one change to the list as it is stored now, not as this tab last saw
+   * it: another tab may have added to it since. Returns the list to show, which
+   * is `shown` with the change while nobody is known to store it for.
+   */
+  const change = (shown: T, apply: (list: T) => T): T => {
+    const key = personalKey(base);
+    if (key === null) return apply(shown);
+    const next = apply(read());
+    try {
+      write(next);
+      unsaved.delete(key);
+    } catch {
+      unsaved.set(key, [...(unsaved.get(key) ?? []), apply]);
+    }
+    return next;
+  };
+  return { stored, write, read, change };
 }
 
-export const changeTemplates = (shown: DiscussionTemplate[], apply: (list: DiscussionTemplate[]) => DiscussionTemplate[]) =>
-  change(SAVED_TEMPLATES_KEY, readTemplates, writeTemplates, shown, apply);
-export const changePinned = (shown: Set<string>, apply: (pinned: Set<string>) => Set<string>) =>
-  change(PINNED_TEAMS_KEY, readPinned, writePinned, shown, apply);
+const templateList = savedList<DiscussionTemplate[]>(SAVED_TEMPLATES_KEY, parseTemplates, (list) => list);
+const pinnedList = savedList<Set<string>>(PINNED_TEAMS_KEY, parsePinned, (pinned) => [...pinned]);
+
+export const { read: readTemplates, change: changeTemplates } = templateList;
+export const { read: readPinned, change: changePinned } = pinnedList;
 
 const listeners = new Set<() => void>();
 
@@ -138,12 +136,15 @@ function compare(counted: OlderWork): OlderWorkOutcome {
   return now.source[0] === counted.source[0] && now.source[1] === counted.source[1] ? "done" : "changed";
 }
 
-/** Remove the items that were counted; what could not be read, and so was not counted, stays. */
-function removeCounted(base: string, raw: string | null, counted: (item: unknown) => boolean): void {
-  const items = parseList(raw);
-  if (!items.some(counted)) return;
-  const rest = items.filter((item) => !counted(item));
-  removeUnowned(base, rest.length > 0 ? JSON.stringify(rest) : null);
+/**
+ * Remove the items that were counted from the entry as it is now. What could
+ * not be read, and so was not counted, stays, and so does what was saved since.
+ */
+function removeCounted(base: string, raw: string | null, isCounted: (item: unknown) => boolean): void {
+  const counted = new Set(parseList(raw).filter(isCounted).map((item) => JSON.stringify(item)));
+  const items = parseList(readUnowned(base));
+  const rest = items.filter((item) => !counted.has(JSON.stringify(item)));
+  if (rest.length < items.length) removeUnowned(base, rest.length > 0 ? JSON.stringify(rest) : null);
 }
 
 /**
@@ -157,14 +158,14 @@ export function addOlderWork(counted: OlderWork): OlderWorkOutcome {
   const [templatesRaw, teamsRaw] = counted.source;
   try {
     if (counted.templates > 0) {
-      const own = readTemplates();
+      const own = templateList.stored();
       const known = new Set(own.map((template) => template.id));
       const older = new Map(parseTemplates(templatesRaw).map((template) => [template.id, template]));
-      writeTemplates([...own, ...[...older.values()].filter((template) => !known.has(template.id))]);
+      templateList.write([...own, ...[...older.values()].filter((template) => !known.has(template.id))]);
       removeCounted(SAVED_TEMPLATES_KEY, templatesRaw, isTemplate);
     }
     if (counted.teams > 0) {
-      writePinned(new Set([...readPinned(), ...parsePinned(teamsRaw)]));
+      pinnedList.write(new Set([...pinnedList.stored(), ...parsePinned(teamsRaw)]));
       removeCounted(PINNED_TEAMS_KEY, teamsRaw, isPin);
     }
   } finally {

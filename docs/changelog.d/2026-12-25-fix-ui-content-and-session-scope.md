@@ -16,7 +16,7 @@
 ### After upgrading
 
 - A script that sends a price list with `PUT /administration/model-prices` must send both fields. Read the list, change it and send it back whole.
-- With sign-in enabled, nothing says whose the discussion templates and pinned teams are that an older version stored in a browser. Workforce keeps them unused and asks, showing only how many there are; the person adds them to their own or removes them, and may leave the question open. Old recent lists and the old workspace choice are dropped. With authentication off everything is kept without a question, and what a tab still running the older version saves later is merged in. ([`saved-work.ts`](../../ui/workforce/src/lib/saved-work.ts), [`older-work-notice.tsx`](../../ui/workforce/src/components/workforce/older-work-notice.tsx))
+- With sign-in enabled, nothing says whose the discussion templates and pinned teams are that an older version stored in a browser. Workforce keeps them unused and asks, showing only how many there are; the person adds them to their own or removes them, and may leave the question open. Old recent lists and the old workspace choice are dropped. With authentication off everything is kept without a question, and what a tab still running the older version saves later is merged in. Going back to an older version does not delete them, but that version does not show them; they are there again after the next upgrade. ([`saved-work.ts`](../../ui/workforce/src/lib/saved-work.ts), [`older-work-notice.tsx`](../../ui/workforce/src/components/workforce/older-work-notice.tsx))
 
 ### Decisions
 

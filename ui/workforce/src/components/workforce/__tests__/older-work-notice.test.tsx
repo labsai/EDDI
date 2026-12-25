@@ -151,6 +151,26 @@ describe("older saved work", () => {
     expect(screen.queryByTestId("older-work-notice")).toBeNull();
   });
 
+  it.each(["add", "remove"])("%s keeps a pin an older tab saves while it is carried out", async (action) => {
+    put("workforce-pinned-groups", ["g1"]);
+    show();
+    if (action === "remove") await userEvent.click(screen.getByTestId("older-work-remove"));
+    // The older tab writes right after the comparison read the entry.
+    const read = Storage.prototype.getItem;
+    let late = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key: string) {
+      const value = read.call(this, key);
+      if (!late && key === "workforce-pinned-groups") {
+        late = true;
+        put(key, ["g1", "g2"]);
+      }
+      return value;
+    });
+    await userEvent.click(screen.getByTestId(action === "add" ? "older-work-add" : "alert-dialog-confirm"));
+    expect(get("workforce-pinned-groups")).toEqual(["g2"]);
+    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned team");
+  });
+
   it.each(["add", "remove"])("%s leaves what it did not count", async (action) => {
     put("workforce-templates", "{not json");
     put("workforce-pinned-groups", ["g1", 7]);

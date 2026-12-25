@@ -85,8 +85,14 @@ describe("usePinnedGroups", () => {
     });
     act(() => result.current.togglePin("a"));
     act(() => result.current.togglePin("b"));
+    act(() => result.current.togglePin("a"));
     full.mockRestore();
-    expect([...result.current.pinned]).toEqual(["a", "b"]);
+    expect([...result.current.pinned]).toEqual(["b"]);
+    // Stored with the next change that succeeds, on top of what another tab did meanwhile.
+    localStorage.setItem("workforce-pinned-groups:anonymous", '["other"]');
+    act(() => result.current.togglePin("c"));
+    expect(JSON.parse(localStorage.getItem("workforce-pinned-groups:anonymous")!)).toEqual(["other", "b", "c"]);
+    expect([...result.current.pinned]).toEqual(["other", "b", "c"]);
   });
 
   it("Handles corrupt localStorage gracefully", () => {

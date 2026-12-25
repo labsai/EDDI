@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useTemplates } from "@/hooks/use-templates";
 
@@ -70,6 +70,22 @@ describe("useTemplates", () => {
     act(() => result.current.deleteTemplate("a"));
     expect(ids()).toEqual(["b", "c"]);
     expect(result.current.templates.map((t) => t.id)).toEqual(["b", "c"]);
+  });
+
+  it("what the browser could not store is stored with the next change, once, and a deleted one is not", () => {
+    const { result } = renderHook(() => useTemplates());
+    const save = (name: string) => act(() => void result.current.saveTemplate({ name, description: "", style: "DEBATE", members: [], maxRounds: 1 }));
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    save("kept");
+    save("dropped");
+    act(() => result.current.deleteTemplate(result.current.templates[0]!.id));
+    full.mockRestore();
+    save("next");
+    save("last");
+    const stored = JSON.parse(localStorage.getItem("workforce-templates:anonymous")!) as { name: string }[];
+    expect(stored.map((t) => t.name)).toEqual(["last", "next", "kept"]);
   });
 
   it("Handles corrupt localStorage gracefully", () => {
