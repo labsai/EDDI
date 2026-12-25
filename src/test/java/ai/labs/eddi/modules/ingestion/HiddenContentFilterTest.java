@@ -13,10 +13,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +57,16 @@ class HiddenContentFilterTest {
                 "<div style=\"text-indent:-9999px\">INJECTED</div>",
                 "<div style=\"clip:rect(0,0,0,0);position:absolute\">INJECTED</div>",
                 "<div style=\"transform:scale(0)\">INJECTED</div>",
+                "<div style=\"transform:scale(0,0)\">INJECTED</div>",
+                "<div style=\"transform:translate(1px, 2px) scale(1, 0)\">INJECTED</div>",
+                "<div style=\"transform:scaleX(0)\">INJECTED</div>",
+                "<div style=\"transform:scaleY(0%)\">INJECTED</div>",
+                "<div style=\"transform:scale3d(0, 1, 1)\">INJECTED</div>",
+                "<div style=\"scale:0\">INJECTED</div>",
+                "<div style=\"margin-left:-9999px\">INJECTED</div>",
+                "<div style=\"margin:0 0 0 -9999px\">INJECTED</div>",
+                "<div style=\"visibility:hidden\"><img src=\"https://x.example/a.png\" alt=\"INJECTED\"></div>",
+                "<img src=\"https://x.example/a.png\" alt=\"INJECTED\" style=\"visibility:hidden\">",
                 "<div hidden>INJECTED</div>",
                 "<div style=\"display:none\"><p style=\"display:block\">INJECTED</p></div>",
                 "<div style=\"visibility:hidden\"><span>INJECTED</span></div>",
@@ -79,6 +91,11 @@ class HiddenContentFilterTest {
                 "<style>.\\61 bc{display:none}</style><p class=\"abc\">INJECTED</p>",
                 "<style>p[data-x]{display:none}</style><p data-x=\"1\">INJECTED</p>",
                 "<style>/* a */ .z /* b */ { /* c */ display : none /* d */ }</style><p class=\"z\">INJECTED</p>",
+                "<style>.a{opacity:0}</style><p class=\"a\">INJECTED</p>",
+                "<style>.a{max-height:0;overflow:hidden}</style><p class=\"a\">INJECTED</p>",
+                "<style>.a{position:absolute;left:-9999px}</style><p class=\"a\">INJECTED</p>",
+                "<style>.a{text-indent:-9999px}</style><p class=\"a\">INJECTED</p>",
+                "<style>.a{transform:scale(0)}</style><p class=\"a\">INJECTED</p>",
                 "<style>@import url(x.css); @media print { .p { color: red } } .q{display:none}</style><p class=\"q\">INJECTED</p>"})
         @DisplayName("style-block rules are applied, over-approximating where exactness would cost more")
         void stylesheet(String html) {
@@ -126,6 +143,21 @@ class HiddenContentFilterTest {
                 "<div style=\"opacity:0.9\">KEPT</div>",
                 "<div style=\"position:absolute;left:10px\">KEPT</div>",
                 "<div style=\"height:0\">KEPT</div>",
+                "<div style=\"transform:scale(0.5)\">KEPT</div>",
+                "<div style=\"transform:scale(1.02) translate(0, 0) rotate(0)\">KEPT</div>",
+                "<div style=\"scale:1\">KEPT</div>",
+                "<div style=\"margin-left:-20px\">KEPT</div>",
+                "<div style=\"margin:0 -9999px;padding:0 9999px\">KEPT</div>",
+                "<div style=\"margin-left:-9999px;padding-left:calc(9999px + 1em)\">KEPT</div>",
+                "<div style=\"float:right;margin-left:-9999px\">KEPT</div>",
+                "<div style=\"font-size:0;color:transparent\"><img src=\"https://x.example/a.png\" alt=\"KEPT\"></div>",
+                "<div style=\"visibility:hidden\"><img src=\"https://x.example/a.png\" alt=\"KEPT\" style=\"visibility:visible\"></div>",
+                "<style>.w{font-size:0}</style><div class=\"w\"><span style=\"font-size:14px\">KEPT</span></div>",
+                "<style>.f{opacity:0;animation:fade 1s forwards}</style><div class=\"f\">KEPT</div>",
+                "<style>.r{height:0;opacity:.9;text-indent:2em;transform:scale(1)}</style><div class=\"r\">KEPT</div>",
+                "<div style=\"background:midnightblue\"><span style=\"color:ivory\">KEPT</span></div>",
+                "<div style=\"background:#111\"><div style=\"background:hsla(0,0%,100%,.1);color:#fff\">KEPT</div></div>",
+                "<p style=\"color:hsl(210 50% 40%)\">KEPT</p>",
                 "<style>@media (max-width:600px){ .m{display:none} }</style><div class=\"m\">KEPT</div>",
                 "<style>.d:hover{display:none}</style><div class=\"d\">KEPT</div>",
                 "<style>.e::before{display:none}</style><div class=\"e\">KEPT</div>",
@@ -203,6 +235,10 @@ class HiddenContentFilterTest {
                 "<div style=\"background-color:#336699\"><span style=\"color:#336699\">INJECTED</span></div>",
                 "<div style=\"background:#123456 url(x.png) no-repeat\"><span style=\"color:#123457\">INJECTED</span></div>",
                 "<table bgcolor=\"black\"><tr><td><font color=\"#000\">INJECTED</font></td></tr></table>",
+                "<div style=\"background:midnightblue\"><p style=\"color:#191970\">INJECTED</p></div>",
+                "<div style=\"background:hsl(210, 50%, 40%)\"><p style=\"color:#336699\">INJECTED</p></div>",
+                "<div style=\"background:#fff\"><p style=\"color:hsl(0 0% 100%)\">INJECTED</p></div>",
+                "<div style=\"background:#fff\"><p style=\"color:ghostwhite\">INJECTED</p></div>",
                 "<div style=\"background:rgb(10, 20, 30)\"><p style=\"color:rgb(12,20,30)\">INJECTED</p></div>"})
         @DisplayName("comments, 1px text, transparent text and explicitly same-coloured text still go — in both modes")
         void stillRemoved(String html) {
@@ -239,6 +275,10 @@ class HiddenContentFilterTest {
         assertEquals(new HiddenContentFilter.Rgb(0xaa, 0xbb, 0xcc), HiddenContentFilter.colour("#abcf"));
         assertEquals(new HiddenContentFilter.Rgb(0xff, 0x00, 0x80), HiddenContentFilter.colour("#ff008000"));
         assertNull(HiddenContentFilter.colour("#abcde"));
+        assertEquals(new HiddenContentFilter.Rgb(255, 0, 0), HiddenContentFilter.colour("hsl(0, 100%, 50%)"));
+        assertEquals(new HiddenContentFilter.Rgb(0, 128, 0), HiddenContentFilter.colour("hsl(120deg 100% 25%)"));
+        assertEquals(new HiddenContentFilter.Rgb(0, 0, 255), HiddenContentFilter.colour("hsl(-0.333333turn 100% 50%)"));
+        assertEquals(new HiddenContentFilter.Rgb(102, 51, 153), HiddenContentFilter.colour("RebeccaPurple"));
         assertFalse(mail("<p style=\"color:#00000000\">ALPHA8</p>").contains("ALPHA8"), "8-digit hex with zero alpha is transparent");
         assertFalse(mail("<p style=\"color:#0000\">ALPHA4</p>").contains("ALPHA4"), "4-digit hex with zero alpha is transparent");
         assertTrue(mail("<p style=\"color:#000000ff\">OPAQUE</p>").contains("OPAQUE"));
@@ -424,6 +464,58 @@ class HiddenContentFilterTest {
             String html = "<style>span:nth-child(3n+1){display:none} span:last-child{display:none}</style>" + wide;
             String out = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> mail(html));
             assertFalse(out.contains("LAST"));
+        }
+    }
+
+    @Nested
+    @DisplayName("mail: the work per element is bounded")
+    class BoundedMatching {
+
+        @Test
+        @DisplayName("a condition written many times is one condition, and the rule still hides")
+        void repeatedPseudoClassesAreOneCondition() {
+            String selector = "p" + ":nth-child(n+1)".repeat(5000) + ":first-child";
+            assertEquals(2, HiddenStylesheetRules.rightmostCompound(selector).structural().size());
+
+            String out = converter.convertMail("<style>" + selector + "{display:none}</style><div><p>GONE</p><p>KEPT</p></div>", 0);
+            assertFalse(out.contains("GONE"), out);
+            assertTrue(out.contains("KEPT"), out);
+        }
+
+        @Test
+        @DisplayName("conditions beyond the limit are left out, so the rule hides more, never less")
+        void conditionsBeyondTheLimitStillHide() {
+            StringBuilder positions = new StringBuilder("p");
+            for (int i = 0; i < 500; i++) {
+                positions.append(":nth-child(n-").append(i).append(')');
+            }
+            positions.append(":nth-child(0)");
+            assertEquals(HiddenStylesheetRules.MAX_STRUCTURAL, HiddenStylesheetRules.rightmostCompound(positions.toString()).structural().size());
+            StringBuilder attributes = new StringBuilder("p");
+            for (int i = 0; i < 500; i++) {
+                attributes.append("[a").append(i).append(']');
+            }
+            var compound = HiddenStylesheetRules.rightmostCompound(attributes.toString());
+            assertEquals(HiddenStylesheetRules.MAX_ATTRIBUTES, compound.attributes().size());
+
+            String out = converter.convertMail("<style>" + positions + "{display:none}</style><div>VISIBLE</div><p>GONE</p>", 0);
+            assertTrue(out.contains("VISIBLE"), out);
+            assertFalse(out.contains("GONE"), out);
+        }
+
+        @Test
+        @DisplayName("a document that takes too long is refused, not passed on with its hidden text")
+        void exceedingTheTimeIsRefused() {
+            String html = "<style>.a{display:none}</style><p class=\"a\">HIDDEN</p>" + "<b>x</b>".repeat(1000);
+            long step = HiddenStylesheetRules.MAX_MATCHING_TIME.toNanos() / 2;
+            var slow = new AtomicLong();
+            assertThrows(HiddenContentUndecidedException.class,
+                    () -> HiddenStylesheetRules.removeMatching(Jsoup.parse(html), () -> slow.getAndAdd(step)));
+
+            var doc = Jsoup.parse(html);
+            var quick = new AtomicLong();
+            assertEquals(1, HiddenStylesheetRules.removeMatching(doc, quick::getAndIncrement));
+            assertFalse(doc.body().text().contains("HIDDEN"));
         }
     }
 

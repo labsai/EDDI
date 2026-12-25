@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.mail;
 
 import ai.labs.eddi.engine.runtime.RedactedThrowable;
+import ai.labs.eddi.modules.ingestion.HiddenContentUndecidedException;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import jakarta.activation.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -179,6 +180,8 @@ public class MimeMessageParser {
         requireHeaderBlockWithinLimit(raw, bounds.maxHeaderBytes());
         try {
             return parseWithinLimits(raw, bounds, stripQuotedHistory, forwardSubjectKeepsHistory);
+        } catch (HiddenContentUndecidedException e) {
+            throw new MailParseException(MailParseException.Reason.TOO_COMPLEX, e.getMessage(), e);
         } catch (RuntimeException | StackOverflowError e) {
             // Whatever the message holds, the caller gets a refusal it records, never an
             // exception type it does not expect from a parser. The error is the last resort

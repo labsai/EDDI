@@ -33,7 +33,9 @@ public class WordTextExtractor implements DocumentTextExtractor {
 
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
-        OpenXmlPackage archive = OpenXmlPackage.read(content, DOCUMENT_PART::equals, limits);
+        boolean visibleOnly = limits.visibleTextOnly();
+        OpenXmlPackage archive = OpenXmlPackage.read(content,
+                name -> DOCUMENT_PART.equals(name) || visibleOnly && WordStyles.PART.equals(name), limits);
         if (!archive.has(DOCUMENT_PART)) {
             throw new UnreadableDocumentException("This file is not a Word document (no word/document.xml).");
         }
@@ -42,7 +44,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         StringBuilder paragraph = new StringBuilder();
         String pendingStyle = null;
         boolean inNumbering = false;
-        boolean visibleOnly = limits.visibleTextOnly();
+        WordStyles styles = visibleOnly && archive.has(WordStyles.PART) ? WordStyles.read(archive.part(WordStyles.PART)) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
         // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
@@ -52,10 +54,12 @@ public class WordTextExtractor implements DocumentTextExtractor {
         // another vocabulary that is also named "r" (a DrawingML run) neither resets
         // nor
         // ends it.
-        Deque<Boolean> runHidden = new ArrayDeque<>();
+        Deque<Run> runs = new ArrayDeque<>();
+        // The style of each open paragraph; one in a text box stands inside another.
+        Deque<String> paragraphStyles = new ArrayDeque<>();
         boolean inParagraphProperties = false;
-        // Inside w:rPrChange the run properties are the ones from BEFORE a tracked
-        // revision, not the formatting the reader sees now.
+        // Inside w:rPrChange and w:pPrChange the properties are the ones from BEFORE a
+        // tracked revision, not the formatting the reader sees now.
         boolean inRevisionHistory = false;
 
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(DOCUMENT_PART))) {
@@ -67,35 +71,52 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         case "t" -> {
                             // Consumed either way, so the reader stays in step.
                             String text = xml.getElementText();
-                            if (!hidden(runHidden)) {
+                            if (!hidden(runs)) {
                                 paragraph.append(text);
                             }
                         }
                         case "r" -> {
                             if (isTextRun(xml)) {
-                                runHidden.push(hidden(runHidden));
+                                runs.push(new Run(hidden(runs), paragraphStyles.peek(), styles));
                             }
                         }
+                        case "p" -> paragraphStyles.push("");
                         case "pPr" -> inParagraphProperties = true;
-                        case "rPrChange" -> inRevisionHistory = true;
+                        case "rPrChange", "pPrChange" -> inRevisionHistory = true;
                         // vanish: hidden text; webHidden: hidden in the web layout, which is
                         // what a text extractor is closest to. Not specVanish: Word ignores it
                         // on a run without vanish, whose text is therefore shown.
                         case "vanish", "webHidden" -> {
                             // In a paragraph's own properties it hides the paragraph mark, not
                             // text.
-                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !isOff(OpenXmlPackage.attribute(xml, "val"))) {
-                                hide(runHidden);
+                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
+                                boolean on = !isOff(OpenXmlPackage.attribute(xml, "val"));
+                                if (on) {
+                                    runs.peek().hidden = true;
+                                } else if ("vanish".equals(xml.getLocalName())) {
+                                    runs.peek().shown = true;
+                                }
                             }
                         }
                         case "sz" -> {
-                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && isTiny(OpenXmlPackage.attribute(xml, "val"))) {
-                                hide(runHidden);
+                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
+                                runs.peek().size = halfPoints(OpenXmlPackage.attribute(xml, "val"));
+                            }
+                        }
+                        case "rStyle" -> {
+                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
+                                runs.peek().style = OpenXmlPackage.attribute(xml, "val");
                             }
                         }
                         case "tab" -> paragraph.append(' ');
                         case "br" -> paragraph.append('\n');
-                        case "pStyle" -> pendingStyle = OpenXmlPackage.attribute(xml, "val");
+                        case "pStyle" -> {
+                            pendingStyle = OpenXmlPackage.attribute(xml, "val");
+                            if (!inRevisionHistory && !paragraphStyles.isEmpty() && pendingStyle != null) {
+                                paragraphStyles.pop();
+                                paragraphStyles.push(pendingStyle);
+                            }
+                        }
                         case "numPr" -> inNumbering = true;
                         default -> {
                             // Everything else is layout.
@@ -103,11 +124,13 @@ public class WordTextExtractor implements DocumentTextExtractor {
                     }
                 } else if (event == XMLStreamConstants.END_ELEMENT && "pPr".equals(xml.getLocalName())) {
                     inParagraphProperties = false;
-                } else if (event == XMLStreamConstants.END_ELEMENT && "rPrChange".equals(xml.getLocalName())) {
+                } else if (event == XMLStreamConstants.END_ELEMENT && ("rPrChange".equals(xml.getLocalName())
+                        || "pPrChange".equals(xml.getLocalName()))) {
                     inRevisionHistory = false;
                 } else if (event == XMLStreamConstants.END_ELEMENT && "r".equals(xml.getLocalName()) && isTextRun(xml)) {
-                    runHidden.poll();
+                    runs.poll();
                 } else if (event == XMLStreamConstants.END_ELEMENT && "p".equals(xml.getLocalName())) {
+                    paragraphStyles.poll();
                     appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
                     paragraph.setLength(0);
                     pendingStyle = null;
@@ -147,25 +170,42 @@ public class WordTextExtractor implements DocumentTextExtractor {
         return WORDPROCESSING_NS.equals(namespace) || WORDPROCESSING_STRICT_NS.equals(namespace);
     }
 
-    /** Whether the innermost open run is hidden; text outside any run is not. */
-    private static boolean hidden(Deque<Boolean> runs) {
-        Boolean innermost = runs.peek();
-        return innermost != null && innermost;
+    /** What is known of an open run. */
+    private static final class Run {
+        private final boolean inherited;
+        private final String paragraphStyle;
+        private final WordStyles styles;
+        private boolean hidden;
+        private boolean shown;
+        private Integer size;
+        private String style;
+
+        private Run(boolean inherited, String paragraphStyle, WordStyles styles) {
+            this.inherited = inherited;
+            this.paragraphStyle = paragraphStyle;
+            this.styles = styles;
+        }
+
+        /** The run's own formatting first, then what its styles say. */
+        private boolean isHidden() {
+            if (inherited || hidden || !shown && styles.hides(paragraphStyle, style)) {
+                return true;
+            }
+            return isTiny(size != null ? size : styles.size(paragraphStyle, style));
+        }
     }
 
-    /** Marks the innermost open run hidden. */
-    private static void hide(Deque<Boolean> runs) {
-        if (!runs.isEmpty()) {
-            runs.pop();
-            runs.push(true);
-        }
+    /** Whether the innermost open run is hidden; text outside any run is not. */
+    private static boolean hidden(Deque<Run> runs) {
+        Run innermost = runs.peek();
+        return innermost != null && innermost.isHidden();
     }
 
     /**
      * A toggle property such as {@code w:vanish}: present means on, unless it says
      * it is off.
      */
-    private static boolean isOff(String value) {
+    static boolean isOff(String value) {
         if (value == null) {
             return false;
         }
@@ -176,15 +216,19 @@ public class WordTextExtractor implements DocumentTextExtractor {
     /**
      * {@code w:sz} is in half-points; two is one point, which no reader can read.
      */
-    private static boolean isTiny(String halfPoints) {
-        if (halfPoints == null) {
-            return false;
+    private static boolean isTiny(Integer halfPoints) {
+        return halfPoints != null && halfPoints > 0 && halfPoints <= 2;
+    }
+
+    /** A {@code w:sz} value, or null when it is no number. */
+    static Integer halfPoints(String value) {
+        if (value == null) {
+            return null;
         }
         try {
-            int size = Integer.parseInt(halfPoints.trim());
-            return size > 0 && size <= 2;
+            return Integer.valueOf(value.trim());
         } catch (NumberFormatException e) {
-            return false;
+            return null;
         }
     }
 

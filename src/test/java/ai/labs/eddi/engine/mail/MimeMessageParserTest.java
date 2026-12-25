@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.mail;
 
+import ai.labs.eddi.modules.ingestion.HiddenContentUndecidedException;
+import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
+import org.jsoup.nodes.Document;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -25,6 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class MimeMessageParserTest {
 
@@ -586,6 +594,35 @@ class MimeMessageParserTest {
 
             var error = assertThrows(MailParseException.class, () -> parser().parse(raw, MailLimits.defaults(), true));
             assertEquals(MailParseException.Reason.TOO_DEEP, error.getReason());
+        }
+
+        @Test
+        @DisplayName("a mail whose hidden text cannot be told apart in time is refused with its own reason, in both body forms")
+        void undecidedHiddenContent() {
+            var converter = mock(HtmlToMarkdownConverter.class);
+            when(converter.convertMail(anyString(), anyInt())).thenThrow(new HiddenContentUndecidedException("took too long"));
+            when(converter.convertMail(any(Document.class), anyInt())).thenThrow(new HiddenContentUndecidedException("took too long"));
+            byte[] htmlOnly = message("From: a@example.com\nContent-Type: text/html\n\n<p>Hi</p>");
+            byte[] both = message("""
+                    From: a@example.com
+                    Content-Type: multipart/alternative; boundary="b"
+
+                    --b
+                    Content-Type: text/plain
+
+                    Hi
+                    --b
+                    Content-Type: text/html
+
+                    <p>Hi</p>
+                    --b--
+                    """);
+
+            for (byte[] raw : List.of(htmlOnly, both)) {
+                var error = assertThrows(MailParseException.class,
+                        () -> new MimeMessageParser(converter).parse(raw, MailLimits.defaults(), true));
+                assertEquals(MailParseException.Reason.TOO_COMPLEX, error.getReason());
+            }
         }
 
         @Test

@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -63,11 +64,12 @@ import java.util.regex.Pattern;
  * near 0, {@code mso-hide:all}, a zero
  * {@code height}/{@code max-height}/{@code width}/{@code max-width} with
  * {@code overflow:hidden} (the "preheader" trick), {@code clip} to an empty
- * rectangle, {@code transform:scale(0)}, off-screen {@code position} or
- * {@code text-indent} (-999px or further), the {@code hidden} attribute, hidden
- * inputs, and elements matched by a {@code display:none} /
- * {@code visibility:hidden} rule in a {@code <style>} block outside
- * {@code @media} ({@link HiddenStylesheetRules});</li>
+ * rectangle, a {@code scale} of zero, off-screen {@code position},
+ * {@code margin-left} or {@code text-indent} (-999px or further), the
+ * {@code hidden} attribute, hidden inputs, and elements matched by a rule that
+ * hides them in one of these ways or with {@code visibility:hidden} in a
+ * {@code <style>} block outside {@code @media}
+ * ({@link HiddenStylesheetRules});</li>
  * <li>inherited {@code visibility:hidden};</li>
  * <li>the background every mail client renders on — white, with black text — is
  * assumed where none is stated, so white text with no background counts as
@@ -102,15 +104,34 @@ public final class HiddenContentFilter {
 
     private static final double OFF_SCREEN_PX = -999;
 
-    private static final Map<String, Rgb> NAMED_COLOURS = Map.ofEntries(
-            Map.entry("white", WHITE), Map.entry("black", BLACK), Map.entry("silver", new Rgb(192, 192, 192)),
-            Map.entry("gray", new Rgb(128, 128, 128)), Map.entry("grey", new Rgb(128, 128, 128)),
-            Map.entry("red", new Rgb(255, 0, 0)), Map.entry("maroon", new Rgb(128, 0, 0)), Map.entry("yellow", new Rgb(255, 255, 0)),
-            Map.entry("olive", new Rgb(128, 128, 0)), Map.entry("lime", new Rgb(0, 255, 0)), Map.entry("green", new Rgb(0, 128, 0)),
-            Map.entry("aqua", new Rgb(0, 255, 255)), Map.entry("cyan", new Rgb(0, 255, 255)), Map.entry("teal", new Rgb(0, 128, 128)),
-            Map.entry("blue", new Rgb(0, 0, 255)), Map.entry("navy", new Rgb(0, 0, 128)), Map.entry("fuchsia", new Rgb(255, 0, 255)),
-            Map.entry("magenta", new Rgb(255, 0, 255)), Map.entry("purple", new Rgb(128, 0, 128)),
-            Map.entry("whitesmoke", new Rgb(245, 245, 245)), Map.entry("snow", new Rgb(255, 250, 250)));
+    /** The colours CSS names, each followed by its hex value. */
+    private static final Map<String, Rgb> NAMED_COLOURS = namedColours(
+            "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc "
+                    + "bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a "
+                    + "burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed "
+                    + "cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b "
+                    + "darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b "
+                    + "darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a "
+                    + "darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 "
+                    + "darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff "
+                    + "firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff "
+                    + "gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 "
+                    + "hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa "
+                    + "lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 "
+                    + "lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 "
+                    + "lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 "
+                    + "lightslategrey 778899 lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 "
+                    + "magenta ff00ff maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 "
+                    + "mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a "
+                    + "mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 "
+                    + "moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 "
+                    + "orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee "
+                    + "palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd "
+                    + "powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 rosybrown bc8f8f royalblue 4169e1 "
+                    + "saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d "
+                    + "silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa "
+                    + "springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 "
+                    + "violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32");
 
     /**
      * A CSS number: an optional sign, digits with an optional fraction or a
@@ -187,6 +208,16 @@ public final class HiddenContentFilter {
     private HiddenContentFilter() {
     }
 
+    private static Map<String, Rgb> namedColours(String table) {
+        Map<String, Rgb> colours = new HashMap<>();
+        String[] words = table.split(" ");
+        for (int i = 0; i < words.length; i += 2) {
+            int rgb = Integer.parseInt(words[i + 1], 16);
+            colours.put(words[i], new Rgb(rgb >> 16, rgb >> 8 & 0xFF, rgb & 0xFF));
+        }
+        return Map.copyOf(colours);
+    }
+
     /**
      * Removes hidden content from {@code doc} in place.
      *
@@ -250,7 +281,14 @@ public final class HiddenContentFilter {
         if (!element.hasAttr("style")) {
             return false;
         }
-        Map<String, String> style = declarations(element.attr("style"));
+        return hidesElement(declarations(element.attr("style")));
+    }
+
+    /**
+     * Whether these declarations hide an element with everything in it, whatever
+     * its descendants declare.
+     */
+    static boolean hidesElement(Map<String, String> style) {
         if ("none".equals(style.get("display")) || "all".equals(style.get("mso-hide"))) {
             return true;
         }
@@ -264,11 +302,14 @@ public final class HiddenContentFilter {
                 || isZero(style.get("width")))) {
             return true;
         }
-        if (zeroArguments(style.get("clip"), "rect") || zeroArguments(style.get("transform"), "scale")) {
+        if (zeroArguments(style.get("clip"), "rect") || scaledToNothing(style.get("transform")) || zeroScale(style.get("scale"))) {
             return true;
         }
         Double indent = pixels(style.get("text-indent"));
         if (indent != null && indent <= OFF_SCREEN_PX) {
+            return true;
+        }
+        if (style.get("float") == null && marginMovesOffScreen(style)) {
             return true;
         }
         String position = style.get("position");
@@ -278,6 +319,73 @@ public final class HiddenContentFilter {
                 if (offset != null && offset <= OFF_SCREEN_PX) {
                     return true;
                 }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a left margin takes the element's text off the screen. Not when a
+     * left padding brings it back, the usual way to stretch a background over the
+     * full width, and not when that padding is one only the browser computes.
+     */
+    private static boolean marginMovesOffScreen(Map<String, String> style) {
+        Double margin = pixels(leftOf(style, "margin"));
+        if (margin == null || margin > OFF_SCREEN_PX) {
+            return false;
+        }
+        String declared = leftOf(style, "padding");
+        Double padding = declared == null ? Double.valueOf(0) : pixels(declared);
+        return padding != null && margin + padding <= OFF_SCREEN_PX;
+    }
+
+    /** The left side of {@code margin} or {@code padding}, longhand first. */
+    private static String leftOf(Map<String, String> style, String property) {
+        String longhand = style.get(property + "-left");
+        String shorthand = style.get(property);
+        if (longhand != null || shorthand == null || shorthand.indexOf('(') >= 0) {
+            return longhand != null ? longhand : shorthand;
+        }
+        String[] sides = shorthand.split(" ");
+        return sides[sides.length == 4 ? 3 : sides.length > 1 ? 1 : 0];
+    }
+
+    /** Whether one function of a {@code transform} shrinks an axis to nothing. */
+    private static boolean scaledToNothing(String transform) {
+        if (transform == null || !Boolean.TRUE.equals(validValue("transform", transform))) {
+            return false;
+        }
+        for (int open = transform.indexOf('('); open >= 0; open = transform.indexOf('(', open + 1)) {
+            int start = Math.max(transform.lastIndexOf(' ', open), transform.lastIndexOf(')', open)) + 1;
+            String name = transform.substring(start, open);
+            String arguments = cssTrim(transform.substring(open + 1, closing(transform, open)));
+            boolean scale = switch (name) {
+                case "scale", "scale3d" -> zeroScale(ARGUMENT_SEPARATOR.matcher(arguments).replaceAll(" "));
+                case "scalex", "scaley" -> zeroScale(arguments);
+                default -> false;
+            };
+            if (scale) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a list of scale factors has a zero for the width or the height.
+     */
+    private static boolean zeroScale(String factors) {
+        if (factors == null) {
+            return false;
+        }
+        String[] items = factors.split(" ");
+        for (int i = 0; i < items.length; i++) {
+            Double factor = items[i].equals("none") ? null : number(items[i]);
+            if (factor == null) {
+                return false;
+            }
+            if (factor == 0 && i < 2) {
+                return true;
             }
         }
         return false;
@@ -297,12 +405,18 @@ public final class HiddenContentFilter {
         // is not, because script toggles visibility the way it toggles display.
         boolean honourVisibility = mail || mode == Mode.VISIBLE;
         Effective root = new Effective(mail ? BLACK : null, false, mail ? WHITE : null, null, false, DEFAULT_FONT_PX);
-        List<TextNode> invisible = new ArrayList<>();
+        List<Node> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
                 if (isInvisible(effective(parent, cache, root, honourVisibility, mail))) {
                     invisible.add(text);
                 }
+            } else if (node instanceof Element image && "img".equals(image.tagName()) && image.hasAttr("alt")
+                    && effective(image, cache, root, honourVisibility, mail).invisible()) {
+                // An invisible image's alternative text would be read out as text. Only
+                // visibility hides an image: a zero font size or a transparent text colour
+                // does not.
+                invisible.add(image);
             }
         }, doc);
         HtmlNodes.removeAll(invisible);
@@ -386,7 +500,7 @@ public final class HiddenContentFilter {
                 } else if (!INHERITING_COLOURS.contains(declaredColour)) {
                     // A colour of its own ends an inherited one, transparent included: a
                     // darkred span inside a transparent block is read by the person. One
-                    // this filter cannot turn into RGB (darkred, hsl(), a system colour)
+                    // this filter cannot turn into RGB (lab(), a system colour)
                     // is unknown, not the parent's.
                     Rgb parsed = colour(declaredColour);
                     if (parsed != null || !mail || Boolean.TRUE.equals(validColour(declaredColour))) {
@@ -988,7 +1102,7 @@ public final class HiddenContentFilter {
     /**
      * Whether {@code value} is one call of {@code function} whose arguments are all
      * zero, however zero is written: {@code rect(0 0 0 0)}, {@code rect(+0, 0px,
-     * 0e0, 0.0)}, {@code scale(0)}, {@code scale(0, 0)}.
+     * 0e0, 0.0)}.
      */
     private static boolean zeroArguments(String value, String function) {
         if (value == null || !function.equals(functionName(value))) {
@@ -996,9 +1110,7 @@ public final class HiddenContentFilter {
         }
         String arguments = cssTrim(value.substring(function.length() + 1, value.length() - 1));
         for (String item : ARGUMENT_SEPARATOR.split(arguments, -1)) {
-            // scale() takes numbers and percentages: scale(0px) is invalid and
-            // changes nothing, so it is not a zero scale.
-            if (!isZero(item) || function.equals("scale") && number(item) == null) {
+            if (!isZero(item)) {
                 return false;
             }
         }
@@ -1506,7 +1618,61 @@ public final class HiddenContentFilter {
             List<String> components = function.components();
             return new Rgb(channel(components.get(0)), channel(components.get(1)), channel(components.get(2)));
         }
+        if (function != null && LEGACY_COLOUR_FUNCTIONS.contains(function.name()) && function.opacity() >= 1) {
+            // hsl(): one that lets what is behind it shine through is left unknown.
+            return hsl(function.components());
+        }
         return null;
+    }
+
+    /** The colour of hsl()'s components, as CSS Color computes it. */
+    private static Rgb hsl(List<String> components) {
+        Double hue = hueDegrees(components.get(0));
+        Double saturation = hslPercentage(components.get(1));
+        Double lightness = hslPercentage(components.get(2));
+        if (hue == null || saturation == null || lightness == null) {
+            return null;
+        }
+        double chroma = saturation * Math.min(lightness, 1 - lightness);
+        return new Rgb(hslChannel(0, hue, lightness, chroma), hslChannel(8, hue, lightness, chroma), hslChannel(4, hue, lightness, chroma));
+    }
+
+    private static int hslChannel(int offset, double hue, double lightness, double chroma) {
+        double k = (offset + hue / 30) % 12;
+        return clamp(Math.round(255 * (lightness - chroma * Math.max(-1, Math.min(Math.min(k - 3, 9 - k), 1)))));
+    }
+
+    /** A saturation or lightness as 0..1; a bare number counts as a percentage. */
+    private static Double hslPercentage(String value) {
+        Double parsed = number(value);
+        if (parsed == null) {
+            return null;
+        }
+        return Math.max(0, Math.min(1, value.endsWith("%") || value.equals("none") ? parsed : parsed / 100));
+    }
+
+    /** A hue in degrees, 0 to 360. */
+    private static Double hueDegrees(String value) {
+        double perUnit = 1;
+        String digits = value;
+        if (value.endsWith("grad")) {
+            perUnit = 0.9;
+            digits = value.substring(0, value.length() - 4);
+        } else if (value.endsWith("turn")) {
+            perUnit = 360;
+            digits = value.substring(0, value.length() - 4);
+        } else if (value.endsWith("deg")) {
+            digits = value.substring(0, value.length() - 3);
+        } else if (value.endsWith("rad")) {
+            perUnit = 180 / Math.PI;
+            digits = value.substring(0, value.length() - 3);
+        }
+        Double amount = number(digits);
+        if (amount == null || amount.isInfinite()) {
+            return null;
+        }
+        double degrees = amount * perUnit % 360;
+        return degrees < 0 ? degrees + 360 : degrees;
     }
 
     /**
