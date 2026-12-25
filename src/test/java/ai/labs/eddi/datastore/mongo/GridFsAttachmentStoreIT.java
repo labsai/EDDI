@@ -205,6 +205,17 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         return () -> locks.deleteOne(Filters.and(Filters.eq("_id", key), Filters.eq("owner", "test")));
     }
 
+    @Test
+    @DisplayName("an upload that waits too long for another writer's lock is told apart from a store that failed")
+    void aHeldLockIsBusy() throws Exception {
+        String conversation = new ObjectId().toHexString();
+        setQuotas(1_000_000, 0, 0, 0);
+        try (AutoCloseable held = holdConversationQuotaLock(conversation)) {
+            assertThrows(IAttachmentStore.AttachmentBusyException.class,
+                    () -> store.store(new byte[]{1}, "text/plain", "a.txt", conversation, null));
+        }
+    }
+
     @Override
     public long reservationsOf(String ownerKey) {
         return getDatabase().getCollection(GridFsAttachmentStore.RESERVATIONS_COLLECTION)

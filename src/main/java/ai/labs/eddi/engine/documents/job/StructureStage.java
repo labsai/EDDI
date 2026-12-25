@@ -7,7 +7,6 @@ package ai.labs.eddi.engine.documents.job;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -42,8 +41,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * the window in flight.
  * <p>
  * <b>Limits, checked before each window.</b> The run's time
- * ({@code eddi.documents.processing.max-job-minutes}: the job ends FAILED, and
- * a new request resumes), and the user's pages for the day
+ * ({@code eddi.documents.processing.max-job-minutes}: the job ends FAILED; when
+ * the run stored a new window, a later request resumes, see
+ * {@link DocumentJobService#mayRunAgain}), and the user's pages for the day
  * ({@code .max-pages-per-user-per-day}: the job goes back to the queue). A
  * window that cannot be read twice in a row is stored as unread, named in the
  * job's {@code failedWindows}, and the job ends PARTIAL.
@@ -107,6 +107,7 @@ public class StructureStage implements DocumentJobStage {
                     return context.progress();
                 }
                 write(store, root, conversation, window);
+                context.windowStored();
                 stored = Optional.of(window);
             }
             if (stored.get().unread()) {
@@ -181,10 +182,6 @@ public class StructureStage implements DocumentJobStage {
                     window.lastPage()), Derivation.of(root, Derivation.Kind.MANIFEST_PART, unit).withPage(window.firstPage()), conversation);
         } catch (AttachmentDerivedCapException e) {
             throw new Refused(capReached(e));
-        } catch (AttachmentNotFoundException e) {
-            throw e;
-        } catch (AttachmentStoreException e) {
-            throw new Postponed("the attachment store could not be written: " + sanitize(e.getMessage()), true);
         }
     }
 

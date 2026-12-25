@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentParts.TextPartRef;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -16,14 +17,19 @@ import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Admission;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
+import ai.labs.eddi.modules.rag.ConnectionFailure;
 import ai.labs.eddi.modules.rag.PreparedSegment;
+import ai.labs.eddi.modules.rag.RagIngestionService.LeaseLostException;
 import ai.labs.eddi.modules.rag.RagIngestionService;
+import ai.labs.eddi.modules.rag.EmbeddingProviderUnreachableException;
+import ai.labs.eddi.modules.rag.VectorStoreUnreachableException;
 import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.store.embedding.IngestionResult;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -116,6 +122,15 @@ public class IndexStage implements DocumentJobStage {
         return Stage.INDEX;
     }
 
+    /**
+     * On a node that is drained or stopping: each write would be refused the
+     * document's lease, so a job claimed there would only go round in the queue.
+     */
+    @Override
+    public boolean paused() {
+        return ingestion.refusesNewWrites();
+    }
+
     @Override
     public Progress run(Context context) throws Exception {
         DocumentJob job = context.job();
@@ -178,11 +193,49 @@ public class IndexStage implements DocumentJobStage {
             }
             finished = true;
             return context.progress();
+        } catch (VectorStoreUnreachableException e) {
+            // An outage passes: the job waits in the queue, and only one that meets it at
+            // every attempt fails. The reason is shown to users and models: never the
+            // driver's text.
+            LOGGER.warnf("The vector store of document index %s could not be reached by document job %s: %s", sanitize(index.id()),
+                    sanitize(job.id()), sanitize(e.getMessage()));
+            throw unreachable("the vector store of the document index could not be reached");
+        } catch (EmbeddingProviderUnreachableException e) {
+            LOGGER.warnf("The embedding provider of document index %s could not be reached by document job %s: %s", sanitize(index.id()),
+                    sanitize(job.id()), sanitize(e.getMessage()));
+            throw unreachable("the embedding provider of the document index could not be reached");
+        } catch (LeaseUnavailableException e) {
+            LOGGER.infof("Document job %s could not take the lease on its document's chunks (%s)", sanitize(job.id()), e.reason());
+            throw withoutLease(e.reason());
+        } catch (LeaseLostException e) {
+            LOGGER.warnf("Document job %s lost the lease on its document's chunks", sanitize(job.id()));
+            String what = "the lock on its part of the document index was lost while it was written";
+            throw new Postponed(what, true, what, Outage.NONE);
         } finally {
             if (!finished) {
                 ingestion.discardPrepared(index.id(), config, root, ingestionId);
             }
         }
+    }
+
+    /**
+     * The document's lease could not be had. That this node is drained or stopping
+     * says nothing about the job, which keeps its attempts and goes on on another
+     * node ({@link #paused}); the other two may last, so they use one up.
+     */
+    private static Postponed withoutLease(LeaseUnavailableException.Reason reason) {
+        return switch (reason) {
+            case DRAINING, SHUTTING_DOWN -> new Postponed("the server that worked on it takes no more work, another one continues with it");
+            case TIMEOUT -> {
+                String what = "its part of the document index was being written or removed by something else for too long";
+                yield new Postponed(what, true, what, Outage.NONE);
+            }
+            case DEGRADED -> unreachable("the servers of this installation could not reach each other to lock its part of the document index");
+        };
+    }
+
+    private static Postponed unreachable(String what) {
+        return new Postponed(what, true, what, Outage.DOCUMENT_INDEX);
     }
 
     /** The index, read now, if it may still hold document chunks. */
@@ -191,7 +244,12 @@ public class IndexStage implements DocumentJobStage {
         try {
             config = ragLookup.apply(index);
         } catch (RuntimeException e) {
-            throw new Postponed("its document index could not be read", true);
+            String what = "its document index could not be read";
+            if (ConnectionFailure.isOne(e)) {
+                throw unreachable(what);
+            }
+            // Not the index's outage: an attempt, and its other jobs are not held back.
+            throw new Postponed(what, true, what, Outage.NONE);
         }
         if (config == null) {
             throw new Refused("Its document index (RAG configuration " + index.id() + ") does not exist.");
@@ -239,7 +297,8 @@ public class IndexStage implements DocumentJobStage {
         if (admission.refusal() == DocumentSpendGate.Refusal.USER_DAILY_CEILING
                 || admission.refusal() == DocumentSpendGate.Refusal.TEAM_DAILY_CEILING
                 || admission.refusal() == DocumentSpendGate.Refusal.ACCOUNTING_UNAVAILABLE) {
-            throw new Postponed(message, spent);
+            throw new Postponed(message, spent, "each time, its spend was not admitted after a part of it had been indexed",
+                    Outage.NONE);
         }
         throw new Refused(message);
     }

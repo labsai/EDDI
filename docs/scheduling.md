@@ -839,12 +839,11 @@ pending one; dead-lettered, undeploy-disabled and hand-disabled rows are never p
 
 ## Document job sweeper
 
-Background processing of a large document (its outline, then its structure window by window, later
-its index and summary) runs as a **document job**: one record per piece of work in the
+Background processing of a large document (its outline, then its structure window by window, its
+semantic index, its summaries) runs as a **document job**: one record per piece of work in the
 `document_jobs` collection or table. The record is both the queue and the authority for the job's
 state — `QUEUED`, `RUNNING`, `READY`, `PARTIAL` (some windows failed twice), `FAILED` or
-`CANCELLED`. Stages 0 (outline) and 1 (structure) are implemented; **nothing requests a job in this
-release yet** — the card and the tools that ask for one follow
+`CANCELLED`. Jobs are requested by a large upload, by the document card and by the document tools
 ([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)).
 
 The engine mints one recurring system schedule for it, `document-job-sweeper` (a heartbeat every
@@ -853,9 +852,9 @@ requested, so a deleted one comes back. Like `alerts-maintenance` it cannot be c
 disabled or deleted over REST (`400` for a body that claims the name or the marker, `409
 SYSTEM_SCHEDULE` for the stored row); it can be fired by hand, and an idle pass writes no fire log.
 A pass that fails (the database unreachable) is retried with the normal backoff; like any schedule
-it dead-letters after `eddi.schedule.max-retries` failed fires, and then the queue and the recovery of
-stale jobs wait until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`
-(the startup check counts a dead-lettered sweeper as present and does not replace it).
+it dead-letters after `eddi.schedule.max-retries` failed fires, and then the recovery of stale
+jobs waits until an administrator re-arms it with `POST /schedulestore/schedules/{id}/retry`; waiting
+jobs still start, by each node's own look at the queue (the startup check counts a dead-lettered sweeper as present and does not replace it).
 
 Each fire, on whichever node holds the schedule's claim:
 
@@ -869,13 +868,24 @@ Each fire, on whichever node holds the schedule's claim:
    by compare-and-set on the record (`QUEUED → RUNNING`, attempts + 1), so two nodes can never run one
    job. A job stays queued while this node runs `.max-concurrent` (2) jobs, while its user runs
    `.max-concurrent-per-user` (1) anywhere, while its team library runs `.max-concurrent-per-team`
-   (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today. A job
+   (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today; then its status says that it continues after midnight UTC. A job
    whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
-   cancelled instead.
+   cancelled instead. A node that is shutting down claims none, and a drained one no index job; another
+   node finds it with its own look at the queue (below). One node counts and claims one look at a time,
+   but two nodes that look at the same moment do not see each other's claims until they are made: the
+   per-user and per-team limits can then be exceeded briefly, until the extra jobs end.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same
-   checks and the same claim; the sweep is what correctness rests on. Every write a runner makes — heartbeat, finish, a return to the queue — is
+   checks and the same claim. When a job ends, the node looks for the next waiting ones at once, in the same
+   order, under the same limits and with the same claim, so a full queue drains as fast as its jobs run and not
+   at `.max-concurrent` jobs per minute. That look passes over a job that went back to the queue for a limit (a
+   daily limit, a full work directory) and over the jobs that need a store or provider a run could not reach,
+   until the next sweep; a job with an attempt behind it is not tried again within 45 seconds. Fresh jobs and
+   those due for another attempt start in turn, so neither holds up the other. Every node
+   also takes that look once a minute by itself, whichever node holds the sweep, so an idle node starts what
+   the sweeping one is too busy for, or, being drained, may not run. A node that shuts down starts nothing more. The sweep is what
+   correctness rests on. Every write a runner makes — heartbeat, finish, a return to the queue — is
    conditional on it still holding that claim (state, claiming node and claim number — a counter that is
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first
@@ -911,8 +921,10 @@ job is cancelled or deleted.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
-a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
-(50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
+a job. A request is refused, with the limit named, when the user already has `.max-queued-per-user`
+(3) documents waiting, or beyond `.max-queued` (50) waiting jobs. Reading and indexing one document take one
+place together; each summary takes its own. No reading job is asked for while an index job, which reads the
+document first, is queued or running. The document stays readable page by page. When a document moves to a library, its
 jobs move with it; when it is deleted, its jobs are cancelled at once and deleted as soon as its index chunks are gone. Both follow the change at once; when the node
 stops in between, the job store fails or two moves are announced out of order, step 4 puts the job
 records right on a later pass. A user's jobs are cancelled and deleted

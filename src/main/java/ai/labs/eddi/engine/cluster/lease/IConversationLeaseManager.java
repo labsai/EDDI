@@ -122,6 +122,15 @@ public interface IConversationLeaseManager {
     default void releaseAll() {
     }
 
+    /**
+     * Whether this node takes no new lease now, whoever asks: an administrator
+     * drained it, or it is shutting down. Work that needs a lease is then better
+     * not begun here. No I/O; false says nothing about the next acquisition.
+     */
+    default boolean refusesNewLeases() {
+        return false;
+    }
+
     /** True when leases are cluster-wide (NATS mode). */
     default boolean isClustered() {
         return false;

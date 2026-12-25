@@ -113,7 +113,7 @@ class ReadAttachmentEndedJobTest {
     private static DocumentJob job(State state) {
         Instant now = Instant.parse("2026-12-24T10:00:00Z");
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
-                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, new Progress(0, List.of(), 0, 12, 0.0),
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, 0, new Progress(0, List.of(), 0, 12, 0.0),
                 state == State.FAILED ? "a stored file of this document is damaged" : null, now, now);
     }
 }

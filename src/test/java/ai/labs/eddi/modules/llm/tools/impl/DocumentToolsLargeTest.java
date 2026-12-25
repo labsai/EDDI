@@ -84,7 +84,7 @@ class DocumentToolsLargeTest {
 
     private static DocumentJob job(State state) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
-                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, new Progress(0, List.of(), 0, 12, 0.0), null, NOW, NOW);
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, 0, new Progress(0, List.of(), 0, 12, 0.0), null, NOW, NOW);
     }
 
     private DocumentTools tools(long guard) {

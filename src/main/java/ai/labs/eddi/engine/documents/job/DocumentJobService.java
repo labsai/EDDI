@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -23,6 +24,10 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -47,9 +52,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * restricted (GDPR Art. 18); if either fails the job is CANCELLED and the
  * runner told to stop. An erased user's jobs are cancelled and deleted by
  * {@link DocumentJobGdprParticipant}, so a runner's next write finds nothing to
- * write to. When the check itself cannot be made (the attachment store or the
- * restriction flag unreadable), nothing is cancelled: the write is withheld and
- * the job is left to the sweeper's staleness rule.
+ * write to. When the check itself cannot be made (the attachment store, the job
+ * store or the restriction flag unreadable), nothing is cancelled and the
+ * runner is told so ({@link Check#failure}): it stores no more content. The
+ * job's own state is still written — that it waits, failed, or finished on what
+ * was stored while the check could be made — because without it the job would
+ * hold its place until its heartbeat goes stale, and then fail for a reason
+ * that is not the true one. The next claim makes the check again.
  *
  * @since 6.8.0
  */
@@ -62,6 +71,16 @@ public class DocumentJobService {
     static final int MAX_REF_LENGTH = 255;
     /** The most jobs {@link #statusOfRoot} returns. */
     static final int MAX_STATUS = 50;
+
+    /**
+     * How long after its last attempt a job that an outage or its time limit ended
+     * may first be asked for again by a tool ({@link #mayRunAgain}). It grows with
+     * every such request, up to {@link #MAX_COOL_DOWN} ({@link #coolDown}).
+     */
+    public static final Duration FIRST_COOL_DOWN = Duration.ofMinutes(15);
+
+    /** The longest {@link #coolDown}. */
+    public static final Duration MAX_COOL_DOWN = Duration.ofDays(1);
 
     /** Why a request was refused. */
     public enum Refusal {
@@ -110,9 +129,18 @@ public class DocumentJobService {
      *            the owner snapshot the job acts as
      * @param requestedBy
      *            the user asking, if any
+     * @param judged
+     *            for a tool that asks again on its own: the ended job it found
+     *            {@link #mayRunAgain}, and then only that end is put back in the
+     *            queue; null for a request that runs any ended job again
      */
     public record Request(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash,
-            ActingAs actingAs, String requestedBy) {
+            ActingAs actingAs, String requestedBy, DocumentJob judged) {
+
+        public Request(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash, ActingAs actingAs,
+                String requestedBy) {
+            this(ownerScope, ownerKey, rootRef, stages, configHash, actingAs, requestedBy, null);
+        }
     }
 
     /**
@@ -136,6 +164,39 @@ public class DocumentJobService {
         }
     }
 
+    /**
+     * The answer to a runner's check.
+     *
+     * @param yes
+     *            whether it may go on
+     * @param failure
+     *            what kept the check from being made; null when it was made. Then
+     *            {@code yes} is false, but nothing says the claim is lost
+     */
+    record Check(boolean yes, Throwable failure) {
+        private static final Check YES = new Check(true, null);
+        private static final Check NO = new Check(false, null);
+
+        private static Check of(boolean yes) {
+            return yes ? YES : NO;
+        }
+
+        private static Check notMade(Throwable failure) {
+            return new Check(false, failure);
+        }
+    }
+
+    /** An {@link Allowance}, with what kept it from being told. */
+    private record Lookup(Allowance allowance, Throwable failure) {
+        private static Lookup of(Allowance allowance) {
+            return new Lookup(allowance, null);
+        }
+
+        private static Lookup unknown(Throwable failure) {
+            return new Lookup(Allowance.UNKNOWN, failure);
+        }
+    }
+
     private final IDocumentJobStore store;
     private final Instance<IAttachmentStore> attachmentStore;
     private final GdprComplianceService gdpr;
@@ -145,11 +206,14 @@ public class DocumentJobService {
     private final Clock clock;
     /** Null: no nudge, the next sweep starts a queued job. */
     private final Event<DocumentJobRequested> requested;
+    /** What a run is held to; tests may replace it. */
+    Supplier<DocumentJobRunLimits> runLimits = DocumentJobRunLimits::defaults;
 
     @Inject
     public DocumentJobService(IDocumentJobStore store, Instance<IAttachmentStore> attachmentStore, GdprComplianceService gdpr,
             DocumentSettings settings, DocumentJobMetrics metrics, DocumentJobSweeperSchedule schedule, Event<DocumentJobRequested> requested) {
         this(store, attachmentStore, gdpr, settings::jobLimits, metrics, schedule, Clock.systemUTC(), requested);
+        this.runLimits = settings::jobRunLimits;
     }
 
     /** Explicit limits and clock, without the nudge (tests). */
@@ -190,7 +254,7 @@ public class DocumentJobService {
         }
         ActingAs actingAs = request.actingAs() == null ? ActingAs.NOBODY : request.actingAs();
         try {
-            Allowance restricted = restriction(actingAs.userId());
+            Allowance restricted = restriction(actingAs.userId()).allowance();
             if (restricted == Allowance.RESTRICTED) {
                 return refuse(Refusal.PROCESSING_RESTRICTED,
                         "Document processing was not started: processing of this user's data is restricted (GDPR Art. 18).");
@@ -199,22 +263,23 @@ public class DocumentJobService {
                 return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the processing restriction could not be checked.");
             }
             Optional<DocumentJob> existing = store.findByKey(request.ownerKey(), request.rootRef(), request.stages(), request.configHash());
-            if (existing.isPresent() && !reopenable(existing.get())) {
+            if (existing.isPresent() && !(reopenable(existing.get()) && wasJudged(request.judged(), existing.get()))) {
                 return new RequestResult(existing.get(), null, null);
             }
-            Allowance root = rootAllowance(request.ownerScope(), request.ownerKey(), request.rootRef());
+            Allowance root = rootAllowance(request.ownerScope(), request.ownerKey(), request.rootRef()).allowance();
             if (root == Allowance.ROOT_GONE) {
                 return refuse(Refusal.ROOT_NOT_FOUND, "Document processing was not started: the document does not exist.");
             }
             if (root == Allowance.UNKNOWN) {
                 return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the document could not be looked up.");
             }
-            RequestResult full = queueFull(actingAs.userId());
+            RequestResult full = queueFull(actingAs.userId(), request);
             if (full != null) {
                 return full;
             }
             if (existing.isPresent()) {
-                Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant());
+                Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant(),
+                        request.judged() == null ? null : request.judged().reopens());
                 // Lost a race with another request that re-opened it first: that one is the
                 // job.
                 return nudged(new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null));
@@ -243,16 +308,85 @@ public class DocumentJobService {
         return result;
     }
 
+    /**
+     * Whether a tool that finds this ended job, on any call, may ask for it again:
+     * it failed only because of an outage ({@link DocumentJob#endedByOutage}), or
+     * ran out of time after storing a part it had not stored before
+     * ({@link DocumentJob#endedByTime}), and its last attempt is {@link #coolDown}
+     * ago. Every other end is final for a tool: a refusal, a stage that failed, a
+     * job that keeps killing its node or was cancelled would end the same way, or
+     * was meant to end, and cost the same again on every call.
+     */
+    public boolean mayRunAgain(DocumentJob job) {
+        if (!passes(job)) {
+            return false;
+        }
+        // The later one: an end can be written long after the run's last heartbeat,
+        // when the job store was away with everything else.
+        Instant last = job.updatedAt();
+        if (job.heartbeatAt() != null && (last == null || job.heartbeatAt().isAfter(last))) {
+            last = job.heartbeatAt();
+        }
+        return last == null || !clock.instant().isBefore(last.plus(coolDown(job)));
+    }
+
+    /** Whether what ended the job may be gone, so that it can be run again. */
+    private static boolean passes(DocumentJob job) {
+        return job.endedByOutage() || job.endedByTime();
+    }
+
+    /**
+     * How long after its last attempt a job that {@link #mayRunAgain} waits: it
+     * starts at {@link #FIRST_COOL_DOWN} and doubles, up to {@link #MAX_COOL_DOWN},
+     * each time the job was run again
+     * ({@code eddi.documents.processing.max-attempts} claims, by default three) and
+     * an outage ended it once more. An index that always times out at the same
+     * window pays for the windows before it on every claim, so what never gets
+     * through must cost less and less. A job that ran out of time used one claim,
+     * and got further: it doubles with every third.
+     */
+    public static Duration coolDown(DocumentJob job) {
+        int doublings = job.endedByTime() ? job.reopens() / 3 : job.reopens();
+        // Seven doublings of a quarter of an hour are more than a day.
+        Duration grown = FIRST_COOL_DOWN.multipliedBy(1L << Math.clamp(doublings, 0, 7));
+        return grown.compareTo(MAX_COOL_DOWN) < 0 ? grown : MAX_COOL_DOWN;
+    }
+
+    /**
+     * When asking for an ended job runs it again, as a sentence with a leading
+     * space; empty for a job that is not run again.
+     */
+    public static String whenRunAgain(DocumentJob job) {
+        if (!passes(job)) {
+            return "";
+        }
+        Duration wait = coolDown(job);
+        String time = wait.compareTo(MAX_COOL_DOWN) >= 0
+                ? "a day"
+                : wait.toHours() > 1 ? wait.toHours() + " hours" : wait.toHours() == 1 ? "an hour" : wait.toMinutes() + " minutes";
+        return " A request made " + time + " or more after the last attempt tries again.";
+    }
+
+    /** Whether the ended job is at the end a tool judged, or no tool judged one. */
+    private static boolean wasJudged(DocumentJob judged, DocumentJob job) {
+        return judged == null || judged.id().equals(job.id()) && judged.reopens() == job.reopens();
+    }
+
     private static boolean reopenable(DocumentJob job) {
         return job.state() == State.FAILED || job.state() == State.CANCELLED;
     }
 
-    private RequestResult queueFull(String userId) {
+    /**
+     * One document takes one place of the user's waiting limit, whether it is to be
+     * read, indexed or both; a summary takes its own.
+     */
+    private RequestResult queueFull(String userId, Request request) {
         DocumentJobLimits current = limits.get();
-        if (userId != null && store.countForUser(userId, State.QUEUED) >= current.maxQueuedPerUser()) {
+        String sharesPlaceOf = request.stages().contains(Stage.SUMMARY) ? null : request.rootRef();
+        if (userId != null && store.countWaitingPlaces(userId, sharesPlaceOf) >= current.maxQueuedPerUser()) {
             return refuse(Refusal.QUEUED_PER_USER,
                     "Document processing was not started: this user already has " + current.maxQueuedPerUser()
-                            + " document job(s) waiting (eddi.documents.processing.max-queued-per-user). "
+                            + " document(s) or summaries waiting (eddi.documents.processing.max-queued-per-user). "
                             + "The document can still be read page by page.");
         }
         if (store.count(State.QUEUED) >= current.maxQueued()) {
@@ -320,6 +454,25 @@ public class DocumentJobService {
         return rootRef == null ? List.of() : store.findByRootWithout(rootRef, excluded, MAX_STATUS);
     }
 
+    /**
+     * Whether a queued job waits because its user's pages for today
+     * ({@code eddi.documents.processing.max-pages-per-user-per-day}) are used up:
+     * no sweep starts it before the next UTC day. {@code false} when the count
+     * cannot be read.
+     */
+    public boolean waitsForDailyPages(DocumentJob job) {
+        String user = job.actingAs().userId();
+        if (job.state() != State.QUEUED || user == null) {
+            return false;
+        }
+        try {
+            return store.pagesCharged(user, LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)) >= runLimits.get().maxPagesPerUserPerDay();
+        } catch (DocumentJobStoreException e) {
+            LOGGER.debugf("A user's pages of today could not be read: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
     // --------------------------------------------------------- guarded writes
 
     /**
@@ -327,11 +480,12 @@ public class DocumentJobService {
      * restricted.
      */
     public Allowance allowance(DocumentJob job) {
-        Allowance restricted = restriction(job.actingAs().userId());
-        if (restricted != Allowance.ALLOWED) {
-            return restricted;
-        }
-        return rootAllowance(job.ownerScope(), job.ownerKey(), job.rootRef());
+        return lookUp(job).allowance();
+    }
+
+    private Lookup lookUp(DocumentJob job) {
+        Lookup restricted = restriction(job.actingAs().userId());
+        return restricted.allowance() != Allowance.ALLOWED ? restricted : rootAllowance(job.ownerScope(), job.ownerKey(), job.rootRef());
     }
 
     /**
@@ -356,19 +510,36 @@ public class DocumentJobService {
      * @return false when the runner must stop and write nothing more
      */
     public boolean heartbeat(DocumentJob claimed, String instanceId, Progress progress) {
-        if (!stillAllowed(claimed, instanceId)) {
-            return false;
+        return beat(claimed, instanceId, progress).yes();
+    }
+
+    /** As {@link #heartbeat}, telling a check that could not be made apart. */
+    Check beat(DocumentJob claimed, String instanceId, Progress progress) {
+        try {
+            Lookup lookup = lookUp(claimed);
+            if (lookup.allowance() == Allowance.UNKNOWN) {
+                return Check.notMade(lookup.failure());
+            }
+            if (refused(claimed, instanceId, lookup.allowance())) {
+                return Check.NO;
+            }
+            return Check.of(store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant()));
+        } catch (DocumentJobStoreException e) {
+            LOGGER.warnf("Could not record a document job's heartbeat: %s", sanitize(e.getMessage()));
+            return Check.notMade(e);
         }
-        return store.heartbeat(claimed.id(), instanceId, claimed.claims(), progress, clock.instant());
     }
 
     /**
-     * Ends a job the runner claimed. Re-checks first, like {@link #heartbeat}.
+     * Ends a job the runner claimed. Re-checks first, like {@link #heartbeat}; a
+     * check that cannot be made does not hold the job's state back.
      *
      * @return false when the job was not finished by this call
+     * @throws DocumentJobStoreException
+     *             when the state could not be written: it is still owed
      */
     public boolean finish(DocumentJob claimed, String instanceId, State terminal, Progress progress, String reason) {
-        if (!stillAllowed(claimed, instanceId)) {
+        if (refused(claimed, instanceId, allowance(claimed))) {
             return false;
         }
         return store.finish(claimed.id(), instanceId, claimed.claims(), terminal, progress, reason);
@@ -377,29 +548,33 @@ public class DocumentJobService {
     /**
      * Puts a job the runner claimed back in the queue, to continue later where it
      * stopped (a limit that frees up by itself). Re-checks first, like
-     * {@link #heartbeat}.
+     * {@link #finish}.
      *
      * @param countsAsAttempt
      *            whether the run counts toward
      *            {@code eddi.documents.processing.max-attempts}
+     * @param reason
+     *            what the job waits for: a clause shown to users and models
      * @return false when the job was not put back by this call
+     * @throws DocumentJobStoreException
+     *             when the state could not be written: it is still owed
      */
-    public boolean postpone(DocumentJob claimed, String instanceId, Progress progress, boolean countsAsAttempt) {
-        if (!stillAllowed(claimed, instanceId)) {
+    public boolean postpone(DocumentJob claimed, String instanceId, Progress progress, boolean countsAsAttempt, String reason) {
+        if (refused(claimed, instanceId, allowance(claimed))) {
             return false;
         }
-        return store.postpone(claimed.id(), instanceId, claimed.claims(), progress, countsAsAttempt);
+        return store.postpone(claimed.id(), instanceId, claimed.claims(), progress, countsAsAttempt, reason);
     }
 
-    private boolean stillAllowed(DocumentJob job, String instanceId) {
-        Allowance allowance = allowance(job);
-        if (allowance == Allowance.ALLOWED) {
-            return true;
+    /** Whether the job may not go on; then it is cancelled. */
+    private boolean refused(DocumentJob job, String instanceId, Allowance allowance) {
+        if (allowance == Allowance.ALLOWED || allowance == Allowance.UNKNOWN) {
+            return false;
         }
         if (cancelClaimedFor(job, instanceId, allowance)) {
             LOGGER.infof("Cancelled document job %s: %s", sanitize(job.id()), allowance);
         }
-        return false;
+        return true;
     }
 
     /**
@@ -423,11 +598,16 @@ public class DocumentJobService {
      * user finds its job gone here.
      */
     public boolean holdsClaim(DocumentJob claimed, String instanceId) {
+        return claim(claimed, instanceId).yes();
+    }
+
+    /** As {@link #holdsClaim}, telling a check that could not be made apart. */
+    Check claim(DocumentJob claimed, String instanceId) {
         try {
-            return store.read(claimed.id()).filter(current -> held(current, claimed, instanceId)).isPresent();
+            return Check.of(store.read(claimed.id()).filter(current -> held(current, claimed, instanceId)).isPresent());
         } catch (DocumentJobStoreException e) {
             LOGGER.warnf("Could not check a document job's claim: %s", sanitize(e.getMessage()));
-            return false;
+            return Check.notMade(e);
         }
     }
 
@@ -444,32 +624,37 @@ public class DocumentJobService {
      * When the check cannot be made, nothing is published.
      */
     public boolean mayPublish(DocumentJob claimed, String instanceId) {
+        return publishable(claimed, instanceId).yes();
+    }
+
+    /** As {@link #mayPublish}, telling a check that could not be made apart. */
+    Check publishable(DocumentJob claimed, String instanceId) {
         try {
             Optional<DocumentJob> current = store.read(claimed.id());
             if (current.isEmpty() || !held(current.get(), claimed, instanceId) || current.get().ownerScope() != claimed.ownerScope()
                     || !Objects.equals(current.get().ownerKey(), claimed.ownerKey())) {
-                return false;
+                return Check.NO;
             }
             OwnerRef owner = attachmentStore.get().ownerOf(claimed.rootRef(), claimed.ownerKey());
             OwnerScope scope = claimed.ownerScope() == null ? OwnerScope.CONVERSATION : claimed.ownerScope();
-            return owner.scope() == scope && Objects.equals(owner.ownerKey(), claimed.ownerKey());
-        } catch (AttachmentNotFoundException e) {
-            return false;
+            return Check.of(owner.scope() == scope && Objects.equals(owner.ownerKey(), claimed.ownerKey()));
+        } catch (AttachmentNotFoundException | AttachmentAccessDeniedException e) {
+            return Check.NO;
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.warnf("Could not check who owns the document of a document job; nothing is published: %s", sanitize(e.getMessage()));
-            return false;
+            return Check.notMade(e);
         }
     }
 
-    private Allowance restriction(String userId) {
+    private Lookup restriction(String userId) {
         if (userId == null || gdpr == null) {
-            return Allowance.ALLOWED;
+            return Lookup.of(Allowance.ALLOWED);
         }
         try {
-            return gdpr.isProcessingRestricted(userId) ? Allowance.RESTRICTED : Allowance.ALLOWED;
+            return Lookup.of(gdpr.isProcessingRestricted(userId) ? Allowance.RESTRICTED : Allowance.ALLOWED);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not read the processing restriction for a document job; it waits: %s", sanitize(e.getMessage()));
-            return Allowance.UNKNOWN;
+            return Lookup.unknown(e);
         }
     }
 
@@ -478,20 +663,20 @@ public class DocumentJobService {
      * as its owning conversation; a library root by its owner key (a soft-removed
      * library document counts as gone). A derived blob is not a root.
      */
-    private Allowance rootAllowance(OwnerScope scope, String ownerKey, String rootRef) {
+    private Lookup rootAllowance(OwnerScope scope, String ownerKey, String rootRef) {
         try {
             IAttachmentStore attachments = attachmentStore.get();
             if (scope == null || scope == OwnerScope.CONVERSATION) {
                 // A derived ref answers with its root: a job works on roots only.
-                return rootRef.equals(attachments.rootOf(rootRef, ownerKey)) ? Allowance.ALLOWED : Allowance.ROOT_GONE;
+                return Lookup.of(rootRef.equals(attachments.rootOf(rootRef, ownerKey)) ? Allowance.ALLOWED : Allowance.ROOT_GONE);
             }
             Optional<LibraryEntry> entry = attachments.getLibraryEntry(ownerKey, rootRef);
-            return entry.isPresent() && !entry.get().removed() ? Allowance.ALLOWED : Allowance.ROOT_GONE;
+            return Lookup.of(entry.isPresent() && !entry.get().removed() ? Allowance.ALLOWED : Allowance.ROOT_GONE);
         } catch (AttachmentNotFoundException e) {
-            return Allowance.ROOT_GONE;
+            return Lookup.of(Allowance.ROOT_GONE);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.warnf("Could not look up the document of a document job; it waits: %s", sanitize(e.getMessage()));
-            return Allowance.UNKNOWN;
+            return Lookup.unknown(e);
         }
     }
 }

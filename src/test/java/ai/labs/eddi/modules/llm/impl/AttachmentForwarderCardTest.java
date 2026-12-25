@@ -366,7 +366,7 @@ class AttachmentForwarderCardTest {
     private static DocumentJob job(State state, int pagesDone) {
         Instant now = Instant.parse("2026-12-07T10:00:00Z");
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, REF, DocumentProcessing.STAGES, "h", state,
-                new ActingAs(USER, List.of(), null), USER, null, null, 0, 0, new Progress(pagesDone / 50, List.of(), pagesDone, 200, 0.0),
+                new ActingAs(USER, List.of(), null), USER, null, null, 0, 0, 0, new Progress(pagesDone / 50, List.of(), pagesDone, 200, 0.0),
                 null, now, now);
     }
 
