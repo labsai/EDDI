@@ -16,6 +16,8 @@ import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.time.Duration;
+import java.util.Set;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
@@ -207,6 +209,24 @@ public class InMemoryTenantQuotaStore implements ITenantQuotaStore {
     }
 
     // ─── Usage Reporting ───
+
+    @Override
+    public Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        TenantUsageCounters counters = getOrCreateCounters(tenantId);
+        synchronized (counters) {
+            return counters.reserveAgentSlot(agentId, token, ttl);
+        }
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        TenantUsageCounters counters = usageMap.get(tenantId);
+        if (counters != null) {
+            synchronized (counters) {
+                counters.releaseAgentSlot(token);
+            }
+        }
+    }
 
     @Override
     public UsageSnapshot getUsage(String tenantId) {

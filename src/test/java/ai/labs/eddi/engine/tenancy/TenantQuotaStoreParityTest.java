@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -93,6 +94,49 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
 
     private static String freshTenant(String storeName) {
         return "parity-" + storeName + "-" + TENANT_SEQ.incrementAndGet();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: every reservation sees the unexpired earlier ones, until they are released")
+    void agentSlots(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        Duration ttl = Duration.ofMinutes(10);
+
+        assertEquals(Set.of(), store.reserveAgentSlot(tenant, "agent-a", storeName + "-1", ttl), storeName);
+        assertEquals(Set.of("agent-a"), store.reserveAgentSlot(tenant, "$agent-b", storeName + "-2", ttl), storeName);
+        store.releaseAgentSlot(tenant, storeName + "-1");
+        store.releaseAgentSlot(tenant, storeName + "-1");
+        assertEquals(Set.of("$agent-b"), store.reserveAgentSlot(tenant, "agent-c", storeName + "-3", Duration.ZERO), storeName);
+        // agent-c expired at once and no longer counts.
+        assertEquals(Set.of("$agent-b"), store.reserveAgentSlot(tenant, "agent-d", storeName + "-4", ttl), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: concurrent reservations are ordered, so exactly one sees nobody before it")
+    void concurrentAgentSlots(String storeName, Supplier<ITenantQuotaStore> factory) throws Exception {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        List<Future<Integer>> earlier = new ArrayList<>();
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(10)) {
+            for (int i = 0; i < 10; i++) {
+                String id = storeName + "-race-" + i;
+                earlier.add(pool.submit(() -> {
+                    start.await();
+                    return store.reserveAgentSlot(tenant, id, id, Duration.ofMinutes(10)).size();
+                }));
+            }
+            start.countDown();
+        }
+        List<Integer> seen = new ArrayList<>();
+        for (Future<Integer> one : earlier) {
+            seen.add(one.get(1, TimeUnit.SECONDS));
+        }
+        seen.sort(null);
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), seen, storeName);
     }
 
     @ParameterizedTest(name = "{0}")

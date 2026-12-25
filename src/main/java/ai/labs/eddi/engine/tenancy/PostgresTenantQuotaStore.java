@@ -20,6 +20,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
+import java.util.HashSet;
+import java.util.Set;
 import java.sql.*;
 import java.time.Clock;
 import java.time.Duration;
@@ -45,6 +47,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * <li>{@code tenant_quotas} — quota configuration</li>
  * <li>{@code tenant_usage} — usage counters in wall-clock-aligned windows (day,
  * minute, calendar month)</li>
+ * <li>{@code tenant_agent_reservations} — agents being deployed, until their
+ * deployment is recorded</li>
  * </ul>
  *
  * @since 6.0.0
@@ -78,6 +82,16 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 reserved_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
                 reserved_since BIGINT NOT NULL DEFAULT 0,
                 reserved_last_at BIGINT NOT NULL DEFAULT 0
+            )
+            """;
+
+    /** One row per deployment that is being recorded. */
+    private static final String CREATE_AGENT_RESERVATIONS_TABLE = """
+            CREATE TABLE IF NOT EXISTS tenant_agent_reservations (
+                token VARCHAR(64) PRIMARY KEY,
+                tenant_id VARCHAR(255) NOT NULL,
+                agent_id VARCHAR(255) NOT NULL,
+                expires_at BIGINT NOT NULL
             )
             """;
 
@@ -300,6 +314,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 // one round trip: a table created before cost reservations existed gets its two
                 // columns
                 stmt.execute(CREATE_USAGE_TABLE + ";\n" + ADD_RESERVATION_COLUMNS);
+                stmt.execute(CREATE_AGENT_RESERVATIONS_TABLE);
                 stmt.execute(CREATE_CHARGES_TABLE);
                 stmt.execute(CREATE_CHARGES_INDEX);
             });
@@ -526,6 +541,11 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
                         "DELETE FROM tenant_usage WHERE tenant_id = ?")) {
+                    ps.setString(1, tenantId);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = conn.prepareStatement(
+                        "DELETE FROM tenant_agent_reservations WHERE tenant_id = ?")) {
                     ps.setString(1, tenantId);
                     ps.executeUpdate();
                 }
@@ -875,6 +895,90 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             ps.setDouble(2, amountUsd);
             ps.setString(3, tenantId);
             ps.setLong(4, generation);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    // ─── Agent slots ───
+
+    /**
+     * The lock on the tenant's usage row orders the reservations of all nodes: the
+     * next one reads only after this transaction has committed its row.
+     */
+    @Override
+    public Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        ensureSchema();
+        long now = clock.millis();
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                Set<String> earlier = reserveAgentSlot(conn, tenantId, agentId, token, now, now + ttl.toMillis());
+                conn.commit();
+                return earlier;
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            LOGGER.errorf("Failed to reserve an agent slot for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    private Set<String> reserveAgentSlot(Connection conn, String tenantId, String agentId, String token, long now, long expiresAt)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, Instant.ofEpochMilli(now).truncatedTo(ChronoUnit.DAYS).toEpochMilli());
+            ps.setLong(3, Instant.ofEpochMilli(now).truncatedTo(ChronoUnit.MINUTES).toEpochMilli());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT tenant_id FROM tenant_usage WHERE tenant_id = ? FOR UPDATE")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // Removed in between (deleteQuota): without the row there is no lock.
+                    throw new SQLException("no usage row to lock");
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_agent_reservations WHERE tenant_id = ? AND expires_at <= ?")) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, now);
+            ps.executeUpdate();
+        }
+        Set<String> earlier = new HashSet<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT DISTINCT agent_id FROM tenant_agent_reservations WHERE tenant_id = ?")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    earlier.add(rs.getString(1));
+                }
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO tenant_agent_reservations (token, tenant_id, agent_id, expires_at) VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
+            ps.setString(3, agentId);
+            ps.setLong(4, expiresAt);
+            ps.executeUpdate();
+        }
+        return earlier;
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_agent_reservations WHERE token = ? AND tenant_id = ?")) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);

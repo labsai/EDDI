@@ -150,7 +150,9 @@ same message, `Quota accounting unavailable — denying request for safety`, sur
 caller cannot tell which backend refused and cannot get a different answer by retrying against
 another node.
 
-The agent gate (`maxAgentsPerTenant`) also counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
+The agent gate (`maxAgentsPerTenant`) is exact, also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed; a place left behind by a server that died is free again after 10 minutes. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
+
+The gate counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
 
 The monthly cost gate is the exception to the `503`, because it runs inside a turn: when the
 month's spend cannot be read, an LLM task skips its model call and serves its fallback answer

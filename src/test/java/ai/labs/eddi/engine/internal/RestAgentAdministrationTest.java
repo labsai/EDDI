@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.engine.internal;
 
-import java.util.ArrayList;
 import ai.labs.eddi.engine.model.AgentDeploymentStatus;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -37,7 +36,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
-import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
+import java.util.ArrayList;
 import java.net.URI;
 import java.util.Date;
 
@@ -82,7 +82,7 @@ class RestAgentAdministrationTest {
         // unaffected; the gate itself is covered by RestAgentAdministrationQuotaTest.
         lenient().when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
         lenient().when(agentFactory.getAllLatestAgents(any())).thenReturn(List.of());
-        lenient().when(tenantQuotaService.checkAgentQuota(any(), anyInt())).thenReturn(QuotaCheckResult.OK);
+        lenient().when(tenantQuotaService.reserveAgentSlot(any(), any())).thenReturn(AgentSlotReservation.NOT_NEEDED);
         agentStore = mock(IAgentStore.class);
         // Everything visible by default, as with workspaces off; the scoping itself is
         // covered in GetDeploymentStatuses below.

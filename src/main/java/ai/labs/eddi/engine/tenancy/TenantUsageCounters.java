@@ -7,6 +7,9 @@ package ai.labs.eddi.engine.tenancy;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.time.Duration;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -42,6 +45,8 @@ class TenantUsageCounters {
     private YearMonth costMonth;
     /** The charge ids {@link #addCostOnce} took, with their month. */
     private final Map<String, YearMonth> chargeIds = new HashMap<>();
+    /** Agents being deployed, by reservation token. */
+    private final Map<String, AgentSlot> agentSlots = new HashMap<>();
     private double reservedUsd;
     /** Epoch millis the held total started (0 = nothing held). */
     private long reservedSince;
@@ -71,6 +76,22 @@ class TenantUsageCounters {
         this.minuteWindowStart = now.truncatedTo(ChronoUnit.MINUTES);
         this.dayStart = now.truncatedTo(ChronoUnit.DAYS);
         this.costMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
+    }
+
+    private record AgentSlot(String agentId, Instant expiresAt) {
+    }
+
+    /** The agents reserved before this one; see {@link ITenantQuotaStore}. */
+    Set<String> reserveAgentSlot(String agentId, String token, Duration ttl) {
+        Instant now = clock.instant();
+        agentSlots.values().removeIf(slot -> !slot.expiresAt().isAfter(now));
+        Set<String> earlier = agentSlots.values().stream().map(AgentSlot::agentId).collect(Collectors.toSet());
+        agentSlots.put(token, new AgentSlot(agentId, now.plus(ttl)));
+        return earlier;
+    }
+
+    void releaseAgentSlot(String token) {
+        agentSlots.remove(token);
     }
 
     int getConversationsToday() {

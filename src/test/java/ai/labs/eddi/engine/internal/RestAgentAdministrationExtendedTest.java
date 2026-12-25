@@ -31,7 +31,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
-import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 
 import java.util.List;
 import java.util.Map;
@@ -73,7 +73,7 @@ class RestAgentAdministrationExtendedTest {
         // RestAgentAdministrationQuotaTest.
         lenient().when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
         lenient().when(agentFactory.getAllLatestAgents(any())).thenReturn(List.of());
-        lenient().when(tenantQuotaService.checkAgentQuota(any(), anyInt())).thenReturn(QuotaCheckResult.OK);
+        lenient().when(tenantQuotaService.reserveAgentSlot(any(), any())).thenReturn(AgentSlotReservation.NOT_NEEDED);
         // A deployment succeeds unless a test says otherwise: AgentFactory reports the
         // outcome through the callback (it never throws for a failed deployment).
         lenient().doAnswer(invocation -> {

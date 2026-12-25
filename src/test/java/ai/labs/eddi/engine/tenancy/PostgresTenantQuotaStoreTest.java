@@ -13,19 +13,23 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 /**
@@ -93,7 +97,7 @@ class PostgresTenantQuotaStoreTest {
 
             sut.getQuota(TENANT_ID);
 
-            verify(statement, times(4)).execute(anyString());
+            verify(statement, times(5)).execute(anyString());
         }
 
         @Test
@@ -104,8 +108,8 @@ class PostgresTenantQuotaStoreTest {
             sut.getQuota(TENANT_ID);
             sut.getQuota(TENANT_ID);
 
-            // Statement.execute called only 4 times (3 CREATE TABLE, 1 CREATE INDEX)
-            verify(statement, times(4)).execute(anyString());
+            // Statement.execute called only 5 times (4 CREATE TABLE, 1 CREATE INDEX)
+            verify(statement, times(5)).execute(anyString());
         }
 
         /**
@@ -283,16 +287,16 @@ class PostgresTenantQuotaStoreTest {
     class DeleteQuota {
 
         @Test
-        @DisplayName("should delete from both tables in a transaction")
+        @DisplayName("should delete from every table in a transaction")
         void deleteQuota_success() throws Exception {
             when(preparedStatement.executeUpdate()).thenReturn(1);
 
             sut.deleteQuota(TENANT_ID);
 
             verify(connection).setAutoCommit(false);
-            // Two delete statements
-            verify(preparedStatement, times(2)).setString(1, TENANT_ID);
-            verify(preparedStatement, times(2)).executeUpdate();
+            // One delete statement per table
+            verify(preparedStatement, times(3)).setString(1, TENANT_ID);
+            verify(preparedStatement, times(3)).executeUpdate();
             verify(connection).commit();
             verify(connection).setAutoCommit(true);
         }
@@ -319,6 +323,39 @@ class PostgresTenantQuotaStoreTest {
                     .thenThrow(new SQLException("connection refused"));
 
             assertDoesNotThrow(() -> sut.deleteQuota(TENANT_ID));
+        }
+    }
+
+    @Nested
+    @DisplayName("agent slots")
+    class AgentSlots {
+
+        @Test
+        @DisplayName("a reservation reads the earlier ones under the tenant's row lock, in one transaction")
+        void reserveUnderRowLock() throws Exception {
+            when(resultSet.next()).thenReturn(true, true, false);
+            when(resultSet.getString(1)).thenReturn("agent-a");
+
+            Set<String> earlier = sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10));
+
+            assertEquals(Set.of("agent-a"), earlier);
+            InOrder order = inOrder(connection);
+            order.verify(connection).setAutoCommit(false);
+            order.verify(connection).prepareStatement(contains("FOR UPDATE"));
+            order.verify(connection).prepareStatement(contains("SELECT DISTINCT agent_id"));
+            order.verify(connection).prepareStatement(contains("INSERT INTO tenant_agent_reservations"));
+            order.verify(connection).commit();
+        }
+
+        @Test
+        @DisplayName("an unreachable database is an accounting outage, not a free slot")
+        void outage() throws Exception {
+            when(preparedStatement.executeUpdate()).thenThrow(new SQLException("down"));
+
+            assertThrows(QuotaAccountingUnavailableException.class,
+                    () -> sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10)));
+            verify(connection).rollback();
+            assertThrows(QuotaAccountingUnavailableException.class, () -> sut.releaseAgentSlot(TENANT_ID, "token"));
         }
     }
 
@@ -905,7 +942,7 @@ class PostgresTenantQuotaStoreTest {
             bootstrapStore.getQuota("any");
 
             // CREATE TABLE x3 + CREATE INDEX + bootstrap INSERT + getQuota SELECT
-            verify(statement, times(4)).execute(anyString());
+            verify(statement, times(5)).execute(anyString());
             verify(preparedStatement, atLeastOnce()).executeUpdate();
 
             // Assert the bootstrap used ON CONFLICT DO NOTHING (not DO UPDATE)

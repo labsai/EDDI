@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.util.Set;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -263,6 +264,44 @@ public interface ITenantQuotaStore {
      */
     default void releaseCost(String tenantId, long generation, double amountUsd) {
         // nothing held by a store without reservation support
+    }
+
+    // ─── Agent slots ───
+
+    /**
+     * Announces that {@code agentId} is about to be deployed, and answers which
+     * agents were announced before it. Both are one indivisible step, on every
+     * node: of two concurrent callers, the later one always sees the earlier one.
+     * That order is what makes the agent limit exact — a caller that then counts
+     * the deployed agents counts every earlier deployment either as deployed or as
+     * reserved.
+     * <p>
+     * Checks no limit itself. Expired reservations are dropped.
+     *
+     * @param token
+     *            unique to this reservation; {@link #releaseAgentSlot} takes it
+     * @param ttl
+     *            how long the reservation counts when it is never released (the
+     *            node died)
+     * @return the agent ids of the unexpired reservations made earlier; may contain
+     *         {@code agentId} itself
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached, or does not support it (fail
+     *             closed)
+     */
+    default Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * Gives back the reservation made with {@code token}. Repeating it does
+     * nothing.
+     *
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached; the TTL then frees the slot
+     */
+    default void releaseAgentSlot(String tenantId, String token) {
+        // nothing reserved by a store without support
     }
 
     // ─── Usage Reporting ───

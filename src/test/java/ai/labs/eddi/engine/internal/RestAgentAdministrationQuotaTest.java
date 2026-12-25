@@ -21,24 +21,42 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.QuotaExceededException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.InMemoryTenantQuotaStore;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.engine.tenancy.model.TenantQuota;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.ws.rs.InternalServerErrorException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -74,12 +92,18 @@ class RestAgentAdministrationQuotaTest {
         lenient().when(tenantQuotaService.getDefaultTenantId()).thenReturn(TENANT);
         lenient().when(agentFactory.getAllDeployedAgents(any())).thenReturn(List.of());
         lenient().when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
-        lenient().when(tenantQuotaService.checkAgentQuota(anyString(), anyInt())).thenReturn(QuotaCheckResult.OK);
+        lenient().when(deploymentStore.readDeploymentInfosFromPrimary(any())).thenCallRealMethod();
+        lenient().when(tenantQuotaService.reserveAgentSlot(anyString(), anyString())).thenReturn(AgentSlotReservation.held("slot", Set.of()));
+        lenient().when(tenantQuotaService.checkAgentQuota(anyString(), anyInt(), anyInt())).thenReturn(QuotaCheckResult.OK);
 
-        admin = new RestAgentAdministration(runtime, agentFactory, mock(IAgentStore.class), deploymentStore,
+        admin = administration(tenantQuotaService);
+    }
+
+    private RestAgentAdministration administration(TenantQuotaService quotas) {
+        return new RestAgentAdministration(runtime, agentFactory, mock(IAgentStore.class), deploymentStore,
                 mock(IConversationMemoryStore.class), mock(IRestConversationStore.class),
                 mock(IDocumentDescriptorStore.class), mock(IDeploymentListener.class),
-                mock(IScheduleStore.class), tenantQuotaService, mock(ResourceAccessGuard.class));
+                mock(IScheduleStore.class), quotas, mock(ResourceAccessGuard.class));
     }
 
     private static DeploymentInfo deployed(String agentId, int version) {
@@ -98,7 +122,7 @@ class RestAgentAdministrationQuotaTest {
     }
 
     private void denyAt(int expectedCount) {
-        when(tenantQuotaService.checkAgentQuota(eq(TENANT), eq(expectedCount)))
+        when(tenantQuotaService.checkAgentQuota(eq(TENANT), eq(expectedCount), anyInt()))
                 .thenReturn(QuotaCheckResult.denied("Agent limit (" + expectedCount + ") reached"));
     }
 
@@ -135,7 +159,7 @@ class RestAgentAdministrationQuotaTest {
         @DisplayName("an accounting outage throws QuotaAccountingUnavailableException (503), not QuotaExceededException (429)")
         void accountingOutageIsNotReportedAsOverQuota() throws Exception {
             when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of(deployed("agent-a", 1)));
-            when(tenantQuotaService.checkAgentQuota(eq(TENANT), eq(1)))
+            when(tenantQuotaService.checkAgentQuota(eq(TENANT), eq(1), anyInt()))
                     .thenReturn(QuotaCheckResult.unavailable("Quota accounting unavailable - denying request for safety"));
 
             QuotaAccountingUnavailableException thrown = assertThrows(QuotaAccountingUnavailableException.class,
@@ -158,7 +182,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
 
-            verify(tenantQuotaService).checkAgentQuota(TENANT, 1);
+            verify(tenantQuotaService).checkAgentQuota(TENANT, 1, 0);
         }
 
         @Test
@@ -169,7 +193,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 2, true, false);
 
-            verify(tenantQuotaService, never()).checkAgentQuota(anyString(), anyInt());
+            verify(tenantQuotaService, never()).checkAgentQuota(anyString(), anyInt(), anyInt());
             verify(runtime).submitCallable(any(Callable.class), any());
         }
 
@@ -187,7 +211,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, false, false);
 
-            verify(tenantQuotaService).checkAgentQuota(TENANT, 2);
+            verify(tenantQuotaService).checkAgentQuota(TENANT, 2, 0);
         }
 
         @Test
@@ -199,7 +223,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
 
-            verify(tenantQuotaService).checkAgentQuota(TENANT, 1);
+            verify(tenantQuotaService).checkAgentQuota(TENANT, 1, 0);
         }
 
         @Test
@@ -213,7 +237,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
 
-            verify(tenantQuotaService).checkAgentQuota(TENANT, 0);
+            verify(tenantQuotaService).checkAgentQuota(TENANT, 0, 0);
         }
 
         @Test
@@ -223,7 +247,132 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
 
-            verify(tenantQuotaService).checkAgentQuota(TENANT, 1);
+            verify(tenantQuotaService).checkAgentQuota(TENANT, 1, 0);
+        }
+    }
+
+    /** The real quota service and store, and a deployment store that records. */
+    @Nested
+    @DisplayName("concurrent deploys")
+    class Concurrent {
+
+        private final Set<String> recorded = ConcurrentHashMap.newKeySet();
+        private InMemoryTenantQuotaStore quotaStore;
+
+        @BeforeEach
+        void realQuota() throws Exception {
+            quotaStore = spy(new InMemoryTenantQuotaStore(new TenantQuota(TENANT, -1, 1, -1, -1.0, true)));
+            when(deploymentStore.readDeploymentInfos(any()))
+                    .thenAnswer(call -> recorded.stream().map(id -> deployed(id, 1)).toList());
+            doAnswer(call -> recorded.add(call.getArgument(1))).when(deploymentStore)
+                    .setDeploymentInfo(any(), any(), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+            doAnswer(call -> {
+                call.<IAgentFactory.DeploymentProcess>getArgument(3).completed(Deployment.Status.READY);
+                return null;
+            }).when(agentFactory).deployAgent(any(), any(), any(), any());
+            admin = administration(new TenantQuotaService(quotaStore, new SimpleMeterRegistry(), TENANT));
+        }
+
+        private void limit(int maxAgents) {
+            quotaStore.setQuota(new TenantQuota(TENANT, -1, maxAgents, -1, -1.0, true));
+        }
+
+        private void runDeploymentsInline() {
+            when(runtime.submitCallable(any(Callable.class), any())).thenAnswer(call -> {
+                try {
+                    call.<Callable<?>>getArgument(0).call();
+                    return CompletableFuture.completedFuture(null);
+                } catch (Exception e) {
+                    return CompletableFuture.failedFuture(e);
+                }
+            });
+        }
+
+        private String agent(int i) {
+            return "aabbccddeeff11223344550" + i;
+        }
+
+        @Test
+        @DisplayName("ten parallel deploys with one free slot: exactly one passes")
+        void onlyTheFreeSlotIsTaken() throws Exception {
+            // Held back until every request has been judged, as a slow deployment is.
+            Queue<Callable<?>> pending = new ConcurrentLinkedQueue<>();
+            when(runtime.submitCallable(any(Callable.class), any())).thenAnswer(call -> {
+                pending.add(call.getArgument(0));
+                return new CompletableFuture<>();
+            });
+            var start = new CountDownLatch(1);
+            var refusals = new ConcurrentLinkedQueue<String>();
+            try (var threads = Executors.newFixedThreadPool(10)) {
+                for (int i = 0; i < 10; i++) {
+                    String id = agent(i);
+                    threads.submit(() -> {
+                        start.await();
+                        try {
+                            admin.deployAgent(Deployment.Environment.production, id, 1, true, false);
+                        } catch (QuotaExceededException e) {
+                            refusals.add(e.getMessage());
+                        }
+                        return null;
+                    });
+                }
+                start.countDown();
+            }
+            for (Callable<?> deployment : pending) {
+                deployment.call();
+            }
+
+            assertEquals(1, recorded.size());
+            assertEquals(9, refusals.size());
+            assertTrue(refusals.stream().allMatch(reason -> reason.contains("0 of 1")), refusals.toString());
+        }
+
+        @Test
+        @DisplayName("a recorded deployment gives its reservation back and keeps counting")
+        void recordedDeploymentCountsOnce() {
+            runDeploymentsInline();
+            limit(2);
+
+            admin.deployAgent(Deployment.Environment.production, agent(0), 1, true, false);
+            admin.deployAgent(Deployment.Environment.production, agent(1), 1, true, false);
+            // Control: a redeploy is free although the limit is reached.
+            admin.deployAgent(Deployment.Environment.production, agent(1), 2, true, false);
+
+            var refused = assertThrows(QuotaExceededException.class,
+                    () -> admin.deployAgent(Deployment.Environment.production, agent(2), 1, true, false));
+            assertTrue(refused.getMessage().contains("2 of 2"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("ask an administrator"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("a failed deployment and a refused submit free the slot")
+        void failuresFreeTheSlot() throws Exception {
+            runDeploymentsInline();
+            doThrow(new IllegalStateException("broken workflow")).doAnswer(call -> {
+                call.<IAgentFactory.DeploymentProcess>getArgument(3).completed(Deployment.Status.READY);
+                return null;
+            }).when(agentFactory).deployAgent(any(), any(), any(), any());
+            admin.deployAgent(Deployment.Environment.production, agent(0), 1, true, false);
+
+            when(runtime.submitCallable(any(Callable.class), any())).thenThrow(new RejectedExecutionException("shutting down"));
+            assertThrows(InternalServerErrorException.class,
+                    () -> admin.deployAgent(Deployment.Environment.production, agent(1), 1, true, false));
+
+            reset(runtime);
+            runDeploymentsInline();
+            admin.deployAgent(Deployment.Environment.production, agent(2), 1, true, false);
+            assertEquals(Set.of(agent(2)), recorded);
+        }
+
+        @Test
+        @DisplayName("without an agent limit nothing is reserved")
+        void unlimitedWritesNothing() {
+            runDeploymentsInline();
+            limit(-1);
+
+            admin.deployAgent(Deployment.Environment.production, agent(0), 1, true, false);
+
+            verify(quotaStore, never()).reserveAgentSlot(any(), any(), any(), any());
         }
     }
 
@@ -239,7 +388,7 @@ class RestAgentAdministrationQuotaTest {
 
             admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
 
-            verify(tenantQuotaService, never()).checkAgentQuota(anyString(), anyInt());
+            verify(tenantQuotaService, never()).checkAgentQuota(anyString(), anyInt(), anyInt());
             verify(runtime).submitCallable(any(Callable.class), any());
         }
 

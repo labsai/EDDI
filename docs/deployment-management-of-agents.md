@@ -88,7 +88,7 @@ The deployment of a specific agent is done through a **`POST`** to **`/administr
 | `version`     | (`Query parameter`) agent version to deploy (required).                                  |
 | `autoDeploy`  | (`Query parameter`) default `true`.                                                      |
 | `waitForCompletion` | (`Query parameter`) default `false`. `true` waits up to 30 s and returns the final status; otherwise `202` is returned immediately. |
-| Refusals      | `404` agent not found; `429` when the tenant's `maxAgentsPerTenant` quota (distinct agent ids) is exceeded. `GET /administration/{environment}/deploy/{agentId}/preflight?version=N` runs the vault-grant check without deploying, see [Secrets Vault](secrets-vault.md#preflight-before-deploying). |
+| Refusals      | `404` agent not found; `429` when the tenant's `maxAgentsPerTenant` quota (distinct agent ids) is exceeded; the message says how many are allowed and in use, and what to do. `GET /administration/{environment}/deploy/{agentId}/preflight?version=N` runs the vault-grant check without deploying, see [Secrets Vault](secrets-vault.md#preflight-before-deploying). |
 
 ### Example _:_
 

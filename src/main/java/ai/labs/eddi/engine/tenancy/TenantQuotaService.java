@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -20,6 +22,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.UUID;
 import java.time.Duration;
 import java.time.YearMonth;
 import java.util.OptionalDouble;
@@ -360,28 +363,73 @@ public class TenantQuotaService {
     // ─── Agent Capacity ───
 
     /**
-     * Read-only capacity gate: checks whether deploying one MORE distinct agent
-     * would exceed {@link TenantQuota#maxAgentsPerTenant()}.
+     * How long a slot counts when nobody gives it back (the node died during the
+     * deployment). Longer than any deployment takes.
+     */
+    static final Duration AGENT_SLOT_TTL = Duration.ofMinutes(10);
+
+    /**
+     * First half of the agent limit: announces that {@code agentId} is about to be
+     * deployed. The caller then counts the deployed agents, passes the count to
+     * {@link #checkAgentQuota} together with
+     * {@link AgentSlotReservation#reservedBefore()}, and calls
+     * {@link #releaseAgentSlot} once the deployment is recorded, has failed or was
+     * refused. Counting <em>after</em> reserving is what makes the limit exact: an
+     * earlier deployment is then either still reserved or already deployed.
      * <p>
-     * Deliberately shaped like {@link #checkCostBudget} rather than
-     * {@code acquire*Slot()}: the deployed-agent count is a <em>stock</em> derived
-     * by counting current deployments, not a per-window <em>flow</em>. A stored
-     * counter would drift irrecoverably, because several paths add or remove
-     * deployments without passing through any acquire/release point — the scheduled
-     * re-deploy sweep, the old-version undeploy sweep, teardown tooling, and the
-     * lazy re-deploy on first use. Passing the count in also keeps this package
-     * free of a dependency on the deployment store and keeps the method trivially
-     * testable.
+     * The count itself is not stored. It would drift, because several paths add or
+     * remove deployments without passing here — the scheduled re-deploy sweep, the
+     * old-version undeploy sweep, teardown tooling, and the lazy re-deploy on first
+     * use.
+     *
+     * @return {@link AgentSlotReservation#NOT_NEEDED}, with nothing written, when
+     *         no agent limit applies to the tenant
+     */
+    public AgentSlotReservation reserveAgentSlot(String tenantId, String agentId) {
+        try {
+            TenantQuota quota = quotaFor(tenantId);
+            if (quota == null || !quota.enabled() || quota.maxAgentsPerTenant() < 0) {
+                return AgentSlotReservation.NOT_NEEDED;
+            }
+            String token = UUID.randomUUID().toString();
+            return AgentSlotReservation.held(token, quotaStore.reserveAgentSlot(tenantId, agentId, token, AGENT_SLOT_TTL));
+        } catch (QuotaAccountingUnavailableException e) {
+            return AgentSlotReservation.unavailable(quotaUnreadable(tenantId, "agent"));
+        }
+    }
+
+    /**
+     * Gives a slot back. Never throws: a slot that cannot be released stops
+     * counting after {@link #AGENT_SLOT_TTL}.
+     */
+    public void releaseAgentSlot(String tenantId, AgentSlotReservation reservation) {
+        if (!reservation.isHeld()) {
+            return;
+        }
+        try {
+            quotaStore.releaseAgentSlot(tenantId, reservation.token());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not release an agent slot of tenant '%s'; it stops counting after %s: %s", LogSanitizer.sanitize(tenantId),
+                    AGENT_SLOT_TTL, LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * Second half of the agent limit: whether one MORE distinct agent fits into
+     * {@link TenantQuota#maxAgentsPerTenant()}. See {@link #reserveAgentSlot}.
      * <p>
      * Like {@code checkCostBudget}, this does NOT increment
      * {@code quotaAllowedCounter} on the happy path — that counter is documented as
      * counting slot acquisitions only.
      *
-     * @param currentDistinctAgents
+     * @param deployedAgents
      *            number of distinct agent ids currently deployed for this tenant,
      *            excluding the agent being deployed
+     * @param agentsBeingDeployed
+     *            number of further distinct agent ids reserved before it and not
+     *            deployed yet
      */
-    public QuotaCheckResult checkAgentQuota(String tenantId, int currentDistinctAgents) {
+    public QuotaCheckResult checkAgentQuota(String tenantId, int deployedAgents, int agentsBeingDeployed) {
         TenantQuota quota;
         try {
             quota = quotaFor(tenantId);
@@ -393,15 +441,24 @@ public class TenantQuotaService {
         }
 
         int limit = quota.maxAgentsPerTenant();
-        if (limit >= 0 && currentDistinctAgents >= limit) {
+        if (limit >= 0 && deployedAgents + agentsBeingDeployed >= limit) {
             meterRegistry.counter("eddi.tenant.quota.denied", "tenant", tenantId, "type", "agent").increment();
-            String reason = String.format("Agent limit (%d) reached for tenant '%s' — undeploy an agent before deploying another", limit,
-                    tenantId);
-            LOGGER.warn(reason);
+            String reason = agentLimitReason(limit, deployedAgents, agentsBeingDeployed);
+            LOGGER.warnf("Tenant '%s': %s", LogSanitizer.sanitize(tenantId), reason);
             return QuotaCheckResult.denied(reason);
         }
 
         return QuotaCheckResult.OK;
+    }
+
+    /** Says what is in use, and the one step that helps in that situation. */
+    private static String agentLimitReason(int limit, int deployed, int beingDeployed) {
+        if (deployed >= limit) {
+            return "Agent limit reached: %d of %d allowed agents are in use. Undeploy an agent you no longer need, or ask an administrator to raise the limit (maxAgentsPerTenant)."
+                    .formatted(deployed, limit);
+        }
+        return "Agent limit reached: %d of %d allowed agents are in use and %d more are being deployed right now. Try again in a minute; if it is still refused, undeploy an agent or ask an administrator to raise the limit (maxAgentsPerTenant)."
+                .formatted(deployed, limit, beingDeployed);
     }
 
     /**

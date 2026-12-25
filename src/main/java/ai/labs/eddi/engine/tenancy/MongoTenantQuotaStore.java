@@ -33,6 +33,8 @@ import org.bson.conversions.Bson;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -93,6 +95,12 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     private static final String FIELD_RESERVED_USD = "reservedUsd";
     private static final String FIELD_RESERVED_SINCE = "reservedSince";
     private static final String FIELD_RESERVED_LAST_AT = "reservedLastAt";
+
+    /** Agents being deployed: {@code [{token, agentId, expiresAt}]}. */
+    private static final String FIELD_AGENT_SLOTS = "agentSlots";
+    private static final String FIELD_SLOT_TOKEN = "token";
+    private static final String FIELD_SLOT_AGENT = "agentId";
+    private static final String FIELD_SLOT_EXPIRES = "expiresAt";
 
     static final String CHARGE_IDS_COLLECTION = "tenant_charge_ids";
     private static final String FIELD_BATCH_IDS = "ids";
@@ -812,6 +820,69 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                     new Document("$lte", List.of("$" + FIELD_RESERVED_USD, 1e-9)), 0L, "$" + FIELD_RESERVED_SINCE))));
             usage.updateOne(Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.eq(FIELD_RESERVED_SINCE, generation)),
                     List.of(lowered, drained));
+        } catch (MongoException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    // ─── Agent slots ───
+
+    @Override
+    public Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        try {
+            long now = clock.millis();
+            Document before = appendAgentSlot(tenantId, agentId, token, now, now + ttl.toMillis());
+            if (before == null) {
+                try {
+                    ensureUsageDocument(tenantId);
+                } catch (MongoWriteException duplicate) {
+                    // Another node materialised the document first, see tryReserveCost.
+                    if (duplicate.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                        throw duplicate;
+                    }
+                }
+                before = appendAgentSlot(tenantId, agentId, token, now, now + ttl.toMillis());
+            }
+            if (before == null) {
+                throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+            }
+            Set<String> earlier = new HashSet<>();
+            for (Document slot : before.getList(FIELD_AGENT_SLOTS, Document.class, List.of())) {
+                if (slot.get(FIELD_SLOT_EXPIRES, Number.class).longValue() > now) {
+                    earlier.add(slot.getString(FIELD_SLOT_AGENT));
+                }
+            }
+            return earlier;
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to reserve an agent slot for tenant '%s': %s", LogSanitizer.sanitize(tenantId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    /**
+     * One atomic step on the tenant's single usage document: drops the expired
+     * slots, appends this one and returns the document as it was before.
+     */
+    private Document appendAgentSlot(String tenantId, String agentId, String token, long now, long expiresAt) {
+        Document unexpired = new Document("$filter", new Document("input", new Document("$ifNull", List.of("$" + FIELD_AGENT_SLOTS, List.of())))
+                .append("as", "slot")
+                .append("cond", new Document("$gt", List.of("$$slot." + FIELD_SLOT_EXPIRES, now))));
+        // $literal: an id is data, never an expression.
+        Document added = new Document(FIELD_SLOT_TOKEN, new Document("$literal", token))
+                .append(FIELD_SLOT_AGENT, new Document("$literal", agentId))
+                .append(FIELD_SLOT_EXPIRES, new Document("$literal", expiresAt));
+        return usage.findOneAndUpdate(
+                Filters.eq(FIELD_TENANT_ID, tenantId),
+                List.of(new Document("$set", new Document(FIELD_AGENT_SLOTS,
+                        new Document("$concatArrays", List.of(unexpired, List.of(added)))))),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE).projection(Projections.include(FIELD_AGENT_SLOTS)));
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        try {
+            usage.updateOne(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.pull(FIELD_AGENT_SLOTS, new Document(FIELD_SLOT_TOKEN, token)));
         } catch (MongoException e) {
             throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
         }
