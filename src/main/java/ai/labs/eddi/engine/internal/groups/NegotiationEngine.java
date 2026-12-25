@@ -24,6 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.jboss.logging.Logger;
 
+import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -346,7 +348,7 @@ public final class NegotiationEngine {
                     tally.put("concessionsNotRecorded", state.getDroppedConcessions());
                 }
                 String outcome = "Agreement on proposal %s (by %s), signed by all %d participants: %s%s".formatted(
-                        p.id(), p.byAgentId(), required.size(), truncate(p.terms()),
+                        oneLine(p.id()), oneLine(p.byAgentId()), required.size(), quoted(p.terms()),
                         ledgerSummary(state));
                 // Carrying dissents: a dissent round that ran before the agreement
                 // recorded positions this record must not erase.
@@ -449,9 +451,9 @@ public final class NegotiationEngine {
             if (GroupConversation.PROPOSAL_OPEN.equals(p.status()) && trustedEntry(records, gc, p, p.byAgentId())) {
                 anyOpen = true;
                 List<String> signers = p.acceptedBy().stream().filter(a -> trustedEntry(records, gc, p, a)).toList();
-                sb.append("- [").append(p.id()).append("] by ").append(p.byAgentId())
-                        .append(" (accepted by: ").append(String.join(", ", signers)).append("): ")
-                        .append(truncate(p.terms())).append('\n');
+                sb.append("- [").append(oneLine(p.id())).append("] by ").append(oneLine(p.byAgentId()))
+                        .append(" (accepted by: ").append(signers.stream().map(NegotiationEngine::oneLine).collect(Collectors.joining(", ")))
+                        .append("): \"").append(quoted(p.terms())).append("\"\n");
             }
         }
         if (!anyOpen) {
@@ -471,8 +473,8 @@ public final class NegotiationEngine {
                 sb.append("- (").append(omitted).append(" earlier concession(s) omitted)\n");
             }
             for (Concession c : ledger.subList(omitted, ledger.size())) {
-                sb.append("- ").append(c.byAgentId()).append(" gave up \"").append(truncate(c.gaveUp()))
-                        .append("\" in return for \"").append(truncate(c.inReturnFor())).append("\"\n");
+                sb.append("- ").append(oneLine(c.byAgentId())).append(" gave up \"").append(quoted(c.gaveUp()))
+                        .append("\" in return for \"").append(quoted(c.inReturnFor())).append("\"\n");
             }
             if (state.getDroppedConcessions() > 0) {
                 sb.append("- (").append(state.getDroppedConcessions())
@@ -510,6 +512,27 @@ public final class NegotiationEngine {
         }
         return (records.vouchesFor(c.byAgentId()) || records.hasNonAgentEntry(c.byAgentId())) && records.stored().stream().noneMatch(
                 entry -> entry != null && Objects.equals(entry.speakerAgentId(), c.byAgentId()) && !records.trusts(entry));
+    }
+
+    /** Line breaks, other control characters and Unicode line separators. */
+    private static final Pattern LINE_BREAKING = Pattern.compile("[\\p{Cntrl}\u2028\u2029\u0085]+");
+
+    /**
+     * {@code value} on one line: every run of line breaks and control characters
+     * becomes a space. A member's own text, quoted into the rendered record, then
+     * stays inside the entry it belongs to.
+     */
+    static String oneLine(String value) {
+        return value == null ? "" : LINE_BREAKING.matcher(value).replaceAll(" ").strip();
+    }
+
+    /**
+     * {@code value} as the record quotes it between double quotes: on one line
+     * ({@link #oneLine}), its own double quotes turned into single ones so the
+     * quotation ends where the record ends it, then shortened.
+     */
+    static String quoted(String value) {
+        return truncate(oneLine(value).replace('"', '\''));
     }
 
     private static String truncate(String value) {
