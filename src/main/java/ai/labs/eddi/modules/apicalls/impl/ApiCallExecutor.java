@@ -1777,17 +1777,20 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (secrets == null || secrets.isEmpty()) {
             return null;
         }
+        // The encoded forms too: a timeout message quotes the request URI, where a
+        // secret in the query is percent-encoded.
+        Set<String> needles = SecretEncodings.withEncodedForms(secrets, MIN_SUCCESS_BODY_REDACTION_LENGTH);
         boolean mentioned = false;
         for (Throwable t = failure; t != null && !mentioned; t = t.getCause() == t ? null : t.getCause()) {
             String message = t.getMessage();
-            if (message != null && !RequestRedactor.redactResolvedSecrets(message, secrets).equals(message)) {
+            if (message != null && !RequestRedactor.redactResolvedSecrets(message, needles).equals(message)) {
                 mentioned = true;
             }
         }
         if (!mentioned) {
             return null;
         }
-        String redacted = RequestRedactor.redactResolvedSecrets(String.valueOf(failure.getMessage()), secrets);
+        String redacted = RequestRedactor.redactResolvedSecrets(String.valueOf(failure.getMessage()), needles);
         String message = failure.getClass().getSimpleName() + ": " + redacted
                 + " (a resolved secret was removed from this message; the original exception is not kept because it quotes it)";
         // The cause chain is dropped, so a configuration refusal in it must be
