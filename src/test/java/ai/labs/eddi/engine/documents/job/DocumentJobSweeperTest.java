@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -614,6 +615,38 @@ class DocumentJobSweeperTest {
         assertEquals(State.RUNNING, now(both.get(1)).state());
         assertEquals(State.QUEUED, now(both.get(0)).state());
         assertEquals(0, now(both.get(0)).attempts(), "waiting for the place uses no attempt");
+    }
+
+    @Test
+    @DisplayName("with a store that only counts, as MongoDB without its place indexes, a request's own start waits for the sweep of its node")
+    void looksOfOneNodeTakeTurns() throws Exception {
+        limits = new DocumentJobLimits(4, 1, 1, 3, 50, 3, Duration.ofMinutes(5));
+        List<DocumentJob> both = new ArrayList<>();
+        var node = new AtomicReference<DocumentJobSweeper>();
+        var nudge = new AtomicReference<Thread>();
+        store = new InMemoryDocumentJobStore() {
+            @Override
+            public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
+                var other = new Thread(() -> node.get().nudge(both.get(1).id()));
+                if (nudge.compareAndSet(null, other)) {
+                    other.start();
+                    try {
+                        other.join(500); // through, unless it waits for the look that claims here
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return super.claim(jobId, instanceId, now, Integer.MAX_VALUE, Integer.MAX_VALUE);
+            }
+        };
+        both.addAll(twoOf(false));
+        node.set(claimsOnly(ME));
+
+        node.get().sweep();
+        nudge.get().join(10_000);
+
+        assertFalse(nudge.get().isAlive());
+        assertEquals(1, store.count(State.RUNNING));
     }
 
     /** A node whose claimed jobs stay RUNNING. */

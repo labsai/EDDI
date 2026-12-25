@@ -645,6 +645,37 @@ public interface DocumentJobStoreContract {
         }
     }
 
+    @Test
+    @DisplayName("claims that race while a job has a place above a lowered limit: only as many get through as the limit leaves")
+    default void loweredLimitHoldsWhenClaimsRace() throws Exception {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            for (int round = 0; round < 4; round++) {
+                List<DocumentJob> jobs = new ArrayList<>();
+                for (int i = 0; i < 16; i++) {
+                    jobs.add(ofTeam ? teamJob(team) : created(fresh("conv-"), fresh("root-"), user));
+                }
+                List<DocumentJob> running = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    running.add(claimWithin(jobs.get(i), 4).orElseThrow());
+                }
+                // Left are the lowest place and one above the new limit; two below it are free.
+                for (int i = 1; i < 3; i++) {
+                    assertTrue(store().finish(jobs.get(i).id(), "node-a", running.get(i).claims(), State.READY, Progress.NONE, null));
+                }
+
+                var next = new AtomicInteger(4);
+                long claimed = race(12, () -> claimWithin(jobs.get(next.getAndIncrement()), 3).orElse(null)).stream().filter(Objects::nonNull)
+                        .count();
+
+                assertEquals(1, claimed);
+                assertEquals(3, ofTeam ? store().countForTeam(team, State.RUNNING) : store().countForUser(user, State.RUNNING));
+                jobs.forEach(job -> store().cancel(job.id(), "x"));
+            }
+        }
+    }
+
     private Optional<DocumentJob> claimWithin(DocumentJob job, int limit) {
         return store().claim(job.id(), "node-a", Instant.now(), limit, limit);
     }
