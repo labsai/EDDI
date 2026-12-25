@@ -198,6 +198,12 @@ You can:
   restricted vault keys it uses but is not granted. A deploy refused for that
   reason answers \`status: ERROR\` with a \`failure\` (code
   \`VAULT_GRANT_MISSING\`) naming each key and the grant call that fixes it.
+  Its \`notices\`: DEPLOY_NOT_PERMITTED (the deployer lacks use access to a
+  connection, or membership of a space, the agent names: 403 listing them) and
+  PERSONAL_ACCOUNTS_NEED_APPROVAL (PER_USER/CALLER_SUPPLIED connections are
+  refused, "not been approved", until an administrator approves the version,
+  a human's call: POST /agentstore/agents/{id}/personal-accounts/approval).
+  Docs "connections".
   Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
   CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
   DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
@@ -1911,6 +1917,10 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
+- A Slack integration without platformConfig.teamId needs a valid bot token
+  (403 on events otherwise); old "slack:<user>" memories are copied by an
+  administrator. Docs "slack-integration". A knowledge-base delete can warn
+  VECTORS_LEFT_BEHIND (docs "rag").
 - Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
@@ -1929,7 +1939,8 @@ your tool schemas do not cover it, not as a routine first step:
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
-  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
+  /integrations/teams/messages, users "teams:<appId>:<tenantId>:<aadObjectId>",
+  so one person is a separate user per bot): when
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
   that the connection is not the app's own; outcome identity_unverified means
   Entra was unreachable. Fields, setup, app package: docs "teams-integration".

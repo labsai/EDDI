@@ -149,7 +149,11 @@ most three digits each, without leading zeros.
    chat (24 hours from its last message), so a trigger keyword chooses it only on the first message. A target removed
    from the integration stops answering at once: the conversation is routed afresh.
 5. **The turn.** Each (conversation, user, agent) has one EDDI conversation, replaced by a fresh one if it has ended.
-   The user is `teams:<tenantId>:<aadObjectId>`: the user's Entra object id, stable across chats. This is a channel
+   The user is `teams:<appId>:<tenantId>:<aadObjectId>`: the bot's application id, the tenant, and the user's Entra
+   object id, stable across chats. The bot is part of the id because it is the one part Microsoft vouches for (the
+   request's token is issued for that bot); the tenant and the object id are what the activity says. So one person
+   who talks to two bots is two EDDI users, each with their own memories, and a bot can never be given another
+   bot's users. An approver list that names Teams users uses this form. This is a channel
    identity, not an authenticated EDDI login, so a `PER_USER` connection is never resolved for it. Messages without an
    Entra object id (other bots, and any sender Teams delivers without one) are ignored.
 6. **The answer** is posted in the same conversation if it arrives within `eddi.teams.request-timeout-seconds`. After

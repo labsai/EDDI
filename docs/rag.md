@@ -211,6 +211,29 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `GET` | `/ragstore/rags/{id}/currentversion` | Current version number |
 | `POST` | `/ragstore/rags/{id}/currentversion` | `303` redirect to the latest version |
 
+**Who may save one, and what a delete leaves behind.** The server opens a knowledge base's vector store
+later — for ingestion runs, maintenance and its deletion — with no caller to ask. Two rules follow.
+
+- *Saving needs membership.* With workspaces enforced, creating, updating or duplicating a knowledge base that
+  names a space's secret or variable (`${vault:<tenant>/…}`, `${vars:<tenant>/…}`) needs membership of that
+  space (`403` otherwise, naming every space concerned). This is the rule ingestion and search already apply
+  when they run it. An administrator is exempt.
+- *A delete never connects where it may not.* A delete removes what the knowledge base's sources ingested, and
+  for a personal knowledge base everything it holds. When that is not permitted, the delete still completes,
+  opens nothing, and says so: the answer keeps its status and carries
+  `{"warnings": ["…"], "code": "VECTORS_LEFT_BEHIND"}`, naming the store, the table or collection and the
+  `kbId` tag of the entries that are left.
+
+| Why nothing was removed | What happens | Who acts |
+| --- | --- | --- |
+| The vault secret of the vector store is granted to particular agents only (`allowedAgents`), which does not cover knowledge-base work | The removal is put on record and retried by itself (at startup, every few minutes, on the next change). After a permanent delete or an erasure the record covers the whole knowledge base, documents ingested directly included; it names no person | An administrator opens the grant (`allowedAgents ["*"]`); nothing is repeated |
+| The caller is no member of a space whose secret the store uses (a knowledge base stored before the rule above, or shared with someone outside the space) | Schedules, ingestion state and uploaded files are removed; the store is not opened and **nothing retries**, because a retry has no caller to hold to the rule. Written to the server log (`ERROR`) and the audit ledger (`LEFT-BEHIND /ragstore/rags/{id}/vectors/…`) | A member of the space or an administrator deletes the entries in the store by hand |
+| The store cannot be reached | A permanent delete answers `503` and can be repeated, as before | Repeat when it is reachable |
+
+An update that removes a source from a stored knowledge base the caller may not open is refused (`403`) rather
+than saved with the source's content left behind; a member of the space or an administrator makes it. Removals
+already on record for a knowledge base saved before these rules are still retried without a caller.
+
 > **There is no retrieval endpoint for applications.** Agents retrieve from inside a conversation, through
 > the LLM task. `POST /ragstore/rags/{id}/search` runs the same retrieval for an editor who tests a
 > knowledge base: it needs EDIT on it and costs an embedding call. That also means `httpCallRag`
@@ -2235,6 +2258,9 @@ files in somebody else's drive are not read.
   delete it (for a person who has left, say), without reading what it holds. Deleting removes its vectors. A
   permanent delete fails, and can be repeated, while the vector store or the file store cannot be reached. GDPR
   erasure of the owner removes the content and blanks every stored version; a failed one can be repeated.
+  Neither is held up by a permission that is missing: when the store's vault secret is not granted to
+  knowledge-base work, or the caller may not use it at all, the delete or erasure finishes without connecting
+  and reports what is left ([Configuration Management](#configuration-management)).
 - **Older servers** know neither `audience: "OWNER"` nor the folder scope of a SharePoint source, and ignore
   them: a 6.7 node on the same database answers **anybody** from a personal knowledge base that a workflow binds.
   Create personal knowledge bases and folder scopes only once every server runs this release, and remove or

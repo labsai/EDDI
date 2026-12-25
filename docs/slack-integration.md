@@ -45,6 +45,11 @@ curl -X PUT http://localhost:7070/secretstore/secrets/default/slack-signing-secr
   -d '{"value":"your-signing-secret","description":"Slack signing secret"}'
 ```
 
+With [workspaces](workspaces.md#secrets-and-variables-that-belong-to-a-space) enforced, a team can
+keep these in its own space instead (`${vault:<tenant>/slack-bot-token}`). Only a member of that
+space may then save a channel integration that names them; anyone else gets a `403` that names the
+space.
+
 ### 5. Configure Channel Integration
 
 There are two configuration methods. The **recommended** approach uses `ChannelIntegrationConfiguration` (new-style); the legacy `ChannelConnector` on agents is **deprecated** (since 6.1.0, marked for removal) and is converted into a standalone `ChannelIntegrationConfiguration` automatically at startup. Do not author new ones.
@@ -551,12 +556,15 @@ Keycloak user whose principal equalled a Slack id shared that Slack user's
 memories and passed ownership checks on their conversations. Slack ids are also
 only unique per workspace.
 
-The `team_id` comes **only** from the integration's declared
-`platformConfig.teamId`, never from the event payload: a signing secret proves
-which integration signed the event, not which workspace it came from, so its
-holder could otherwise put any `team_id` in the payload and reach another
-workspace's users. An event whose `team_id` (or `event.team`) disagrees with the
-declared `teamId` is rejected with HTTP 403.
+The `team_id` is the workspace **Slack vouches for**, never the one the event
+payload claims: a signing secret proves which integration signed the event, not
+which workspace it came from, so its holder could otherwise put any `team_id` in
+the payload and reach another workspace's users. It is the integration's declared
+`platformConfig.teamId` once Slack confirms it (next paragraph), and for an
+integration that declares none it is the workspace Slack reports for the
+integration's bot token. An event whose `team_id` (or `event.team`) disagrees
+with that workspace is rejected with HTTP 403. An id is never built without a
+workspace.
 
 The declaration itself is checked too. EDDI asks Slack
 (`auth.test` with the integration's bot token) which workspace the token belongs
@@ -574,19 +582,59 @@ deployed agent uses: it needs edit access to that agent, except in an integratio
 that is already stored with the reference. Every spelling of a reference counts as
 the same one (`${vault:x}`, `${eddivault:x}`, `${vault:default/x}`). A team running several
 channel integrations of one Slack app edits all of them and is not affected; an
-administrator never is. An integration that declares no
-`teamId` gets team-less ids (`slack:<user_id>`) for its users, in owned channels
-and DMs alike. Team-less ids never equal a `slack:<team_id>:<user_id>`, but every
-team-less integration on the instance shares that one namespace — **declare
-`teamId` on every Slack integration** of a multi-workspace or multi-tenant
-deployment.
+administrator never is. The workspace compared is the effective one on both
+sides — the declared `teamId`, else the workspace of the bot token — so an
+integration that declares nothing is covered like one that does. If Slack cannot
+be asked while that comparison is needed, the save answers 503 and nothing is
+stored; retry.
+
+**An integration without `teamId`.** Its users are named with the workspace Slack
+reports for its bot token (`auth.test`, cached like the check above), in owned
+channels and DMs alike, and for a legacy `channels` connector too. It therefore
+needs a **valid bot token**: while Slack does not confirm a workspace for the
+token, every event of that integration is rejected with HTTP 403 and a WARN that
+says to set a valid `platformConfig.botToken`. A save of such an integration
+still succeeds, so it can be completed later, but the answer says what is missing:
+`X-Eddi-Warnings: slack-workspace-unconfirmed` and the sentence in the body's
+`warnings`. Declaring `teamId` remains possible and changes nothing about the ids.
+
+**Upgrading from 6.7.** Up to 6.7 an integration without `teamId` named its users
+`slack:<user_id>`, one namespace shared by every such integration. Those ids are
+no longer produced. At startup a `[SLACK]` warning lists the integrations
+concerned. For their users:
+
+- *Ongoing threads in a channel* keep their conversation: the thread's mapping is
+  found under the old id and re-keyed, as for raw ids below. Direct messages are
+  not adopted (in a DM the sender chooses every part of the thread's key).
+- *New conversations* are owned by `slack:<team_id>:<user_id>` and do not read
+  the memories stored under `slack:<user_id>`. An administrator copies a person's
+  memories once, naming the workspace:
+
+  ```bash
+  curl -X POST "http://localhost:7070/usermemorystore/memories/slack/teamless-copy?slackUserId=U0ALICE&teamId=T024BE7LD"
+  # → {"from":"slack:U0ALICE","to":"slack:T024BE7LD:U0ALICE","copied":7,"alreadyThere":0,…}
+  ```
+
+  It copies, never moves, and keeps an entry the new id already has. Remove the
+  old entries afterwards with `DELETE /usermemorystore/memories/slack:U0ALICE`.
+  Nothing a Slack event carries ever triggers a copy: which workspace an old id
+  belonged to is the administrator's knowledge, not the sender's claim.
+- *GDPR erasure and export* of such a person address both `slack:<user_id>` and
+  `slack:<team_id>:<user_id>`.
+
+What is checked is the workspace of the integration's token and its signing
+secret. Two Slack apps installed in the same workspace are told apart only when
+each has an integration here, so give every workspace you use an integration of
+its own.
 
 Data stored under the raw id keeps working, without a migration step:
 
 - **Ongoing threads** — the thread's conversation mapping is found under the raw
   id, re-keyed to the namespaced id, and the thread keeps its conversation. That
   conversation still carries the raw id as its owner (it is not rewritten), so it
-  keeps loading the memories it always did.
+  keeps loading the memories it always did. A mapping is taken over only in a
+  channel an integration owns, and only when the same Slack app started it (or it
+  was stored before the app was recorded); never in a direct message.
 - **New conversations** — are owned by the namespaced id and do **not**
   inherit long-term memories stored under the raw id. Those entries are not
   moved: the raw id carries no workspace and shares a namespace with every other
@@ -711,7 +759,7 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 | `platformConfig.channelId` | ✅ | Slack channel ID (e.g., `C0123ABCDEF`). One integration per channel across the deployment: a second one is refused with 400, and a save whose check cannot read the stored integrations is refused with 503 — retry it |
 | `platformConfig.botToken` | ✅ | Bot User OAuth Token. Use vault reference. |
 | `platformConfig.signingSecret` | ✅ | Slack Signing Secret. Use vault reference. Sharing one with another integration needs edit access to that integration ([why](#slack-user-identity)). |
-| `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Honoured only when the bot token belongs to it (checked with `auth.test`). Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
+| `platformConfig.teamId` | ❌ | Slack workspace id (`T…`). Honoured only when the bot token belongs to it (checked with `auth.test`); events claiming another workspace are rejected. Without it, the workspace is the one Slack reports for the bot token, which then has to be valid — see [Slack User Identity](#slack-user-identity). |
 | `defaultTargetName` | ✅ | Name of the target used when no trigger keyword matches |
 | `targets[].name` | ✅ | Target name (must match `defaultTargetName` for the default) |
 | `targets[].type` | ✅ | `AGENT` or `GROUP` |
