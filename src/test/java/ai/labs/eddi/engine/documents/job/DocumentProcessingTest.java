@@ -58,7 +58,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob job(State state, List<Stage> stages, String reason) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, stages, "h", state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
     }
 
     @Test
@@ -145,7 +145,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob hashed(String hash, State state, String reason) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, DocumentProcessing.STAGES, hash, state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
     }
 
     @Test
@@ -228,7 +228,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob with(State state, List<Stage> stages, String hash, int pagesDone, List<String> failedWindows) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, stages, hash, state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(1, failedWindows, pagesDone, 130, 0.0), null, NOW,
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(1, failedWindows, pagesDone, 130, 0.0), null, NOW,
                 NOW);
     }
 
