@@ -1,0 +1,6 @@
+# Lines of the default operator instructions that revision note 2026-12-25-tool-call-and-llm-step-checks added. Generated; see history.txt.
+33d616c5
+3dd67224
+6ba8f9df
+82986b8d
+b64e4a9e

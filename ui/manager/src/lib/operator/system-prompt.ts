@@ -1088,7 +1088,9 @@ const BODY_OVERSIGHT = `Approval oversight (how human decisions turn out, and ea
 - Tiers: GATED (asks), READY (an open PROMOTE recommendation), PROMOTED (a
   person applied it: the category stops asking and is sampled instead),
   SUSPENDED (re-gated after a flagged sample, or by hand). \`suspended:<pattern>\`
-  as a gate reason on a pending call means an automatic demotion.
+  as a gate reason on a pending call means an automatic demotion. A suspension
+  made permanent stays active (\`permanentFromVersion\`) for conversations on
+  older agent versions until a person lifts it.
 - \`hitlConfig.oversight.sampledAudit\`: rules, each match, rate, category? (at
   most 50; most specific wins; default category \`tool:<match>\`),
   maxSamplesPerCategoryPerDay (50), reviewWithin (P3D), includeResult (false).
@@ -1785,7 +1787,7 @@ your tool schemas do not cover it, not as a routine first step:
   refused before the approval gate with NOT_EXECUTED and one line per
   violation (tool trace error argument_schema), so no approver ever sees it.
   Docs "httpcalls".
-- Model-supplied arguments in an httpcall tool's JSON body are escaped as data
+- Model-supplied arguments in an httpcall tool's JSON, form or XML body are escaped as data
   (ApiCall escapeToolArguments, default true; false turns these guards off for
   that call). A body or header the arguments would break is refused and NOT
   sent, with a reason; usually the fix is the template, e.g. text in an
@@ -1822,7 +1824,7 @@ your tool schemas do not cover it, not as a routine first step:
   eddi.hitl.require-pause-id, groups included) makes a person's decision
   without the pauseId from approval-status a 400. A task-level toolApprovals
   can narrow these three, never loosen them; system:* decisions (timeouts) are
-  not affected. A call marked argsTruncated (arguments over 32 KB) never runs
+  not affected. A call marked argsTruncated (over 32 KB, or not one JSON object) never runs
   on approval; a Slack card showing only a call's first 300 characters still
   runs the whole call on Approve, so review long calls in the manager or
   approval-status first. Earned-autonomy apply, dismiss and lift need
