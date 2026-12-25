@@ -144,8 +144,8 @@ Each rule names the test that pins it.
 - **Failures answer `{error, code}`** — parse both (`errorPayload`).
   `ATTACHMENT_REJECTED` is a catch-all: a declared-vs-detected MIME **mismatch**
   (there is no type allowlist — an unknown type passes), the per-conversation
-  file/byte quotas, empty files, and on Postgres any wrapped `SQLException`, so a
-  database outage also arrives as a 400 "rejection". Only `error` says which. A
+  file/byte quotas and empty files. Only `error` says which. A store that fails
+  is not among them: that is a 500 `ATTACHMENT_UPLOAD_FAILED`. A
   body-less 413 from Quarkus is possible but not the normal path — this repo raises
   `quarkus.http.limits.max-body-size` to 60M, and `RequestBodyLimitGuard` lifts the
   25M default request limit to fit a base64-encoded attachment at

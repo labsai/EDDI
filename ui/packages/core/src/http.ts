@@ -104,9 +104,9 @@ export async function apiErrorOf(response: Response, context: string): Promise<A
  * Pull the `{error, code}` envelope EDDI returns on a failure.
  *
  * Branching on the code alone is not enough to explain a failure: the backend
- * collapses every AttachmentStoreException into ATTACHMENT_REJECTED — MIME
- * rejection, the per-conversation file and byte quotas, and empty files all
- * arrive under that one code, and only the `error` string says which.
+ * answers every refusal of a file with ATTACHMENT_REJECTED — MIME rejection,
+ * the per-conversation file and byte quotas, and empty files all arrive under
+ * that one code, and only the `error` string says which.
  *
  * Returns nulls for a non-ApiError, an empty body, or a non-JSON body (a
  * container-level 413 never reaches the attachment layer, so it has none).

@@ -15,6 +15,7 @@ describe("describeAttachmentFailure", () => {
     ["429 for a second link", { status: 429, code: "URL_UPLOAD_BUSY" }, /Another file is still being fetched/],
     ["503 while links are busy", { status: 503, code: "URL_UPLOAD_BUSY" }, /cannot take a\.pdf right now/],
     ["503 while storage is down", { status: 503, code: "ATTACHMENT_UPLOAD_FAILED", message: "x" }, /cannot take a\.pdf right now/],
+    ["500 while storage fails", { status: 500, code: "ATTACHMENT_UPLOAD_FAILED", message: "x" }, /^Failed to upload/],
     ["a full conversation", { status: 400, code: "ATTACHMENT_REJECTED", quota: "conversation", message: "q" }, /cannot hold more files/],
     ["a full user quota", { status: 400, code: "ATTACHMENT_REJECTED", quota: "user", message: "q" }, /storage for files is full/],
     ["a wrong type", { status: 400, code: "ATTACHMENT_TYPE_NOT_ALLOWED", message: "x" }, /must be PDF/],
