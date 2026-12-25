@@ -936,6 +936,16 @@ public class AgentTestRunner {
         return values;
     }
 
+    /**
+     * Why {@code suite} cannot be run with the secrets its cases name, or null: the
+     * first case whose {@code secretContext} names a secret restricted to
+     * particular hosts. Asked before a run is started, so its starter is told at
+     * once; every case is checked again when its values are resolved.
+     */
+    public String refusedSecretContext(AgentTestSuite suite) {
+        return secrets != null ? secrets.restrictedReferenceIn(suite) : null;
+    }
+
     /** The turn's decision, else the case's, else the suite's; null for none. */
     private static Approval approvalFor(RunContext ctx, TestCase testCase, Turn turn) {
         if (turn.approval() != null) {

@@ -11,13 +11,18 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.RestVersionInfo;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.agenttests.AgentTestSecrets;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.Response;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * REST implementation for agent test suite CRUD.
@@ -29,11 +34,15 @@ import java.util.List;
 public class RestAgentTestSuiteStore implements IRestAgentTestSuiteStore {
     private final IAgentTestSuiteStore suiteStore;
     private final RestVersionInfo<AgentTestSuite> restVersionInfo;
+    private final AgentTestSecrets testSecrets;
+    private final SpaceReferenceGuard spaceReferenceGuard;
 
     @Inject
     public RestAgentTestSuiteStore(IAgentTestSuiteStore suiteStore, IDocumentDescriptorStore documentDescriptorStore,
-            ResourceAccessGuard resourceAccessGuard) {
+            ResourceAccessGuard resourceAccessGuard, AgentTestSecrets testSecrets, SpaceReferenceGuard spaceReferenceGuard) {
         this.suiteStore = suiteStore;
+        this.testSecrets = testSecrets;
+        this.spaceReferenceGuard = spaceReferenceGuard;
         this.restVersionInfo = new RestVersionInfo<>(resourceURI, suiteStore, documentDescriptorStore, resourceAccessGuard);
     }
 
@@ -51,12 +60,39 @@ public class RestAgentTestSuiteStore implements IRestAgentTestSuiteStore {
 
     @Override
     public Response updateTestSuite(String id, Integer version, AgentTestSuite suite) {
+        requireUsableSecrets(suite);
         return restVersionInfo.update(id, version, suite);
     }
 
     @Override
     public Response createTestSuite(AgentTestSuite suite) {
+        requireUsableSecrets(suite);
         return restVersionInfo.create(suite);
+    }
+
+    /**
+     * Tells the author at once about a secret no run of the suite could use; a run
+     * checks it again. An author who may not use the secrets themselves learns
+     * nothing about them here: the run's own access check answers them.
+     */
+    private void requireUsableSecrets(AgentTestSuite suite) {
+        if (suite == null || suite.cases() == null) {
+            return;
+        }
+        List<Map<String, String>> secretContexts = suite.cases().stream().filter(c -> c != null && c.secretContext() != null)
+                .map(AgentTestSuite.TestCase::secretContext).toList();
+        if (secretContexts.isEmpty()) {
+            return;
+        }
+        try {
+            spaceReferenceGuard.requireMayUse(secretContexts, "agent test suite");
+        } catch (ForbiddenException e) {
+            return;
+        }
+        String refused = testSecrets.restrictedReferenceIn(suite);
+        if (refused != null) {
+            throw new BadRequestException(refused);
+        }
     }
 
     @Override
