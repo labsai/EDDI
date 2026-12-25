@@ -55,7 +55,7 @@ describe("useTemplates", () => {
   });
   
   it("Handles corrupt localStorage gracefully", () => {
-    localStorage.setItem("workforce-templates", "invalid json");
+    localStorage.setItem("workforce-templates:anonymous", "invalid json");
     const { result } = renderHook(() => useTemplates());
     expect(result.current.templates).toEqual([]);
   });

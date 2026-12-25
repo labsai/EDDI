@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { clientId } from "@eddi/app-kit/lib/client-id";
+import { readPersonal, writePersonal } from "@eddi/app-kit/lib/personal-storage";
 import type { DiscussionStyle } from '@eddi/app-kit/lib/api/groups';
 
 export interface DiscussionTemplate {
@@ -12,11 +13,12 @@ export interface DiscussionTemplate {
   createdAt: string;
 }
 
+/** Kept per person and across sign-out: a saved template is the person's own work. */
 const STORAGE_KEY = 'workforce-templates';
 
 function readTemplates(): DiscussionTemplate[] {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return JSON.parse(readPersonal(STORAGE_KEY) || '[]');
   } catch {
     return [];
   }
@@ -24,7 +26,7 @@ function readTemplates(): DiscussionTemplate[] {
 
 function writeTemplates(templates: DiscussionTemplate[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(templates));
+    writePersonal(STORAGE_KEY, JSON.stringify(templates));
   } catch {
     // localStorage may be full or unavailable (private browsing)
   }

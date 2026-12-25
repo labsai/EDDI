@@ -1,10 +1,12 @@
 import { useState, useCallback } from "react";
+import { readPersonal, writePersonal } from "@eddi/app-kit/lib/personal-storage";
 
+/** Kept per person and across sign-out. */
 const STORAGE_KEY = "workforce-pinned-groups";
 
 function readPinned(): Set<string> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = readPersonal(STORAGE_KEY);
     return new Set(raw ? JSON.parse(raw) : []);
   } catch {
     return new Set();
@@ -13,7 +15,7 @@ function readPinned(): Set<string> {
 
 function writePinned(pinned: Set<string>) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...pinned]));
+    writePersonal(STORAGE_KEY, JSON.stringify([...pinned]));
   } catch {
     // localStorage may be full or unavailable
   }

@@ -19,7 +19,7 @@ describe("markAgentUsed", () => {
   it("stores a timestamp per agent and ignores empty ids", () => {
     markAgentUsed("b");
     markAgentUsed("");
-    const stored = JSON.parse(localStorage.getItem("workforce-recent-agents") ?? "{}");
+    const stored = JSON.parse(localStorage.getItem("workforce-recent-agents:anonymous") ?? "{}");
     expect(Object.keys(stored)).toEqual(["b"]);
   });
 });

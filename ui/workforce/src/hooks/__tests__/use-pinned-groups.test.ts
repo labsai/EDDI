@@ -50,7 +50,7 @@ describe("usePinnedGroups", () => {
     });
     
     // Check if it's in local storage
-    const stored = localStorage.getItem("workforce-pinned-groups");
+    const stored = localStorage.getItem("workforce-pinned-groups:anonymous");
     expect(stored).toBe(JSON.stringify(["group-1"]));
 
     // Check if another hook instance reads it
@@ -59,7 +59,7 @@ describe("usePinnedGroups", () => {
   });
 
   it("Handles corrupt localStorage gracefully", () => {
-    localStorage.setItem("workforce-pinned-groups", "invalid json");
+    localStorage.setItem("workforce-pinned-groups:anonymous", "invalid json");
     const { result } = renderHook(() => usePinnedGroups());
     expect(result.current.pinned.size).toBe(0);
   });
