@@ -406,6 +406,21 @@ describe("ApprovalBanner", () => {
       );
       expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
       expect(screen.getByText("arguments truncated")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/too large to show in full/);
+    });
+
+    it("says why a call whose arguments are not one JSON object will not run", () => {
+      const details = toolPause({
+        calls: [
+          { callId: "c1", toolName: "pay", source: "mcp", arguments: '{"a":1} x', argsTruncated: true, argsNotShownReason: "NOT_ONE_JSON_OBJECT", gateReason: "mcp:*", requestPinned: false },
+        ],
+      });
+      renderWithProviders(
+        <ApprovalBanner surface="regular" pauseDetails={details} onDecide={vi.fn()} />,
+      );
+      expect(screen.getByText("not shown reliably")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/not one clean JSON object/);
+      expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
     });
 
     it("surfaces executedUngatedCalls and the outcome-unknown warning", () => {

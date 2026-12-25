@@ -26,6 +26,7 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -480,8 +481,9 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
     /**
      * Every reason this call's arguments are refused before anything runs: the
      * schema's violations for a typed call, and for a call without a schema,
-     * non-blank arguments that do not parse as one JSON object — parsed exactly as
-     * the request is later built from them.
+     * non-blank arguments that are not exactly one JSON object. Strict: text after
+     * the object and a key given twice are refused, because the request would be
+     * built from only part of what an approver reads.
      */
     List<String> violationsOf(ApiCall apiCall, ToolExecutionRequest toolRequest) {
         if (hasArgumentSchema(apiCall)) {
@@ -492,7 +494,8 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             return List.of();
         }
         try {
-            return jsonSerialization.deserialize(arguments, Map.class) != null ? List.of() : List.of(UNPARSEABLE_ARGUMENTS);
+            Object parsed = STRICT_JSON.readerFor(Map.class).with(StreamReadFeature.STRICT_DUPLICATE_DETECTION).readValue(arguments);
+            return parsed != null ? List.of() : List.of(UNPARSEABLE_ARGUMENTS);
         } catch (IOException | RuntimeException e) {
             return List.of(UNPARSEABLE_ARGUMENTS);
         }

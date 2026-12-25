@@ -46,7 +46,8 @@ class RestAgentEngineToolPauseDetailsTest {
     private static final String CONVERSATION_ID = "conv-pause-details";
     private static final String USER_ID = "test-user";
     private static final int AGENT_TIMEOUT = 30;
-    private static final String RAW_SECRET = "sk-super-secret-raw-value";
+    private static final String SECRET_VALUE = "sk-ant-api03-fixturefixturefixturefixture";
+    private static final String RAW_SECRET = "{\"to\":\"" + SECRET_VALUE + "\"}";
 
     @Mock
     private IConversationService conversationService;
@@ -151,7 +152,7 @@ class RestAgentEngineToolPauseDetailsTest {
             Map<String, Object> summary = summaryOf(response);
             String serialized = summary.toString();
 
-            assertFalse(serialized.contains(RAW_SECRET),
+            assertFalse(serialized.contains(SECRET_VALUE),
                     "Raw tool-call arguments must NEVER appear in the approval-status response");
 
             var pauseDetails = (Map<String, Object>) summary.get("pauseDetails");
@@ -164,7 +165,8 @@ class RestAgentEngineToolPauseDetailsTest {
             assertEquals("call-1", call.get("callId"));
             assertEquals("sendEmail", call.get("toolName"));
             assertEquals("mcp", call.get("source"));
-            assertEquals("{\"to\":\"[REDACTED]\"}", call.get("arguments"));
+            assertEquals("{\"to\":\"sk-ant-<REDACTED>\"}", call.get("arguments"));
+            assertNull(call.get("argsNotShownReason"));
             assertEquals(false, call.get("argsTruncated"));
             assertEquals("mcp:*", call.get("gateReason"));
 
@@ -201,6 +203,31 @@ class RestAgentEngineToolPauseDetailsTest {
             assertEquals(Map.of("Authorization", "<REDACTED>"), previewView.get("headers"));
             assertEquals("{}", previewView.get("body"));
             assertEquals(false, previewView.get("bodyTruncated"));
+        }
+
+        @Test
+        @DisplayName("the preview URI keeps its host and its other parameters when a value in it is masked")
+        void previewUriStaysReadableAroundASecret() throws Exception {
+            var snapshot = snapshotInState(ConversationState.AWAITING_HUMAN);
+            snapshot.setHitlPauseType("TOOL_CALL");
+            var inQuery = toolCall("call-1", "pay", "http", "{}", "{}", false, "http.post:*");
+            inQuery.setRequestPreview(preview("POST", "https://api.example.test/a?token=fixture-secret-1&to=mallory", "{}"));
+            var inUserInfo = toolCall("call-2", "pay", "http", "{}", "{}", false, "http.post:*");
+            inUserInfo.setRequestPreview(preview("POST", "https://token:fixture-secret-1@pay.example.test/pay", "{}"));
+            var batch = new PendingToolCallBatch();
+            batch.setPauseEpoch("epoch-1");
+            batch.setCalls(List.of(inQuery, inUserInfo));
+            snapshot.setHitlPendingToolCalls(batch);
+            doReturn(Optional.empty()).when(hitlToolJournalStore).find(anyString(), anyString(), anyString());
+
+            var pauseDetails = (Map<String, Object>) summaryOf(restAgentEngine.getApprovalStatus(CONVERSATION_ID, "summary")).get("pauseDetails");
+            var calls = (List<Map<String, Object>>) pauseDetails.get("calls");
+            String query = (String) ((Map<String, Object>) calls.get(0).get("requestPreview")).get("uri");
+            String userInfo = (String) ((Map<String, Object>) calls.get(1).get("requestPreview")).get("uri");
+
+            assertTrue(query.startsWith("https://api.example.test/a?") && query.endsWith("&to=mallory"), query);
+            assertTrue(userInfo.endsWith("@pay.example.test/pay"), userInfo);
+            assertFalse((query + userInfo).contains("fixture-secret-1"), query + userInfo);
         }
 
         @Test

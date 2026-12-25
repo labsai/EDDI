@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.internal.HitlTimeoutHandler;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
@@ -33,7 +34,6 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.org.OrgPropagation;
@@ -741,7 +741,7 @@ public class AgentTestRunner {
                 PendingToolCallBatch batch = paused.getHitlPendingToolCalls();
                 List<PendingToolCallBatch.PendingToolCall> pending = batch != null && batch.getCalls() != null
                         && HITL_PAUSE_TOOL_CALL.equals(pauseType) ? batch.getCalls() : List.of();
-                pending.forEach(c -> gated.add(new TurnObservation.ObservedToolCall(c.getToolName(), c.getArgumentsRedacted())));
+                pending.forEach(c -> gated.add(new TurnObservation.ObservedToolCall(c.getToolName(), HitlToolCallPreview.shownArguments(c))));
                 String pauseId = HitlDecision.pauseIdOf(paused.getHitlPausedAt());
                 if (approval == null) {
                     // Observed, not decided: the case stops at the pause, as before.
@@ -1180,9 +1180,9 @@ public class AgentTestRunner {
                 HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
                 verdict = resolved != null ? resolved.name() : null;
             }
-            RecordedArguments args = recordArguments(call.getArgumentsRedacted(), scrub);
+            RecordedArguments args = recordArguments(HitlToolCallPreview.shownArguments(call), scrub);
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
-                    call.isArgsTruncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
+                    HitlToolCallPreview.argsTruncated(call) || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }
         return calls;
     }
@@ -1216,7 +1216,7 @@ public class AgentTestRunner {
         if (arguments == null) {
             return new RecordedArguments(null, null);
         }
-        String text = SecretRedactionFilter.redact(scrub.apply(arguments));
+        String text = HitlToolCallPreview.redactedCopyOf(scrub.apply(arguments));
         boolean cut = false;
         if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
             text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";

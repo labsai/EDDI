@@ -395,7 +395,8 @@ public class ToolApprovalGateSupport {
                 call.setArgsTruncated(false);
             }
 
-            String redacted = SecretRedactionFilter.redact(rawArgs);
+            // Value by value, so the copy has every argument the call has.
+            String redacted = HitlToolCallPreview.redactedCopyOf(rawArgs);
             String shown = capUtf8(redacted, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
             call.setArgumentsRedacted(shown);
             // The approver reads argumentsRedacted, never argumentsRaw. If that copy
@@ -403,8 +404,10 @@ public class ToolApprovalGateSupport {
             // a model could put benign fields first, pad past the cap and hide the
             // fields that matter behind it. Approval must not execute what was not
             // shown, so this is marked truncated exactly like a raw-cap overflow: the
-            // resume yields NOT_EXECUTED and amendments are refused.
-            if (HitlToolCallPreview.redactedCopyIsCut(redacted)) {
+            // resume yields NOT_EXECUTED and amendments are refused. The same holds for
+            // arguments that are not one JSON object: the tool may read other keys out of
+            // them than the approver did.
+            if (HitlToolCallPreview.redactedCopyIsCut(redacted) || HitlToolCallPreview.notOneJsonObject(rawArgs)) {
                 call.setArgsTruncated(true);
             }
 

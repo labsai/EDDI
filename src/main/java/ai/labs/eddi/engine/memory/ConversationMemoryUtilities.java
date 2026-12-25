@@ -5,11 +5,13 @@
 package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextViews;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -1026,7 +1028,7 @@ public class ConversationMemoryUtilities {
                 projectedCall.setToolName(call.getToolName());
                 projectedCall.setSource(call.getSource());
                 projectedCall.setGateReason(call.getGateReason());
-                projectedCall.setArgsTruncated(call.isArgsTruncated());
+                projectedCall.setArgsTruncated(HitlToolCallPreview.argsTruncated(call));
                 // Why a mandatory call is asked and whose decision it needs — server-built,
                 // never model text, so as safe to show as the tool name.
                 projectedCall.setMandatoryReasonCode(call.getMandatoryReasonCode());
@@ -1298,12 +1300,15 @@ public class ConversationMemoryUtilities {
             if (call == null) {
                 continue;
             }
+            // Both judged from the raw arguments, so before those are removed.
+            boolean notShownInFull = HitlToolCallPreview.argsTruncated(call);
+            call.setArgumentsRedacted(HitlToolCallPreview.shownArguments(call));
+            call.setArgsTruncated(notShownInFull);
             call.setArgumentsRaw(null);
-            call.setArgumentsRedacted(SecretRedactionFilter.redact(call.getArgumentsRedacted()));
             var preview = call.getRequestPreview();
             if (preview != null) {
-                preview.setUri(SecretRedactionFilter.redact(preview.getUri()));
-                preview.setBody(SecretRedactionFilter.redact(preview.getBody()));
+                preview.setUri(UriRedactor.redactUri(preview.getUri()));
+                preview.setBody(JsonArgumentRedactor.redactBody(preview.getBody()));
                 preview.setQueryParams(redactMapValues(preview.getQueryParams()));
                 preview.setHeaders(redactMapValues(preview.getHeaders()));
             }

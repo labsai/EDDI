@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
@@ -1912,7 +1913,7 @@ class ToolLoopRunner {
         // the redacted form. Execution keeps using toolRequest directly; a
         // model that embeds a credential in its arguments must not have it
         // echoed through every surface that renders the trace.
-        callStep.put("arguments", SecretRedactionFilter.redact(toolRequest.arguments()));
+        callStep.put("arguments", HitlToolCallPreview.redactedCopyOf(toolRequest.arguments()));
         trace.add(callStep);
 
         // Agent test harness: a test conversation's tool call is answered by its
