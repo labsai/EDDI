@@ -162,12 +162,13 @@ class SharedArtifactStoreTest {
 
         List<SharedArtifact> result = store.listByGroupConversationId("gc-1");
 
-        assertEquals(1, result.size(), "the regex only narrows; equality decides");
+        assertEquals(1, result.size(), "the query only narrows; equality decides");
         assertEquals("a-1", result.get(0).getId());
 
         var captor = ArgumentCaptor.forClass(IResourceFilter.QueryFilters[].class);
         verify(storage).findResources(captor.capture(), eq("createdAt"), eq(0), anyInt());
-        assertEquals("^gc-1$", captor.getValue()[0].getQueryFilters().get(0).getFilter(), "filters must be anchored");
+        assertEquals("gc-1", captor.getValue()[0].getQueryFilters().get(0).getFilter());
+        assertTrue(captor.getValue()[0].getQueryFilters().get(0).isExact(), "the id is compared, not matched as a pattern");
     }
 
     @Test

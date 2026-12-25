@@ -216,7 +216,7 @@ public class GroupWorkspaceStore implements IGroupWorkspaceStore {
 
     private List<IResourceStore.IResourceId> findWorkspaceIds(String groupId) {
         var filter = new IResourceFilter.QueryFilters(
-                List.of(new IResourceFilter.QueryFilter("groupId", "^" + groupId + "$")));
+                List.of(IResourceFilter.QueryFilter.exact("groupId", groupId)));
         // High enough that EVERY realistic racer set fits in one query — with a
         // small limit, three-plus concurrent creators could each see a different
         // subset and compute different survivors, and the documents would never
