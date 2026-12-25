@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
@@ -1276,7 +1277,8 @@ class ToolLoopRunner {
             } catch (ConfigReferenceRefusedException refused) {
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: a credential reference in its request came "
                         + "from conversation data.", sanitize(req.name()));
-                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                String told = StoredReferenceRefusedException.causedBy(refused) ? StoredReferenceRefusedException.CHAT_MESSAGE : refused.getMessage();
+                addResult(currentMessages, aiMessage, req, errorJson(told), exchangeRecorder);
                 Map<String, Object> step = new HashMap<>();
                 step.put("type", "tool_error");
                 step.put("tool", req.name());

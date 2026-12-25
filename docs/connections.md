@@ -466,6 +466,7 @@ characters.
 | A2A `apiKey` | ✅ Resolved per call (same discovery rule) |
 | Mail login — the system mailer (`eddi.mail.smtp.connection`) and an [email channel](email-integration.md)'s mailbox | ✅ A `BASIC` connection logs in with username and password; an OAuth connection supplies a bare access token for XOAUTH2. `CALLER_SUPPLIED`, and `PER_USER` for a mailbox, are refused (`UNSUPPORTED_PLACEMENT`). A `MAILBOX` connection logs in **only** an email channel's mailbox, with that mailbox's own grant |
 | Anything else with a `MAILBOX` connection — httpcall headers, MCP, A2A, discovery, ingestion, the system mailer | ❌ Refused (`UNSUPPORTED_PLACEMENT`) before any token is fetched |
+| httpcall header, but the reference comes out of a **stored value** — a vault secret whose value is itself `${connection:…}` | ❌ Refused. Write the reference in the header itself, or put it in a `${vars:…}` variable. The chat user is asked to enter their own key; the log and the task error name the header and the reason |
 | httpcall path / query / body | ❌ Refused at build time |
 | LLM, embedding, vector-store parameters | ❌ Refused — see [Limitations](#limitations) |
 

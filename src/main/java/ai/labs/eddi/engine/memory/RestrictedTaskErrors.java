@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationS
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.TurnError;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.secrets.SecretResolver;
 
 import java.util.ArrayList;
@@ -83,6 +84,9 @@ public final class RestrictedTaskErrors {
      * caller is the reference, whichever class carried it.
      */
     public static String genericMessage(Throwable failure, String text) {
+        if (StoredReferenceRefusedException.causedBy(failure)) {
+            return StoredReferenceRefusedException.CHAT_MESSAGE;
+        }
         Throwable current = failure;
         for (int depth = 0; current != null && depth < AgentConfigurationRefusal.MAX_CAUSE_DEPTH; depth++) {
             if (current instanceof SecretResolver.SecretChangingException) {

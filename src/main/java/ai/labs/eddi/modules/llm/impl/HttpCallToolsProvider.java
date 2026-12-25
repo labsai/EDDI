@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.guardrails.ToolArgumentSchemaValidator;
@@ -808,6 +809,10 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * credentials, e.g. {@code https://user:pass@host}.
      */
     static String describeToolFailure(Exception e, String targetServerUrl, ApiCall apiCall) {
+        if (StoredReferenceRefusedException.causedBy(e)) {
+            // The model passes this on to the chat user, who may have entered the value.
+            return StoredReferenceRefusedException.CHAT_MESSAGE;
+        }
         String raw = e != null && e.getMessage() != null ? e.getMessage() : "Unknown error";
         if (raw.startsWith(SSRF_REFUSAL_PREFIX) || raw.startsWith(SSRF_PRIVATE_PREFIX)) {
             // Not a network failure: EDDI's own SSRF protection refused the address

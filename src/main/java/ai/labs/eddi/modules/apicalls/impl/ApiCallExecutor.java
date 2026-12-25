@@ -2049,6 +2049,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in headers
             headerValue = resolveGuardedVariables(headers.get(headerName), headerValue, "header '" + headerName + "'", templateDataObjects,
                     conversationProperties);
+            // What the configuration wrote, variables included. A vault value is data: it
+            // can be what a chat user entered as their own key.
+            boolean connectionWritten = ConnectionResolver.containsReference(headerValue);
             if (guard != null) {
                 // After ${vars:...} expansion: an argument may name a variable, and the
                 // value it expands to is what the header carries.
@@ -2095,6 +2098,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // string — which is also why it replaces the whole header rather than
             // being interpolated into one.
             if (ConnectionResolver.containsReference(headerValue)) {
+                if (!connectionWritten) {
+                    throw new StoredReferenceRefusedException(headerName);
+                }
                 ConnectionReference.requireSole(headerValue, "Header '" + headerName + "'");
                 var credential = connectionResolver.resolve(headerValue, targetUri, principalFrom(templateDataObjects), resolvedSecrets.access());
                 // The connection owns the header NAME — that is the point of storing
