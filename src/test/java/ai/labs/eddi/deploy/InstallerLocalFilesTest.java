@@ -31,6 +31,7 @@ class InstallerLocalFilesTest {
         Files.writeString(dir.resolve("docker-compose.yml"), "services: {}\n", StandardCharsets.UTF_8);
         String driver = InstallerScripts.shFunctions("local_file_source") + """
                 SCRIPT_DIR="$PWD" LOCAL_FILES_NOTED=false
+                EDDI_LOCAL_FILES=''
                 show() { local_file_source "$1"; echo "[${LOCAL_FILE_SOURCE##*/}]"; }
                 echo default; LOCAL_IMAGE=false; show docker-compose.yml; show docker-compose.yml
                 echo local; LOCAL_IMAGE=true; show docker-compose.yml; show missing.yml
@@ -65,6 +66,65 @@ class InstallerLocalFilesTest {
         String files = InstallerScripts.psFunctions("Get-ComposeFiles {");
         assertFalse(files.matches("(?s).*Join-Path -Path \\$ScriptDir -ChildPath \\$\\w*f\\b.*"),
                 "every neighbouring file must be resolved by Get-LocalFileSource");
+    }
+
+    @Test
+    @DisplayName("the checksum list is fetched for a download, and not when every file lies beside the installer")
+    void checksumListOnlyForDownloads() throws Exception {
+        Path dir = sandbox("local-files-list");
+        Files.writeString(dir.resolve("docker-compose.yml"), "services: {}\n", StandardCharsets.UTF_8);
+        var sh = InstallerScripts.runBash(dir, InstallerScripts.shFunctions("local_file_source", "resolve_compose_files") + """
+                SCRIPT_DIR="$PWD"
+                LOCAL_FILES_NOTED=false
+                LOCAL_IMAGE=false
+                WITH_MONITORING=false
+                WITH_AUTH=false
+                COMPOSE_BASE_URL=https://example.invalid
+                EDDI_BRANCH=9.8.7
+                load_release_checksums() { echo LIST; }
+                verify_download() { echo "VERIFIED $1"; }
+                curl() { echo DOWNLOAD; }
+                install() { exit 0; }
+                echo beside
+                EDDI_LOCAL_FILES=true
+                (EDDI_DIR=$PWD/one; resolve_compose_files)
+                echo missing
+                (EDDI_DIR=$PWD/two; DB_CHOICE=2; resolve_compose_files)
+                """);
+        assertEquals(0, sh.exit(), sh.toString());
+        checkList(sh.output());
+
+        var ps = InstallerScripts.runPowerShell(dir, InstallerScripts.psFunctions("Get-LocalFileSource(", "Get-ComposeFiles {") + """
+                $Local = $false; $WithAuth = $false; $WithMonitoring = $false
+                $ComposeBaseUrl = 'https://example.invalid'; $EddiBranch = '9.8.7'; $env:EDDI_LOCAL_FILES = 'true'
+                function Initialize-ReleaseChecksums { Write-Host 'LIST' }
+                function Save-VerifiedDownload { param($Uri, $RelativePath, $Target) Write-Host 'DOWNLOAD'; Write-Host "VERIFIED $RelativePath" }
+                function Initialize-SensitiveFile($p) { throw 'STOP' }
+                function Set-Content { throw 'STOP' }
+                function Show-Files { try { Get-ComposeFiles } catch { if ($_.Exception.Message -ne 'STOP') { throw } } }
+                $script:ComposeFiles = @()
+                Write-Host 'beside'; $Database = 'mongodb'; $EddiDir = Join-Path $PSScriptRoot 'three'; Show-Files
+                Write-Host 'missing'; $Database = 'postgres'; $EddiDir = Join-Path $PSScriptRoot 'four'; Show-Files
+                """);
+        assertEquals(0, ps.exit(), ps.toString());
+        checkList(ps.output());
+
+        // A refused list has to end the install, so it may not be fetched inside a
+        // block whose handler carries on (the login theme, an optional dashboard).
+        String files = InstallerScripts.psFunctions("Get-ComposeFiles {");
+        assertEquals(files.split("Save-VerifiedDownload -Uri ", -1).length,
+                files.split("Initialize-ReleaseChecksums\\n +try \\{\\n +Save-VerifiedDownload -Uri ", -1).length, "install.ps1");
+        String shell = InstallerScripts.shFunctions("resolve_compose_files");
+        assertEquals(shell.split("curl -", -1).length, shell.split("\\n +load_release_checksums\\n", -1).length, "install.sh");
+    }
+
+    private static void checkList(String output) {
+        String text = output.replace("\r\n", "\n");
+        String beside = text.substring(text.indexOf("beside\n"), text.indexOf("missing\n"));
+        assertFalse(beside.contains("LIST") || beside.contains("DOWNLOAD"), "nothing to download, so no list: " + text);
+        String missing = text.substring(text.indexOf("missing\n"));
+        assertTrue(missing.contains("LIST") && missing.indexOf("LIST") < missing.indexOf("DOWNLOAD")
+                && missing.contains("VERIFIED docker-compose.postgres-only.yml"), "a missing file is downloaded and checked: " + text);
     }
 
     private static void checkOutput(String output) {

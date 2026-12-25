@@ -1677,16 +1677,40 @@ both installers check it before they read or run anything from it:
 - **Linux and macOS** — the folder must be yours and only you may write to it. It stays readable,
   because the containers read the mounted files as other users.
 
+On Linux and macOS the installer also looks at the folders above it, along the path you gave and at
+the place its links lead to. It warns, and carries on, when one of them belongs to another account
+or can be changed by every account (a sticky folder such as `/tmp` is fine), because whoever
+controls it could put another folder in place of yours. It does not report a folder above that only
+a group can change; if yours has such a folder and you do not trust the group, use a folder in your
+home.
+
 The installer stops, with nothing changed, where repairing could be wrong: the folder or a file in
 it belongs to another account, the folder is a link, it is open to others and holds links or files
 that are not from EDDI, or a folder above it can be renamed by other accounts. The message names the
 command to run or another folder to use.
 
-`eddi update` does not do this check. **An install made with an earlier installer is repaired by
-running the current `install.ps1` or `install.sh` once more** with the same `-EddiDir` /
-`EDDI_DIR`; it keeps the settings in `.env`. By hand, on Windows (`whoami /user` prints your SID):
+`eddi update` does not do this check. **Repair an install made with an earlier installer** with the
+current installer's repair mode. It changes permissions only: no setting, no download, and EDDI may
+be stopped or running.
 
 ```powershell
+.\install.ps1 -RepairPermissions -EddiDir C:\eddi
+```
+
+```bash
+EDDI_DIR=/opt/eddi bash install.sh --repair-permissions
+```
+
+Without `-EddiDir` / `EDDI_DIR` it repairs `~/.eddi`. It ends with an error when the folder is not
+fully protected afterwards. Do not run the whole installer again just for this: on a stopped install
+it asks for (or, unattended, takes from its options and defaults) the database, sign-in and
+monitoring again instead of keeping the earlier choices.
+
+By hand, on Windows (`whoami /user` prints your SID). The first command removes rules that name other
+accounts, which `/grant:r` alone would keep:
+
+```powershell
+icacls C:\eddi /reset
 icacls C:\eddi /inheritance:r /grant:r "*<your SID>:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 icacls C:\eddi\* /reset /T
 ```
@@ -1762,8 +1786,11 @@ it with that release's `SHA256SUMS` before running it as root. A mismatch stops 
 release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
 (fail closed; reboot the VM to retry a failed download). The VM also installs a pinned
 `cosign` and checks that the list carries the signature of the EDDI release workflow at that
-tag (releases from 6.6.0 on are signed; an older one is used with a warning). For an old release that never
-listed `install.sh`, opt in explicitly when provisioning:
+tag (releases from 6.6.0 on are signed; an older one is used with a warning). A VM that starts from a
+branch or an older release gets `cosign` too, so that a later `eddi update` can check signatures; if
+it cannot be installed there, the log warns and the next boot tries again. For an old release that never
+listed `install.sh`, opt in explicitly when provisioning (this never skips the signature of a release
+from 6.6.0 on):
 `EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
 warning and runs the installer with TLS as the only check, as it always does for a ref that
 is not a release. It also validates

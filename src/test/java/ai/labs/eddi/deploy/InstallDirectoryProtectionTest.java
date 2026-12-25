@@ -8,7 +8,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.deploy.InstallerReleaseRefTest.WINDOWS;
 import static ai.labs.eddi.deploy.InstallerReleaseRefTest.sandbox;
@@ -143,7 +145,7 @@ class InstallDirectoryProtectionTest {
     void posixFolderIsProtected() throws Exception {
         assumeFalse(WINDOWS, "NTFS has no POSIX modes");
         Path dir = sandbox("install-dir-posix");
-        String functions = InstallerScripts.shFunctions("protect_install_dir");
+        String functions = InstallerScripts.shFunctions("parent_dir_problem", "protect_install_dir");
         var run = InstallerScripts.runBash(dir, functions + """
                 umask 022
                 EDDI_DIR=$PWD/new/eddi; protect_install_dir; ls -ld "$EDDI_DIR" | cut -c1-10
@@ -156,10 +158,110 @@ class InstallDirectoryProtectionTest {
         assertTrue(run.output().contains("drwxr-xr-x\nSHARED\nWARN: "), "containers still read the folder: " + run);
         assertTrue(run.output().contains("\ndrwxr-xr-x\nAGAIN\nEND"), "nothing stays writable, and a re-run is silent: " + run);
 
+        var unmarked = InstallerScripts.runBash(dir, functions + """
+                umask 022
+                EDDI_DIR=$PWD/unmarked
+                mkdir -p unmarked/keycloak unmarked/photos
+                touch unmarked/docker-compose.yml unmarked/keycloak/x unmarked/photos/mine unmarked/notes.txt
+                chmod -R 777 unmarked
+                protect_install_dir
+                echo "PROTECTED=$INSTALL_DIR_PROTECTED"
+                find unmarked ! -type l -perm -0002 | sort
+                echo STUCK
+                chmod 666 unmarked/docker-compose.yml
+                mkdir bin
+                printf '#!/bin/sh\\nexit 0\\n' > bin/chmod
+                chmod 755 bin/chmod
+                PATH="$PWD/bin:$PATH"
+                protect_install_dir
+                echo "PROTECTED=$INSTALL_DIR_PROTECTED"
+                """);
+        assertEquals(0, unmarked.exit(), unmarked.toString());
+        assertTrue(unmarked.output().contains("PROTECTED=true\nunmarked/notes.txt\nunmarked/photos\nunmarked/photos/mine\nSTUCK\n"),
+                "EDDI's own files are repaired without a marker, other files are not touched: " + unmarked);
+        String stuck = unmarked.output().substring(unmarked.output().indexOf("STUCK\n"));
+        assertTrue(stuck.contains("WARN: ") && stuck.contains("unmarked/docker-compose.yml") && stuck.contains("PROTECTED=false")
+                && !stuck.contains("now only yours can"), "what stays open is not reported as repaired: " + unmarked);
+
+        var parents = InstallerScripts.runBash(dir, functions + """
+                umask 022
+                mkdir -p open sticky private/eddi
+                chmod 777 open
+                chmod 1777 sticky
+                ln -s "$PWD/private/eddi" open/link
+                for EDDI_DIR in "$PWD/open/eddi" "$PWD/open/link" "$PWD/sticky/eddi" "$PWD/private/eddi"; do
+                  protect_install_dir
+                  echo "$(basename "$(dirname "$EDDI_DIR")") $INSTALL_DIR_PROTECTED"
+                done
+                """);
+        assertEquals(0, parents.exit(), parents.toString());
+        assertEquals(3, parents.output().split("WARN: Every account can change ", -1).length, parents.toString());
+        assertTrue(parents.output().contains("open false\n") && !parents.output().contains("open true")
+                && parents.output().contains("sticky true\nprivate true"), parents.toString());
+
         var foreign = InstallerScripts.runBash(dir, functions + "id() { echo 4242; }\nEDDI_DIR=/usr/lib; protect_install_dir; echo RAN\n");
         if (!"root".equals(System.getProperty("user.name"))) {
             assertTrue(foreign.exit() != 0 && foreign.output().contains("EDDI_DIR=") && !foreign.output().contains("RAN"), foreign.toString());
         }
+    }
+
+    @Test
+    @DisplayName("Windows: the commands to run by hand leave no rule of another account behind")
+    void manualCommandsRemoveEveryOtherAccount() throws Exception {
+        String docs = InstallerScripts.read(Path.of("docs", "security.md"));
+        String section = docs.substring(docs.indexOf("### Install Folder Permissions"));
+        String commands = section.lines().dropWhile(line -> !line.startsWith("icacls ")).takeWhile(line -> line.startsWith("icacls "))
+                .collect(Collectors.joining("\n"));
+        assertEquals(3, commands.lines().count(), commands);
+        String out = windows("manual", """
+                $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $EddiDir = Join-Path $base 'eddi'
+                New-Item -ItemType Directory "$EddiDir\\keycloak" -Force | Out-Null
+                Set-Content "$EddiDir\\.env" 'x'; Set-Content "$EddiDir\\keycloak\\realm.json" 'x'
+                Open-Folder $EddiDir
+                icacls $EddiDir /grant '*S-1-1-0:F' | Out-Null
+                icacls "$EddiDir\\.env" /grant '*S-1-1-0:F' | Out-Null
+                "BEFORE=$(@(Show-Foreign $EddiDir).Count)"
+                @'
+                %s
+                '@ -split "`n" | ForEach-Object { Invoke-Expression $_.Trim().Replace('C:\\eddi', $EddiDir).Replace('<your SID>', $me) | Out-Null }
+                Show-Foreign $EddiDir
+                "CONTENT=$(Get-Content "$EddiDir\\.env")"
+                """.formatted(commands));
+        assertFalse(out.contains("BEFORE=0"), out);
+        assertFalse(out.contains("FOREIGN"), out);
+        assertTrue(out.contains("CONTENT=x"), out);
+    }
+
+    @Test
+    @DisplayName("the repair mode changes permissions only and needs neither Docker nor a download")
+    void repairModeChangesNoSetting() throws Exception {
+        Path dir = sandbox("install-dir-mode");
+        Path eddi = Files.createDirectories(dir.resolve("eddi"));
+        Files.writeString(eddi.resolve(".eddi-config"), "EDDI_PORT=7171\n");
+        Files.writeString(eddi.resolve(".env"), "EDDI_DATASTORE_TYPE=postgres\n");
+        String script = InstallerScripts.read(InstallerScripts.INSTALL_SH);
+        Files.writeString(dir.resolve("install.sh"), script);
+        String driver = "curl() { echo NETWORK; return 1; }\ndocker() { echo DOCKER; return 1; }\nexport -f curl docker\n"
+                + "for d in eddi missing; do EDDI_DIR=$PWD/$d bash install.sh --repair-permissions </dev/null && echo DONE || echo STOPPED; done\n"
+                + "mkdir -p other; EDDI_DIR=$PWD/other bash install.sh --repair-permissions </dev/null || echo STOPPED\n";
+        var run = InstallerScripts.runBash(dir, driver);
+        String out = run.output();
+        assertFalse(out.contains("NETWORK") || out.contains("DOCKER"), run.toString());
+        if (!WINDOWS) {
+            assertTrue(out.contains("No setting was changed.") && out.contains("DONE"), run.toString());
+        }
+        assertTrue(out.contains("There is no install folder at") && out.contains("holds no EDDI installation"), run.toString());
+        assertEquals("EDDI_PORT=7171\n", Files.readString(eddi.resolve(".eddi-config")));
+        assertEquals("EDDI_DATASTORE_TYPE=postgres\n", Files.readString(eddi.resolve(".env")));
+        assertEquals(2, Files.list(eddi).count(), "nothing may be added");
+
+        String ps1 = InstallerScripts.read(InstallerScripts.INSTALL_PS1);
+        String main = ps1.substring(ps1.indexOf("\n# -- Main ---"));
+        int mode = main.indexOf("if ($RepairPermissions) {");
+        int end = main.indexOf("\n        exit 0\n", mode);
+        assertTrue(mode > 0 && mode < end && end < main.indexOf("\n    Test-Prerequisites\n"), "install.ps1 ends the mode before anything else runs");
+        assertTrue(main.substring(mode, end).contains("\n        Protect-InstallDirectory\n"), "install.ps1 repairs the folder in this mode");
     }
 
     @Test

@@ -451,6 +451,7 @@ WITH_MONITORING=false
 DEMO_USERS=false
 LOCAL_IMAGE=false
 DRY_RUN=false
+REPAIR_PERMISSIONS=false
 VAULT_KEY_ARG=""
 
 # Detect piped stdin (curl | bash) — disable interactive prompts
@@ -472,6 +473,7 @@ for arg in "$@"; do
     --full)           DB_CHOICE="2"; WITH_AUTH=true; WITH_MONITORING=true ;;
     --local)          LOCAL_IMAGE=true ;;
     --dry-run)        DRY_RUN=true ;;
+    --repair-permissions) REPAIR_PERMISSIONS=true ;;
     --help|-h)
       echo "EDDI Install Script"
       echo ""
@@ -494,6 +496,8 @@ for arg in "$@"; do
       echo "  --local                 Use locally built Docker image (skip pull)"
       echo "  --dry-run               Print the image tag and the git ref the compose"
       echo "                          files would come from, then exit (changes nothing)"
+      echo "  --repair-permissions    Only make sure that nobody else can change the install"
+      echo "                          folder (EDDI_DIR), then exit; no setting is changed"
       echo ""
       echo "Environment variables:"
       echo "  EDDI_VAULT_KEY      Vault master key for a new installation (min 16 chars; default:"
@@ -580,7 +584,8 @@ if [[ ! "$EDDI_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
   echo "Invalid EDDI_VERSION: $EDDI_VERSION (expected an image tag such as 6.5.0 or latest)" >&2; exit 1
 fi
 EDDI_BRANCH_SOURCE=""
-resolve_eddi_branch
+# --repair-permissions downloads nothing, so it has nothing to look up.
+if [[ "$REPAIR_PERMISSIONS" != "true" || "$DRY_RUN" == "true" ]]; then resolve_eddi_branch; fi
 
 if [[ "$DRY_RUN" == "true" ]]; then
   echo "EDDI image:     labsai/eddi:${EDDI_VERSION}"
@@ -1107,8 +1112,43 @@ local_file_source() {
 # installing user runs later. Whoever can write there can run programs as that
 # user, so the folder must be the user's own and writable by nobody else. It
 # stays readable: containers read the mounted files as other users.
+#
+# INSTALL_DIR_PROTECTED: whether protect_install_dir achieved that. When it did not,
+# a warning has said why.
+INSTALL_DIR_PROTECTED=false
+
+# parent_dir_problem <folder> <uid> <uid>: why a folder above the install folder makes
+# it unsafe, or nothing. Whoever controls a parent can put another folder in its
+# place, whatever its own permissions are. Both the path as given and the place its
+# links lead to are looked at. The two accounts and root may own a parent, and a
+# folder everybody can write to needs the sticky bit, as /tmp has. A parent that is
+# only group-writable is not reported: that is normal where every user has a group
+# of their own.
+parent_dir_problem() {
+  local path="$1" dir found
+  case "${OSTYPE:-}" in msys*|cygwin*) return 0 ;; esac
+  [[ "$path" == /* ]] || path="$PWD/$path"
+  for dir in "$path" "$(cd -P "$path" && pwd -P)"; do
+    while :; do
+      found=$(find "$dir" -maxdepth 0 \( ! -user "$2" ! -user "$3" ! -user 0 \) 2>/dev/null || true)
+      if [[ -n "$found" ]]; then
+        printf '%s\n' "${dir} belongs to another account, which could put another folder in place of the install folder.\n     On a shared machine use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+        return 0
+      fi
+      found=$(find "$dir" -maxdepth 0 ! -type l -perm -0002 ! -perm -1000 2>/dev/null || true)
+      if [[ -n "$found" ]]; then
+        printf '%s\n' "Every account can change ${dir}, and so put another folder in place of the install folder.\n     Take that right away from them (chmod o-w \"${dir}\"), or use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+        return 0
+      fi
+      [[ "$dir" == /?* ]] || break
+      dir=$(dirname "$dir")
+    done
+  done
+}
+
 protect_install_dir() {
-  local me owner foreign open="" group=""
+  local me owner foreign problem open="" group="" left=""
+  INSTALL_DIR_PROTECTED=false
   me=$(id -u)
   # A run through sudo may use a folder of the user who called it.
   owner="$me"
@@ -1117,6 +1157,8 @@ protect_install_dir() {
   if [[ ! -d "$EDDI_DIR" ]]; then
     mkdir -p "$EDDI_DIR" || fail "Could not create the install folder ${EDDI_DIR}.\n     Choose a folder you can write to:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
     chmod go-w "$EDDI_DIR"
+    problem=$(parent_dir_problem "$EDDI_DIR" "$me" "$owner")
+    if [[ -n "$problem" ]]; then warn "$problem"; else INSTALL_DIR_PROTECTED=true; fi
     return 0
   fi
   if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 ! -user "$me" ! -user "$owner")" ]]; then
@@ -1136,21 +1178,42 @@ protect_install_dir() {
     fail "Files in the install folder belong to another account, so EDDI cannot rely on them. Nothing was changed.\n${foreign}\n     If the content is yours, take it over and re-run:  sudo chown -R \"\$(id -un)\" \"${EDDI_DIR}\"\n     Or choose another folder:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
   fi
 
-  open=$(_own_content ! -type l -perm -0002 | head -n 1 || true)
-  group=$(_own_content ! -type l -perm -0020 | head -n 1 || true)
-  chmod go-w "$EDDI_DIR"
-  # Files only where the installer has put its own before.
-  if [[ -f "$EDDI_DIR/.eddi-config" ]]; then
-    _own_content ! -type l \( -perm -0002 -o -perm -0020 \) -exec chmod go-w {} +
-  fi
-  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 -perm -0002)" ]]; then
+  # What is changed. Where the installer ran before (.eddi-config), that is all of
+  # the above; elsewhere only the folder and the files EDDI uses under these names,
+  # because the rest of the folder may be shared on purpose.
+  _eddi_content() {
+    local item
+    if [[ -f "$EDDI_DIR/.eddi-config" ]]; then _own_content "$@"; return 0; fi
+    find -H "$EDDI_DIR" -maxdepth 0 "$@" 2>/dev/null || true
+    for item in "$EDDI_DIR"/.env "$EDDI_DIR"/eddi "$EDDI_DIR"/first-login.txt "$EDDI_DIR"/docker-compose*.yml "$EDDI_DIR"/docs; do
+      if [[ -e "$item" && ! -L "$item" ]]; then find "$item" -maxdepth 0 "$@" 2>/dev/null || true; fi
+    done
+    for item in "$EDDI_DIR"/docs/monitoring "$EDDI_DIR"/keycloak; do
+      if [[ -d "$item" && ! -L "$item" && ! -L "$EDDI_DIR/docs" ]]; then find "$item" "$@" 2>/dev/null || true; fi
+    done
+  }
+  open=$(_eddi_content ! -type l -perm -0002 | head -n 1 || true)
+  group=$(_eddi_content ! -type l -perm -0020 | head -n 1 || true)
+  _eddi_content ! -type l \( -perm -0002 -o -perm -0020 \) -exec chmod go-w {} +
+  # Looked at again, so that nothing is reported as repaired that is not.
+  left=$(_eddi_content ! -type l \( -perm -0002 -o -perm -0020 \) | head -n 3 || true)
+  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 \( -perm -0002 -o -perm -0020 \))" ]]; then
     # A Windows drive under WSL or a network share: chmod succeeds and does nothing.
     warn "${EDDI_DIR} is on a file system without Unix permissions, so other accounts may be able to change it.\n     On a shared machine use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+    return 0
+  elif [[ -n "$left" ]]; then
+    warn "Other accounts can still change these, because your account may not change their permissions:\n${left}\n     Take that right away from them:  sudo chmod -R go-w \"${EDDI_DIR}\""
+    return 0
   elif [[ -n "$open" ]]; then
-    warn "Until now every account could change files in ${EDDI_DIR}; now only yours can.\n     Please look through .env, docker-compose.override.yml, docs and keycloak there for anything you did not put in."
-  elif [[ -n "$group" && -f "$EDDI_DIR/.eddi-config" ]]; then
-    info "Only your account can change files in ${EDDI_DIR} now; its group no longer can"
+    # An install writes its own scripts and compose files again; the repair mode does not.
+    local review=".env, docker-compose.override.yml, docs and keycloak"
+    if [[ "${REPAIR_PERMISSIONS:-false}" == "true" ]]; then review="the eddi script, .env, every docker-compose file, docs and keycloak"; fi
+    warn "Until now every account could change files in ${EDDI_DIR}; now only yours can.\n     Please look through ${review} there for anything you did not put in."
+  elif [[ -n "$group" ]]; then
+    info "Only your account can change EDDI's files in ${EDDI_DIR} now; its group no longer can"
   fi
+  problem=$(parent_dir_problem "$EDDI_DIR" "$me" "$owner")
+  if [[ -n "$problem" ]]; then warn "$problem"; else INSTALL_DIR_PROTECTED=true; fi
 }
 
 # ── Release checksums ─────────────────────────────────────
@@ -1232,6 +1295,8 @@ verify_release_checksums_signature() {
   fi
 }
 
+# Called right before a download, so an install that takes every file from beside the
+# script (EDDI_LOCAL_FILES=true) needs no list and no network for one.
 load_release_checksums() {
   [[ "$RELEASE_CHECKSUMS_LOADED" == "true" ]] && return 0
   RELEASE_CHECKSUMS_LOADED=true
@@ -1314,7 +1379,6 @@ monitoring_assets() {
 
 resolve_compose_files() {
   mkdir -p "$EDDI_DIR"
-  load_release_checksums
 
   local needed_files=()
   COMPOSE_FILES=()
@@ -1360,6 +1424,7 @@ resolve_compose_files() {
       echo -e "  Using local ${f} ${GREEN}✅${RESET}"
     else
       local download_url="${COMPOSE_BASE_URL}/${f}"
+      load_release_checksums
       echo -ne "  Downloading ${f}... "
       if curl -fsSL "${download_url}" -o "$target"; then
         verify_download "$f" "$target"
@@ -1411,6 +1476,7 @@ resolve_compose_files() {
         cp "$LOCAL_FILE_SOURCE" "$mf_target"
       else
         local mf_url="${COMPOSE_BASE_URL}/${mf}" mf_tmp="${mf_target}.tmp" mf_code
+        load_release_checksums
         echo -ne "  Downloading ${mf}... "
         # Into a temp file, with the HTTP status: the target is replaced only after the
         # download succeeded AND verify_download passed, so a failure of any kind can never
@@ -1494,6 +1560,7 @@ resolve_compose_files() {
         echo -e "  Using local ${kf} ${GREEN}✅${RESET}"
       else
         local kf_url="${COMPOSE_BASE_URL}/${kf}"
+        load_release_checksums
         echo -ne "  Downloading ${kf}... "
         if curl -fsSL "${kf_url}" -o "$kf_target"; then
           verify_download "$kf" "$kf_target"
@@ -1680,6 +1747,8 @@ start_eddi() {
     if compose_cmd pull 2>&1 | sed 's/^/    /'; then
       echo ""
       info "Images pulled"
+    elif [[ "${EDDI_LOCAL_FILES:-}" == "true" ]]; then
+      warn "Could not pull the images; starting with the ones already on this machine."
     else
       fail "Failed to pull images. Check internet connection and disk space.\n     Run: docker system df"
     fi
@@ -3488,11 +3557,32 @@ print_config_summary() {
   echo -e "  Install dir:    ${BOLD}${EDDI_DIR}${RESET}"
 }
 
+# --repair-permissions: the folder check alone, for an installation that is stopped or
+# should keep running untouched. Needs neither Docker nor the network.
+repair_permissions() {
+  section "Install folder permissions"
+  if [[ ! -d "$EDDI_DIR" ]]; then
+    fail "There is no install folder at ${EDDI_DIR}. Name the folder EDDI is installed in:\n     EDDI_DIR=/path/to/eddi bash install.sh --repair-permissions"
+  fi
+  if [[ ! -f "$EDDI_DIR/.eddi-config" && ! -f "$EDDI_DIR/docker-compose.yml" ]]; then
+    fail "${EDDI_DIR} holds no EDDI installation. Nothing was changed. Name the folder EDDI is installed in:\n     EDDI_DIR=/path/to/eddi bash install.sh --repair-permissions"
+  fi
+  protect_install_dir
+  if [[ "$INSTALL_DIR_PROTECTED" != "true" ]]; then
+    fail "The install folder is not fully protected yet; see the message above. No setting was changed."
+  fi
+  info "Only your account can change EDDI's files in ${EDDI_DIR}. No setting was changed."
+}
+
 main() {
   local start_time
   start_time=$(date +%s)
 
   banner
+  if [[ "$REPAIR_PERMISSIONS" == "true" ]]; then
+    repair_permissions
+    exit 0
+  fi
   check_prerequisites
   # Before anything in the folder is read, written or run — a running EDDI included.
   protect_install_dir

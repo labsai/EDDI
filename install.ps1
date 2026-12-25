@@ -79,6 +79,10 @@
     release tag, and for latest the newest release (falling back to main,
     with a warning, when the GitHub API cannot be reached).
 
+.PARAMETER RepairPermissions
+    Only make sure that nobody else can change the install folder (-EddiDir),
+    then exit. No setting is changed, and EDDI may be stopped or running.
+
 .EXAMPLE
     .\install.ps1
     Interactive wizard with all prompts.
@@ -116,7 +120,8 @@ param(
     [string]$EddiHttpsPort = $env:EDDI_HTTPS_PORT,
     [string]$MongoPort = $env:MONGO_PORT,
     [string]$EddiDir = $env:EDDI_DIR,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$RepairPermissions
 )
 
 $ErrorActionPreference = "Stop"
@@ -218,6 +223,11 @@ function Get-LatestReleaseTag {
 if ($env:EDDI_BRANCH) {
     $EddiBranch = $env:EDDI_BRANCH
     $EddiBranchSource = "explicit"
+}
+elseif ($RepairPermissions) {
+    # Downloads nothing, so there is nothing to look up.
+    $EddiBranch = "main"
+    $EddiBranchSource = "unused"
 }
 elseif ($EddiVersion -ne "latest") {
     $EddiBranch = $EddiVersion
@@ -1142,7 +1152,8 @@ function Initialize-ReleaseChecksums {
 
 # Downloads a release file to a temporary path beside its target, verifies it
 # against the release checksums, and only then moves it into place: a mismatch
-# never replaces a file that is already installed.
+# never replaces a file that is already installed. Call Initialize-ReleaseChecksums
+# first, outside any try block that lets the install go on: a refused list must end it.
 function Save-VerifiedDownload {
     param([string]$Uri, [string]$RelativePath, [string]$Target)
     $temporary = "$Target.download"
@@ -1200,7 +1211,6 @@ function Get-LocalFileSource([string]$ScriptDir, [string]$RelativePath) {
 
 function Get-ComposeFiles {
     New-Item -ItemType Directory -Force -Path $EddiDir | Out-Null
-    Initialize-ReleaseChecksums
 
     # Detect script directory (empty when piped via iwr | iex)
     $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
@@ -1236,7 +1246,9 @@ function Get-ComposeFiles {
         $neededFiles += "docker-compose.monitoring.yml"
     }
 
-    # Resolve each file: download it, or copy it when local files were asked for
+    # Resolve each file: download it, or copy it when local files were asked for. The
+    # checksum list is fetched right before the first download, so an install that takes
+    # every file from beside the script needs no list and no network for one.
     foreach ($f in $neededFiles) {
         $target = Join-Path -Path $EddiDir -ChildPath $f
         $localFile = Get-LocalFileSource $ScriptDir $f
@@ -1248,6 +1260,7 @@ function Get-ComposeFiles {
         else {
             $downloadUrl = "$ComposeBaseUrl/$f"
             Write-Information -MessageData "  Downloading $f... "
+            Initialize-ReleaseChecksums
             try {
                 Save-VerifiedDownload -Uri $downloadUrl -RelativePath $f -Target $target
                 Write-Information -MessageData "✅"
@@ -1283,6 +1296,7 @@ function Get-ComposeFiles {
             else {
                 $mfUrl = "$ComposeBaseUrl/$mf"
                 Write-Information -MessageData "  Downloading $mf... "
+                Initialize-ReleaseChecksums
                 try {
                     Save-VerifiedDownload -Uri $mfUrl -RelativePath $mf -Target $mfTarget
                     Write-Information -MessageData "✅"
@@ -1345,6 +1359,7 @@ function Get-ComposeFiles {
             else {
                 $kfUrl = "$ComposeBaseUrl/$kf"
                 Write-Information -MessageData "  Downloading $kf... "
+                Initialize-ReleaseChecksums
                 try {
                     Save-VerifiedDownload -Uri $kfUrl -RelativePath $kf -Target $kfTarget
                     Write-Information -MessageData "✅"
@@ -1614,6 +1629,47 @@ function New-PrivateFolder {
     else { [System.IO.FileSystemAclExtensions]::Create($directory, $security) }
 }
 
+# The part of Protect-InstallDirectory for pwsh on Linux and macOS. As install.sh: the
+# folder and EDDI's own files in it lose write access for others, and a folder above
+# it that another account controls is reported.
+function Protect-UnixInstallDirectory {
+    $own = @($EddiDir) + @(Get-ChildItem -LiteralPath $EddiDir -Force | Where-Object {
+                -not $_.LinkType -and $_.Name -match '^(\.env|\.eddi-config|eddi.*|first-login\.txt|docker-compose.*\.yml|docs)\z'
+            } | ForEach-Object { $_.FullName })
+    foreach ($name in @("docs/monitoring", "keycloak")) {
+        $path = Join-Path -Path $EddiDir -ChildPath $name
+        if ((Test-Path -LiteralPath $path) -and -not (Get-Item -LiteralPath $path -Force).LinkType) {
+            $own += @(& find $path ! -type l)
+        }
+    }
+    $foreign = @(& find -H @own -maxdepth 0 ! -user (& id -u) ! -user 0) | Select-Object -First 3
+    if ($foreign) {
+        Write-Fail "These files in the install folder belong to another account, so EDDI cannot rely on them: $($foreign -join ', '). Nothing was changed. If they are yours, take them over (sudo chown -R `"`$(id -un)`" `"$EddiDir`"), or choose another folder with -EddiDir."
+    }
+    $open = @(& find -H @own -maxdepth 0 -perm -0002)
+    & chmod go-w @own 2>$null
+    $left = @(& find -H @own -maxdepth 0 "(" -perm -0002 -o -perm -0020 ")") | Select-Object -First 3
+    if ($left) {
+        Write-Warn "Other accounts can still change these: $($left -join ', '). On a shared machine use a folder in your home (-EddiDir), or run:  sudo chmod -R go-w `"$EddiDir`""
+        return
+    }
+    if ($open.Count -gt 0) {
+        Write-Warn "Until now every account could change files in $EddiDir; now only yours can. Please look through .env, every docker-compose file, the eddi script, docs and keycloak there for anything you did not put in."
+    }
+    # The path as given, and the place its links lead to.
+    foreach ($start in @((Resolve-Path -LiteralPath $EddiDir).ProviderPath, (& sh -c 'cd -P "$1" && pwd -P' sh $EddiDir))) {
+        $path = $start
+        while ($path) {
+            if (& find $path -maxdepth 0 "(" ! -user (& id -u) ! -user 0 -o ! -type l -perm -0002 ! -perm -1000 ")") {
+                Write-Warn "Another account can change $path, and so put another folder in place of the install folder. On a shared machine use a folder in your home (-EddiDir)."
+                return
+            }
+            $path = Split-Path -Path $path -Parent
+        }
+    }
+    $script:InstallDirProtected = $true
+}
+
 # Makes sure only this user and the machine's administrators can change the
 # install folder. It creates a missing folder private and repairs an existing one
 # that is open to others; it stops, before changing anything, where it cannot be
@@ -1624,12 +1680,13 @@ function Protect-InstallDirectory {
     if (-not $IsWindows -and $null -ne $IsWindows) {
         # pwsh on Linux and macOS: as install.sh does.
         if (-not $PSCmdlet.ShouldProcess($EddiDir, "Create the folder and allow only its owner to change it")) { return }
+        $script:InstallDirProtected = $false
         New-Item -ItemType Directory -Force -Path $EddiDir | Out-Null
         & test -O $EddiDir
         if ($LASTEXITCODE -ne 0) {
             Write-Fail "The install folder $EddiDir belongs to another account. Take it over (sudo chown -R `"`$(id -un)`" `"$EddiDir`"), or choose another folder with -EddiDir."
         }
-        & chmod go-w $EddiDir
+        Protect-UnixInstallDirectory
         return
     }
 
@@ -1641,7 +1698,10 @@ function Protect-InstallDirectory {
         Write-Fail "The install folder cannot be a whole drive ($folder). Choose a folder on it, for example:  .\install.ps1 -EddiDir `"$folder\eddi`""
     }
     $me = (Get-TrustedSid)[0]
-    $private = "icacls `"$folder`" /inheritance:r /grant:r `"*${me}:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`""
+    # /reset first: /grant:r replaces only the rules of the accounts it names.
+    $private = "icacls `"$folder`" /reset`n" +
+        "       icacls `"$folder`" /inheritance:r /grant:r `"*${me}:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`"`n" +
+        "       icacls `"$folder\*`" /reset /T"
 
     # Every check comes first; nothing is changed until all of them passed.
     $exists = Test-Path -LiteralPath $folder
@@ -1709,9 +1769,12 @@ function Protect-InstallDirectory {
     }
     if ($exists) { Write-Ok "Install folder made private: only you and the administrators of this machine can open $folder" }
     if ($exists -and $state.Writable) {
-        $review = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $_.Name -match '^(\.env|docker-compose\..*|docs|keycloak)$' } | ForEach-Object { $_.Name })
+        # An install writes its own scripts again; the repair mode does not.
+        $names = if ($RepairPermissions) { '^(eddi.*\.(cmd|ps1)|\.env|docker-compose\..*|docs|keycloak)$' } else { '^(\.env|docker-compose\..*|docs|keycloak)$' }
+        $review = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $_.Name -match $names } | ForEach-Object { $_.Name })
         if ($review.Count -gt 0) {
-            Write-Warn ("Until now other accounts could change files in $folder. The installer writes its own scripts again;`n" +
+            $scripts = if ($RepairPermissions) { "" } else { " The installer writes its own scripts again;" }
+            Write-Warn ("Until now other accounts could change files in $folder.$scripts`n" +
                 "     please look through these yourself for anything you did not put there: $($review -join ', ')")
         }
     }
@@ -1784,6 +1847,7 @@ function Protect-SensitiveFile([string]$SecurePath) {
             "     This file holds the vault master key and admin passwords, so the installer`n" +
             "     will not continue while other accounts on this machine can read it.`n" +
             "     Fix it, then re-run the installer:`n" +
+            "       icacls `"$SecurePath`" /reset`n" +
             "       icacls `"$SecurePath`" /inheritance:r /grant:r `"*$((Get-TrustedSid)[0]):F`" `"*S-1-5-18:F`" `"*S-1-5-32-544:F`"`n" +
             "     (or, in Explorer: Properties > Security > Advanced > Disable inheritance,`n" +
             "     then remove every entry but yours, SYSTEM and Administrators). If the file`n" +
@@ -1828,6 +1892,9 @@ function Start-Eddi {
         if ($LASTEXITCODE -eq 0) {
             Write-Information -MessageData ""
             Write-Ok "Images pulled"
+        }
+        elseif ($env:EDDI_LOCAL_FILES -eq "true") {
+            Write-Warn "Could not pull the images; starting with the ones already on this machine."
         }
         else {
             Write-Fail "Failed to pull images. Check internet and disk space."
@@ -2879,6 +2946,23 @@ $startTime = Get-Date
 
 try {
     Write-Banner
+    if ($RepairPermissions) {
+        # The folder check alone, for an installation that is stopped or should keep
+        # running untouched. Needs neither Docker nor the network.
+        Write-Section "Install folder permissions"
+        if (-not (Test-Path -LiteralPath $EddiDir -PathType Container)) {
+            Write-Fail "There is no install folder at $EddiDir. Name the folder EDDI is installed in:  .\install.ps1 -RepairPermissions -EddiDir <folder>"
+        }
+        if (-not (@(".eddi-config", "docker-compose.yml") | Where-Object { Test-Path -LiteralPath (Join-Path -Path $EddiDir -ChildPath $_) })) {
+            Write-Fail "$EddiDir holds no EDDI installation. Nothing was changed. Name the folder EDDI is installed in:  .\install.ps1 -RepairPermissions -EddiDir <folder>"
+        }
+        Protect-InstallDirectory
+        if ($script:InstallDirProtected -eq $false) {
+            Write-Fail "The install folder is not fully protected yet; see the message above. No setting was changed."
+        }
+        if (-not $WhatIfPreference) { Write-Ok "Only you and the administrators of this machine can change $EddiDir. No setting was changed." }
+        exit 0
+    }
     Test-Prerequisites
     # Before anything in the folder is read, written or run -- a running EDDI included.
     Protect-InstallDirectory

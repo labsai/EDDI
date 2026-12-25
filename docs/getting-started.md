@@ -88,6 +88,7 @@ bash install.sh --full                     # Everything enabled (PostgreSQL + au
 bash install.sh --local                    # Build Docker image from local source
 bash install.sh --eddi-version=6.5.0       # Pin a release (image and compose files from its tag)
 bash install.sh --dry-run                  # Show the image tag and the git ref the files come from
+bash install.sh --repair-permissions       # Only repair who can change the install folder
 ```
 
 PowerShell equivalents (`install.ps1`):
@@ -98,6 +99,7 @@ PowerShell equivalents (`install.ps1`):
 .\install.ps1 -Full                        # Everything enabled
 .\install.ps1 -Local                       # Build Docker image from local source (run from a repo checkout, after .\mvnw.cmd package -DskipTests)
 .\install.ps1 -DryRun                      # Show what would be done
+.\install.ps1 -RepairPermissions           # Only repair who can change the install folder
 ```
 
 The install folder is `~/.eddi`; `EDDI_DIR` (bash) or `-EddiDir` (PowerShell) chooses another
@@ -107,7 +109,10 @@ open to other accounts, and tells you what to do where it cannot
 
 The installer downloads the released compose files and checks them, also when files of the same
 name lie beside it. For an offline install, or to use your own copies with a published image, set
-`EDDI_LOCAL_FILES=true`; `--local` does so by itself.
+`EDDI_LOCAL_FILES=true`; `--local` does so by itself. When every file it needs lies beside the
+installer, it downloads neither files nor the checksum list; a file that is missing there is
+downloaded and checked. Offline, load the Docker images first (`docker load`): the installer then
+says that it could not pull them and starts the ones already on the machine.
 
 With the default `latest` image, the compose files are downloaded from the newest
 release's tag (looked up through the GitHub API), not from `main`. The wizard
