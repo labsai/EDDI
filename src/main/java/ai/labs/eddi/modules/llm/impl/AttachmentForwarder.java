@@ -1386,7 +1386,8 @@ public class AttachmentForwarder {
         // blocks: no second read starts once that time is used, and one that starts
         // gets only what is left of it.
         if (fallback.turnTimeUsed()) {
-            return partNote(errors, part, failed.unreadable() != null ? failed.unreadable() : "this turn has no time left to read it");
+            return partNote(errors, part,
+                    failed != null && failed.unreadable() != null ? failed.unreadable() : "this turn has no time left to read it");
         }
         Instant until = fallback.turnEnds();
         Integer pageCount = pageCount(root, ref, conversationId, until);

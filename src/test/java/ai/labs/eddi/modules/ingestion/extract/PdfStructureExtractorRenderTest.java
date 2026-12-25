@@ -314,7 +314,10 @@ class PdfStructureExtractorRenderTest {
         var note = blocks.stream().filter(NoteBlock.class::isInstance).map(NoteBlock.class::cast).toList();
         assertEquals(List.of(2), note.stream().map(NoteBlock::page).toList(), blocks.toString());
         assertTrue(note.getFirst().text().contains(PdfStructureExtractor.PAGE_ALONE), note.toString());
-        extractor.blocks(pdf, new DocumentUnit(null, null, 1, null, 2, 2, 0, 0, 0, 0), options, ExtractionLimits.defaults());
+        var alone = extractor.blocks(pdf, new DocumentUnit(null, null, 1, null, 2, 2, 0, 0, 0, 0), options, ExtractionLimits.defaults());
+        // No note that it was left out. The page has no text, and more strokes than
+        // figures are looked for in.
+        assertTrue(alone.stream().noneMatch(NoteBlock.class::isInstance), alone.toString());
     }
 
     @Test

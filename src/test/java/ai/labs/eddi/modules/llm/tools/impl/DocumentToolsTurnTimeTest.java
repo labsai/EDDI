@@ -31,6 +31,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -130,6 +131,20 @@ class DocumentToolsTurnTimeTest {
 
         verify(extractor, never()).extractPdfInfo(any());
         assertTrue(result.contains("reading it took too long"), result);
+    }
+
+    @Test
+    @DisplayName("a unit's text is not read from the file once the turn's time is used, and else the read ends with the turn")
+    void unitTextEndsWithTheTurn() throws Exception {
+        var extractor = spy(new AttachmentTextExtractor(50_000));
+        var tools = new DocumentTools(memory, store, structure, extractor, SplitConfig.defaults(), TurnCounter.local(), 10);
+        String read = tools.readDocumentUnit("report.pdf", "p1");
+        assertFalse(read.startsWith("Could not"), read);
+        verify(extractor).extractPdfTextInReadingOrder(any(), anyInt(), anyInt(), anyInt(), any(Instant.class));
+
+        memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() - 1_000);
+        String late = tools.readDocumentUnit("report.pdf", "p1");
+        assertTrue(late.contains("there is no time left to read it"), late);
     }
 
     @Test

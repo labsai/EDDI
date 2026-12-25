@@ -81,7 +81,7 @@ class AttachmentTextExtractorTest {
         void textOfAPdfWithAnOwnerPasswordSaysThatItIsNotAll() throws Exception {
             byte[] pdf = PdfFixtures.ownerProtected(PdfFixtures.plain(2), "");
             for (String text : List.of(extractor.extractPdfText(pdf), extractor.extractPdfText(pdf, 1, 1, 0),
-                    extractor.extractPdfTextInReadingOrder(pdf, 1, 1, 0))) {
+                    extractor.extractPdfTextInReadingOrder(pdf, 1, 1, 0, null))) {
                 assertTrue(text.startsWith(AttachmentTextExtractor.PROTECTED_NOTE), text);
                 assertTrue(text.length() > AttachmentTextExtractor.PROTECTED_NOTE.length(), "the text is still delivered");
             }

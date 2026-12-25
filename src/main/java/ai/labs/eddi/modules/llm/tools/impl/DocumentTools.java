@@ -365,7 +365,7 @@ public class DocumentTools {
             if (text == null) {
                 byte[] bytes = store.load(root.rootRef(), conversationId);
                 // Reading order, as the part form's blocks give the same pages.
-                text = textExtractor.extractPdfTextInReadingOrder(bytes, range.from(), range.to(), maxChars);
+                text = textExtractor.extractPdfTextInReadingOrder(bytes, range.from(), range.to(), maxChars, ReadTime.of(memory).turnEnds());
             }
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("readDocumentUnit could not load a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),

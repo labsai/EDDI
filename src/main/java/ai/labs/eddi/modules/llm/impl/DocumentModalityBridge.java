@@ -865,6 +865,11 @@ public class DocumentModalityBridge {
                             flight.settle(() -> new Settled(text, 0.0, null, false));
                             return deliver(text);
                         }
+                        if (callNanosLeft() <= 0) { // the lookup took what was left: nothing is sent
+                            Bridged late = outOfTime();
+                            flight.settle(() -> new Settled(null, 0.0, late.refusal(), false));
+                            return late;
+                        }
                         addCall();
                         long calledAt = nanoTime.getAsLong();
                         flight.start(() -> {

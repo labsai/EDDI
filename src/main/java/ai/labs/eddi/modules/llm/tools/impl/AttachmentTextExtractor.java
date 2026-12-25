@@ -353,12 +353,15 @@ public class AttachmentTextExtractor {
      * blocks of a document's parts use — instead of the order the content stream
      * draws them. The same caps and refusals apply. {@code readDocumentUnit} reads
      * with it, so a page reaches the model in one order whichever path it takes.
+     *
+     * @param until
+     *            when the read must end; null for its own limits only
      */
-    public String extractPdfTextInReadingOrder(byte[] pdfBytes, int startPage, int endPage, int maxChars)
+    public String extractPdfTextInReadingOrder(byte[] pdfBytes, int startPage, int endPage, int maxChars, Instant until)
             throws AttachmentExtractionException {
         int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages",
-                () -> extractPageRange(pdfBytes, startPage, endPage, cap, true, EXTRACTION_DEADLINE));
+        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", until,
+                () -> extractPageRange(pdfBytes, startPage, endPage, cap, true, atMost(EXTRACTION_DEADLINE, until)));
     }
 
     private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap, boolean readingOrder, Duration deadline)

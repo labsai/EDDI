@@ -512,8 +512,8 @@ class DocumentModalityBridgeTest {
     }
 
     @Test
-    @DisplayName("what the lookup before the wait took is not waited for again: a turn that is over by then is let go at once")
-    void waitIsWhatIsStillLeft() throws Exception {
+    @DisplayName("a turn that the last lookup before the call used up sends nothing, pays nothing and keeps no place")
+    void nothingIsSentAfterTheLastLookup() throws Exception {
         store = spy(store);
         var release = new CountDownLatch(1);
         var bridge = held(release);
@@ -527,11 +527,19 @@ class DocumentModalityBridgeTest {
         }).when(store).findDerived(any(), any(), any(), any());
         long started = System.nanoTime();
         try {
-            assertNotNull(part(bridge, turnOf(30_000), FIGURES, true).describe(figure("i-1"), LOADER).refusal());
+            assertEquals(DocumentModalityBridge.TURN_TIME_USED,
+                    part(bridge, turnOf(30_000), FIGURES, true).describe(figure("i-1"), LOADER).refusal());
             assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10), "waited the time it had before the lookup");
+            assertEquals(0, bridge.leftRunning());
+            assertEquals(0.0, spent(), 1e-12);
+            verify(gate).releaseHolds(any(), any());
         } finally {
             release.countDown();
+            eventually(() -> bridge.leftRunning() == 0, "never settled");
         }
+        assertEquals(0, describeCalls.get());
+        // Its place is free again: the next turn makes the call.
+        assertNotNull(part(bridge, turnOf(30_000), FIGURES, true).describe(figure("i-1"), LOADER).text());
     }
 
     @Test
@@ -1237,6 +1245,7 @@ class DocumentModalityBridgeTest {
             assertEquals("the bridge's text budget of this request was used up", next.describe(figure("i-3"), LOADER).refusal());
         } finally {
             release.countDown();
+            eventually(() -> bridge.leftRunning() == 0, "never settled");
         }
     }
 
