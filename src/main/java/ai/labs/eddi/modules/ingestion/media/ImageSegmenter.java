@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.media;
 
 import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.modules.ingestion.extract.JpegCoefficients;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 
 import javax.imageio.IIOImage;
@@ -133,7 +134,7 @@ public final class ImageSegmenter {
             ImageReader reader = readerFor(input, mimeType);
             try {
                 reader.setInput(input, true, true);
-                return info(reader, mimeType);
+                return info(reader, mimeType, content);
             } finally {
                 reader.dispose();
             }
@@ -161,7 +162,7 @@ public final class ImageSegmenter {
             ImageReader reader = readerFor(input, mimeType);
             try {
                 reader.setInput(input, true, false);
-                ImageInfo info = info(reader, mimeType);
+                ImageInfo info = info(reader, mimeType, content);
                 int longEdge = Math.max(info.width(), info.height());
                 // Subsampled by a whole factor that keeps the long edge at or above
                 // MAX_EDGE, so the final resize only ever shrinks.
@@ -214,7 +215,7 @@ public final class ImageSegmenter {
         return reader;
     }
 
-    private static ImageInfo info(ImageReader reader, String mimeType) throws IOException {
+    private static ImageInfo info(ImageReader reader, String mimeType, byte[] content) throws IOException {
         int width = reader.getWidth(0);
         int height = reader.getHeight(0);
         if (width <= 0 || height <= 0) {
@@ -226,7 +227,7 @@ public final class ImageSegmenter {
                     + " pixels, more than the " + (MAX_PIXELS / 1_000_000) + " megapixels EDDI decodes.");
         }
         int bitsPerPixel = bitsPerPixel(reader);
-        requireDecodable(reader, mimeType, width, height, bitsPerPixel);
+        requireDecodable(reader, mimeType, width, height, bitsPerPixel, content);
         return new ImageInfo(mimeType, reader.getFormatName().toLowerCase(Locale.ROOT), width, height, bitsPerPixel);
     }
 
@@ -237,11 +238,12 @@ public final class ImageSegmenter {
     /**
      * Refuses an image whose decode would take more than {@link #MAX_DECODED_BYTES}
      * — from the header, so an upload is refused by the same sum a run would refuse
-     * it by. Counted: the subsampled raster, the canvas, and for a TIFF one whole
-     * strip or tile, which its reader decodes at full size before subsampling.
+     * it by. Counted: the subsampled raster, the canvas, for a TIFF one whole strip
+     * or tile, which its reader decodes at full size before subsampling, and for a
+     * JPEG what its decoder keeps of the full image ({@link JpegCoefficients}).
      */
     private static void requireDecodable(ImageReader reader, String mimeType, int width, int height,
-                                         int bitsPerPixel)
+                                         int bitsPerPixel, byte[] content)
             throws IOException {
         int subsampling = subsampling(width, height);
         long decodedPixels = (long) ceilDiv(width, subsampling) * ceilDiv(height, subsampling);
@@ -255,6 +257,17 @@ public final class ImageSegmenter {
             decodedBytes = block > MAX_DECODED_BYTES / bytesPerPixel(bitsPerPixel)
                     ? Long.MAX_VALUE
                     : decodedBytes + block * bytesPerPixel(bitsPerPixel);
+        }
+        if ("image/jpeg".equals(mimeType)) {
+            // Freed once the raster is read, so it never stands beside the canvas.
+            long coefficients = JpegCoefficients.bytes(content, width, height);
+            if (coefficients > 0 && decodedBytes <= MAX_DECODED_BYTES
+                    && decodedPixels * bytesPerPixel(bitsPerPixel) + coefficients > MAX_DECODED_BYTES) {
+                throw new UnreadableDocumentException("This " + width + " × " + height
+                        + " JPEG is stored in several passes (progressive), and decoding it would take more than the "
+                        + (MAX_DECODED_BYTES / (1024 * 1024)) + " MB EDDI decodes. Save it as a standard (baseline) JPEG"
+                        + " or make it smaller, and upload it again.");
+            }
         }
         if (decodedBytes > MAX_DECODED_BYTES) {
             throw new UnreadableDocumentException("Decoding this " + width + " × " + height + " image (" + bitsPerPixel

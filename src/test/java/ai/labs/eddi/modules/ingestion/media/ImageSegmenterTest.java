@@ -4,11 +4,16 @@
  */
 package ai.labs.eddi.modules.ingestion.media;
 
+import ai.labs.eddi.modules.ingestion.extract.JpegCoefficients;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -154,6 +159,53 @@ public class ImageSegmenterTest {
 
     private static boolean contains(byte[] haystack, String needle) {
         return new String(haystack, StandardCharsets.ISO_8859_1).contains(needle);
+    }
+
+    /** A one-colour JPEG, progressive or baseline. */
+    static byte[] largeJpeg(int width, int height, boolean progressive) throws IOException {
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        var out = new ByteArrayOutputStream();
+        try (var stream = new MemoryCacheImageOutputStream(out)) {
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            if (progressive) {
+                param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
+            }
+            writer.setOutput(stream);
+            writer.write(null, new IIOImage(new BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR), null, null), param);
+        } finally {
+            writer.dispose();
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    @DisplayName("a progressive JPEG is refused when the full-size data its decoder keeps is over the limit; a baseline one of that size is read")
+    void progressiveJpegIsCountedInFull() throws IOException {
+        var refused = assertThrows(UnreadableDocumentException.class,
+                () -> ImageSegmenter.probe(largeJpeg(6_200, 6_200, true), "image/jpeg"));
+        assertTrue(refused.getMessage().contains("baseline"), refused.getMessage());
+
+        assertEquals(6_200, ImageSegmenter.probe(largeJpeg(6_200, 6_200, false), "image/jpeg").width());
+        assertEquals(4_000, ImageSegmenter.probe(largeJpeg(4_000, 3_000, true), "image/jpeg").width(),
+                "an ordinary progressive photo is read");
+    }
+
+    @Test
+    @DisplayName("what a JPEG decoder keeps: nothing for one interleaved scan, every component's blocks otherwise")
+    void jpegCoefficients() throws IOException {
+        byte[] baseline = largeJpeg(160, 160, false);
+        assertEquals(0, JpegCoefficients.bytes(baseline, 160, 160));
+        // Colour is stored at half the resolution both ways: 1.5 samples a pixel.
+        assertEquals(160 * 160 * 3, JpegCoefficients.bytes(largeJpeg(160, 160, true), 160, 160));
+
+        // The same frame, its first scan naming one component of three.
+        byte[] separate = baseline.clone();
+        int scan = new String(separate, StandardCharsets.ISO_8859_1).indexOf("\u00FF\u00DA");
+        separate[scan + 4] = 1;
+        assertEquals(160 * 160 * 3, JpegCoefficients.bytes(separate, 160, 160));
+
+        assertEquals(160 * 160 * 8, JpegCoefficients.bytes(new byte[]{(byte) 0xFF, (byte) 0xD8}, 160, 160),
+                "headers that cannot be followed count as the most");
     }
 
     @Test
