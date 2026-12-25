@@ -1632,14 +1632,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Not after a spend refusal: the summarizer is a model call too.
         if (summaryConfig != null && summaryConfig.isEnabled() && spendRefusal == null) {
             try {
-                String propertiesContext = null;
-                if (summaryConfig.isExcludePropertiesFromSummary()) {
-                    var props = memory.getConversationProperties();
-                    if (props != null && !props.isEmpty()) {
-                        propertiesContext = props.entrySet().stream().filter(e -> !e.getKey().startsWith("conversation:"))
-                                .map(e -> e.getKey() + " = " + e.getValue().getValueString()).reduce((a, b) -> a + "\n" + b).orElse(null);
-                    }
-                }
+                UnaryOperator<String> historicInputScreen = historicInputScreen(memory, task);
+                String propertiesContext = summaryConfig.isExcludePropertiesFromSummary()
+                        ? ConversationSummarizer.storedFacts(memory.getConversationProperties(), historicInputScreen)
+                        : null;
                 // Finding F13: the summarizer used to be pinned to a hardcoded
                 // vendor/model default (anthropic/claude-sonnet-4-6) that had no way to
                 // reach the parent task's credentials. Resolve an effective config that
@@ -1665,7 +1661,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         effectiveSummaryConfig.getLlmProvider(), effectiveSummaryConfig.getLlmModel());
                 Map<String, Object> summaryUsage = conversationSummarizer.updateIfNeeded(memory, effectiveSummaryConfig, propertiesContext,
                         resolveInheritedSummaryParameters(processedParams, resolvedType, effectiveSummaryConfig.getLlmProvider()),
-                        historicInputScreen(memory, task), summaryAdmission(memory, summaryPrices));
+                        historicInputScreen, summaryAdmission(memory, summaryPrices));
                 // Recorded once, both calls of a retry_once update together: the
                 // admission only priced the first call's usage into its check.
                 recordSpend(currentStep, summaryUsage, summaryPrices.cost(summaryUsage), summaryPrices);
