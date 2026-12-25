@@ -1955,8 +1955,8 @@ close_spa_password_grant() {
     [[ "$(printf '%s' "$client_config" | jq -r '.directAccessGrantsEnabled // false' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
     updated=$(printf '%s' "$client_config" | jq -c '.directAccessGrantsEnabled = false' 2>/dev/null) || updated=""
   else
-    [[ "$(printf '%s' "$client_config" | python3 -c 'import sys, json; print(str(json.load(sys.stdin).get("directAccessGrantsEnabled", False)).lower())' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
-    updated=$(printf '%s' "$client_config" | python3 -c 'import sys, json; d = json.load(sys.stdin); d["directAccessGrantsEnabled"] = False; print(json.dumps(d))' 2>/dev/null) || updated=""
+    [[ "$(printf '%s' "$client_config" | python3 -I -c 'import sys, json; print(str(json.load(sys.stdin).get("directAccessGrantsEnabled", False)).lower())' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
+    updated=$(printf '%s' "$client_config" | python3 -I -c 'import sys, json; d = json.load(sys.stdin); d["directAccessGrantsEnabled"] = False; print(json.dumps(d))' 2>/dev/null) || updated=""
   fi
   [[ -n "$updated" ]] || { printf '000'; return 0; }
   status=$(printf '%s' "$updated" | kc_authed_curl "$KC_ADMIN_TOKEN" -s -o /dev/null -w "%{http_code}" -X PUT \
@@ -2025,7 +2025,7 @@ ensure_stack_passwords_for_running_install() {
       if [[ "$json_tool" == "jq" ]]; then
         body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | jq -Rsc '{oldPassword: "admin", newPassword: ., confirmNew: .}' 2>/dev/null) || body=""
       else
-        body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
+        body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -I -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
       fi
       # Built into a header rather than a curl -u literal (see confirm_grafana_login).
       legacy_auth=$(printf '%s:%s' "$g_user" admin | base64 | tr -d '\n')
@@ -2070,7 +2070,7 @@ kc_json() {
       password-body) jq -Rsc --argjson t "$name" '{type: "password", value: ., temporary: $t}' ;;
     esac 2>/dev/null
   else
-    python3 -c '
+    python3 -I -c '
 import sys, json
 mode, name = sys.argv[1], sys.argv[2]
 if mode == "password-body":
@@ -2320,7 +2320,7 @@ configure_keycloak_client() {
   if [[ "$json_tool" == "jq" ]]; then
     client_uuid=$(echo "$clients_json" | jq -r '.[0].id // empty' 2>/dev/null) || client_uuid=""
   else
-    client_uuid=$(echo "$clients_json" | python3 -c "import sys,json; c=json.load(sys.stdin); print(c[0]['id'] if c else '')" 2>/dev/null) || client_uuid=""
+    client_uuid=$(echo "$clients_json" | python3 -I -c "import sys,json; c=json.load(sys.stdin); print(c[0]['id'] if c else '')" 2>/dev/null) || client_uuid=""
   fi
 
   if [[ -z "$client_uuid" ]]; then
@@ -2356,7 +2356,7 @@ configure_keycloak_client() {
   else
     updated_config=$(echo "$client_config" | \
       HTTP_ORIGIN="$http_origin" HTTPS_ORIGIN="$https_origin" \
-      python3 -c "
+      python3 -I -c "
 import sys, json, os
 d = json.load(sys.stdin)
 h = os.environ['HTTP_ORIGIN']
@@ -2419,7 +2419,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_config=""
               | .defaultLocale = "en" end' \
       2>/dev/null) || updated_realm=""
   else
-    updated_realm=$(echo "$realm_config" | python3 -c "
+    updated_realm=$(echo "$realm_config" | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 d['loginTheme'] = 'eddi'
@@ -2475,7 +2475,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_realm=""
   if [[ "$json_tool" == "jq" ]]; then
     master_theme=$(echo "$master_config" | jq -r '.loginTheme // ""' 2>/dev/null)
   else
-    master_theme=$(echo "$master_config" | python3 -c "
+    master_theme=$(echo "$master_config" | python3 -I -c "
 import sys, json
 print(json.load(sys.stdin).get('loginTheme') or '')" 2>/dev/null)
   fi
@@ -2498,7 +2498,7 @@ print(json.load(sys.stdin).get('loginTheme') or '')" 2>/dev/null)
               | .supportedLocales = ["ar","ca","cs","da","de","el","en","es","fa","fi","fr","hu","it","ja","ko","lt","lv","nl","no","pl","pt","pt-BR","ru","sk","sv","th","tr","uk","zh-CN","zh-TW"]
               | .defaultLocale = "en" end' 2>/dev/null) || updated_master=""
   else
-    updated_master=$(echo "$master_config" | python3 -c "
+    updated_master=$(echo "$master_config" | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 d['loginTheme'] = 'eddi'
@@ -2554,7 +2554,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_master=""
       elevated=$(echo "$default_composites" \
         | jq -r '[.[].name] | map(select(. == "eddi-admin" or . == "eddi-editor")) | join(", ")' 2>/dev/null)
     else
-      elevated=$(echo "$default_composites" | python3 -c "
+      elevated=$(echo "$default_composites" | python3 -I -c "
 import sys, json
 names = [r.get('name') for r in json.load(sys.stdin)]
 print(', '.join(n for n in names if n in ('eddi-admin', 'eddi-editor')))" 2>/dev/null)
@@ -2652,7 +2652,7 @@ confirm_grafana_login() {
     if [[ "$json_tool" == "jq" ]]; then
       body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | jq -Rsc '{oldPassword: "admin", newPassword: ., confirmNew: .}' 2>/dev/null) || body=""
     elif [[ "$json_tool" == "python3" ]]; then
-      body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
+      body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -I -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
     elif [[ "$GRAFANA_ADMIN_PASSWORD" =~ ^[A-Za-z0-9]+$ ]]; then
       # A generated password is always alphanumeric, which needs no JSON
       # escaping — so a host without jq or python3 can still be rotated.
