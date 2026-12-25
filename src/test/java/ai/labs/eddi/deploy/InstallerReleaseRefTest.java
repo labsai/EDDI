@@ -275,9 +275,8 @@ class InstallerReleaseRefTest {
         Path dir = sandbox("sensitive-file-whatif");
         Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
                 + "function Write-Fail($msg) { throw $msg }\n"
-                // Protect-SensitiveFile (ACLs / chmod) is stood in for: Set-Acl needs a
-                // privilege a developer account may lack, and this test is about whether
-                // the file is touched at all.
+                // Protect-SensitiveFile (ACLs / chmod) is stood in for: this test is about
+                // whether the file is touched at all.
                 + "function Protect-SensitiveFile([string]$SecurePath) { \"PROTECT_CALLED_WHATIF=$WhatIfPreference\" }\n"
                 + psFunction(ps1, "function Initialize-SensitiveFile(")
                 + """

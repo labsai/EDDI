@@ -1108,7 +1108,7 @@ local_file_source() {
 # user, so the folder must be the user's own and writable by nobody else. It
 # stays readable: containers read the mounted files as other users.
 protect_install_dir() {
-  local me owner foreign open=""
+  local me owner foreign open="" group=""
   me=$(id -u)
   # A run through sudo may use a folder of the user who called it.
   owner="$me"
@@ -1137,6 +1137,7 @@ protect_install_dir() {
   fi
 
   open=$(_own_content ! -type l -perm -0002 | head -n 1 || true)
+  group=$(_own_content ! -type l -perm -0020 | head -n 1 || true)
   chmod go-w "$EDDI_DIR"
   # Files only where the installer has put its own before.
   if [[ -f "$EDDI_DIR/.eddi-config" ]]; then
@@ -1147,6 +1148,8 @@ protect_install_dir() {
     warn "${EDDI_DIR} is on a file system without Unix permissions, so other accounts may be able to change it.\n     On a shared machine use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
   elif [[ -n "$open" ]]; then
     warn "Until now every account could change files in ${EDDI_DIR}; now only yours can.\n     Please look through .env, docker-compose.override.yml, docs and keycloak there for anything you did not put in."
+  elif [[ -n "$group" && -f "$EDDI_DIR/.eddi-config" ]]; then
+    info "Only your account can change files in ${EDDI_DIR} now; its group no longer can"
   fi
 }
 
