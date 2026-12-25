@@ -1,23 +1,21 @@
 /**
  * What a diagram in a reply may load: nothing. Only a real browser shows it —
  * jsdom loads no pictures and cannot lay a diagram out — so the shared renderer
- * module (packages/conversation) is run here in an empty page served by the dev
+ * module (packages/conversation) is run here on a page of the app, from the dev
  * server. Every request to another host is answered by the test and recorded.
  */
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { waitForApp } from "./e2e-helpers";
+import { expect, test } from "./fixtures";
 
 const MODULE = `/@fs/${fileURLToPath(
   new URL("../../packages/conversation/src/markdown/rich-mermaid.ts", import.meta.url),
 ).replace(/\\/g, "/").replace(/^\//, "")}`;
 const OUTSIDE = "https://pictures.example/a.png";
 
-// The app's mock worker would answer the requests this test counts.
-test.use({ serviceWorkers: "block" });
-
-test.beforeEach(async ({ page, baseURL }) => {
-  await page.route("**/diagram-test-page", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><body></body>" }));
-  await page.goto(`${baseURL}/diagram-test-page`);
+test.beforeEach(async ({ page }) => {
+  await page.goto("/manage/chat");
+  await waitForApp(page);
   // The dev server may bundle Mermaid on the first import and ask for a second one.
   await expect(async () => {
     await page.evaluate((url) => import(`${url}?t=${Date.now()}`).then(() => undefined), MODULE);
@@ -28,13 +26,12 @@ test.setTimeout(120_000);
 /** Draw as MermaidDiagram does; what was drawn or why not, and the outside requests made. */
 async function draw(page: import("@playwright/test").Page, source: string) {
   const requests: string[] = [];
-  await page.route(
-    (url) => url.hostname.endsWith(".example"),
-    (route) => {
-      requests.push(route.request().url());
-      return route.fulfill({ contentType: "image/png", body: "" });
-    },
-  );
+  const outside = (url: URL) => url.hostname.endsWith(".example");
+  // On the context, so that a request the mock worker passes on is answered too.
+  await page.context().route(outside, (route) => route.fulfill({ contentType: "image/png", body: "" }));
+  page.on("request", (request) => {
+    if (outside(new URL(request.url()))) requests.push(request.url());
+  });
   const result = await page.evaluate(
     async ([url, text]) => {
       const { renderMermaid } = (await import(url!)) as { renderMermaid: (source: string, dark: boolean) => Promise<string> };
@@ -53,6 +50,15 @@ async function draw(page: import("@playwright/test").Page, source: string) {
   );
   return { ...result, requests };
 }
+
+test("a request to another host is noticed", async ({ page }) => {
+  // The control for every test below: the same page, with a picture that does load.
+  const requests: string[] = [];
+  await page.context().route((url) => url.hostname.endsWith(".example"), (route) => route.fulfill({ contentType: "image/png", body: "" }));
+  page.on("request", (request) => requests.push(request.url()));
+  await page.evaluate((src) => void (new Image().src = src), OUTSIDE);
+  await expect.poll(() => requests).toContain(OUTSIDE);
+});
 
 const REFUSED: [string, string][] = [
   ["a picture node", `flowchart LR\n  A@{ img: "${OUTSIDE}", label: "x", w: 60, h: 60 } --> B`],
