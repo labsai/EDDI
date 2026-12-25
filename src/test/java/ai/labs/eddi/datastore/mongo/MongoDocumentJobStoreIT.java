@@ -76,6 +76,12 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
     }
 
     @Test
+    @DisplayName("a job back in the queue has no place among the running ones")
+    void queuedJobsHoldNoPlace() throws Exception {
+        DocumentJobStoreContract.queuedJobsHoldNoPlace(store, MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
     @DisplayName("a job written before the counts existed can be re-opened by who judged it")
     void reopensAJobWithoutTheCount() {
         DocumentJob job = store().create(DocumentJob.queued(OwnerScope.CONVERSATION, DocumentJobStoreContract.fresh("conv-"),
