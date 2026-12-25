@@ -300,7 +300,8 @@ settings, in this order:
    Ruby's `File.fnmatch`, so `[0-9]*` is a character class followed by anything.
 2. Add each secret to its environment (the table above). GitHub never shows a stored value
    again, so take it from where it was issued (Docker Hub, the Red Hat project, the bot
-   account), or issue a new token there; a new token also makes the old copy worthless.
+   account), or issue a new token there. A new token does not end the old one: step 7 revokes
+   the old one in every case.
 3. Check that a run still works: the next push to `main` publishes its `-b<N>` image, and a
    manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 5, also
    cut a pre-release tag (an RC) and check it publishes: that run reads the secrets from
@@ -318,9 +319,10 @@ settings, in this order:
    must not get `CHANGELOG_BOT_TOKEN` (it fails before its steps, or opens nothing as the
    bot).
 
-7. Rotate the Docker Hub and Red Hat credentials that were stored at repository level, if step 2
-   did not already issue new ones: store the new values in the environment, check a publishing
-   run, then revoke the old ones.
+7. Replace every credential that was stored at repository level. Where step 2 moved the old value,
+   issue a new one now and store it in the environment. Check a run that uses the new value (a
+   publishing run for Docker Hub and Red Hat), then **revoke the old one where it was issued, in
+   every case**: deleting GitHub's copy does not end a token.
 8. Keep what stays at repository level small. `METRICS_PAT` (`docker-pull-notify.yml`, optional)
    needs read access to this repository's traffic data and nothing else. The default workflow
    token can be read-only (Settings → Actions → General → *Workflow permissions*): every workflow
