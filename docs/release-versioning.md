@@ -263,6 +263,7 @@ repository secret (Settings → Secrets and variables → Actions):
 | `REDHAT_REGISTRY_USERNAME`, `REDHAT_REGISTRY_KEY` | environment `release` | The Red Hat project's registry robot account (only for `redhat-certify.yml`) |
 | `RELEASE_BOT_TOKEN` / `CHANGELOG_BOT_TOKEN` / `BASE_IMAGE_BOT_TOKEN` | environment `repo-automation` | Optional bot PATs for the PRs the scheduled and post-release workflows open (see **Tokens** below) |
 | `AUTO_APPROVE_BOT_TOKEN` | environment `auto-approve` | Optional; the bot PAT of `auto-approve-copilot.yml` |
+| `METRICS_PAT` | repository | Optional; read-only access to the traffic data for `docker-pull-notify.yml` |
 | `SLACK_WEBHOOK_URL` | repository | Optional; `notify-slack` skips when it is unset |
 
 ### Environments
@@ -297,7 +298,9 @@ settings, in this order:
    The tag pattern is needed on the first two because a release tag run publishes the image
    and calls `redhat-certify.yml` and `post-release.yml` from the tag's ref. Patterns follow
    Ruby's `File.fnmatch`, so `[0-9]*` is a character class followed by anything.
-2. Add each secret to its environment (the table above), with the same value it has today.
+2. Add each secret to its environment (the table above). GitHub never shows a stored value
+   again, so take it from where it was issued (Docker Hub, the Red Hat project, the bot
+   account), or issue a new token there; a new token also makes the old copy worthless.
 3. Check that a run still works: the next push to `main` publishes its `-b<N>` image, and a
    manual run of *Collate Changelog* on `main` opens its PR as the bot. Before step 5, also
    cut a pre-release tag (an RC) and check it publishes: that run reads the secrets from
@@ -314,6 +317,16 @@ settings, in this order:
 6. Check the refusal: dispatch *Collate Changelog* from a branch other than `main`. The job
    must not get `CHANGELOG_BOT_TOKEN` (it fails before its steps, or opens nothing as the
    bot).
+
+7. Rotate the Docker Hub and Red Hat credentials that were stored at repository level, if step 2
+   did not already issue new ones: store the new values in the environment, check a publishing
+   run, then revoke the old ones.
+8. Keep what stays at repository level small. `METRICS_PAT` (`docker-pull-notify.yml`, optional)
+   needs read access to this repository's traffic data and nothing else. The default workflow
+   token can be read-only (Settings → Actions → General → *Workflow permissions*): every workflow
+   declares its own `permissions:`. Leave *Allow GitHub Actions to create and approve pull
+   requests* on unless every bot PAT above is set, because the scheduled workflows fall back to
+   the default token for the PRs they open.
 
 Steps 1, 2 and 4 are safe at any time, also before the workflow change is on `main`: an
 environment nothing names yet changes nothing, and the repository copies keep every run
