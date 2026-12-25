@@ -247,6 +247,34 @@ class SitemapParsingTest {
         }
 
         @Test
+        @DisplayName("only the first part of a sitemap with very many tags is parsed, and it does not count as complete")
+        void tagCap() throws IOException {
+            String filler = "<a/>".repeat(WebCrawler.MAX_SITEMAP_TAGS);
+            String head = "<urlset><url><loc>" + BASE + "/first</loc></url>";
+            String tail = "<url><loc>" + BASE + "/last</loc></url></urlset>";
+
+            Sitemap sitemap = parse(head + filler + tail);
+            assertEquals(List.of(BASE + "/first"), sitemap.pageUrls());
+            assertFalse(sitemap.complete(), "the pages past the cut were never read, so none may be taken for removed");
+            assertTrue(WebCrawler.parsedLength((head + filler + tail).getBytes(StandardCharsets.UTF_8)) < (head + filler).length());
+
+            Sitemap whole = parse(head + "<a/>".repeat(WebCrawler.MAX_SITEMAP_TAGS - 20) + tail);
+            assertEquals(List.of(BASE + "/first", BASE + "/last"), whole.pageUrls());
+            assertTrue(whole.complete());
+        }
+
+        @Test
+        @DisplayName("the same for very many attributes; words between the tags are not attributes")
+        void attributeCap() throws IOException {
+            byte[] attributes = ("<urlset><url" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "/></urlset>")
+                    .getBytes(StandardCharsets.UTF_8);
+            assertEquals("<urlset>".length(), WebCrawler.parsedLength(attributes));
+
+            byte[] words = ("<urlset>" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "</urlset>").getBytes(StandardCharsets.UTF_8);
+            assertEquals(words.length, WebCrawler.parsedLength(words));
+        }
+
+        @Test
         @DisplayName("something that is not a sitemap yields nothing, not an exception")
         void garbage() throws IOException {
             assertTrue(parse("<html><body><a href=\"" + BASE + "/a\">a</a></body></html>").pageUrls().isEmpty());
@@ -338,6 +366,22 @@ class SitemapParsingTest {
             Sitemap sitemap = parse(BASE + "/a\r\n\r\n  " + BASE + "/b  \n# a comment\nnot a url\n" + BASE + "/c");
 
             assertEquals(List.of(BASE + "/a", BASE + "/b", BASE + "/c"), sitemap.pageUrls());
+        }
+
+        @Test
+        @DisplayName("a text sitemap is read up to MAX_SITEMAP_URLS and then does not count as complete")
+        void textUrlCap() throws IOException {
+            var lines = new StringBuilder();
+            for (int i = 0; i < 5_001; i++) {
+                lines.append(BASE).append("/p").append(i).append('\n');
+            }
+            Sitemap capped = parse(lines.toString());
+            assertEquals(5_000, capped.pageUrls().size());
+            assertFalse(capped.complete());
+
+            Sitemap whole = parse(BASE + "/a\n" + "x\n".repeat(6_000) + BASE + "/b");
+            assertEquals(List.of(BASE + "/a", BASE + "/b"), whole.pageUrls());
+            assertTrue(whole.complete());
         }
 
         @Test
