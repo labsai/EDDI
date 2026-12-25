@@ -1243,6 +1243,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Diese Konfiguration enthält ein Zugangsdatum, das Sie nicht sehen können (angezeigt als „<redacted: …>“), und lässt sich so nicht speichern. Ersetzen Sie diesen Text durch einen Vault-Verweis oder ein neues Zugangsdatum, oder bitten Sie eine Administratorin oder einen Administrator, das Zugangsdatum in den Vault zu verschieben.",
     "compare": "Vergleichen",
     "compareVersions": "Versionen vergleichen",
     "deploying": "Wird bereitgestellt…",

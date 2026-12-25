@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
@@ -1287,7 +1288,7 @@ public class UpgradeExecutor {
         }
         try {
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions
-                    .scan(workflowStore.readWorkflow(wfDiff.targetId(), wfDiff.targetVersion()))) {
+                    .scan(RestWorkflowStore.readUnredacted(workflowStore, wfDiff.targetId(), wfDiff.targetVersion()))) {
                 refs.put(ref.key(), ref);
             }
         } catch (Exception e) {
@@ -1404,7 +1405,7 @@ public class UpgradeExecutor {
                 }
             }
             // The REST stores refuse a document carrying the read-redaction marker; this
-            // direct create must too, for the five types whose reads produce it. A sync
+            // direct create must too, for the types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
             // it would replace a credential with the marker. Recorded as this resource
             // failing, like the check above.
@@ -1859,6 +1860,10 @@ public class UpgradeExecutor {
                 ref.repointTo(created);
             }
 
+            // This create bypasses the REST store, so it repeats its refusal of a
+            // document carrying the read-redaction marker (a sync source read through a
+            // peer credential that is not an administrator's).
+            RedactionMarkerGuard.requireNone(config);
             IWorkflowStore store = CDI.current().select(IWorkflowStore.class).get();
             IResourceId resourceId = store.create(config);
             unwritten = null;
@@ -1916,7 +1921,8 @@ public class UpgradeExecutor {
         // Set while there is a workflow document that the store has not taken.
         WorkflowConfiguration unwritten = null;
         try {
-            WorkflowConfiguration targetConfig = workflowStore.readWorkflow(workflowId, workflowVersion);
+            // Unredacted, because it is written back.
+            WorkflowConfiguration targetConfig = RestWorkflowStore.readUnredacted(workflowStore, workflowId, workflowVersion);
 
             // Where the target currently points, so an adopted source config can be
             // rewritten onto the target's own resources instead of the source

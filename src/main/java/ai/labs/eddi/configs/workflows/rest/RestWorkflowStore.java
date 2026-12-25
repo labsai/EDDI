@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.runtime.IWorkflowFactory;
 import ai.labs.eddi.configs.LenientConfigWrite;
@@ -148,7 +150,28 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
     @Override
     public WorkflowConfiguration readWorkflow(String id, Integer version) {
+        WorkflowConfiguration stored = restVersionInfo.read(id, version);
+        // A step's inline config can hold a credential (a parser step's
+        // semanticFallback), so the rule of RestLlmStore.readLlm applies: only an
+        // administrator reads a literal one.
+        return resourceAccessGuard.isAdmin() ? stored : ConfigSecretRedactor.redact(stored, WorkflowConfiguration.class);
+    }
+
+    /**
+     * {@link #readWorkflow} without the read-redaction, for server-side work that
+     * compares against the stored document or writes it back. The same access check
+     * applies. See {@code RestLlmStore#readUnredacted}.
+     */
+    public WorkflowConfiguration readUnredacted(String id, Integer version) {
         return restVersionInfo.read(id, version);
+    }
+
+    /**
+     * {@link #readUnredacted} when {@code store} is this bean — in production it
+     * always is — and the ordinary read otherwise (a test double).
+     */
+    public static WorkflowConfiguration readUnredacted(IRestWorkflowStore store, String id, Integer version) {
+        return store instanceof RestWorkflowStore local ? local.readUnredacted(id, version) : store.readWorkflow(id, version);
     }
 
     @Override
@@ -157,6 +180,9 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             restVersionInfo.requireEditAccess(id);
             requireAccessToReferences(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         }
+        // A document read through the redacted view must not be stored with the
+        // marker in place of the credential.
+        RedactionMarkerGuard.requireNone(workflowConfiguration);
         ownerGuard.requireMayBind(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         return restVersionInfo.update(id, version, workflowConfiguration);
     }
@@ -356,7 +382,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         }
 
         boolean updated = false;
-        WorkflowConfiguration workflowConfig = readWorkflow(id, version);
+        WorkflowConfiguration workflowConfig = readUnredacted(id, version);
         for (WorkflowStep workflowStep : workflowConfig.getWorkflowSteps()) {
             Map<String, Object> workflowStepConfig = workflowStep.getConfig();
             if (updateResourceURI(resourceURI, resourceURIWithoutVersion, workflowStepConfig)) {
@@ -415,6 +441,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
     @Override
     public Response createWorkflow(WorkflowConfiguration workflowConfiguration) {
+        RedactionMarkerGuard.requireNone(workflowConfiguration);
         ownerGuard.requireMayBind(workflowConfiguration, Set.of());
         requireAccessToReferences(workflowConfiguration, Set.of());
         return restVersionInfo.create(workflowConfiguration);
@@ -764,6 +791,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         version = restVersionInfo.validateParameters(id, version);
         try {
             WorkflowConfiguration workflowConfig = workflowStore.read(id, version);
+            RedactionMarkerGuard.requireNone(workflowConfig);
             // The copy is the caller's, so it may only keep references the caller could
             // have written into a new workflow; a deep copy additionally reads each of
             // them to duplicate it.

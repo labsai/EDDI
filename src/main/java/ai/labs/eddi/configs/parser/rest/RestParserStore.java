@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.parser.rest;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -105,18 +107,32 @@ public class RestParserStore implements IRestParserStore {
 
     @Override
     public ParserConfiguration readParser(String id, Integer version) {
+        ParserConfiguration stored = restVersionInfo.read(id, version);
+        // semanticFallback.embeddingParameters holds a model credential, so the rule of
+        // RestLlmStore.readLlm applies: only an administrator reads a literal one.
+        return resourceAccessGuard.isAdmin() ? stored : ConfigSecretRedactor.redact(stored, ParserConfiguration.class);
+    }
+
+    /**
+     * {@link #readParser} without the read-redaction, for server-side work that
+     * compares against the stored document or writes it back. The same access check
+     * applies. See {@code RestLlmStore#readUnredacted}.
+     */
+    public ParserConfiguration readUnredacted(String id, Integer version) {
         return restVersionInfo.read(id, version);
     }
 
     @Override
     public Response updateParser(String id, Integer version, ParserConfiguration parserConfiguration) {
         restVersionInfo.requireEditAccess(id);
+        RedactionMarkerGuard.requireNone(parserConfiguration);
         requireAccessToReferences(parserConfiguration, referencedKeysOfStoredVersion(id, version));
         return restVersionInfo.update(id, version, parserConfiguration);
     }
 
     @Override
     public Response createParser(ParserConfiguration parserConfiguration) {
+        RedactionMarkerGuard.requireNone(parserConfiguration);
         requireAccessToReferences(parserConfiguration, Set.of());
         return restVersionInfo.create(parserConfiguration);
     }
@@ -130,6 +146,7 @@ public class RestParserStore implements IRestParserStore {
     public Response duplicateParser(String id, Integer version) {
         restVersionInfo.validateParameters(id, version);
         ParserConfiguration parserConfiguration = restVersionInfo.read(id, version);
+        RedactionMarkerGuard.requireNone(parserConfiguration);
         // The copy belongs to whoever duplicates it, so its references are theirs to
         // justify.
         requireAccessToReferences(parserConfiguration, Set.of());

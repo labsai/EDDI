@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.rest;
 
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
@@ -26,13 +28,13 @@ import java.util.Set;
  * Refuses to store a configuration that carries {@link ConfigSecretRedactor}'s
  * marker.
  * <p>
- * A non-administrator reads LLM, MCP-calls, channel, RAG, httpcalls, agent and
- * group documents with their plaintext credentials replaced by the marker. An
- * editor who opens such a document in the Manager and saves it unchanged would
- * otherwise replace the administrator's key with the marker — silently, until
- * the next deploy fails at the provider. A loud 400 at save time is the right
- * outcome: the credential has to be re-entered, or replaced by a
- * {@code ${vault:…}} reference.
+ * A non-administrator reads LLM, MCP-calls, channel, RAG, httpcalls, agent,
+ * group, parser and workflow documents with their plaintext credentials
+ * replaced by the marker. An editor who opens such a document in the Manager
+ * and saves it unchanged would otherwise replace the administrator's key with
+ * the marker — silently, until the next deploy fails at the provider. A loud
+ * 400 at save time is the right outcome: the credential has to be re-entered,
+ * or replaced by a {@code ${vault:…}} reference.
  * <p>
  * Applied to administrators too. An administrator reads the document as stored,
  * so the only way one can send the marker is by copying an editor's view — and
@@ -51,13 +53,13 @@ public final class RedactionMarkerGuard {
     /**
      * The document types whose REST reads replace a credential with the marker.
      * Only a document of one of these types can carry the marker because it came
-     * back through the redacted view; in any other type — a workflow, a prompt, an
-     * output set — the same text is content, and refusing it would fail an import
-     * over a sentence that merely mentions the marker.
+     * back through the redacted view; in any other type — a prompt, an output set —
+     * the same text is content, and refusing it would fail an import over a
+     * sentence that merely mentions the marker.
      */
     private static final Set<Class<?>> REDACTED_DOCUMENT_TYPES = Set.of(LlmConfiguration.class, McpCallsConfiguration.class,
             ChannelIntegrationConfiguration.class, RagConfiguration.class, ApiCallsConfiguration.class, AgentConfiguration.class,
-            AgentGroupConfiguration.class);
+            AgentGroupConfiguration.class, ParserConfiguration.class, WorkflowConfiguration.class);
 
     /**
      * Whether {@code document} is of a type whose REST reads produce the marker.

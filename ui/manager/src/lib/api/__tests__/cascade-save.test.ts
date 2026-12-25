@@ -28,6 +28,7 @@ vi.mock("@eddi/app-kit/lib/api/workflows", async () => {
     getWorkflow: vi.fn(),
     getWorkflowCurrentVersion: vi.fn(),
     updateWorkflow: vi.fn(),
+    repointWorkflowResource: vi.fn(),
   };
 });
 
@@ -42,7 +43,7 @@ vi.mock("@eddi/app-kit/lib/api/agents", async () => {
 });
 
 import { updateResource } from "@eddi/app-kit/lib/api/resources";
-import { getWorkflow, getWorkflowCurrentVersion, updateWorkflow } from "@eddi/app-kit/lib/api/workflows";
+import { getWorkflow, getWorkflowCurrentVersion, repointWorkflowResource, updateWorkflow } from "@eddi/app-kit/lib/api/workflows";
 import { getAgent, getAgentCurrentVersion, updateAgent } from "@eddi/app-kit/lib/api/agents";
 
 // ── Fixtures ───────────────────────────────────────────────────────
@@ -113,6 +114,33 @@ describe("cascadeSaveResource", () => {
   });
 
   describe("with cascade context (full cascade)", () => {
+    it("lets the server repoint a workflow whose read hides a credential", async () => {
+      vi.mocked(updateResource).mockResolvedValue({
+        location: "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",
+      });
+      const workflow = makeWorkflow("eddi://ai.labs.rules/rulestore/rulesets/res1?version=1");
+      workflow.workflowSteps[1]!.config.nested = [{ apiKey: "<redacted: a plaintext credential>" }];
+      vi.mocked(getWorkflow).mockResolvedValue(workflow);
+      vi.mocked(repointWorkflowResource).mockResolvedValue({
+        location: "/workflowstore/workflows/wf1?version=2",
+      });
+      vi.mocked(getAgent).mockResolvedValue({
+        workflows: ["eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=1"],
+      });
+      vi.mocked(updateAgent).mockResolvedValue({ location: "/agentstore/agents/agent1?version=2" });
+
+      const result = await cascadeSaveResource(RT, "res1", 1, {}, CONTEXT);
+
+      expect(result).toEqual({ newResourceVersion: 2, newWorkflowVersion: 2, newAgentVersion: 2 });
+      expect(updateWorkflow).not.toHaveBeenCalled();
+      expect(repointWorkflowResource).toHaveBeenCalledWith(
+        "wf1",
+        1,
+        "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",
+        undefined,
+      );
+    });
+
     it("saves resource → updates workflow → updates agent", async () => {
       vi.mocked(updateResource).mockResolvedValue({
         location: "eddi://ai.labs.rules/rulestore/rulesets/res1?version=2",

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
@@ -94,6 +95,14 @@ public class AgentCascadeService {
      */
     @Inject
     RestAgentStore localAgentStore;
+
+    /**
+     * The local workflow store, for the same reason: the workflow is written back
+     * too. Field-injected; {@code null} in tests built with {@code new}, which
+     * falls back to the loopback read.
+     */
+    @Inject
+    RestWorkflowStore localWorkflowStore;
 
     /**
      * Binds origin {@code CASCADE} around the writes, so every version they produce
@@ -236,7 +245,9 @@ public class AgentCascadeService {
 
             String workflowId = idOf(effective.toString());
             int workflowVersion = versionOf(effective.toString());
-            WorkflowConfiguration workflow = workflowId == null ? null : workflowStore.readWorkflow(workflowId, workflowVersion);
+            WorkflowConfiguration workflow = workflowId == null
+                    ? null
+                    : RestWorkflowStore.readUnredacted(localWorkflowStore != null ? localWorkflowStore : workflowStore, workflowId, workflowVersion);
 
             boolean stepsUpdated = false;
             if (workflow != null) {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import i18n from "@/i18n/config";
-import { CascadeReferenceError } from "@eddi/app-kit/lib/api/cascade-save";
+import { ApiClientError } from "@eddi/app-kit/lib/api-client";
+import { CascadeReferenceError, CascadeSaveError } from "@eddi/app-kit/lib/api/cascade-save";
 import { describeSaveError } from "@/lib/save-error";
 
 /**
@@ -37,6 +38,13 @@ describe("describeSaveError", () => {
       const text = describeSaveError(new CascadeReferenceError(code, params, "x"), i18n.t);
       expect(text).not.toMatch(/\{\{|cascadeSave\./);
       expect(text).toContain("Nothing was saved");
+    }
+  });
+
+  it("explains a refused save of a document with a hidden credential, also inside a cascade", () => {
+    const refusal = new ApiClientError(400, "The document contains the redaction marker ('<redacted: …') at config.x.", "/x");
+    for (const err of [refusal, new CascadeSaveError(refusal, {})]) {
+      expect(describeSaveError(err, i18n.t)).toMatch(/credential you cannot see.*administrator/);
     }
   });
 

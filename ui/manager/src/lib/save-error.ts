@@ -1,6 +1,19 @@
 import type { TFunction } from "i18next";
-import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
-import { CascadeReferenceError } from "@eddi/app-kit/lib/api/cascade-save";
+import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
+import { CascadeReferenceError, CascadeSaveError } from "@eddi/app-kit/lib/api/cascade-save";
+
+/** The backend's `RedactionMarkerGuard` refusal: the document was read through a redacted view. */
+export function isRedactionRefusal(err: unknown): boolean {
+  return isApiError(err) && err.status === 400 && /redaction marker/i.test(err.message);
+}
+
+/** Why a configuration with a credential hidden from the reader cannot be saved, and what to do. */
+export function redactedCredentialText(t: TFunction): string {
+  return t(
+    "editor.redactedCredential",
+    "This configuration contains a credential you cannot see (shown as “<redacted: …>”), so it cannot be saved as it is. Replace that text with a vault reference or a new credential, or ask an administrator to move the credential into the vault.",
+  );
+}
 
 /**
  * The message to show for a failed config save, translated where the failure is
@@ -11,6 +24,9 @@ import { CascadeReferenceError } from "@eddi/app-kit/lib/api/cascade-save";
  * see every one of them.
  */
 export function describeSaveError(err: unknown, t: TFunction): string {
+  if (isRedactionRefusal(err instanceof CascadeSaveError ? err.cause : err)) {
+    return redactedCredentialText(t);
+  }
   if (!(err instanceof CascadeReferenceError)) {
     return getErrorMessage(err);
   }

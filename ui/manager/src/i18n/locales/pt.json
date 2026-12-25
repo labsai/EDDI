@@ -1255,6 +1255,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Esta configuração contém uma credencial que não pode ver (apresentada como “<redacted: …>”), por isso não pode ser guardada tal como está. Substitua esse texto por uma referência do cofre ou por uma nova credencial, ou peça a um administrador que mova a credencial para o cofre.",
     "compare": "Comparar",
     "compareVersions": "Comparar versões",
     "deploying": "Implantando…",

@@ -1243,6 +1243,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "此配置包含您看不到的凭据（显示为“<redacted: …>”），因此无法按原样保存。请将该文本替换为保管库引用或新的凭据，或请管理员将凭据移入保管库。",
     "compare": "比较",
     "compareVersions": "比较版本",
     "deploying": "正在部署…",

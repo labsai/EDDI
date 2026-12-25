@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService.CascadeException;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
@@ -174,6 +175,28 @@ class AgentCascadeServiceTest {
             verify(agentStore, times(1)).updateAgent(eq(AGENT_ID), eq(1), saved.capture(), eq(false));
             assertEquals(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WF1_ID + "?version=2")),
                     saved.getValue().getWorkflows());
+        }
+
+        @Test
+        @DisplayName("the workflow is read unredacted, so a literal in one of its steps survives the cascade")
+        void keepsALiteralInAStep() throws Exception {
+            agentReferencing(WF1_V1);
+            var stored = workflow(LLM_V1);
+            stored.getWorkflowSteps().getFirst().getConfig().put("apiKey", "sk-fixture-literal-0123456789abcdef");
+            RestWorkflowStore local = mock(RestWorkflowStore.class);
+            when(local.readUnredacted(WF1_ID, 1)).thenReturn(stored);
+            service.localWorkflowStore = local;
+            workflowUpdateAnswers(WF1_ID, 1);
+            agentUpdateAnswers(2);
+
+            cascade(List.of(map(LLM_V1, LLM_V2)));
+
+            ArgumentCaptor<WorkflowConfiguration> written = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+            verify(workflowStore).updateWorkflow(eq(WF1_ID), eq(1), written.capture());
+            var step = written.getValue().getWorkflowSteps().getFirst().getConfig();
+            assertEquals(LLM_V2, step.get("uri"));
+            assertEquals("sk-fixture-literal-0123456789abcdef", step.get("apiKey"));
+            verify(workflowStore, never()).readWorkflow(any(), any());
         }
 
         @Test

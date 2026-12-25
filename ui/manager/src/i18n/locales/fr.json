@@ -1255,6 +1255,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Cette configuration contient un identifiant que vous ne pouvez pas voir (affiché « <redacted: …> ») : elle ne peut donc pas être enregistrée telle quelle. Remplacez ce texte par une référence au coffre ou par un nouvel identifiant, ou demandez à un administrateur de déplacer l’identifiant dans le coffre.",
     "compare": "Comparer",
     "compareVersions": "Comparer les versions",
     "deploying": "Déploiement…",

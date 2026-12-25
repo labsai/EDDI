@@ -1285,6 +1285,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "This configuration contains a credential you cannot see (shown as “<redacted: …>”), so it cannot be saved as it is. Replace that text with a vault reference or a new credential, or ask an administrator to move the credential into the vault.",
     "compare": "Compare",
     "compareVersions": "Compare Versions",
     "deploying": "Deploying…",
