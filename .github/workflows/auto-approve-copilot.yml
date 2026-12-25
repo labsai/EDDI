@@ -2,9 +2,10 @@ name: Auto-approve (Copilot-reviewed)
 
 # Converts a clean GitHub Copilot code review into an actual PR approval once CI is
 # green, so PRs from trusted authors carry a second approval without waiting for a
-# second human. This ONLY submits an approval; branch protection (required status
-# checks, up-to-date, linear history, etc.) still governs whether the PR can merge —
-# a bug here cannot merge a red PR, it can at most add a review.
+# second human. It submits an approval, and withdraws its own approval once the PR has
+# newer commits (nobody else's review is ever touched). Branch protection (required
+# status checks, up-to-date, linear history, etc.) still governs whether the PR can
+# merge — a bug here cannot merge a red PR, it can at most add or withdraw a review.
 #
 # ⚠️  This approval is ADDITIONAL to a human review, never a substitute for one.
 # The workflow assumes branch protection on `main` still requires at least one
@@ -22,7 +23,9 @@ name: Auto-approve (Copilot-reviewed)
 #      so the approving identity MUST differ from the PR author.
 #   2. A FINE-GRAINED PAT owned by that bot, scoped to THIS repository only, with
 #      Repository permissions:
-#        - Pull requests: Read and write   (list reviews, submit the approval)
+#        - Pull requests: Read and write   (list reviews, submit and withdraw the approval)
+#      If branch protection ever restricts who may dismiss reviews, add the bot
+#      to that list; until then, write access is enough.
 #        - Checks:        Read-only         (read CI check-run conclusions)
 #        - Metadata:      Read-only         (mandatory baseline)
 #      Store it as the secret AUTO_APPROVE_BOT_TOKEN of the `auto-approve`
@@ -90,7 +93,7 @@ jobs:
         if: ${{ env.BOT_TOKEN != '' }}
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
-          # Every API call in this step — reads and the approval — uses the bot PAT, so
+          # Every API call in this step — reads, approval, withdrawal — uses the bot PAT, so
           # the approval is attributed to the bot. The PAT is fine-grained to one repo.
           github-token: ${{ env.BOT_TOKEN }}
           script: |
@@ -238,7 +241,7 @@ jobs:
               // instructions AI assistants are loaded with, at any depth (e.g.
               // ui/manager/AGENTS.md, ui/manager/.claude/skills/), for every
               // assistant the repository configures.
-              'docs-site/**', 'docker/**', '.env.example',
+              'docs-site/**', 'vercel.json', 'docker/**', '.env.example',
               '**/.claude/**', '**/.cursor/**', '**/AGENTS.md', '**/CLAUDE.md',
               '.amazonq/**', '.claude-plugin/**',
               'integrations/claude-plugin/**', 'docs/monitoring/**',
@@ -268,6 +271,15 @@ jobs:
               return hit ? hit.glob : null;
             }
             // --- end policy:protected-paths ---
+
+            // --- policy:stale-approval (exercised by AutoApproveCopilotPolicyTest) ---
+            // An approval speaks for the commit it was given for. GitHub keeps it when
+            // newer commits arrive, so this job withdraws its own; the new head earns
+            // a new one by passing every gate again. Human reviews are not touched.
+            function isStaleBotApproval(review, botLogin, headSha) {
+              return review.user?.login === botLogin && review.state === 'APPROVED' && review.commit_id !== headSha;
+            }
+            // --- end policy:stale-approval ---
 
             if (!BOT_LOGIN) { core.info('AUTO_APPROVE_BOT_LOGIN not set; skipping.'); return; }
             const { owner, repo } = context.repo;
@@ -308,6 +320,30 @@ jobs:
                 const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
 
                 if (pr.state !== 'open') { core.info(`PR #${number}: not open.`); continue; }
+                const headSha = pr.head.sha;
+
+                const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                  owner, repo, pull_number: number, per_page: 100,
+                });
+
+                // Before every other gate: a PR that became a draft or changed its base
+                // must not keep an approval of an older commit either.
+                try {
+                  for (const stale of reviews.filter(r => isStaleBotApproval(r, BOT_LOGIN, headSha))) {
+                    await github.rest.pulls.dismissReview({
+                      owner, repo, pull_number: number, review_id: stale.id,
+                      message: `Approved an earlier commit (${stale.commit_id}). The current one is evaluated again once `
+                        + 'Copilot has reviewed it and CI is green.',
+                    });
+                    core.notice(`PR #${number}: withdrew the approval of the older commit ${stale.commit_id}.`);
+                  }
+                } catch (err) {
+                  // Red on purpose: the old approval still counts until someone dismisses it.
+                  core.setFailed(`PR #${number}: could not withdraw the approval of an older commit: ${err.message}. `
+                    + `Dismiss the review of ${BOT_LOGIN} on the PR by hand, and check that the bot may dismiss reviews.`);
+                  continue;
+                }
+
                 if (pr.draft) { core.info(`PR #${number}: draft.`); continue; }
                 if (pr.base.ref !== BASE_BRANCH) {
                   core.info(`PR #${number}: base '${pr.base.ref}' != '${BASE_BRANCH}'.`);
@@ -317,11 +353,6 @@ jobs:
                   core.info(`PR #${number}: author_association '${pr.author_association}' not trusted.`);
                   continue;
                 }
-                const headSha = pr.head.sha;
-
-                const reviews = await github.paginate(github.rest.pulls.listReviews, {
-                  owner, repo, pull_number: number, per_page: 100,
-                });
 
                 // Idempotent: already approved by our bot at this exact head commit.
                 if (reviews.some(r => r.user?.login === BOT_LOGIN && r.state === 'APPROVED' && r.commit_id === headSha)) {
