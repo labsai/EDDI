@@ -1646,23 +1646,11 @@ Advisories in a BOM-managed dependency that were analysed and found unreachable,
 version follows the Quarkus BOM. Record the reasoning here so it is not redone, and revisit
 it when the code path it depends on changes.
 
-- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** ("remote code execution via
-  unvalidated discriminator-driven class loading in POJO decoding", fixed in driver
-  [5.16.0](https://github.com/mongodb/mongo-java-driver/releases/tag/r5.16.0); the Quarkus
-  4.0.2.1 BOM pins 5.14.0; assessed 2026-12-16). The flaw is in
-  `org.bson.codecs.pojo.DiscriminatorLookup`, which loads and initialises the class a document's
-  `_t` names. It is only consulted for a POJO class model with discriminators enabled
-  (`@BsonDiscriminator`, `enableDiscriminator(true)` or a convention that enables it). Not
-  reachable in EDDI: the driver's default codec registry holds no `PojoCodecProvider`, EDDI's own
-  client (`PersistenceModule`) adds only value, document, iterable, map and Jackson codecs, `src/main`
-  has no `@BsonDiscriminator`, and the MongoDB Atlas RAG store (`langchain4j-mongodb-atlas`)
-  registers its two POJOs without discriminators — a probe against the 5.14.0 jars decoding a
-  `_t` that names a class with a static initialiser never ran it. The quarkus-mongodb-client
-  extension's own client is never injected. **Trivy will still flag `org.mongodb:bson` 5.14.0
-  once the advisory is in its database** (it was not on the assessment date). Then either take
-  a Quarkus release whose BOM moves the driver to 5.16.0 or later, or pin every `org.mongodb`
-  artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
-  ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
+- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** (class loading driven by a document's
+  discriminator in POJO decoding): assessed on 2026-12-16 as not reachable, and since then no
+  longer open, because `pom.xml` pins the whole driver to 5.16.0, which has the fix. Keep the
+  pin until the Quarkus BOM manages 5.16.0 or later. The assessment rested on EDDI registering
+  no `PojoCodecProvider` and using no `@BsonDiscriminator`.
 
 ### Installer Downloads
 
