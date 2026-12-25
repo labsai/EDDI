@@ -161,6 +161,11 @@ public class AttachmentTextExtractor {
 
     private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation)
             throws AttachmentExtractionException {
+        // The limits below are looked at as the read goes, which a small file can
+        // finish between two looks: one whose time is up does not start.
+        if (until != null && !Instant.now().isBefore(until)) {
+            throw new AttachmentExtractionException(failure + ": there is no time left to read it");
+        }
         try {
             PdfStreamBudget.requireWithin(pdfBytes, maxStreamBytes, Instant.now().plus(atMost(PRE_SCAN_DURATION, until)));
         } catch (UnreadableDocumentException e) {
