@@ -157,6 +157,7 @@
   "conversation.stop.unreachable": "A parada não conseguiu chegar ao servidor. O turno pode ainda estar em execução lá; reabra a conversa para ver como terminou.",
   "conversation.diagram.label": "Diagrama",
   "conversation.diagram.source": "Código do diagrama",
+  "conversation.diagram.refused": "Este diagrama é mostrado como código-fonte porque solicita conteúdo de outro site, que não é carregado automaticamente.",
   "conversation.send.unknownOutcome": "⚠️ Ainda não chegou nenhuma resposta. O agente pode ainda estar a trabalhar na sua mensagem, por isso ela permanece acima. Verifique novamente daqui a pouco. Se a enviar de novo dentro de poucos minutos, o agente normalmente não a responderá duas vezes; se já passou mais tempo, veja primeiro a conversa.",
   "conversation.send.turnFailed": "⚠️ O agente não conseguiu concluir este turno. A sua mensagem está acima — tente novamente para a enviar outra vez.",
   "conversation.send.empty": "O agente terminou sem dar uma resposta a esta mensagem. Pode reformulá-la ou tentar novamente.",

@@ -157,6 +157,7 @@
   "conversation.stop.unreachable": "Stop could not reach the server. The turn may still be running there; reopen the conversation to see how it ended.",
   "conversation.diagram.label": "Diagram",
   "conversation.diagram.source": "Diagram source",
+  "conversation.diagram.refused": "This diagram is shown as its source because it asks for content from another website, which is not loaded automatically.",
   "conversation.send.unknownOutcome": "⚠️ No answer has arrived yet. The agent may still be working on your message, so it stays above. Check again in a moment. If you send it again within a few minutes, the agent normally will not answer it twice; if it has been longer, look at the conversation first.",
   "conversation.send.turnFailed": "⚠️ The agent could not complete this turn. Your message is above — retry to send it again.",
   "conversation.send.empty": "The agent finished without giving an answer to this message. You can rephrase it or try again.",

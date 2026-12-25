@@ -157,6 +157,7 @@
   "conversation.stop.unreachable": "L’arrêt n’a pas pu joindre le serveur. Le tour s’y exécute peut-être encore ; rouvrez la conversation pour voir comment il s’est terminé.",
   "conversation.diagram.label": "Diagramme",
   "conversation.diagram.source": "Source du diagramme",
+  "conversation.diagram.refused": "Ce diagramme est affiché sous forme de code source, car il demande du contenu à un autre site web, qui n'est pas chargé automatiquement.",
   "conversation.send.unknownOutcome": "⚠️ Aucune réponse n’est encore arrivée. L’agent travaille peut-être toujours sur votre message, qui reste donc affiché. Vérifiez à nouveau dans un instant. Si vous le renvoyez dans les minutes qui suivent, l’agent n’y répondra normalement pas deux fois ; si plus de temps s’est écoulé, regardez d’abord la conversation.",
   "conversation.send.turnFailed": "⚠️ L’agent n’a pas pu terminer ce tour. Votre message est au-dessus — réessayez pour le renvoyer.",
   "conversation.send.empty": "L’agent a terminé sans répondre à ce message. Vous pouvez le reformuler ou réessayer.",

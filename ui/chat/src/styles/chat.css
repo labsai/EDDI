@@ -1687,6 +1687,12 @@ a:hover { opacity: 0.85; }
   height: auto;
 }
 
+.mermaid-diagram__note {
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--chat-text-muted);
+}
+
 .mermaid-diagram__source {
   padding: 0 4px 4px;
   font-size: 0.75rem;

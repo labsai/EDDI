@@ -188,7 +188,9 @@ cannot be edited: send it again instead.
 Tables, code (with its language named, and a copy button), formulas written between `$$` signs,
 and diagrams: a code block marked `mermaid` is drawn as a diagram. Every reply has a **Copy**
 button. A picture an agent's designer configured is shown; a link to a picture in the agent's own
-words stays a link, so a reply cannot make your browser fetch anything you did not click.
+words stays a link, and a diagram that asks for content from another website is shown as its source,
+so a reply cannot make your browser fetch anything you did not click. A discussion you export as
+Markdown follows the same rule: pictures become links, and HTML is kept as plain text.
 
 ### When the agent asks for something specific, or you type a secret
 
