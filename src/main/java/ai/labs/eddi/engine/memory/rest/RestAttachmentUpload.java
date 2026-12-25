@@ -100,6 +100,12 @@ public class RestAttachmentUpload {
      */
     private static final Pattern TENANT_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,64}$");
 
+    /** The code of a {@code 500} or {@code 503} of an upload. */
+    private static final String UPLOAD_FAILED = "ATTACHMENT_UPLOAD_FAILED";
+
+    /** The code of a {@code 500} of every other operation. */
+    private static final String STORE_ERROR = "ATTACHMENT_STORE_ERROR";
+
     private final IAttachmentStore attachmentStore;
     private final ConversationAccessGuard conversationAccessGuard;
     private final IConversationDescriptorStore conversationDescriptorStore;
@@ -219,8 +225,26 @@ public class RestAttachmentUpload {
      * existence check in, so the local descriptor read below is a deliberate second
      * gate: it keeps the fail-closed behaviour anchored in this endpoint rather
      * than depending on which guard method a future edit happens to call.
+     * <p>
+     * A database that is away fails this check first, with an unchecked exception:
+     * that is a {@code 500} with {@code failureCode}, never an admission.
      */
-    private String requireExistingConversationOwner(String conversationId) {
+    private String requireExistingConversationOwner(String conversationId, String failureCode) {
+        try {
+            return checkedConversationOwner(conversationId);
+        } catch (WebApplicationException | SecurityException | IllegalArgumentException answered) {
+            // Not found, denied, and an id that cannot be one: answers of their own.
+            throw answered;
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not read conversation '%s' for an attachment operation", sanitize(conversationId));
+            throw new InternalServerErrorException(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                    .type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("error", "The conversation could not be read. Please try again.", "code", failureCode))
+                    .build(), e);
+        }
+    }
+
+    private String checkedConversationOwner(String conversationId) {
         String owner = conversationAccessGuard.requireExistingConversationOwner(conversationId);
         try {
             ConversationDescriptor descriptor = conversationDescriptorStore.readDescriptor(conversationId, 0);
@@ -338,7 +362,7 @@ public class RestAttachmentUpload {
         // The owner the guard resolved, not the descriptor's userId: a legacy
         // descriptor records none, and a null owner exempted the upload from the
         // per-user quota altogether.
-        String ownerUserId = requireExistingConversationOwner(conversationId);
+        String ownerUserId = requireExistingConversationOwner(conversationId, UPLOAD_FAILED);
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -414,7 +438,7 @@ public class RestAttachmentUpload {
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of(
                                 "error", "Failed to process upload",
-                                "code", "ATTACHMENT_UPLOAD_FAILED"))
+                                "code", UPLOAD_FAILED))
                         .build());
             } catch (Exception e) {
                 LOGGER.errorf(e, "Unexpected error during attachment upload for conversation '%s'",
@@ -422,7 +446,7 @@ public class RestAttachmentUpload {
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of(
                                 "error", "Internal error",
-                                "code", "ATTACHMENT_UPLOAD_FAILED"))
+                                "code", UPLOAD_FAILED))
                         .build());
             }
         }, managedExecutor);
@@ -467,7 +491,7 @@ public class RestAttachmentUpload {
                                         @QueryParam("tenantId") String tenantId,
                                         @Suspended AsyncResponse asyncResponse) {
         // On the request thread: the caller must own the conversation.
-        String ownerUserId = requireExistingConversationOwner(conversationId);
+        String ownerUserId = requireExistingConversationOwner(conversationId, UPLOAD_FAILED);
         if (!largeUploadsOn() || urlFetcher == null) {
             asyncResponse.resume(Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "Uploads by URL are not enabled on this server", "code", "URL_UPLOAD_DISABLED")).build());
@@ -501,11 +525,11 @@ public class RestAttachmentUpload {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     answer = Response.status(Response.Status.SERVICE_UNAVAILABLE)
-                            .entity(Map.of("error", "The download was interrupted", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
+                            .entity(Map.of("error", "The download was interrupted", "code", UPLOAD_FAILED)).build();
                 } catch (Exception e) {
                     LOGGER.errorf(e, "Unexpected error during an attachment upload by URL for conversation '%s'", sanitize(conversationId));
                     answer = Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                            .entity(Map.of("error", "Internal error", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
+                            .entity(Map.of("error", "Internal error", "code", UPLOAD_FAILED)).build();
                 }
                 asyncResponse.resume(answer);
             }, managedExecutor);
@@ -608,12 +632,12 @@ public class RestAttachmentUpload {
                     attachment.storageRef(), sanitize(conversationId));
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                     .entity(Map.of("error", "The conversation is being deleted and the uploaded file could not be removed",
-                            "code", "ATTACHMENT_UPLOAD_FAILED"))
+                            "code", UPLOAD_FAILED))
                     .build();
         }
         if (unknown) {
             return Response.status(Response.Status.SERVICE_UNAVAILABLE)
-                    .entity(Map.of("error", "The upload could not be verified; try again", "code", "ATTACHMENT_UPLOAD_FAILED"))
+                    .entity(Map.of("error", "The upload could not be verified; try again", "code", UPLOAD_FAILED))
                     .build();
         }
         LOGGER.infof("Conversation '%s' was deleted while a file was stored for it; the file is removed", sanitize(conversationId));
@@ -752,7 +776,7 @@ public class RestAttachmentUpload {
         }
         LOGGER.errorf(e, "Attachment store error storing an upload for conversation '%s'", sanitize(conversationId));
         return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                .entity(Map.of("error", "Failed to store attachment", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
+                .entity(Map.of("error", "Failed to store attachment", "code", UPLOAD_FAILED)).build();
     }
 
     private static Response refused(String message, String code) {
@@ -801,7 +825,7 @@ public class RestAttachmentUpload {
                                 @Parameter(description = "Conversation ID to list attachments for.")
                                 @PathParam("conversationId") String conversationId,
                                 @Suspended AsyncResponse asyncResponse) {
-        requireExistingConversationOwner(conversationId);
+        requireExistingConversationOwner(conversationId, STORE_ERROR);
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -810,7 +834,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to list attachments for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to list attachments", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to list attachments", "code", STORE_ERROR)).build());
             }
         }, managedExecutor);
     }
@@ -865,7 +889,7 @@ public class RestAttachmentUpload {
                                    @Parameter(description = "Storage reference of the attachment.")
                                    @PathParam("storageRef") String storageRef,
                                    @Suspended AsyncResponse asyncResponse) {
-        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId, STORE_ERROR))) {
             asyncResponse.resume(grantsUnchecked());
             return;
         }
@@ -905,12 +929,9 @@ public class RestAttachmentUpload {
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
                         .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"");
                 if (length >= 0) {
-                    // Of a streamed body: a failure while it is sent breaks the connection, but the
-                    // server may still send the end of a chunked body first: only the length tells
-                    // a
-                    // client that bytes are missing. Of a loaded one: the server adds it to a GET
-                    // by
-                    // itself, but not to a HEAD.
+                    // Streamed: when sending fails, the server may still end a chunked body
+                    // properly, so only the length tells a client that bytes are missing.
+                    // Loaded: the server adds the length to a GET by itself, not to a HEAD.
                     response.header("Content-Length", String.valueOf(length));
                 }
                 submitted = asyncResponse.resume(response.build());
@@ -928,12 +949,12 @@ public class RestAttachmentUpload {
                 LOGGER.errorf(e, "Attachment store error downloading attachment for conversation '%s'",
                         sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to download attachment", "code", "ATTACHMENT_STORE_ERROR"))
+                        .entity(Map.of("error", "Failed to download attachment", "code", STORE_ERROR))
                         .build());
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to download attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to download attachment", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to download attachment", "code", STORE_ERROR)).build());
             } finally {
                 if (streamed != null && !submitted) {
                     closeQuietly(streamed);
@@ -1024,7 +1045,7 @@ public class RestAttachmentUpload {
                              @PathParam("storageRef") String storageRef,
                              @Suspended AsyncResponse asyncResponse) {
         // On the request thread: the caller must own the conversation.
-        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId, STORE_ERROR))) {
             asyncResponse.resume(grantsUnchecked());
             return;
         }
@@ -1055,11 +1076,11 @@ public class RestAttachmentUpload {
             } catch (IAttachmentStore.AttachmentStoreException e) {
                 LOGGER.errorf(e, "Attachment store error reading a structure for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to read the attachment structure", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to read the attachment structure", "code", STORE_ERROR)).build());
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to read an attachment structure for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to read the attachment structure", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to read the attachment structure", "code", STORE_ERROR)).build());
             }
         }, managedExecutor);
     }
@@ -1114,13 +1135,14 @@ public class RestAttachmentUpload {
                description = "Removes one attachment. Restricted to the owning conversation.")
     @APIResponse(responseCode = "200", description = "Attachment deleted.")
     @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_STORE_ERROR).")
     public void deleteAttachment(
                                  @Parameter(description = "Owning conversation ID.")
                                  @PathParam("conversationId") String conversationId,
                                  @Parameter(description = "Storage reference of the attachment.")
                                  @PathParam("storageRef") String storageRef,
                                  @Suspended AsyncResponse asyncResponse) {
-        requireExistingConversationOwner(conversationId);
+        requireExistingConversationOwner(conversationId, STORE_ERROR);
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -1137,7 +1159,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to delete attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to delete attachment", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to delete attachment", "code", STORE_ERROR)).build());
             }
         }, managedExecutor);
     }
@@ -1150,11 +1172,12 @@ public class RestAttachmentUpload {
                summary = "Delete all attachments for a conversation",
                description = "Removes all stored attachments for a conversation (GDPR erasure).")
     @APIResponse(responseCode = "200", description = "Attachments deleted.")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_STORE_ERROR).")
     public void deleteAttachments(
                                   @Parameter(description = "Conversation ID to delete attachments for.")
                                   @PathParam("conversationId") String conversationId,
                                   @Suspended AsyncResponse asyncResponse) {
-        requireExistingConversationOwner(conversationId);
+        requireExistingConversationOwner(conversationId, STORE_ERROR);
 
         CompletableFuture.runAsync(() -> {
             try {
@@ -1165,7 +1188,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to delete attachments for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to delete attachments", "code", "ATTACHMENT_STORE_ERROR")).build());
+                        .entity(Map.of("error", "Failed to delete attachments", "code", STORE_ERROR)).build());
             }
         }, managedExecutor);
     }

@@ -19,6 +19,7 @@ import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.annotation.security.RolesAllowed;
+import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.CompletionCallback;
@@ -31,6 +32,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.mockito.ArgumentCaptor;
@@ -1045,6 +1047,38 @@ class RestAttachmentUploadTest {
                     () -> endpoint.listAttachments("conv-flaky", mock(AsyncResponse.class)));
 
             verifyNoInteractions(attachmentStore);
+        }
+
+        @Test
+        void anUnreachableDatabaseIsAServerErrorWithACodeAndNeverReachesTheStore() {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-away"))
+                    .thenThrow(new IllegalStateException("connection to db-host:5432 refused"));
+            AsyncResponse unused = mock(AsyncResponse.class);
+
+            assertDatabaseAway("ATTACHMENT_UPLOAD_FAILED", () -> endpoint.uploadAttachment("conv-away", mock(FileUpload.class), null, unused));
+            assertDatabaseAway("ATTACHMENT_UPLOAD_FAILED", () -> endpoint.uploadAttachmentFromUrl("conv-away", null, null, unused));
+            assertDatabaseAway("ATTACHMENT_STORE_ERROR", () -> endpoint.listAttachments("conv-away", unused));
+            assertDatabaseAway("ATTACHMENT_STORE_ERROR", () -> endpoint.downloadAttachment("conv-away", "ref-1", unused));
+            assertDatabaseAway("ATTACHMENT_STORE_ERROR", () -> endpoint.getStructure("conv-away", "ref-1", unused));
+            assertDatabaseAway("ATTACHMENT_STORE_ERROR", () -> endpoint.deleteAttachment("conv-away", "ref-1", unused));
+            assertDatabaseAway("ATTACHMENT_STORE_ERROR", () -> endpoint.deleteAttachments("conv-away", unused));
+
+            verifyNoInteractions(attachmentStore, unused);
+        }
+
+        private void assertDatabaseAway(String code, Executable operation) {
+            Response response = assertThrows(InternalServerErrorException.class, operation).getResponse();
+
+            assertEquals(500, response.getStatus());
+            assertEquals(Map.of("error", "The conversation could not be read. Please try again.", "code", code), response.getEntity());
+        }
+
+        /** Mapped to a 400 of its own; it must not turn into an outage. */
+        @Test
+        void anIdThatCannotBeOneKeepsItsOwnAnswer() {
+            when(conversationAccessGuard.requireExistingConversationOwner("not an id")).thenThrow(new IllegalArgumentException("invalid id"));
+
+            assertThrows(IllegalArgumentException.class, () -> endpoint.listAttachments("not an id", mock(AsyncResponse.class)));
         }
 
         @Test

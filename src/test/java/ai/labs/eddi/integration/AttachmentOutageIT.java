@@ -40,7 +40,7 @@ public class AttachmentOutageIT extends BaseIntegrationIT {
 
     private static final byte[] TEXT = "hello attachment".getBytes(StandardCharsets.UTF_8);
     private static final String FILES = "attachments.files";
-    private static final String FILES_AWAY = "attachments_files_away";
+    private static final String DESCRIPTORS = "descriptors";
 
     @Inject
     Instance<MongoDatabase> mongo;
@@ -58,16 +58,37 @@ public class AttachmentOutageIT extends BaseIntegrationIT {
      * takes no write, stands where they were.
      */
     protected void takeFilesAway() {
-        MongoDatabase database = mongo.get();
-        database.getCollection(FILES).renameCollection(new MongoNamespace(database.getName(), FILES_AWAY));
-        database.createView(FILES, FILES_AWAY,
-                List.of(new Document("$addFields", new Document("broken", new Document("$toInt", "$filename")))));
+        takeAway(FILES, "$filename");
     }
 
     protected void bringFilesBack() {
+        bringBack(FILES);
+    }
+
+    /** The same for what every request reads first: the conversation itself. */
+    protected void takeConversationsAway() {
+        takeAway(DESCRIPTORS, "$_id");
+    }
+
+    protected void bringConversationsBack() {
+        bringBack(DESCRIPTORS);
+    }
+
+    private void takeAway(String collection, String notANumber) {
         MongoDatabase database = mongo.get();
-        database.getCollection(FILES).drop();
-        database.getCollection(FILES_AWAY).renameCollection(new MongoNamespace(database.getName(), FILES));
+        database.getCollection(collection).renameCollection(new MongoNamespace(database.getName(), away(collection)));
+        database.createView(collection, away(collection),
+                List.of(new Document("$addFields", new Document("broken", new Document("$toInt", notANumber)))));
+    }
+
+    private void bringBack(String collection) {
+        MongoDatabase database = mongo.get();
+        database.getCollection(collection).drop();
+        database.getCollection(away(collection)).renameCollection(new MongoNamespace(database.getName(), collection));
+    }
+
+    private static String away(String collection) {
+        return collection.replace('.', '_') + "_away";
     }
 
     /**
@@ -114,6 +135,25 @@ public class AttachmentOutageIT extends BaseIntegrationIT {
 
         assertEquals(201, upload("after.txt", "text/plain", TEXT).statusCode());
         assertEquals(2, given().get(attachments).jsonPath().getList("$").size(), "nothing of the failed upload was kept");
+    }
+
+    @Test
+    @DisplayName("while the conversation itself cannot be read, every answer is a server error with a code")
+    void conversationsAway() throws Exception {
+        String ref = JsonPath.from(upload("before.txt", "text/plain", TEXT).body()).getString("storageRef");
+
+        takeConversationsAway();
+        try {
+            assertAnswer(500, "ATTACHMENT_UPLOAD_FAILED", upload("a.txt", "text/plain", TEXT));
+            for (Response response : List.of(given().get(attachments), given().get(attachments + "/" + ref),
+                    given().get(attachments + "/" + ref + "/structure"), given().delete(attachments + "/" + ref), given().delete(attachments))) {
+                assertAnswer(500, "ATTACHMENT_STORE_ERROR", response.statusCode(), response.asString());
+            }
+        } finally {
+            bringConversationsBack();
+        }
+
+        assertEquals(200, given().get(attachments + "/" + ref).statusCode(), "nothing was deleted");
     }
 
     @Test

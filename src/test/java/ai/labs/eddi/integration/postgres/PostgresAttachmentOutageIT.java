@@ -33,6 +33,16 @@ class PostgresAttachmentOutageIT extends AttachmentOutageIT {
         execute("ALTER TABLE attachments_away RENAME TO attachments");
     }
 
+    @Override
+    protected void takeConversationsAway() {
+        execute("ALTER TABLE resources RENAME TO resources_away");
+    }
+
+    @Override
+    protected void bringConversationsBack() {
+        execute("ALTER TABLE resources_away RENAME TO resources");
+    }
+
     private void execute(String sql) {
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(sql);
