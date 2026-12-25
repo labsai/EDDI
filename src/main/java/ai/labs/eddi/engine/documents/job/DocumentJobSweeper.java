@@ -233,7 +233,7 @@ public class DocumentJobSweeper {
 
         runner.forgetHeldBack();
         Pass pass;
-        // As startWaiting: the limits are counted and claimed one look at a time.
+        // As startWaiting: one look at a time.
         roomLock.lock();
         try {
             pass = new Pass(current, now, instanceId.get(), handlers());
@@ -304,8 +304,10 @@ public class DocumentJobSweeper {
         if (stopping) {
             return 0;
         }
-        // One look at a time: two runs that end together would both count the same
-        // free places of a user.
+        // One look at a time: two runs that end together would both read the whole
+        // queue and try the same jobs. The claim keeps the limits, except while MongoDB
+        // has no place indexes: then the looks of one node at least do not both count
+        // the same free place.
         roomLock.lock();
         try {
             Pass pass = new Pass(limits.get(), clock.instant(), instanceId.get(), handlers());
@@ -351,8 +353,8 @@ public class DocumentJobSweeper {
             return;
         }
         String team = job.ownerScope() == OwnerScope.TEAM ? job.ownerKey() : null;
-        if (team != null && pass.runningPerTeam.computeIfAbsent(team, t -> store.countForTeam(t, State.RUNNING)) >= maxConcurrentForTeam(team,
-                pass.limits.maxConcurrentPerTeam())) {
+        int teamMax = team == null ? pass.limits.maxConcurrentPerTeam() : maxConcurrentForTeam(team, pass.limits.maxConcurrentPerTeam());
+        if (team != null && pass.runningPerTeam.computeIfAbsent(team, t -> store.countForTeam(t, State.RUNNING)) >= teamMax) {
             return;
         }
         if (user != null && pass.pagesToday.computeIfAbsent(user, u -> store.pagesCharged(u, pass.today)) >= pass.runLimits
@@ -372,14 +374,16 @@ public class DocumentJobSweeper {
         }
         Optional<DocumentJob> mine;
         try {
-            mine = store.claim(job.id(), pass.me, clock.instant());
+            // The counts above only save a claim that would fail. Another look, here or on
+            // another node, may have claimed since: the store decides.
+            mine = store.claim(job.id(), pass.me, clock.instant(), pass.limits.maxConcurrentPerUser(), teamMax);
         } catch (RuntimeException e) {
             runner.release();
             throw e;
         }
         if (mine.isEmpty()) {
             runner.release();
-            // Another node was faster, so what was counted before is out of date.
+            // Another look was faster, so what was counted before is out of date.
             if (user != null) {
                 pass.runningPerUser.remove(user);
             }

@@ -66,6 +66,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -908,7 +909,8 @@ public class RagIngestionService {
         return underDocumentLease(write.kbId(), documentId, replaceLeaseWait, lease -> {
             EmbeddingStore<TextSegment> store = embedAndAdd(write, lease);
             IngestionResult result = new IngestionResult(write.tokenUsage);
-            removeOtherIngestions(write.ragConfigId(), ragConfig, store, write.storeBinding, write.kbId(), documentId, write.ingestionId(), lease);
+            removeOtherIngestions(write.ragConfigId(), ragConfig, store, write.storeBinding, write.kbId(), documentId, write.ingestionId(), lease,
+                    () -> true);
             LOGGER.infof("Indexed %d prepared segment(s) of a document into document index %s", segments.size(), sanitize(ragConfigId));
             return result;
         });
@@ -959,6 +961,20 @@ public class RagIngestionService {
      *             when the document stayed held past the wait
      */
     public DeleteOutcome finalizePrepared(String ragConfigId, RagConfiguration ragConfig, String documentId, String ingestionId) {
+        return finalizePrepared(ragConfigId, ragConfig, documentId, ingestionId, () -> true);
+    }
+
+    /**
+     * {@link #finalizePrepared(String, RagConfiguration, String, String)} for a
+     * caller that can be superseded. {@code stillCurrent} is asked once the
+     * document's lease is held, however long that took: a later run that has
+     * indexed the document in the meantime is then not removed by this one.
+     *
+     * @return {@link DeleteOutcome#BUSY} and nothing removed when
+     *         {@code stillCurrent} says no
+     */
+    public DeleteOutcome finalizePrepared(String ragConfigId, RagConfiguration ragConfig, String documentId, String ingestionId,
+                                          BooleanSupplier stillCurrent) {
         requireDocumentId(documentId);
         requireIngestionId(ingestionId);
         String kbId = KnowledgeBaseStorage.docLibKbId(ragConfigId);
@@ -966,8 +982,8 @@ public class RagIngestionService {
             EmbeddingStore<TextSegment> store = VectorStoreUnreachableException
                     .during(() -> embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, KNOWLEDGE_BASE_INGESTION));
             try {
-                removeOtherIngestions(ragConfigId, ragConfig, store, storeBinding(ragConfig, store), kbId, documentId, ingestionId, lease);
-                return DeleteOutcome.DELETED;
+                return removeOtherIngestions(ragConfigId, ragConfig, store, storeBinding(ragConfig, store), kbId, documentId, ingestionId, lease,
+                        stillCurrent) ? DeleteOutcome.DELETED : DeleteOutcome.BUSY;
             } catch (IllegalStateException e) {
                 if (e.getCause() instanceof UnsupportedOperationException || e.getCause() instanceof UnsupportedFeatureException) {
                     LOGGER.warnf("%s", sanitize(e.getMessage()));
@@ -1276,17 +1292,24 @@ public class RagIngestionService {
 
     /**
      * Removes the document's chunks of every other ingestion, while its lease is
-     * held.
+     * held, unless {@code stillCurrent} says no.
      *
+     * @return whether they were removed
      * @throws IllegalStateException
      *             when the store cannot delete by metadata (its cause says so)
      */
-    private void removeOtherIngestions(String ragConfigId, RagConfiguration ragConfig, EmbeddingStore<TextSegment> store,
-                                       Map<String, String> storeBinding, String kbId, String documentId, String ingestionId, LeaseHandle lease) {
+    private boolean removeOtherIngestions(String ragConfigId, RagConfiguration ragConfig, EmbeddingStore<TextSegment> store,
+                                          Map<String, String> storeBinding, String kbId, String documentId, String ingestionId, LeaseHandle lease,
+                                          BooleanSupplier stillCurrent) {
         // The grant first, then the lease right before the delete: a lease lost while
         // the lookup waited would otherwise let this delete match a successor's chunks
         // (its filter excludes only this ingestion's id).
         embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
+        // The caller's own check can read a database, so it comes before the lease
+        // check, which stays immediately ahead of the delete.
+        if (!stillCurrent.getAsBoolean()) {
+            return false;
+        }
         requireHeld(lease, documentId, "removing its previous chunks");
         try {
             VectorStoreUnreachableException.during(() -> {
@@ -1297,6 +1320,7 @@ public class RagIngestionService {
             throw new IllegalStateException("The vector store of document index " + sanitize(ragConfigId)
                     + " cannot delete by metadata, so the document's previous chunks are still stored", e);
         }
+        return true;
     }
 
     /**

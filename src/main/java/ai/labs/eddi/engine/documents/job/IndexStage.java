@@ -186,7 +186,12 @@ public class IndexStage implements DocumentJobStage {
             if (!context.heartbeat(progress) || !context.mayPublish()) {
                 return context.progress();
             }
-            RagIngestionService.DeleteOutcome outcome = ingestion.finalizePrepared(index.id(), config, root, ingestionId);
+            // Asked again under the lease: while this run waited for it, the job may have
+            // been taken over and the document indexed by the later run.
+            RagIngestionService.DeleteOutcome outcome = ingestion.finalizePrepared(index.id(), config, root, ingestionId, context::mayPublish);
+            if (context.stopped()) {
+                return context.progress();
+            }
             if (outcome != RagIngestionService.DeleteOutcome.DELETED) {
                 LOGGER.warnf("Document job %s indexed its document, but its previous chunks could not be removed (%s)", sanitize(job.id()),
                         outcome);

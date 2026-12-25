@@ -28,11 +28,14 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -40,8 +43,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -451,6 +456,41 @@ public interface DocumentJobStoreContract {
     }
 
     /**
+     * A job that leaves {@code RUNNING} gives up its places. An older instance, in
+     * a rolling upgrade or a rollback, moves a job back to {@code RUNNING} without
+     * writing places: one left on the record would collide with the job that holds
+     * it since.
+     */
+    static void leavingRunningGivesUpThePlaces(IDocumentJobStore store, RawWrite raw) throws Exception {
+        Map<String, Consumer<DocumentJob>> exits = new LinkedHashMap<>();
+        exits.put("postpone", a -> store.postpone(a.id(), a.claimedBy(), a.claims(), Progress.NONE, true, "x"));
+        exits.put("requeueStale", a -> store.requeueStale(LONG_AGO.plusSeconds(60), 3));
+        exits.put("failStale", a -> store.failStale(LONG_AGO.plusSeconds(60), 1));
+        exits.put("finish", a -> store.finish(a.id(), a.claimedBy(), a.claims(), State.READY, Progress.NONE, null));
+        exits.put("cancel", a -> store.cancel(a.id(), "no"));
+        exits.put("cancelClaimed", a -> store.cancelClaimed(a.id(), a.claimedBy(), a.claims(), "no"));
+        exits.put("cancelByRoot", a -> store.cancelByRoot(a.rootRef()));
+        exits.put("cancelByUser", a -> store.cancelByUser(a.actingAs().userId()));
+        for (var exit : exits.entrySet()) {
+            String user = fresh("user-");
+            String team = fresh("team-");
+            DocumentJob first = store.create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                    new ActingAs(user, List.of(), null), null, Instant.now()));
+            DocumentJob claimed = store.claim(first.id(), "node-a", LONG_AGO, 2, 2).orElseThrow();
+            exit.getValue().accept(claimed);
+            // cancelByUser ends every job of its user, so the next one is made afterwards.
+            DocumentJob second = store.create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                    new ActingAs(user, List.of(), null), null, Instant.now()));
+            assertTrue(store.claim(second.id(), "node-a", Instant.now(), 2, 2).isPresent(), exit.getKey());
+
+            assertDoesNotThrow(() -> raw.set(first.id(), "state", State.RUNNING.name()), exit.getKey());
+
+            store.cancel(first.id(), "done");
+            store.cancel(second.id(), "done");
+        }
+    }
+
+    /**
      * The sweep's cleanup of a deleted root that has a job of a later release too;
      * on a real store.
      */
@@ -548,17 +588,145 @@ public interface DocumentJobStoreContract {
     }
 
     @Test
-    @DisplayName("a re-open bound to an end leaves a job alone that was run again since and ended once more")
+    @DisplayName("claims that race for a user's or a team's last places: exactly as many get through as there are, each time")
+    default void limitsHoldWhenClaimsRace() throws Exception {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            List<DocumentJob> waiting = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                waiting.add(store().create(DocumentJob.queued(ofTeam ? OwnerScope.TEAM : OwnerScope.CONVERSATION, ofTeam ? team : fresh("conv-"),
+                        fresh("root-"), BOTH, "cfg-1", new ActingAs(ofTeam ? fresh("user-") : user, List.of(), null), null, Instant.now())));
+            }
+            for (int round = 0; round < 4; round++) {
+                var next = new AtomicInteger();
+                List<DocumentJob> claimed = race(12, () -> {
+                    DocumentJob job = waiting.get(next.getAndIncrement());
+                    return store().claim(job.id(), "node-" + job.id(), Instant.now(), 3, 3).orElse(null);
+                }).stream().filter(Objects::nonNull).toList();
+                assertEquals(3, claimed.size());
+                assertEquals(3, ofTeam ? store().countForTeam(team, State.RUNNING) : store().countForUser(user, State.RUNNING));
+                for (DocumentJob job : claimed) {
+                    // One goes back to the queue, as after an outage, the others end.
+                    if (job == claimed.getFirst()) {
+                        assertTrue(store().postpone(job.id(), job.claimedBy(), job.claims(), Progress.NONE, true, "x"));
+                    } else {
+                        assertTrue(store().finish(job.id(), job.claimedBy(), job.claims(), State.READY, Progress.NONE, null));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a job with a place above a limit that was lowered since counts for it, and does not take a place away")
+    default void loweredLimit() {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            List<DocumentJob> jobs = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                jobs.add(ofTeam ? teamJob(team) : created(fresh("conv-"), fresh("root-"), user));
+            }
+            List<DocumentJob> running = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                running.add(claimWithin(jobs.get(i), 3).orElseThrow());
+            }
+            // The one left has the highest place.
+            for (int i = 0; i < 2; i++) {
+                assertTrue(store().finish(jobs.get(i).id(), "node-a", running.get(i).claims(), State.READY, Progress.NONE, null));
+            }
+
+            assertTrue(claimWithin(jobs.get(3), 1).isEmpty(), "one runs");
+            assertTrue(claimWithin(jobs.get(3), 2).isPresent(), "a place is free");
+            assertTrue(claimWithin(jobs.get(4), 2).isEmpty(), "two run");
+            assertTrue(store().finish(jobs.get(2).id(), "node-a", running.get(2).claims(), State.READY, Progress.NONE, null));
+            assertTrue(claimWithin(jobs.get(4), 2).isPresent());
+        }
+    }
+
+    @Test
+    @DisplayName("claims that race while a job has a place above a lowered limit: only as many get through as the limit leaves")
+    default void loweredLimitHoldsWhenClaimsRace() throws Exception {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            for (int round = 0; round < 4; round++) {
+                List<DocumentJob> jobs = new ArrayList<>();
+                for (int i = 0; i < 16; i++) {
+                    jobs.add(ofTeam ? teamJob(team) : created(fresh("conv-"), fresh("root-"), user));
+                }
+                List<DocumentJob> running = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    running.add(claimWithin(jobs.get(i), 4).orElseThrow());
+                }
+                // Left are the lowest place and one above the new limit; two below it are free.
+                for (int i = 1; i < 3; i++) {
+                    assertTrue(store().finish(jobs.get(i).id(), "node-a", running.get(i).claims(), State.READY, Progress.NONE, null));
+                }
+
+                var next = new AtomicInteger(4);
+                long claimed = race(12, () -> claimWithin(jobs.get(next.getAndIncrement()), 3).orElse(null)).stream().filter(Objects::nonNull)
+                        .count();
+
+                assertEquals(1, claimed);
+                assertEquals(3, ofTeam ? store().countForTeam(team, State.RUNNING) : store().countForUser(user, State.RUNNING));
+                jobs.forEach(job -> store().cancel(job.id(), "x"));
+            }
+        }
+    }
+
+    private Optional<DocumentJob> claimWithin(DocumentJob job, int limit) {
+        return store().claim(job.id(), "node-a", Instant.now(), limit, limit);
+    }
+
+    @Test
+    @DisplayName("a running job whose document moves keeps running, counts for its new team, and leaves its place in the earlier one")
+    default void movedJobGivesUpItsPlace() {
+        String from = fresh("team-");
+        String to = fresh("team-");
+        DocumentJob moving = teamJob(from);
+        store().claim(moving.id(), "node-a", Instant.now(), 5, 1).orElseThrow();
+        store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 1).orElseThrow();
+
+        assertTrue(store().rekeyJob(moving.id(), from, to, OwnerScope.TEAM));
+
+        assertEquals(State.RUNNING, store().read(moving.id()).orElseThrow().state());
+        assertTrue(store().claim(teamJob(from).id(), "node-a", Instant.now(), 5, 1).isPresent(), "its earlier team has the place again");
+        assertTrue(store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 2).isEmpty(), "two run for the new one");
+        assertTrue(store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 3).isPresent());
+    }
+
+    private DocumentJob teamJob(String team) {
+        return store().create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                new ActingAs(fresh("user-"), List.of(), null), null, Instant.now()));
+    }
+
+    @Test
+    @DisplayName("a re-open bound to an end leaves a job alone that was run again since and ended once more, or whose end was corrected")
     default void reopenOfAnOlderEnd() {
         DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");
-        store().cancel(job.id(), "no");
-        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 1).isEmpty(), "not run again yet");
-        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 0).orElseThrow().reopens());
-        store().cancel(job.id(), "no");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), job).isEmpty(), "it has not ended");
+        DocumentJob claimed = store().claim(job.id(), "node-a", LONG_AGO).orElseThrow();
+        store().failStale(LONG_AGO.plusSeconds(60), 1);
+        DocumentJob stale = store().read(job.id()).orElseThrow();
+        assertEquals(State.FAILED, stale.state());
+        assertTrue(store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "damaged"));
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), stale).isEmpty(), "its runner corrected the end");
 
-        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 0).isEmpty(), "the end judged is gone");
-        assertEquals(State.CANCELLED, store().read(job.id()).orElseThrow().state());
-        assertEquals(2, store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 1).orElseThrow().reopens());
+        DocumentJob first = store().read(job.id()).orElseThrow();
+        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), first).orElseThrow().reopens());
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now(), first).isEmpty(), "it waits already");
+        DocumentJob again = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        store().finish(job.id(), "node-a", again.claims(), State.FAILED, Progress.NONE, "damaged");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now(), first).isEmpty(), "the same end, but of a later run");
+        assertEquals(State.FAILED, store().read(job.id()).orElseThrow().state());
+        assertEquals(2, store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now()).orElseThrow().reopens(), "any end");
+
+        DocumentJob cancelled = created(fresh("conv-"), fresh("root-"), "u1");
+        store().cancel(cancelled.id(), null);
+        DocumentJob judged = store().read(cancelled.id()).orElseThrow();
+        assertTrue(store().reopen(cancelled.id(), ActingAs.NOBODY, "u2", Instant.now(), judged).isPresent(), "an end without a reason");
     }
 
     @Test

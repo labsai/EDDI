@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.LargeUploadSettings;
 import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.QuotaMode;
+import ai.labs.eddi.engine.attachments.blob.BlobStreams;
 import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
@@ -34,6 +35,7 @@ import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.container.CompletionCallback;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -816,6 +818,23 @@ public class RestAttachmentUpload {
     }
 
     /**
+     * {@code in} as the {@code size} bytes a response announces: it fails when it
+     * ends before them, and never gives more, which a client would take for the
+     * start of the next response.
+     */
+    private static InputStream exactly(InputStream in, long size) {
+        return BlobStreams.whole(BlobStreams.limit(in, size), size);
+    }
+
+    private static void closeQuietly(InputStream in) {
+        try {
+            in.close();
+        } catch (IOException e) {
+            LOGGER.debugf("Could not close an attachment stream: %s", sanitize(e.getMessage()));
+        }
+    }
+
+    /**
      * Reads one byte ahead: a store may notice only then that the bytes are gone,
      * and once the response has started, no error can be answered any more.
      */
@@ -835,7 +854,7 @@ public class RestAttachmentUpload {
     @Operation(
                operationId = "downloadAttachment",
                summary = "Download a single attachment",
-               description = "Returns the raw bytes of one attachment (buffered, not chunked). Access is checked against "
+               description = "Returns the raw bytes of one attachment, with their number in Content-Length. Access is checked against "
                        + "the owning conversation (owner or explicit grant); references are "
                        + "unguessable.")
     @APIResponse(responseCode = "200", description = "Attachment bytes with Content-Type and Content-Disposition.")
@@ -859,13 +878,18 @@ public class RestAttachmentUpload {
             try {
                 Attachment meta = attachmentStore.getMetadata(storageRef, conversationId);
                 Object body;
+                long streamedLength = 0;
                 try {
                     body = attachmentStore.load(storageRef, conversationId);
                 } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
                     // Readable still: a guard lowered after the file was stored streams it.
-                    PushbackInputStream in = new PushbackInputStream(attachmentStore.open(storageRef, conversationId));
+                    streamedLength = Math.max(0, meta.sizeBytes());
+                    InputStream opened = attachmentStore.open(storageRef, conversationId);
+                    PushbackInputStream in = new PushbackInputStream(streamedLength > 0 ? exactly(opened, streamedLength) : opened);
                     streamed = in;
                     requireFirstByte(in);
+                    // A HEAD request gets the headers of a GET, and its body is never written.
+                    asyncResponse.register((CompletionCallback) failure -> closeQuietly(in));
                     body = (StreamingOutput) out -> {
                         try (in) {
                             in.transferTo(out);
@@ -874,10 +898,16 @@ public class RestAttachmentUpload {
                 }
                 String downloadName = sanitizeContentDisposition(
                         meta.filename() != null ? meta.filename() : "attachment");
-                submitted = asyncResponse.resume(Response.ok(body)
+                Response.ResponseBuilder response = Response.ok(body)
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
-                        .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"")
-                        .build());
+                        .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"");
+                if (streamedLength > 0) {
+                    // A failure while the body is sent breaks the connection, but the server may
+                    // still send the end of a chunked body first: only the length tells a client
+                    // that bytes are missing.
+                    response.header("Content-Length", String.valueOf(streamedLength));
+                }
+                submitted = asyncResponse.resume(response.build());
             } catch (IAttachmentStore.AttachmentAccessDeniedException e) {
                 // "Not yours" answers exactly as "does not exist" (404, same body), so a
                 // prober cannot tell a reference that exists from one that does not.
@@ -900,11 +930,7 @@ public class RestAttachmentUpload {
                         .entity(Map.of("error", "Failed to download attachment")).build());
             } finally {
                 if (streamed != null && !submitted) {
-                    try {
-                        streamed.close();
-                    } catch (IOException closeFailure) {
-                        LOGGER.debugf("Could not close an unsent attachment stream: %s", sanitize(closeFailure.getMessage()));
-                    }
+                    closeQuietly(streamed);
                 }
             }
         }, managedExecutor);

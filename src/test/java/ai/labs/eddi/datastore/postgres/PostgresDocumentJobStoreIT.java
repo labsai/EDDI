@@ -59,7 +59,7 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
         }
         assertTrue(indexes.containsAll(List.of("document_jobs_pkey", "uq_document_jobs_key", "idx_document_jobs_state_created",
                 "idx_document_jobs_running", "idx_document_jobs_claimed", "idx_document_jobs_root", "idx_document_jobs_user",
-                "idx_document_jobs_requester")), indexes.toString());
+                "idx_document_jobs_requester", "uq_document_jobs_user_place", "uq_document_jobs_team_place")), indexes.toString());
     }
 
     @Test
@@ -78,6 +78,12 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
     @DisplayName("the cleanup of a deleted root leaves the jobs this release cannot read")
     void deletesOnlyReadableJobs() throws Exception {
         DocumentJobStoreContract.deletesOnlyReadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("a job that leaves RUNNING gives up its places, so an older instance can run it again")
+    void leavingRunningGivesUpThePlaces() throws Exception {
+        DocumentJobStoreContract.leavingRunningGivesUpThePlaces(store, PostgresDocumentJobStoreIT::writeRaw);
     }
 
     private static void writeRaw(String id, String column, String value) throws SQLException {

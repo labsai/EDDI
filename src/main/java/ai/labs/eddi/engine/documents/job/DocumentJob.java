@@ -353,6 +353,24 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
                 && stages.equals(other.stages) && Objects.equals(configHash, other.configHash);
     }
 
+    /**
+     * Whether the job failed because its runs stopped reporting. That says nothing
+     * about why: a job may keep killing its node, or its node was replaced while
+     * the job's true end, such as an outage, was still to be written.
+     */
+    public boolean endedStale() {
+        return state == State.FAILED && REASON_ATTEMPTS_EXHAUSTED.equals(reason);
+    }
+
+    /**
+     * Whether both are the same end of one job: neither ran since the other was
+     * read, nor was its reason corrected.
+     */
+    public boolean sameEndAs(DocumentJob other) {
+        return other != null && Objects.equals(id, other.id) && state.terminal() && state == other.state && claims == other.claims
+                && reopens == other.reopens && Objects.equals(reason, other.reason);
+    }
+
     static Instant millis(Instant instant) {
         return instant == null ? null : instant.truncatedTo(ChronoUnit.MILLIS);
     }

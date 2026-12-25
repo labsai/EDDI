@@ -241,6 +241,35 @@ class IndexStageTest {
         assertEquals(Set.of("previous index"), texts());
     }
 
+    @Test
+    @DisplayName("a run whose claim is taken over while it waits for the lease removes only its own chunks")
+    void supersededWhileWaitingForTheLease() throws Exception {
+        previousIndex();
+        var context = new FakeContext(job(CONV), store, Integer.MAX_VALUE);
+        var leases = new LocalLeaseManager() {
+            private int asked;
+
+            @Override
+            public CompletionStage<LeaseHandle> acquireKey(String key, Duration maxWait) {
+                // The third lease of the run is the one for removing the other chunks: before
+                // it is granted, another run has taken the job over and indexed the document.
+                if (++asked == 3) {
+                    ingestion.ingestPrepared(INDEX_ID, config, List.of(new PreparedSegment("replacement", Map.of("page", 1))),
+                            "doclib|" + CONV, BOOK);
+                    context.publishes = 0;
+                }
+                return super.acquireKey(key, maxWait);
+            }
+        };
+        var superseded = new IndexStage(reference -> config, new RagIngestionService(models, stores, new CacheFactory(), leases),
+                () -> spendGate);
+
+        superseded.run(context);
+
+        assertEquals(3, leases.asked);
+        assertEquals(Set.of("replacement"), texts());
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"connect", "add", "replace"})
     @DisplayName("a vector store that cannot be reached sends the job back to the queue as an attempt, with a reason without the driver's text")

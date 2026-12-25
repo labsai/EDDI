@@ -871,9 +871,19 @@ Each fire, on whichever node holds the schedule's claim:
    (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today; then its status says that it continues after midnight UTC. A job
    whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead. A node that is shutting down claims none, and a drained one no index job; another
-   node finds it with its own look at the queue (below). One node counts and claims one look at a time,
-   but two nodes that look at the same moment do not see each other's claims until they are made: the
-   per-user and per-team limits can then be exceeded briefly, until the extra jobs end.
+   node finds it with its own look at the queue (below).
+   The per-user and per-team limits are part of the claim: a claimed job takes one of its user's and one of
+   its team's numbered places, and a unique index gives each place to one running job. So nodes that claim
+   at the same moment do not pass a limit together, and the one that finds no place leaves the job queued
+   without using an attempt. A limit can be passed for a while in two cases: a running job whose document
+   moves into a team library does not stop for that team's limit; and while MongoDB cannot build the unique
+   indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace`, a claim takes no place and the
+   running jobs are only counted. The log warns about it, at most once a minute, whenever a node has tried
+   again to build them. Jobs are accepted and started meanwhile. A job gives its places up whenever it stops
+   running. A node built before that does not do this: a job it takes out of `RUNNING`, during a rolling
+   upgrade, keeps them on its record. If such a node starts it again while another job holds one of those
+   places, the index refuses the write, the job stays queued and that node's queue pass ends early. An
+   updated node claims it as usual.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same
@@ -890,7 +900,11 @@ Each fire, on whichever node holds the schedule's claim:
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first
    re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
-   and the runner stops.
+   and the runner stops. An index job asks once more before it removes the document's previous chunks,
+   after it got the lock on them: waiting for that lock can take so long that the job was recovered and run
+   again meanwhile, and the later run's chunks must stay. What the check cannot cover is a process that
+   stalls between it and the removal for longer than the lock lasts (without
+   `eddi.messaging.type=nats` the lock holds on one instance only).
 4. **Reconciles.** The next 100 job records and the next 25 document memory cards are compared with their
    documents, and the walk starts over after the last (each node keeps its own position, in memory). A
    job whose document is gone is cancelled, the document's chunks are deleted from every document index,

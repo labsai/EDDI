@@ -76,14 +76,15 @@ public interface IDocumentJobStore {
      * summary job counts them against its ceiling. Compare-and-set on the terminal
      * state.
      *
-     * @param expectedReopens
-     *            {@link DocumentJob#reopens} of the end the caller judged, also
-     *            compared and set: a job put back in the queue since, and ended
-     *            again, is left alone; null for any end
+     * @param judged
+     *            the job as the caller judged it, also compared and set
+     *            ({@link DocumentJob#sameEndAs}): a job put back in the queue
+     *            since, and ended again, or whose end was corrected, is left alone;
+     *            null for any end
      * @return the re-queued job; empty if it does not exist, is not FAILED or
-     *         CANCELLED, or is not at {@code expectedReopens}
+     *         CANCELLED, or is not at the end of {@code judged}
      */
-    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, Integer expectedReopens);
+    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged);
 
     /** Puts an ended job back in the queue, whichever end it is at. */
     default Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
@@ -96,10 +97,27 @@ public interface IDocumentJobStore {
      * {@code heartbeatAt = now}. Exactly one of any number of concurrent callers
      * gets the job.
      *
+     * <p>
+     * The two limits hold across all nodes and callers: however many claim at once,
+     * no more jobs of one user, or of one team library, are {@code RUNNING} than
+     * its limit says, and while there is room one of them gets it
+     * ({@link ClaimPlaces}). Two things may pass a limit: a running job whose
+     * document moves to a team, which does not stop for it, and claims made while
+     * the store could not create its unique indexes, which are only counted.
+     *
+     * @param maxPerUser
+     *            the most running jobs of the user the job acts as
+     * @param maxPerTeam
+     *            the most running jobs of the team library that owns the document
      * @return the claimed job; empty if it was not {@code QUEUED} (claimed by
-     *         someone else, cancelled, deleted)
+     *         someone else, cancelled, deleted) or a limit is reached
      */
-    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now);
+    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam);
+
+    /** {@link #claim(String, String, Instant, int, int)} without a limit. */
+    default Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+        return claim(jobId, instanceId, now, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
 
     /**
      * Records progress and the heartbeat time, if the caller still holds the claim
