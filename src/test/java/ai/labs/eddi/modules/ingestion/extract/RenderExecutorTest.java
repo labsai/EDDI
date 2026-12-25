@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -119,6 +120,85 @@ class RenderExecutorTest {
                 joinQuietly(queued);
             }
         }
+    }
+
+    @Test
+    @DisplayName("a caller that can wait only briefly for a thread is told so then, not after a whole render timeout")
+    void queueWaitIsItsOwnLimit() throws Exception {
+        var executor = new RenderExecutor(1, 1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch holding = new CountDownLatch(1);
+        Thread holder = Thread.ofPlatform().start(() -> executor.run(stop -> {
+            holding.countDown();
+            awaitQuietly(release);
+            return null;
+        }, Duration.ofSeconds(30)));
+        try {
+            assertTrue(holding.await(5, TimeUnit.SECONDS), "the holder never started");
+            long started = System.nanoTime();
+            var outcome = executor.run((stop, waited) -> "ran", waited -> Duration.ofSeconds(8), Duration.ofMillis(200));
+            assertInstanceOf(RenderExecutor.Busy.class, outcome);
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(4), "it waited for the render's own timeout");
+        } finally {
+            release.countDown();
+            joinQuietly(holder);
+        }
+        // Once it has a thread, a render keeps its whole timeout.
+        var done = executor.run((stop, waited) -> {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(400));
+            return "ran";
+        }, waited -> Duration.ofSeconds(8), Duration.ofMillis(100));
+        assertInstanceOf(RenderExecutor.Done.class, done);
+    }
+
+    @Test
+    @DisplayName("work gets what its wait left: it is told how long it waited, and stopped after the rest")
+    void workGetsWhatTheWaitLeft() throws Exception {
+        var executor = new RenderExecutor(1, 1);
+        CountDownLatch holding = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch calling = new CountDownLatch(1);
+        Thread holder = Thread.ofPlatform().start(() -> executor.run(stop -> {
+            holding.countDown();
+            awaitQuietly(release);
+            return null;
+        }, Duration.ofSeconds(30)));
+        // Releases the holder only once the measured call has waited behind it.
+        Thread caller = Thread.currentThread();
+        Thread releaser = Thread.ofPlatform().unstarted(() -> {
+            awaitQuietly(calling);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (caller.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) {
+                Thread.onSpinWait();
+            }
+            long held = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+            while (System.nanoTime() < held) {
+                LockSupport.parkNanos(held - System.nanoTime()); // may return early
+            }
+            release.countDown();
+        });
+        Duration total = Duration.ofSeconds(2);
+        RenderExecutor.Outcome<Object> outcome;
+        long took;
+        try {
+            assertTrue(holding.await(5, TimeUnit.SECONDS), "the holder never started");
+            releaser.start();
+            long started = System.nanoTime();
+            calling.countDown();
+            outcome = executor.run((stop, waited) -> {
+                while (!stop.getAsBoolean()) {
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+                }
+                return null;
+            }, total::minus, total);
+            took = System.nanoTime() - started;
+        } finally {
+            release.countDown();
+            joinQuietly(holder);
+        }
+        Duration waited = assertInstanceOf(RenderExecutor.TimedOut.class, outcome).waited();
+        assertTrue(waited.toMillis() >= 300 && waited.compareTo(total) < 0, "waited " + waited);
+        assertTrue(took < total.plusMillis(500).toNanos(), "waiting and working together: " + took / 1_000_000 + " ms");
     }
 
     @Test

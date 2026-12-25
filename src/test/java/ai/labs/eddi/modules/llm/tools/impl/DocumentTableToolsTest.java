@@ -151,6 +151,14 @@ class DocumentTableToolsTest {
     }
 
     @Test
+    @DisplayName("a file that cannot be read is refused in whole sentences")
+    void unreadableFile() {
+        open("not a PDF at all".getBytes(StandardCharsets.UTF_8));
+        String refused = tools(EffectiveDocumentsConfig.TableFormat.CSV, 3).exportTable("report.pdf", "t1.1", null);
+        assertTrue(refused.startsWith("Could not") && refused.endsWith(".") && !refused.endsWith(".."), refused);
+    }
+
+    @Test
     @DisplayName("an unknown table lists the page's tables; a page without one says so; nothing is stored")
     void notFound() {
         open(RenderFixtures.ruledTable());

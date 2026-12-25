@@ -119,7 +119,7 @@ class DocumentToolsSearchTest {
 
     private static DocumentJob job(State state) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, CONV, BOOK, DocumentProcessing.STAGES, "h", state,
-                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, new Progress(4, List.of(), 0, 12, 0.0), null, NOW, NOW);
+                new ActingAs("user-1", List.of(), null), "user-1", null, null, 0, 0, 0, new Progress(4, List.of(), 0, 12, 0.0), null, NOW, NOW);
     }
 
     private DocumentTools tools(long guard, long maxScanBytes) {
@@ -570,7 +570,7 @@ class DocumentToolsSearchTest {
         @DisplayName("a ready index answers semantically, and the answer says so")
         void readyIsSemantic() {
             Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
-            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(indexing.request(BOOK, CONV, "user-1", index)).thenReturn(ready);
             when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenReturn(new DocumentSearchResult(Mode.SEMANTIC,
                     List.of("pump pressure"), List.of(new Passage(new PageSpan(4, 4), null, "pump text", 0.9)), 1,
                     List.of(new PageSpan(1, 20)), 0L, Cut.NONE));
@@ -579,15 +579,12 @@ class DocumentToolsSearchTest {
 
             assertTrue(answer.startsWith("Semantic search of 'book.pdf'"), answer);
             assertTrue(answer.contains("p4-4"), answer);
-            verify(indexing, never()).request(any(), any(), any(), any());
             assertEquals(null, registry.find(LexicalDocumentSearch.METER_SEARCH).tags("mode", "lexical").counter(), "no lexical search ran");
         }
 
         @Test
         @DisplayName("without an index yet, one is asked for and this search is lexical, saying so")
         void notRequestedAsksAndFallsBack() {
-            when(indexing.availability(BOOK, CONV, index))
-                    .thenReturn(new Availability(DocumentIndexing.State.NOT_REQUESTED, index, null, CONV, null, "it has no semantic index yet"));
             when(indexing.request(BOOK, CONV, "user-1", index))
                     .thenReturn(new Availability(DocumentIndexing.State.PENDING, index, null, CONV, null, "its semantic index is being built"));
 
@@ -600,10 +597,23 @@ class DocumentToolsSearchTest {
         }
 
         @Test
+        @DisplayName("a reason that is a sentence of its own does not end in two full stops")
+        void oneFullStop() {
+            when(indexing.request(BOOK, CONV, "user-1", index))
+                    .thenReturn(new Availability(DocumentIndexing.State.UNAVAILABLE, index, null, CONV, null,
+                            "its semantic index could not be built: The index stage failed."));
+
+            String answer = indexed().searchDocument("book.pdf", "page", null);
+
+            assertTrue(answer.startsWith("Semantic search is not available for this document: its semantic index could not be built: "
+                    + "The index stage failed. This search is lexical."), answer);
+        }
+
+        @Test
         @DisplayName("a semantic search that fails falls back to lexical and says so")
         void failureFallsBack() {
             Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
-            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(indexing.request(BOOK, CONV, "user-1", index)).thenReturn(ready);
             when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenThrow(new IllegalStateException("store down"));
 
             String answer = indexed().searchDocument("book.pdf", "page", null);

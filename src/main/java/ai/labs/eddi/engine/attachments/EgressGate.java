@@ -110,14 +110,17 @@ public class EgressGate {
                         "sending files needs a human approval, and this call was not approved"), NOT_FOUND(
                                 "not found; name a file exactly as it is listed"), AMBIGUOUS(
                                         "ambiguous: several files have this name; rename one of them to tell them apart"), PART(
-                                                "a part of a file cannot be sent; send the whole file"), OTHER_OWNER(
-                                                        "this file belongs to someone else and may not leave this deployment"), TEAM(
-                                                                "this file belongs to a team that does not allow sending its files out of this deployment"), MIME_TYPE(
-                                                                        "this kind of file may not be sent to this agent"), TOO_MANY(
-                                                                                "too many files for one call"), TOO_LARGE(
-                                                                                        "the files of this call are larger than this agent accepts"), UNAVAILABLE(
-                                                                                                "sending files is not available"), WITHHELD_UNKNOWN(
-                                                                                                        "whether this file may be sent could not be checked just now; try again");
+                                                "a part of a file cannot be sent; send the whole file"), DAMAGED(
+                                                        StoredFileProblem.DAMAGED.sentence()), UNREACHABLE(
+                                                                StoredFileProblem.UNREACHABLE.sentence()), OTHER_OWNER(
+                                                                        "this file belongs to someone else and may not leave this deployment"), TEAM(
+                                                                                "this file belongs to a team that does not allow sending its files out of this deployment"), MIME_TYPE(
+                                                                                        "this kind of file may not be sent to this agent"), TOO_MANY(
+                                                                                                "too many files for one call"), TOO_LARGE(
+                                                                                                        "the files of this call are larger than this agent accepts"), TOO_LARGE_TO_LOAD(
+                                                                                                                "this file is too large to be sent from here"), UNAVAILABLE(
+                                                                                                                        "sending files is not available"), WITHHELD_UNKNOWN(
+                                                                                                                                "whether this file may be sent could not be checked just now; try again");
 
         private final String text;
 
@@ -376,7 +379,8 @@ public class EgressGate {
             }
             if (matches.isEmpty()) {
                 boolean part = SelectorText.parse(raw, displayNames).hasPart();
-                refused.add(new ShareResult.Refused(name, (part ? Refusal.PART : Refusal.NOT_FOUND).text()));
+                refused.add(
+                        new ShareResult.Refused(name, (listing.incomplete() ? Refusal.UNREACHABLE : part ? Refusal.PART : Refusal.NOT_FOUND).text()));
                 continue;
             }
             if (matches.size() > 1) {
@@ -416,7 +420,7 @@ public class EgressGate {
             } catch (Exception e) {
                 LOGGER.warnf("Could not load an attachment of conversation '%s' for egress: %s", LogSanitizer.sanitize(conversationId),
                         e.getClass().getSimpleName());
-                return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), Refusal.NOT_FOUND.text())));
+                return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), notHandedOut(e).text())));
             }
             if (bytes == null) {
                 return new Outcome(List.of(), List.of(new ShareResult.Refused(entry.displayName(), Refusal.NOT_FOUND.text())));
@@ -429,6 +433,20 @@ public class EgressGate {
             files.add(new ClearedFile(entry.displayName(), entry.mimeType(), bytes, entry.selector()));
         }
         return new Outcome(files, List.of());
+    }
+
+    /**
+     * Why the store did not hand out a listed file: lost bytes and a store that
+     * does not answer are named, and so is a file above the memory guard (the store
+     * says that only to who may read it); anything else is "not found" (absent and
+     * not readable alike).
+     */
+    private static Refusal notHandedOut(Exception e) {
+        if (e instanceof IAttachmentStore.AttachmentTooLargeForMemoryException) {
+            return Refusal.TOO_LARGE_TO_LOAD;
+        }
+        return StoredFileProblem.of(e).map(problem -> problem == StoredFileProblem.DAMAGED ? Refusal.DAMAGED : Refusal.UNREACHABLE)
+                .orElse(Refusal.NOT_FOUND);
     }
 
     /**
@@ -460,7 +478,7 @@ public class EgressGate {
             }
             owner = store.ownerOf(storedRoot, conversationId);
         } catch (Exception e) {
-            return Refusal.NOT_FOUND;
+            return notHandedOut(e);
         }
         // A user id counts as "the same user" only when somebody authenticated it (I2):
         // a self-asserted id must not reach files another conversation owns.

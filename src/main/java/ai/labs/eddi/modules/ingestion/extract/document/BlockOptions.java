@@ -150,24 +150,33 @@ public record BlockOptions(Images images, Audio audio, Renders renders, Tables t
      * @param maxRenders
      *            most images this read renders; past it the rest become
      *            placeholders
-     * @param timeout
-     *            how long one read's renders may take once a render thread has
-     *            them. A page that alone runs past it calls
-     *            {@link ImageSink#renderTimedOut()}, as does work the executor has
-     *            to abandon; pages not reached in time become placeholders
-     * @param unavailable
-     *            null, or why nothing is rendered for this read — every page or
-     *            region that would be rendered becomes a placeholder saying so
+     * @param time
+     *            how long the read waits for a render thread and how long its
+     *            renders may then take. The page it stops is told to
+     *            {@link ImageSink#renderCut}. Pages not reached in time, or every
+     *            page when no thread is free, become placeholders
+     * @param maxReached
+     *            what a rendering past {@code maxRenders} is told, or null for
+     *            "this read's limit"
+     * @param limitReached
+     *            null, or why no renderings are made: one the sink already has is
+     *            still shown, every other becomes a placeholder saying so
      * @param sink
      *            where each rendered image goes
      */
     public record Renders(Pages pages, boolean tableRegions, int dpi, int maxEdgePx, long maxPixels, int maxRenders,
-            Duration timeout, String unavailable, ImageSink sink) {
+            RenderTime time, String maxReached, String limitReached, ImageSink sink) {
 
         public Renders {
             Objects.requireNonNull(pages, "pages");
-            Objects.requireNonNull(timeout, "timeout");
+            Objects.requireNonNull(time, "time");
             Objects.requireNonNull(sink, "sink");
+        }
+
+        /** With the full time, and as long again for a thread. */
+        public Renders(Pages pages, boolean tableRegions, int dpi, int maxEdgePx, long maxPixels, int maxRenders, Duration timeout,
+                String limitReached, ImageSink sink) {
+            this(pages, tableRegions, dpi, maxEdgePx, maxPixels, maxRenders, new RenderTime(timeout, null), null, limitReached, sink);
         }
 
         /** Whether anything at all may be rendered. */

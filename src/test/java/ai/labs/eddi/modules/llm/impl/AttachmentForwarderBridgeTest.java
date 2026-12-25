@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
@@ -45,6 +46,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -54,6 +56,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -86,6 +89,7 @@ class AttachmentForwarderBridgeTest {
     private final AtomicInteger transcribeCalls = new AtomicInteger();
     private final AtomicInteger describeCalls = new AtomicInteger();
     private EffectiveDocumentsConfig.Images requestedImages;
+    private Duration requestedRenderTime;
 
     @BeforeEach
     void setUp() {
@@ -115,8 +119,9 @@ class AttachmentForwarderBridgeTest {
         var structure = spy(new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none()));
         doAnswer(invocation -> {
             requestedImages = invocation.getArgument(3);
+            requestedRenderTime = invocation.<ReadTime>getArgument(7).forRenders();
             return invocation.callRealMethod();
-        }).when(structure).blocks(any(), any(), any(), any(), any(), any(), any());
+        }).when(structure).blocks(any(), any(), any(), any(), any(), any(), any(), any());
         var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), new AttachmentTextExtractor(50_000),
                 mock(OutboundHttp.class), new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
         forwarder.modalityBridge = new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
@@ -176,6 +181,25 @@ class AttachmentForwarderBridgeTest {
 
         send("{" + images + ",\"bridge\":{\"images\":{\"type\":\"openai\",\"parameters\":{\"modelName\":\"gpt-4o-mini\"}}}}");
         assertEquals(EffectiveDocumentsConfig.PageRender.ALWAYS, requestedImages.pageRender());
+    }
+
+    @Test
+    @DisplayName("a turn with almost no time left still sends the document: the audio's place says why, and rendering gets the turn's share")
+    void aTurnWithoutTimeStillSendsTheText() throws Exception {
+        String documents = """
+                {"images":{"mode":"EMBEDDED","pageRender":"ALWAYS"},"audio":{"extract":true},
+                 "bridge":{"audio":{"type":"openai","parameters":{"modelName":"whisper-1"},"pricePerMinute":0.006}}}
+                """;
+        memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() + 4_000);
+        String all = send(documents);
+
+        assertTrue(all.contains("not transcribed: " + DocumentModalityBridge.TURN_TIME_USED), all);
+        assertEquals(0, transcribeCalls.get());
+        assertTrue(requestedRenderTime.toMillis() <= 2_000, requestedRenderTime.toString());
+
+        memory.setTurnAbandonedAtEpochMs(0);
+        send(documents);
+        assertNull(requestedRenderTime, "nothing says how long the turn has: the operator's limit");
     }
 
     @Test

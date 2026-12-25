@@ -6,7 +6,9 @@ package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -23,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.BinaryOperator;
 
 /**
  * Extracts {@link Attachment} objects from the conversation context map.
@@ -261,6 +264,33 @@ public final class AttachmentContextExtractor {
          *             with a model-safe message when the part cannot be resolved
          */
         AttachmentSelector resolve(String storageRef, String conversationId, String unit, String pages, String split);
+
+        /**
+         * This resolver, naming why the background job that reads a file ended without
+         * a result, where a part cannot be resolved because the file is too large to
+         * load. The store has handed out neither that size nor this reason to a
+         * conversation that may not read the file.
+         *
+         * @param endedJob
+         *            how the reading job of the file ended, or {@code null}
+         *            ({@code DocumentProcessing#ended}); gets the reference as it was
+         *            sent and the conversation
+         */
+        default PartResolver namingEndedJob(BinaryOperator<String> endedJob) {
+            return (storageRef, conversationId, unit, pages, split) -> {
+                try {
+                    return resolve(storageRef, conversationId, unit, pages, split);
+                } catch (SelectorException e) {
+                    String ended = e.getCause() instanceof IAttachmentStore.AttachmentTooLargeForMemoryException
+                            ? endedJob.apply(storageRef, conversationId)
+                            : null;
+                    if (ended == null) {
+                        throw e;
+                    }
+                    throw new SelectorException(e.reason(), DocumentProcessing.ENDED + ended, e);
+                }
+            };
+        }
     }
 
     /**
@@ -362,11 +392,8 @@ public final class AttachmentContextExtractor {
                     }
                     out.add(att);
                     used++;
-                } catch (IAttachmentStore.AttachmentStoreException e) {
-                    // One fixed reason, never the store's own: its messages tell "not
-                    // found" from "belongs to another conversation", and this note is
-                    // conversation data a caller can read back (attachments:errors).
-                    errors.add("Stored attachment '" + att.getStorageRef() + "' could not be resolved: " + UNRESOLVABLE_STORED_ATTACHMENT);
+                } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                    errors.add("Stored attachment '" + att.getStorageRef() + "' could not be resolved: " + unresolvable(e));
                 }
             } else {
                 out.add(att);
@@ -378,6 +405,17 @@ public final class AttachmentContextExtractor {
                     + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
+    }
+
+    /**
+     * Why the store did not hand out a stored attachment: never its own words,
+     * which tell "not found" from "belongs to another conversation", and this is
+     * conversation data a caller can read back ({@code attachments:errors}). Lost
+     * bytes and a store that does not answer are named ({@link StoredFileProblem}).
+     */
+    public static String unresolvable(Exception failure) {
+        return StoredFileProblem.orThrow(failure).map(problem -> StringUtilities.endSentence(problem.sentence()))
+                .orElse(UNRESOLVABLE_STORED_ATTACHMENT);
     }
 
     /**

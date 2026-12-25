@@ -100,6 +100,11 @@ public class DocumentProcessing {
             return this == READY || this == PARTIAL || this == FAILED || this == CANCELLED;
         }
 
+        /** Whether the job ended without a result that can be read. */
+        public boolean failed() {
+            return this == FAILED || this == CANCELLED;
+        }
+
         /** Whether the document's structure and text are there to read. */
         public boolean readable() {
             return this == READY || this == PARTIAL;
@@ -135,6 +140,11 @@ public class DocumentProcessing {
             return new Status(phase, 0, null, List.of(), sentence);
         }
     }
+
+    /**
+     * What stands before {@link #ended} where it is the reason for something else.
+     */
+    public static final String ENDED = "reading it in the background ";
 
     private final Supplier<DocumentJobService> jobs;
     private final Supplier<IAttachmentStore> store;
@@ -224,6 +234,32 @@ public class DocumentProcessing {
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("Processing of a document could not be requested: %s", sanitize(e.getMessage()));
             return Status.of(Phase.UNAVAILABLE, "processing could not be started.");
+        }
+    }
+
+    /**
+     * How the reading job of {@code rootRef} ended when it brought no result
+     * ({@code failed: <reason>}), else {@code null}. Unlike
+     * {@link Status#sentence()}, it says nothing about another try: for a caller
+     * that reports the job and does not ask for one. Never throws.
+     */
+    public String ended(String rootRef) {
+        DocumentJobService service = jobs.get();
+        if (service == null) {
+            return null;
+        }
+        try {
+            // One read of the job: a second one can find it reopened and ended otherwise.
+            DocumentJob job = job(service, rootRef).orElse(null);
+            Phase phase = job != null ? statusOf(job).phase() : null;
+            if (phase == null || !phase.failed()) {
+                return null;
+            }
+            String how = phase == Phase.FAILED ? "failed" : "stopped";
+            return job.reason() != null ? how + ": " + job.reason() : how + ".";
+        } catch (RuntimeException e) {
+            LOGGER.debugf("How the processing of a document ended could not be read: %s", sanitize(e.getMessage()));
+            return null;
         }
     }
 

@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -115,6 +116,41 @@ class AttachmentShareServiceTest {
             assertTrue(r.resolved().isEmpty());
             assertEquals(4, r.refused().size());
             r.refused().forEach(x -> assertEquals(Refusal.NOT_FOUND.text(), x.reason()));
+        }
+
+        @Test
+        void storeThatDoesNotAnswer_isNotAMissingFile() throws Exception {
+            doThrow(new MongoTimeoutException("db:27017")).when(store).listAccessible(any());
+            var r = service.resolveNames(ConversationListing.of(SOURCE, store, Set.of(), List.of()), List.of("report.pdf", "1"));
+            assertEquals(List.of(Refusal.UNREACHABLE.text(), Refusal.UNREACHABLE.text()),
+                    r.refused().stream().map(ShareResult.Refused::reason).toList());
+            assertEquals(2.0, refused(Refusal.UNREACHABLE));
+
+            doThrow(new MongoTimeoutException("db:27017")).when(store).getMetadata(any(), any());
+            var result = service.share(SOURCE, listing, List.of(AttachmentSelector.wholeFile(REF_PDF)), TARGET, ShareReason.DELEGATION, open(),
+                    ShareParties.UNKNOWN);
+            assertEquals(List.of(new ShareResult.Refused(AttachmentShareService.UNKNOWN_FILE, Refusal.UNREACHABLE.text())), result.refused());
+        }
+
+        @Test
+        void aNameThatIsTheNumberOfAFileNotListed_saysGoneOnlyWhenTheStoreAnswered() {
+            var file = new ConversationListing.Entry("1", AttachmentSelector.wholeFile(REF_TXT), "text/plain", 5, false);
+            var numbers = List.of("an-entry-that-is-not-listed", file.key());
+            var whole = new ConversationListing(SOURCE, List.of(file), Set.of(), numbers, false);
+            var incomplete = new ConversationListing(SOURCE, List.of(file), Set.of(), numbers, true);
+            assertTrue(whole.nameNumberClash("1", Set.of(REF_TXT)).orElseThrow().contains("which is no longer available. "));
+            assertTrue(incomplete.nameNumberClash("1", Set.of(REF_TXT)).orElseThrow().contains("which is not available at the moment. "));
+        }
+
+        @Test
+        void numberOfAnIncompleteListing_keepsItsFile_andAMissingOneIsNotGone() {
+            var numbers = List.of("an-entry-the-store-did-not-answer-for", listing.entryForRoot(REF_PDF).orElseThrow().key());
+            var incomplete = new ConversationListing(SOURCE, listing.entries(), Set.of(), numbers, true);
+            assertEquals(List.of(AttachmentSelector.wholeFile(REF_PDF)), service.resolveNames(incomplete, List.of("2")).selectors());
+            for (String missing : List.of("1", "7")) {
+                assertEquals(Refusal.UNREACHABLE.text(), service.resolveNames(incomplete, List.of(missing)).refused().getFirst().reason());
+            }
+            assertTrue(service.resolveNames(listing.numberedAs(numbers), List.of("1")).refused().getFirst().reason().contains("no longer available"));
         }
 
         @Test

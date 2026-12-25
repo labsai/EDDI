@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -1407,7 +1408,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         // task's split, the one its describeDocument shows.
         var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
                 resolveAttachmentShareDepth(memory), Set.of(),
-                TurnCounter.onStep(memory, KEY_SHARES), DocumentStructureService.splitConfig(effective.split()));
+                TurnCounter.onStep(memory, KEY_SHARES), DocumentStructureService.splitConfig(effective.split()), ReadTime.of(memory));
         return new AttachmentShareBinding(memory, fileSharing.service(), fileSharing.store(), policy);
     }
 

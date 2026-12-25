@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.extract;
 
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -26,8 +27,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.zip.CRC32;
@@ -100,6 +104,7 @@ public final class PdfPageRenderer {
 
     private final RenderExecutor executor;
     private final ImageNormalizer normalizer;
+    private final InstantSource clock;
 
     /** On the shared executor. */
     public PdfPageRenderer() {
@@ -107,8 +112,17 @@ public final class PdfPageRenderer {
     }
 
     PdfPageRenderer(RenderExecutor executor, ImageNormalizer normalizer) {
+        this(executor, normalizer, InstantSource.system());
+    }
+
+    /**
+     * @param clock
+     *            what a render's time is measured with; tests let it run ahead
+     */
+    PdfPageRenderer(RenderExecutor executor, ImageNormalizer normalizer, InstantSource clock) {
         this.executor = Objects.requireNonNull(executor, "executor");
         this.normalizer = Objects.requireNonNull(normalizer, "normalizer");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /**
@@ -174,16 +188,36 @@ public final class PdfPageRenderer {
      * @param skippedImages
      *            images the pages draw that were left out because they failed a
      *            check; a rendering that left one out is not returned
-     * @param overran
-     *            whether one rendering alone ran past the deadline — a page that is
-     *            too slow to draw, which a caller takes as a reason to stop
-     *            rendering the document. A deadline reached between renderings only
-     *            leaves the rest unrendered
+     * @param given
+     *            how long the renderings could take, once a thread had them
+     * @param cut
+     *            the page the deadline stopped, or null when none was: not those
+     *            that were never begun
+     * @param failedPages
+     *            by page: how long drawing it took, of those that could not be
+     *            drawn for a reason of their own
      */
-    public record Result(List<Rendered> images, int skippedImages, boolean overran) {
+    public record Result(List<Rendered> images, int skippedImages, Duration given, Cut cut, Map<Integer, Duration> failedPages) {
         public Result {
             images = List.copyOf(images);
+            failedPages = Map.copyOf(failedPages);
         }
+    }
+
+    /**
+     * A page the deadline stopped.
+     *
+     * @param page
+     *            1-based; 0 when opening the document took the whole time
+     * @param had
+     *            how long it was drawn
+     * @param alone
+     *            whether no other page took the time and it still ran past the
+     *            deadline: a page that is too slow for {@code had}. One that others
+     *            were drawn before is only left, with the rest, for the next read
+     *            ({@link #OUT_OF_TIME})
+     */
+    public record Cut(int page, Duration had, boolean alone) {
     }
 
     /**
@@ -219,11 +253,12 @@ public final class PdfPageRenderer {
     /**
      * Renders {@code requests} from {@code pdf} on the executor. Once a render
      * thread has taken the work it has {@code timeout}: past it, the rendering in
-     * progress stops at its next check and is reported in {@link Result#overran()},
-     * and the requests not reached are returned as not rendered; what was rendered
-     * before is kept. The executor abandons the work only if it has not returned
-     * {@link #GRACE} after that — a rendering stuck inside one operator. Waiting
-     * for a thread takes at most {@code timeout} more ({@link RenderExecutor}).
+     * progress stops at its next check ({@link Result#cut()}), and the requests not
+     * reached are returned as not rendered; what was rendered before is kept. The
+     * executor abandons the work only if it has not returned {@link #GRACE} after
+     * that — a rendering stuck inside one operator; the renderings finished before
+     * that one are returned all the same. Waiting for a thread takes at most
+     * {@code timeout} more ({@link RenderExecutor}).
      *
      * @param limits
      *            the parser's scratch space and the decode budget of the render's
@@ -231,14 +266,128 @@ public final class PdfPageRenderer {
      */
     public RenderExecutor.Outcome<Result> render(byte[] pdf, List<Request> requests, Duration timeout, ExtractionLimits limits,
                                                  long maxPixels) {
+        return render(pdf, requests, new RenderTime(timeout, null), limits, maxPixels);
+    }
+
+    /**
+     * {@link #render(byte[], List, Duration, ExtractionLimits, long)} for a read
+     * whose waiting and drawing may have to share one time.
+     */
+    RenderExecutor.Outcome<Result> render(byte[] pdf, List<Request> requests, RenderTime time, ExtractionLimits limits, long maxPixels) {
         Objects.requireNonNull(pdf, "pdf");
         List<Request> work = List.copyOf(requests);
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         ImageLimits imageLimits = ImageLimits.defaults().withMaxPixels(maxPixels);
         // The deadline counts from when a render thread takes the work, as the
         // executor's does: time in the queue is not the document's fault.
-        return executor.run(abandoned -> renderHere(pdf, work, Instant.now().plus(timeout), abandoned, bounds, imageLimits),
-                timeout.plus(GRACE));
+        Progress progress = new Progress(clock);
+        var outcome = executor.<Result>run(
+                (abandoned, waited) -> renderHere(pdf, work, time.drawingAfter(waited), abandoned, bounds, imageLimits, progress),
+                waited -> time.timeoutAfter(waited, GRACE), time.maxWait());
+        if (outcome instanceof RenderExecutor.TimedOut<Result>) {
+            Result finished = progress.whenAbandoned(work);
+            return finished != null ? new RenderExecutor.Done<>(finished) : outcome;
+        }
+        return outcome;
+    }
+
+    /**
+     * How far one call's renderings are, written by the render thread and read by
+     * the caller when the executor gave up on that thread.
+     */
+    private static final class Progress {
+        private final InstantSource clock;
+        private final List<Rendered> done = new ArrayList<>();
+        private Duration given;
+        private Instant deadline;
+        private Instant drawingSince;
+        private Instant pageSince;
+        /** Whether a page is being drawn now; {@link #pageSince} stays after it. */
+        private boolean drawing;
+        private boolean drew;
+        private int skippedImages;
+        private Cut cut;
+        private final Map<Integer, Duration> failedPages = new HashMap<>();
+
+        Progress(InstantSource clock) {
+            this.clock = clock;
+        }
+
+        /** The document is open: from now on the time goes to its pages. */
+        synchronized void opened(Duration given, Instant deadline) {
+            this.given = given;
+            this.deadline = deadline;
+            this.drawingSince = clock.instant();
+        }
+
+        synchronized void begin() {
+            pageSince = clock.instant();
+            drawing = true;
+        }
+
+        synchronized void end(Rendered one, int skippedSoFar) {
+            done.add(one);
+            drew |= one.bytes() != null;
+            if (one.failure() != null && cut == null && pageSince != null) {
+                failedPages.merge(one.request().page(), Duration.between(pageSince, clock.instant()), Duration::plus);
+            }
+            skippedImages = skippedSoFar;
+            drawing = false;
+        }
+
+        synchronized void notBegun(Rendered one, int skippedSoFar) {
+            done.add(one);
+            skippedImages = skippedSoFar;
+        }
+
+        /**
+         * The deadline is over; when no page was begun, opening the document took it.
+         */
+        synchronized void outOfTime(Request request, int skippedSoFar) {
+            if (pageSince == null && cut == null) {
+                cut = new Cut(0, given, true);
+            }
+            notBegun(Rendered.failed(request, OUT_OF_TIME), skippedSoFar);
+        }
+
+        /** @return whether it had the time to itself */
+        synchronized boolean cut(Request request) {
+            cut = new Cut(request.page(), Duration.between(pageSince, deadline), alone());
+            return cut.alone();
+        }
+
+        /**
+         * Whether the page being drawn had the time to itself: nothing was drawn before
+         * it, and what was tried before it took next to nothing.
+         */
+        private boolean alone() {
+            return !drew && Duration.between(drawingSince, pageSince).multipliedBy(10)
+                    .compareTo(Duration.between(drawingSince, deadline)) <= 0;
+        }
+
+        synchronized Result result() {
+            return new Result(done, skippedImages, given, cut, failedPages);
+        }
+
+        /**
+         * What a call that never returned had finished; the page it is stuck in is the
+         * one that was cut, and none when it stopped between two pages. Null when it
+         * had not begun any.
+         */
+        synchronized Result whenAbandoned(List<Request> requests) {
+            if (pageSince == null) {
+                return null;
+            }
+            List<Rendered> all = new ArrayList<>(done);
+            if (drawing && all.size() < requests.size() && cut == null) {
+                Request stuck = requests.get(all.size());
+                all.add(Rendered.failed(stuck, cut(stuck) ? TOO_SLOW : OUT_OF_TIME));
+            }
+            for (Request missed : requests.subList(all.size(), requests.size())) {
+                all.add(Rendered.failed(missed, OUT_OF_TIME));
+            }
+            return new Result(all, skippedImages, given, cut, failedPages);
+        }
     }
 
     /**
@@ -251,8 +400,8 @@ public final class PdfPageRenderer {
     static final String OUT_OF_TIME = "the time this read may spend on renderings ran out; ask again for the rest";
 
     /**
-     * Why a rendering stopped: the page alone took longer than a read's renderings
-     * may.
+     * Why a rendering stopped: the page took longer than a read's renderings may,
+     * and had that time to itself.
      */
     static final String TOO_SLOW = "drawing it took longer than a read's renderings may take";
 
@@ -267,19 +416,26 @@ public final class PdfPageRenderer {
      * decode budget; each rendering then gets a budget of its own, so the images of
      * one page never eat into the next page's allowance.
      */
-    private Result renderHere(byte[] pdf, List<Request> requests, Instant deadline, BooleanSupplier abandoned, ExtractionLimits limits,
-                              ImageLimits imageLimits) {
+    private Result renderHere(byte[] pdf, List<Request> requests, Duration given, BooleanSupplier abandoned, ExtractionLimits limits,
+                              ImageLimits imageLimits, Progress progress) {
+        Instant deadline = clock.instant().plus(given);
         try {
             PDDocument document;
             try (var loading = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
                 document = BoundedPdfLoader.load(pdf, MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache);
                 try {
                     if (document.isEncrypted()) {
-                        throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
+                        throw new UnreadableDocumentException(PdfWindowReader.PROTECTED);
                     }
                     PdfStructureExtractor.requireReadablePageTree(document, deadline);
                 } catch (RuntimeException e) {
                     document.close();
+                    if (!abandoned.getAsBoolean() && clock.instant().isAfter(deadline)) {
+                        // Not a fault of the file's: said, so that the next reads do not all pay for it
+                        progress.opened(given, deadline);
+                        requests.forEach(request -> progress.outOfTime(request, 0));
+                        return progress.result();
+                    }
                     throw e;
                 }
                 if (loading.exceeded()) {
@@ -289,18 +445,19 @@ public final class PdfPageRenderer {
             }
             try (document) {
                 var renderer = new DeadlinePdfRenderer(document, deadline, abandoned, MAX_OPERATORS, imageLimits, normalizer);
-                List<Rendered> rendered = new ArrayList<>(requests.size());
                 long held = 0;
-                boolean overran = false;
+                boolean cut = false;
+                progress.opened(given, deadline);
                 for (Request request : requests) {
-                    if (overran || Instant.now().isAfter(deadline)) {
-                        rendered.add(Rendered.failed(request, OUT_OF_TIME));
+                    if (cut || clock.instant().isAfter(deadline)) {
+                        progress.outOfTime(request, renderer.skippedImages());
                         continue;
                     }
                     if (held >= MAX_ENCODED_BYTES_PER_CALL) {
-                        rendered.add(Rendered.failed(request, OVER_CALL_BYTES));
+                        progress.notBegun(Rendered.failed(request, OVER_CALL_BYTES), renderer.skippedImages());
                         continue;
                     }
+                    progress.begin();
                     Rendered one;
                     try (var budget = PdfDecodeBudget.open(limits.maxDecodedBytes())) {
                         int skippedBefore = renderer.skippedImages();
@@ -313,15 +470,18 @@ public final class PdfPageRenderer {
                         }
                     }
                     if (TOO_SLOW.equals(one.failure())) {
-                        overran = true;
+                        cut = true;
+                        if (!progress.cut(request)) {
+                            one = Rendered.failed(request, OUT_OF_TIME);
+                        }
                     }
                     if (one.bytes() != null) {
                         held += one.bytes().length;
                     }
-                    rendered.add(one);
+                    BoundedPdfLoader.requireWithinCap(document);
+                    progress.end(one, renderer.skippedImages());
                 }
-                BoundedPdfLoader.requireWithinCap(document);
-                return new Result(rendered, renderer.skippedImages(), overran);
+                return progress.result();
             }
         } catch (IOException e) {
             throw new UnreadableDocumentException("This file could not be read as a PDF.", e);
@@ -365,7 +525,7 @@ public final class PdfPageRenderer {
             }
             renderer.forPage(request.page());
             renderer.renderPageToGraphics(request.page() - 1, graphics, size.scale());
-            if (Instant.now().isAfter(deadline)) {
+            if (clock.instant().isAfter(deadline)) {
                 // PDFBox swallowed the drawer's stop somewhere: the page is not whole
                 return Rendered.failed(request, TOO_SLOW);
             }
@@ -373,14 +533,14 @@ public final class PdfPageRenderer {
             if (abandoned.getAsBoolean()) {
                 throw stopped; // the executor has given up on this render
             }
-            return Rendered.failed(request, Instant.now().isAfter(deadline) ? TOO_SLOW : "drawing it takes more steps than one image may");
+            return Rendered.failed(request, clock.instant().isAfter(deadline) ? TOO_SLOW : "drawing it takes more steps than one image may");
         } catch (IOException | RuntimeException e) {
             // a decode budget passed here is this rendering's own: the caller turns it
             // into this request's refusal
             if (abandoned.getAsBoolean()) {
                 throw new DeadlinePageDrawer.RenderStopped("render stopped");
             }
-            if (Instant.now().isAfter(deadline)) {
+            if (clock.instant().isAfter(deadline)) {
                 return Rendered.failed(request, TOO_SLOW);
             }
             LOGGER.debugf("A PDF page could not be rendered: %s", e.getClass().getSimpleName());

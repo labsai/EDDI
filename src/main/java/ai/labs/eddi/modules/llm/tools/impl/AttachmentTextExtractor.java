@@ -52,6 +52,14 @@ public class AttachmentTextExtractor {
      */
     public static final int DEFAULT_MAX_CHARS = 50_000;
 
+    /**
+     * Put before the text of a PDF that opens without a password but is encrypted
+     * by an owner password: the paths that read tables, figures and audio refuse
+     * such a file, and text alone would look like all there is.
+     */
+    static final String PROTECTED_NOTE = "[This PDF is protected by an owner password: only its text is shown here. Its tables, figures "
+            + "and embedded audio cannot be read; a copy without the protection is needed for them.]\n\n";
+
     private static final String TRUNCATION_MARK = "\n\n[Content truncated - showing first ";
     private static final String TRUNCATION_SUFFIX_FMT = TRUNCATION_MARK + "%d characters]";
 
@@ -148,8 +156,18 @@ public class AttachmentTextExtractor {
      * gigabytes of temp file and heap.
      */
     private <T> T withDecodeBudget(byte[] pdfBytes, String failure, PdfOperation<T> operation) throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, failure, null, operation);
+    }
+
+    private <T> T withDecodeBudget(byte[] pdfBytes, String failure, Instant until, PdfOperation<T> operation)
+            throws AttachmentExtractionException {
+        // The limits below are looked at as the read goes, which a small file can
+        // finish between two looks: one whose time is up does not start.
+        if (until != null && !Instant.now().isBefore(until)) {
+            throw new AttachmentExtractionException(failure + ": there is no time left to read it");
+        }
         try {
-            PdfStreamBudget.requireWithin(pdfBytes, maxStreamBytes, Instant.now().plus(PRE_SCAN_DURATION));
+            PdfStreamBudget.requireWithin(pdfBytes, maxStreamBytes, Instant.now().plus(atMost(PRE_SCAN_DURATION, until)));
         } catch (UnreadableDocumentException e) {
             throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
         }
@@ -173,6 +191,18 @@ public class AttachmentTextExtractor {
         } catch (UnreadableDocumentException e) {
             throw new AttachmentExtractionException(failure + ": " + e.getMessage(), e);
         }
+    }
+
+    /** {@code limit}, cut to what is left until {@code until} when there is one. */
+    private static Duration atMost(Duration limit, Instant until) {
+        if (until == null) {
+            return limit;
+        }
+        Duration left = Duration.between(Instant.now(), until);
+        if (left.compareTo(limit) >= 0) {
+            return limit;
+        }
+        return left.isNegative() ? Duration.ZERO : left;
     }
 
     private static AttachmentExtractionException tooMuchToDecode(String failure, PdfDecodeBudget.Budget budget, Throwable cause) {
@@ -264,13 +294,22 @@ public class AttachmentTextExtractor {
      * Extract all text from a PDF, capped to {@code maxChars}.
      */
     public String extractPdfText(byte[] pdfBytes, int maxChars) throws AttachmentExtractionException {
-        int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract text from PDF", () -> extractAllPages(pdfBytes, cap));
+        return extractPdfText(pdfBytes, maxChars, null);
     }
 
-    private String extractAllPages(byte[] pdfBytes, int cap) throws IOException {
+    /**
+     * {@link #extractPdfText(byte[], int)} for a read that must end by
+     * {@code until}.
+     */
+    public String extractPdfText(byte[] pdfBytes, int maxChars, Instant until) throws AttachmentExtractionException {
+        int cap = maxChars > 0 ? maxChars : defaultMaxChars;
+        return withDecodeBudget(pdfBytes, "Failed to extract text from PDF", until,
+                () -> extractAllPages(pdfBytes, cap, atMost(EXTRACTION_DEADLINE, until)));
+    }
+
+    private String extractAllPages(byte[] pdfBytes, int cap, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
-            PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, EXTRACTION_DEADLINE, (long) cap + GLYPH_SLACK);
+            PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, deadline, (long) cap + GLYPH_SLACK);
             // Stop at the page cap: a document with tens of thousands of pages would
             // otherwise have every page extracted into memory before the character
             // cap trims the result. Extracting only up to the cap bounds both.
@@ -282,7 +321,7 @@ public class AttachmentTextExtractor {
             BoundedPdfLoader.requireWithinCap(document);
             LOGGER.debugf("Extracted %d characters from PDF (%d of %d pages)",
                     text.length(), lastPage, totalPages);
-            return cap(text, cap);
+            return noted(document, cap(text, cap));
         }
     }
 
@@ -294,8 +333,18 @@ public class AttachmentTextExtractor {
      */
     public String extractPdfText(byte[] pdfBytes, int startPage, int endPage, int maxChars)
             throws AttachmentExtractionException {
+        return extractPdfText(pdfBytes, startPage, endPage, maxChars, null);
+    }
+
+    /**
+     * {@link #extractPdfText(byte[], int, int, int)} for a read that must end by
+     * {@code until}: its own time limits, cut to what is left until then.
+     */
+    public String extractPdfText(byte[] pdfBytes, int startPage, int endPage, int maxChars, Instant until)
+            throws AttachmentExtractionException {
         int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", () -> extractPageRange(pdfBytes, startPage, endPage, cap, false));
+        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", until,
+                () -> extractPageRange(pdfBytes, startPage, endPage, cap, false, atMost(EXTRACTION_DEADLINE, until)));
     }
 
     /**
@@ -304,14 +353,18 @@ public class AttachmentTextExtractor {
      * blocks of a document's parts use — instead of the order the content stream
      * draws them. The same caps and refusals apply. {@code readDocumentUnit} reads
      * with it, so a page reaches the model in one order whichever path it takes.
+     *
+     * @param until
+     *            when the read must end; null for its own limits only
      */
-    public String extractPdfTextInReadingOrder(byte[] pdfBytes, int startPage, int endPage, int maxChars)
+    public String extractPdfTextInReadingOrder(byte[] pdfBytes, int startPage, int endPage, int maxChars, Instant until)
             throws AttachmentExtractionException {
         int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", () -> extractPageRange(pdfBytes, startPage, endPage, cap, true));
+        return withDecodeBudget(pdfBytes, "Failed to extract PDF pages", until,
+                () -> extractPageRange(pdfBytes, startPage, endPage, cap, true, atMost(EXTRACTION_DEADLINE, until)));
     }
 
-    private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap, boolean readingOrder)
+    private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap, boolean readingOrder, Duration deadline)
             throws IOException, AttachmentExtractionException {
         try (PDDocument document = loadPdf(pdfBytes)) {
             int totalPages = document.getNumberOfPages();
@@ -324,14 +377,14 @@ public class AttachmentTextExtractor {
             // page of a document with any number of them.
             effectiveEnd = (int) Math.min(effectiveEnd, (long) startPage + maxPages - 1);
 
-            BoundedTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, EXTRACTION_DEADLINE, (long) cap + GLYPH_SLACK);
+            BoundedTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, deadline, (long) cap + GLYPH_SLACK);
             stripper.setStartPage(startPage);
             stripper.setEndPage(effectiveEnd);
             String text = readingOrder ? stripper.getTextInReadingOrder(document) : stripper.getText(document);
             BoundedPdfLoader.requireWithinCap(document);
             LOGGER.debugf("Extracted text from PDF pages %d-%d (%d characters)",
                     startPage, effectiveEnd, text.length());
-            return cap(text, cap);
+            return noted(document, cap(text, cap));
         }
     }
 
@@ -339,7 +392,14 @@ public class AttachmentTextExtractor {
      * Extract structural metadata from a PDF (page count + document information).
      */
     public PdfInfo extractPdfInfo(byte[] pdfBytes) throws AttachmentExtractionException {
-        return withDecodeBudget(pdfBytes, "Failed to read PDF information", () -> readPdfInfo(pdfBytes));
+        return extractPdfInfo(pdfBytes, null);
+    }
+
+    /**
+     * {@link #extractPdfInfo(byte[])} for a read that must end by {@code until}.
+     */
+    public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
+        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until, () -> readPdfInfo(pdfBytes));
     }
 
     private static PdfInfo readPdfInfo(byte[] pdfBytes) throws IOException {
@@ -354,6 +414,11 @@ public class AttachmentTextExtractor {
             BoundedPdfLoader.requireWithinCap(document);
             return new PdfInfo(pages, title, author, subject, creator, creationDate);
         }
+    }
+
+    /** {@code text} with {@link #PROTECTED_NOTE} where it applies. */
+    private static String noted(PDDocument document, String text) {
+        return document.isEncrypted() && !text.isBlank() ? PROTECTED_NOTE + text : text;
     }
 
     private String cap(String text, int maxChars) {

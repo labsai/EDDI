@@ -15,6 +15,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
@@ -33,6 +34,7 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +42,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -56,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -197,6 +201,8 @@ import java.util.TreeSet;
  */
 @ApplicationScoped
 public class PdfStructureExtractor {
+
+    private static final Logger LOGGER = Logger.getLogger(PdfStructureExtractor.class);
 
     /**
      * How the closing note of a block read starts when the read stopped inside a
@@ -573,12 +579,146 @@ public class PdfStructureExtractor {
         }
         ExtractionLimits bounds = limits == null ? ExtractionLimits.defaults() : limits;
         BlockOptions blockOptions = options == null ? BlockOptions.textOnly() : options;
-        BlockRead read = guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> {
-            var blockRead = new BlockRead(unit, pageNumbers.size(), blockOptions, bounds, normalizer, true);
+        Instant end = Instant.now().plus(bounds.maxDuration());
+        BlockRead read;
+        try {
+            read = read(pdf, unit, blockOptions, bounds, preFilter, Map.of());
+        } catch (TooMuchToDecodeException e) {
+            read = readWithoutHeavyPages(pdf, unit, blockOptions, bounds, end, e);
+        }
+        return read.finish(pdf, renderer);
+    }
+
+    private BlockRead read(byte[] pdf, DocumentUnit unit, BlockOptions options, ExtractionLimits bounds, boolean preFilter,
+                           Map<Integer, Long> leftOut) {
+        return guarded(pdf, bounds, preFilter, (document, pageNumbers, deadline) -> {
+            for (int page : leftOut.keySet()) {
+                // This copy is read once: a page without a program is passed over.
+                document.getPage(page - 1).getCOSObject().removeItem(COSName.CONTENTS);
+            }
+            var blockRead = new BlockRead(unit, pageNumbers.size(), options, bounds, normalizer, true);
             blockRead.pages(document, unit.firstPage(), blockRead.last(), deadline);
+            blockRead.name(leftOut, bounds.maxDecodedBytes());
             return blockRead;
         });
-        return read.finish(pdf, renderer);
+    }
+
+    /**
+     * How often a read decodes a page's program at most: for its text, its images,
+     * its regions and its tables. One that is a single stream is decoded less often
+     * than an array of streams.
+     */
+    private static final int STREAM_PASSES = 3;
+    private static final int ARRAY_PASSES = 7;
+
+    /**
+     * The read once more, after its pages expanded to more than the decode budget:
+     * without the ones whose programs take the most, so that one page of tens of
+     * megabytes does not cost the others. Each is named instead. The budget is the
+     * same as for any read, and both reads together have one read's time.
+     *
+     * @throws PagesTooLargeException
+     *             when no page would be left
+     * @throws TooMuchToDecodeException
+     *             {@code failure} itself when it is not the pages' programs
+     */
+    private BlockRead readWithoutHeavyPages(byte[] pdf, DocumentUnit unit, BlockOptions options, ExtractionLimits bounds, Instant end,
+                                            TooMuchToDecodeException failure) {
+        int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + bounds.maxParts() - 1);
+        Map<Integer, Long> heavy = guarded(pdf, bounds.withMaxDuration(left(end, failure)), false,
+                (document, pageNumbers, deadline) -> heavyPages(document, unit.firstPage(), Math.min(last, pageNumbers.size()),
+                        bounds.maxDecodedBytes(), deadline));
+        if (heavy.isEmpty()) {
+            throw failure;
+        }
+        if (heavy.size() > last - unit.firstPage()) {
+            throw new PagesTooLargeException(heavy.size(), bounds.maxDecodedBytes(), failure);
+        }
+        LOGGER.infof("%d of %d pages of a stored PDF are left out of a read: their programs expand to too much", heavy.size(),
+                last - unit.firstPage() + 1);
+        return read(pdf, unit, options, bounds.withMaxDuration(left(end, failure)), false, heavy);
+    }
+
+    private static Duration left(Instant end, TooMuchToDecodeException failure) {
+        Duration left = Duration.between(Instant.now(), end);
+        if (left.isNegative() || left.isZero()) {
+            throw failure;
+        }
+        return left;
+    }
+
+    /**
+     * The pages to leave out so that what the programs of the others take of a read
+     * fits into {@code budget}, the largest first, with what each takes: more than
+     * {@code budget} when a read of the page alone would not do either.
+     * <p>
+     * What is inflated here to measure is not kept. Each page is first measured up
+     * to its even share of {@code budget}, so that a few large programs do not use
+     * up what the ordinary pages behind them need; then the larger ones, in page
+     * order, with {@code budget} once more. Those it does not reach are left out
+     * too.
+     */
+    private static Map<Integer, Long> heavyPages(PDDocument document, int from, int to, long budget, Instant deadline) {
+        long share = budget / Math.max(1, to - from + 1);
+        long unmeasured = budget;
+        long sum = 0;
+        Map<Integer, Long> taken = new HashMap<>();
+        for (int page = from; page <= to; page++) {
+            PDPage read = document.getPage(page - 1);
+            int passes = read.getCOSObject().getDictionaryObject(COSName.CONTENTS) instanceof COSArray ? ARRAY_PASSES : STREAM_PASSES;
+            long alone = budget / passes;
+            long most = Math.min(alone, share);
+            long size = programSize(read, most, deadline);
+            if (size > most && most < alone) {
+                most = Math.min(alone, unmeasured);
+                size = most > share ? programSize(read, most, deadline) : size;
+                unmeasured -= Math.min(size, unmeasured);
+            }
+            long takes = size * passes;
+            if (size > most) {
+                takes = most == alone ? budget + 1 : budget; // too much alone, or not known
+            }
+            taken.put(page, takes);
+            sum += takes;
+        }
+        Map<Integer, Long> heavy = new TreeMap<>();
+        for (var page : taken.entrySet().stream().sorted(Map.Entry.<Integer, Long>comparingByValue().reversed()).toList()) {
+            if (sum <= budget) {
+                break;
+            }
+            heavy.put(page.getKey(), page.getValue());
+            sum -= page.getValue();
+        }
+        return heavy;
+    }
+
+    /**
+     * @throws UnreadableDocumentException
+     *             once the deadline is over: a size measured until then says
+     *             nothing
+     */
+    private static long programSize(PDPage page, long max, Instant deadline) {
+        long size = PdfPageDamage.programSize(page, max, deadline);
+        requireBefore(deadline);
+        return size;
+    }
+
+    /**
+     * What the pages asked for draw is alone more than one read may take: neither
+     * splitting the file nor leaving out its attachments helps.
+     */
+    public static final class PagesTooLargeException extends UnreadableDocumentException {
+        PagesTooLargeException(int pages, long maxBytes, Throwable cause) {
+            super((pages == 1 ? "this page needs" : "these pages need") + " more memory to read than is allowed (" + maxBytes / (1024 * 1024)
+                    + " MB)", cause);
+        }
+    }
+
+    /** The decode budget of a read is spent. */
+    private static final class TooMuchToDecodeException extends UnreadableDocumentException {
+        TooMuchToDecodeException(String message) {
+            super(message);
+        }
     }
 
     /**
@@ -881,8 +1021,8 @@ public class PdfStructureExtractor {
         return result;
     }
 
-    private static UnreadableDocumentException tooMuchToDecode(PdfDecodeBudget.Budget budget) {
-        return new UnreadableDocumentException("This PDF expands to more than " + budget.max() / (1024 * 1024)
+    private static TooMuchToDecodeException tooMuchToDecode(PdfDecodeBudget.Budget budget) {
+        return new TooMuchToDecodeException("This PDF expands to more than " + budget.max() / (1024 * 1024)
                 + " MB while it is read, which is more than one document may take. If the file is genuine, "
                 + "split it, or save a copy without embedded attachments.");
     }
@@ -894,7 +1034,7 @@ public class PdfStructureExtractor {
         try (PDDocument document = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (document.isEncrypted()) {
-                throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
+                throw new UnreadableDocumentException(PdfWindowReader.PROTECTED);
             }
             requireReadablePageTree(document, deadline);
             Map<COSDictionary, Integer> pageNumbers = numberPages(document, deadline);
@@ -1386,10 +1526,12 @@ public class PdfStructureExtractor {
         private final BlockOptions.Renders renders;
         /** The renders this read asked for, in reading order. */
         private final List<PdfPageRenderer.Request> pending = new ArrayList<>();
-        /** Render requests made or found already kept, toward {@code maxRenders}. */
-        private int renderCount;
+        /** Renderings asked for of pages never tried before. */
+        private int untried;
         /** The open document and the window's regions, while a window is read. */
         private PDDocument document;
+        /** When the window being read must be done. */
+        private Instant windowEnd;
         private Map<Integer, RuledRegionFinder.PageRegions> regions = Map.of();
         /** The unit's tables, or null when tables are not detected. */
         private final PageTables tables;
@@ -1433,6 +1575,7 @@ public class PdfStructureExtractor {
 
         /** Reads pages {@code from..to}, which must follow the pages read so far. */
         void pages(PDDocument document, int from, int to, Instant deadline) throws IOException {
+            this.windowEnd = deadline;
             if (stopped) {
                 return;
             }
@@ -1580,6 +1723,21 @@ public class PdfStructureExtractor {
             read = last;
         }
 
+        /** Says of each page that was left out, among those read, that it was. */
+        void name(Map<Integer, Long> leftOut, long budget) {
+            for (var left : leftOut.entrySet()) {
+                int page = left.getKey();
+                if (page <= read) {
+                    int at = 0;
+                    while (at < blocks.size() && blocks.get(at).page() < page) {
+                        at++;
+                    }
+                    blocks.add(at, new NoteBlock(page, 0f, 0, "[Page " + page + " " + PAGE_TOO_LARGE
+                            + (left.getValue() <= budget ? " " + PAGE_ALONE : "") + "]"));
+                }
+            }
+        }
+
         private boolean take(int page, List<Block> pageBlocks) {
             for (Block block : pageBlocks) {
                 characters += textLength(block);
@@ -1636,7 +1794,15 @@ public class PdfStructureExtractor {
             // The page's images need its lines for their captions, so the lines are
             // cleared only after them. A page rendered whole takes none of its embedded
             // images: they are in the rendering.
-            List<Block> rendered = renders == null ? List.of() : renderBlocks(page, lines, found);
+            // A page the parser could not read has no text and draws as white paper: said,
+            // rather than shown as if the document had a blank page there.
+            boolean unreadable = lines.isEmpty() && PdfPageDamage.unreadable(document.getPage(page - 1), windowEnd);
+            List<Block> rendered;
+            if (unreadable) {
+                rendered = List.of(new NoteBlock(page, 0f, 0, "[Page " + page + " " + PAGE_UNREADABLE + "]"));
+            } else {
+                rendered = renders == null ? List.of() : renderBlocks(page, lines, found);
+            }
             boolean wholePage = !rendered.isEmpty() && rendered.getFirst() instanceof ImageBlock first
                     && first.origin() == ImageBlock.Origin.PAGE_RENDER;
             List<Block> extra = new ArrayList<>(rendered);
@@ -1747,44 +1913,76 @@ public class PdfStructureExtractor {
         /** One rendering's block: kept already, asked for, or a placeholder. */
         private Block render(int page, PdfPageRenderer.Region region, String imageId, ImageBlock.Origin origin, float widthPt,
                              float heightPt, float y, String caption) {
-            if (renders.unavailable() != null) {
-                return renderPlaceholder(page, y, caption, origin, renders.unavailable());
-            }
             PdfPageRenderer.Size size = PdfPageRenderer.size(widthPt, heightPt, renders.dpi(), renders.maxEdgePx(), renders.maxPixels());
             if (renders.sink().has(imageId, renders.dpi())) {
                 return new ImageBlock(page, y, 0, imageId, size.width(), size.height(), caption, origin);
             }
-            if (renderCount >= renders.maxRenders()) {
-                return renderPlaceholder(page, y, caption, origin, "this read's limit of " + renders.maxRenders()
-                        + (renders.maxRenders() == 1 ? " rendering" : " renderings") + " was reached");
+            if (renders.limitReached() != null) {
+                return renderPlaceholder(page, y, caption, origin, renders.limitReached());
             }
-            renderCount++;
+            String notNow = renders.sink().whyNotRendered(page);
+            if (notNow != null) {
+                return renderPlaceholder(page, y, caption, origin, notNow);
+            }
+            // A page tried before gets a slot only when those never tried leave one, which
+            // is known at the end: pages that fail each time would else keep the others
+            // from ever being drawn.
+            if (renders.sink().renderTimeHad(page).isZero() && ++untried > renders.maxRenders()) {
+                return renderPlaceholder(page, y, caption, origin, maxReached());
+            }
             pending.add(new PdfPageRenderer.Request(page, region, imageId, origin, size));
             return new ImageBlock(page, y, 0, imageId, size.width(), size.height(), caption, origin);
+        }
+
+        private String maxReached() {
+            return renders.maxReached() != null
+                    ? renders.maxReached()
+                    : "this read's limit of " + renders.maxRenders() + (renders.maxRenders() == 1 ? " rendering" : " renderings") + " was reached";
         }
 
         /**
          * Renders what the read asked for, on the render executor, and puts each
          * outcome where its block stands: the image kept by the sink, or a placeholder
          * saying why not. A page too slow to draw, or work the executor abandoned, is
-         * told to the sink, which disables rendering for the document.
+         * told to the sink.
          */
         private void renderPending(byte[] pdf, PdfPageRenderer pageRenderer, List<Block> result) {
             ImageSink sink = renders.sink();
+            // Pages never tried first, then those with the least time so far, then those
+            // that failed, each in page order: a slow page costs a read only what the
+            // others leave of it, and pages that fail each time cost it nothing.
+            Map<Integer, Duration> had = new HashMap<>();
+            Map<Integer, Boolean> failed = new HashMap<>();
+            for (PdfPageRenderer.Request request : pending) {
+                had.computeIfAbsent(request.page(), sink::renderTimeHad);
+                failed.computeIfAbsent(request.page(), sink::renderFailedBefore);
+            }
+            pending.sort(Comparator.comparing((PdfPageRenderer.Request request) -> failed.get(request.page()))
+                    .thenComparing(request -> had.get(request.page())));
             Map<String, String> failures = new HashMap<>();
             Map<String, int[]> sizes = new HashMap<>();
-            String all = null;
-            var outcome = pageRenderer.render(pdf, pending, renders.timeout(), limits, renders.maxPixels());
+            List<PdfPageRenderer.Request> now = pending.subList(0, Math.min(pending.size(), renders.maxRenders()));
+            for (PdfPageRenderer.Request later : pending.subList(now.size(), pending.size())) {
+                failures.put(later.imageId(), maxReached());
+            }
+            // What reading the file took of the turn is no longer there to draw in.
+            RenderTime time = renders.time().startingAt(Instant.now());
+            String all = time.noTimeLeft() ? RENDER_NO_TIME : null;
+            // Nothing to draw, nothing to open: an opening that ran out of time would be
+            // recorded against the whole document.
+            var outcome = all == null && !now.isEmpty() ? pageRenderer.render(pdf, now, time, limits, renders.maxPixels()) : null;
             if (outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null) {
-                if (done.value().overran()) {
-                    // one page alone took longer than a read's renderings may: the
-                    // document is not rendered again; what was rendered is kept
-                    sink.renderTimedOut();
-                }
+                PdfPageRenderer.Cut cut = done.value().cut();
+                boolean shortened = time.shortened(done.value().given());
+                boolean wholeLimit = !shortened && cut != null && time.nearlyWhole(cut.had());
                 for (PdfPageRenderer.Rendered one : done.value().images()) {
                     PdfPageRenderer.Request request = one.request();
                     if (one.failure() != null) {
-                        failures.put(request.imageId(), one.failure());
+                        String why = one.failure();
+                        if (PdfPageRenderer.TOO_SLOW.equals(why) && !wholeLimit) {
+                            why = shortened ? RENDER_NO_TIME : PdfPageRenderer.OUT_OF_TIME;
+                        }
+                        failures.put(request.imageId(), why);
                         continue;
                     }
                     ImageSink.Kept kept = sink.accept(new ExtractedImage(request.imageId(), request.page(), one.bytes(), one.mimeType(),
@@ -1796,16 +1994,32 @@ public class PdfStructureExtractor {
                         sizes.put(request.imageId(), new int[]{one.width(), one.height()});
                     }
                 }
-            } else if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result>) {
-                sink.renderTimedOut();
-                all = RENDER_TIMED_OUT;
+                done.value().failedPages().forEach(sink::renderFailed);
+                if (cut != null && cut.page() == 0) {
+                    all = notOpened(time, done.value().given());
+                } else if (cut != null) {
+                    sink.renderCut(cut.page(), cut.had(), cut.alone(), done.value().given());
+                    // "Ask again" only where asking again brings something.
+                    for (PdfPageRenderer.Rendered one : done.value().images()) {
+                        String why = failures.get(one.request().imageId());
+                        String notNow = PdfPageRenderer.OUT_OF_TIME.equals(why) || RENDER_NO_TIME.equals(why)
+                                ? sink.whyNotRendered(one.request().page())
+                                : null;
+                        if (notNow != null) {
+                            failures.put(one.request().imageId(), notNow);
+                        }
+                    }
+                }
+            } else if (outcome instanceof RenderExecutor.TimedOut<PdfPageRenderer.Result> late) {
+                // Before any page: the document itself could not be opened in this time.
+                all = notOpened(time, time.drawingAfter(late.waited()));
             } else if (outcome instanceof RenderExecutor.Failed<PdfPageRenderer.Result>) {
                 all = PdfPageRenderer.COULD_NOT_RENDER;
-            } else {
+            } else if (all == null) {
                 // Busy, or started only once the caller had gone
                 all = RENDER_BUSY;
             }
-            for (PdfPageRenderer.Request request : pending) {
+            for (PdfPageRenderer.Request request : now) {
                 if (all != null) {
                     failures.put(request.imageId(), all);
                 } else if (!sizes.containsKey(request.imageId()) && !failures.containsKey(request.imageId())) {
@@ -1826,6 +2040,12 @@ public class PdfStructureExtractor {
                             image.origin()));
                 }
             }
+        }
+
+        /** The document could not be opened in this time: what to say of its pages. */
+        private String notOpened(RenderTime time, Duration given) {
+            renders.sink().renderCut(0, given, true, given);
+            return time.shortened(given) ? RENDER_NO_TIME : RENDER_TIMED_OUT;
         }
 
         /** The blocks read, with a note at the end when the read stopped early. */
@@ -1869,8 +2089,20 @@ public class PdfStructureExtractor {
         return read.finish(null, null);
     }
 
+    /** What the note in place of a page says that is too much for the read. */
+    static final String PAGE_TOO_LARGE = "is not included: what it draws expands to more data than one read of these pages may take. It "
+            + "is not blank.";
+    /** Added when a read of that page alone may do. */
+    static final String PAGE_ALONE = "Asked for by itself, it may be readable.";
+
+    /** What the note in place of a damaged page says of it. */
+    static final String PAGE_UNREADABLE = "could not be read: its content is damaged in the file. It may not be blank.";
+
     /** Why no page of this read was rendered: it timed out. */
     static final String RENDER_TIMED_OUT = "rendering this document took too long, so its pages are not rendered again";
+
+    /** Why a page of this read was not rendered: the turn had little time left. */
+    public static final String RENDER_NO_TIME = "the time limit of this turn left no more time to draw it; ask again to see it";
 
     /** Why no page of this read was rendered: every render thread is taken. */
     static final String RENDER_BUSY = "the server is busy rendering other documents; ask again later";

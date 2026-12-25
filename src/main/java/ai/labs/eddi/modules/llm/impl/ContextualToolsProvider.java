@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -117,6 +118,9 @@ class ContextualToolsProvider implements ToolSourceProvider {
      */
     private DocumentSettings documentSettings;
 
+    /** Says why a large PDF's reading job ended; {@code null} says nothing. */
+    private DocumentProcessing processing;
+
     ContextualToolsProvider(IUserMemoryStore userMemoryStore, IAttachmentStore attachmentStore,
             AttachmentTextExtractor attachmentTextExtractor) {
         this(userMemoryStore, attachmentStore, attachmentTextExtractor, null);
@@ -147,6 +151,12 @@ class ContextualToolsProvider implements ToolSourceProvider {
      */
     ContextualToolsProvider withDocumentSettings(DocumentSettings settings) {
         this.documentSettings = settings;
+        return this;
+    }
+
+    /** The background processing of large PDFs. Returns this provider. */
+    ContextualToolsProvider withProcessing(DocumentProcessing processing) {
+        this.processing = processing;
         return this;
     }
 
@@ -479,7 +489,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
                 () -> AttachmentContextExtractor.withheldFiles(memory, store))
                 .withFileHandOn(FileHandOn.of(memory, taskId));
         DocumentSettings settings = documentSettings != null ? documentSettings : DocumentSettings.none();
-        tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings));
+        tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings))
+                .withEndedJobs(processing != null ? processing::ended : null);
         tools.add(tool);
         LOGGER.debugf(
                 "[ATTACHMENTS] ReadAttachmentTool enabled for conversation='%s' (%d this turn, %d from earlier turns)",

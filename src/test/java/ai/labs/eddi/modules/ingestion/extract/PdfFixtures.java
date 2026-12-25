@@ -42,6 +42,8 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -90,6 +92,22 @@ public final class PdfFixtures {
     private static final char ZERO_WIDTH_SPACE = (char) 0x200B;
 
     private PdfFixtures() {
+    }
+
+    /**
+     * {@code pdf} encrypted with an owner password; it opens with
+     * {@code userPassword}, so without any when that is empty.
+     */
+    public static byte[] ownerProtected(byte[] pdf, String userPassword) {
+        try (PDDocument document = Loader.loadPDF(pdf); var out = new ByteArrayOutputStream()) {
+            var policy = new StandardProtectionPolicy("owner", userPassword, new AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            document.protect(policy);
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** Text pages with no outline. */

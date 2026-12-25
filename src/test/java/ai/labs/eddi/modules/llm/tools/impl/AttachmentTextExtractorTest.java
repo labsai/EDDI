@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.BoundedPdfLoaderTest;
 import ai.labs.eddi.modules.ingestion.extract.BoundedTextStripper;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.PdfInfo;
 import org.apache.pdfbox.Loader;
@@ -16,6 +17,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -30,6 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.GregorianCalendar;
@@ -68,6 +71,27 @@ class AttachmentTextExtractorTest {
         @Test
         void shouldHandleNullMime() {
             assertFalse(extractor.canExtractText(null));
+        }
+    }
+
+    @Nested
+    class ProtectedPdf {
+
+        @Test
+        void textOfAPdfWithAnOwnerPasswordSaysThatItIsNotAll() throws Exception {
+            byte[] pdf = PdfFixtures.ownerProtected(PdfFixtures.plain(2), "");
+            for (String text : List.of(extractor.extractPdfText(pdf), extractor.extractPdfText(pdf, 1, 1, 0),
+                    extractor.extractPdfTextInReadingOrder(pdf, 1, 1, 0, null))) {
+                assertTrue(text.startsWith(AttachmentTextExtractor.PROTECTED_NOTE), text);
+                assertTrue(text.length() > AttachmentTextExtractor.PROTECTED_NOTE.length(), "the text is still delivered");
+            }
+            assertFalse(extractor.extractPdfText(PdfFixtures.plain(2)).contains("protected"));
+        }
+
+        @Test
+        void aPdfThatNeedsAPasswordStaysRefused() {
+            byte[] pdf = PdfFixtures.ownerProtected(PdfFixtures.plain(2), "secret");
+            assertThrows(AttachmentExtractionException.class, () -> extractor.extractPdfText(pdf));
         }
     }
 
@@ -537,5 +561,17 @@ class AttachmentTextExtractorTest {
             doc.save(out);
             return out.toByteArray();
         }
+    }
+
+    @Test
+    @DisplayName("a read that must end by a time already past does not read")
+    void aPageReadEndsByTheGivenTime() throws Exception {
+        var extractor = new AttachmentTextExtractor(50_000);
+        byte[] pdf = PdfFixtures.plain(2);
+        Instant past = Instant.now().minusSeconds(1);
+
+        assertThrows(AttachmentTextExtractor.AttachmentExtractionException.class, () -> extractor.extractPdfText(pdf, 1, 2, 1_000, past));
+        assertThrows(AttachmentTextExtractor.AttachmentExtractionException.class, () -> extractor.extractPdfInfo(pdf, past));
+        assertEquals(2, extractor.extractPdfInfo(pdf, Instant.now().plusSeconds(60)).numberOfPages());
     }
 }

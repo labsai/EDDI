@@ -1535,9 +1535,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * {@link #attachmentStore} and {@link #attachmentTextExtractor} are
      * field-injected and still null when this class's constructor runs.
      */
-    private ContextualToolsProvider contextualToolsProvider() {
+    ContextualToolsProvider contextualToolsProvider() {
         return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService)
-                .withDocumentSettings(documentSettings);
+                .withDocumentSettings(documentSettings).withProcessing(documentProcessing);
     }
 
     /**

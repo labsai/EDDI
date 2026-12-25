@@ -5,12 +5,16 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
+import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentBusyException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.DocumentTurnTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
@@ -53,7 +57,10 @@ import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.openai.OpenAiAudioTranscriptionModel;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.ShutdownEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -69,14 +76,19 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -84,6 +96,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * The modality bridge (WP-8.2): for a model that cannot take a medium, a
@@ -107,10 +123,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <li>{@link DocumentSpendGate#admit}: the tenant budget and the daily ceilings
  * of the root's <b>owner</b> — whoever reads the file, the document's owner
  * pays, as for any other derived view (I3);</li>
- * <li>one model call, a single attempt bounded by {@link #CALL_TIMEOUT}; a
- * failure or timeout stops that modality for the rest of the request. A request
- * that went out and may have been billed ({@link #neverBilled} is false) is
- * charged at the estimate;</li>
+ * <li>one model call, a single attempt bounded by {@link #CALL_TIMEOUT}
+ * ({@link Flight}); a failure or timeout stops that modality for the rest of
+ * the request. A request that went out and may have been billed
+ * ({@link #neverBilled} is false) is charged at the estimate. The pass waits
+ * for it as long as it has time ({@link #PASS_DEADLINE}, or this turn's share
+ * of it, {@link DocumentTurnTime}). A request still running then is not cut
+ * off: it ends on its own, is charged and stored as below, and the next turn
+ * finds the text or waits for the same call;</li>
  * <li>the charge through
  * {@link SystemSpendMeter#charge(SpendOwner, String, PriceOverride, Map, String)}
  * — the owner's daily buckets, the tenant and a {@code DOCUMENT} spend event —
@@ -157,6 +177,33 @@ public class DocumentModalityBridge {
      * calls of a minute each.
      */
     static final Duration PASS_DEADLINE = Duration.ofSeconds(120);
+
+    /**
+     * A call that would have less than this left of the turn's time is not made: it
+     * would be cut off, and charged for nothing.
+     */
+    static final Duration MIN_CALL = Duration.ofMillis(TurnDeadline.MIN_ATTEMPT_MS);
+
+    /** How long a cancelled turn waits for its call to be charged. */
+    private static final Duration SETTLE_WAIT = Duration.ofSeconds(5);
+
+    private static final String PASS_TIME_USED = "the bridge's time for this request was used up";
+
+    /** The turn's own time limit, not the bridge's, ended the pass. */
+    static final String TURN_TIME_USED = "the time limit of this turn left no more time for it; ask again to continue";
+
+    private static final String TEXT_BUDGET_USED = "the bridge's text budget of this request was used up";
+
+    /** The turn went on without a call that is still running. */
+    static final String STILL_RUNNING = "it takes longer than this turn has time for and is still being worked on; ask again to get it";
+
+    /**
+     * Calls of this node that may run on after their turn stopped waiting; a
+     * further one is cancelled with its turn's time.
+     */
+    static final int MAX_LEFT_RUNNING = 8;
+    private static final int STORE_ATTEMPTS = 3;
+    private static final long STORE_RETRY_MILLIS = 200;
 
     /**
      * The largest audio file sent for transcription (OpenAI's own upload limit).
@@ -268,6 +315,21 @@ public class DocumentModalityBridge {
     private final Transcriber transcriber;
     private final VariableExpander variables;
 
+    /**
+     * The calls running on this node, by root and cache key: a second reader of the
+     * same medium waits for the call instead of paying for another one.
+     */
+    private final Map<String, Flight> flights = new ConcurrentHashMap<>();
+
+    /** Those of them no turn waits for any more; guarded by itself. */
+    private final Set<Flight> leftRunning = new HashSet<>();
+
+    /** {@link #CALL_TIMEOUT}, shorter in tests. */
+    Duration callTimeout = CALL_TIMEOUT;
+
+    /** What a pass measures its time with; tests move it themselves. */
+    LongSupplier nanoTime = System::nanoTime;
+
     @Inject
     public DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, ChatModelRegistry registry, DocumentSettings settings,
             MeterRegistry meterRegistry, OutboundTargetPolicy targetPolicy) {
@@ -350,6 +412,260 @@ public class DocumentModalityBridge {
     }
 
     /**
+     * What a call ended with.
+     *
+     * @param text
+     *            the text, already stored; null when there is none
+     * @param usd
+     *            what was charged for it
+     * @param refusal
+     *            why there is no text; null with a text
+     * @param failed
+     *            whether the model failed or timed out, which stops the modality
+     */
+    private record Settled(String text, double usd, String refusal, boolean failed) {
+    }
+
+    /**
+     * One model call from its start to its settlement, which are its own: the turn
+     * that started it only waits for {@link #result}. So a call may outlast its
+     * turn, and whoever ends it — its answer, its failure, its time limit, a
+     * cancelled turn, the node's shutdown — {@linkplain #claim claims} the
+     * settlement first: it is charged once, at its real usage or at the estimate,
+     * never both. Touches no conversation memory.
+     */
+    private final class Flight {
+        private static final int PREPARING = 0;
+        private static final int SENT = 1;
+        private static final int WITHDRAWN = 2;
+
+        private final String id;
+        private final boolean image;
+        private final EffectiveDocumentsConfig.Bridge.Model model;
+        private final String root;
+        private final String key;
+        private final int page;
+        private final double seconds;
+        private final String conversationId;
+        private final SpendOwner owner;
+        private final TenantCostHolds holds;
+        /**
+         * Whoever settles the call, the node's shutdown included, does it as its org.
+         */
+        private final OrgPropagation.Captured org = OrgPropagation.capture();
+
+        /** SENT just before the request goes out; WITHDRAWN: it never will. */
+        private final AtomicInteger phase = new AtomicInteger(PREPARING);
+        private final AtomicBoolean settled = new AtomicBoolean();
+        private final CompletableFuture<Settled> result = new CompletableFuture<>();
+        private volatile Future<ModelAnswer> request;
+        /** The readers waiting for it now, its owner not counted. */
+        private final AtomicInteger readers = new AtomicInteger();
+
+        private Flight(String id, boolean image, EffectiveDocumentsConfig.Bridge.Model model, String root, String key, int page, double seconds,
+                String conversationId, SpendOwner owner, TenantCostHolds holds) {
+            this.id = id;
+            this.image = image;
+            this.model = model;
+            this.root = root;
+            this.key = key;
+            this.page = page;
+            this.seconds = seconds;
+            this.conversationId = conversationId;
+            this.owner = owner;
+            this.holds = holds;
+        }
+
+        /** Makes the call on its own thread, with the caller's org binding. */
+        private void start(Callable<Callable<ModelAnswer>> prepare) {
+            try {
+                request = CALLS.submit(OrgPropagation.wrap(() -> {
+                    Callable<ModelAnswer> send = prepare.call();
+                    if (!phase.compareAndSet(PREPARING, SENT)) {
+                        throw new CancellationException();
+                    }
+                    return send.call();
+                }));
+                CALLS.submit(OrgPropagation.wrap(this::awaitAnswer));
+            } catch (RuntimeException e) {
+                unanswered(true, "the bridge model failed"); // an unsettled call would keep its place for good
+                throw e;
+            }
+        }
+
+        private void awaitAnswer() {
+            try {
+                answered(request.get(callTimeout.toNanos(), TimeUnit.NANOSECONDS));
+            } catch (TimeoutException e) {
+                refused("BRIDGE_TIMEOUT");
+                request.cancel(true);
+                unanswered(true, "the bridge model did not answer in time");
+            } catch (InterruptedException | CancellationException e) {
+                request.cancel(true);
+                unanswered(true, TURN_TIME_USED);
+            } catch (ExecutionException e) {
+                Throwable failure = e.getCause() != null ? e.getCause() : e;
+                refused("BRIDGE_FAILED");
+                LOGGER.debugf("A document bridge call failed for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
+                        rootCause(failure).getClass().getSimpleName());
+                unanswered(!neverBilled(failure), "the bridge model failed");
+            }
+        }
+
+        /** The model answered: charged at its usage, then stored. */
+        private void answered(ModelAnswer answer) {
+            settle(() -> {
+                double usd = charge(answer, "");
+                String text = answer == null || answer.text() == null ? "" : answer.text().strip();
+                if (text.isEmpty()) {
+                    return new Settled(null, usd, "the bridge model returned nothing", false);
+                }
+                // The store refuses a file, or a conversation, that is gone by now.
+                storeText(root, key, text, page, conversationId);
+                return new Settled(text, usd, null, false);
+            });
+        }
+
+        /**
+         * No answer will come: charged at what admission estimated when the request
+         * went out and may have been billed.
+         */
+        private void unanswered(boolean mayBeBilled, String refusal) {
+            boolean neverSent = withdraw();
+            settle(() -> new Settled(null, mayBeBilled && !neverSent ? charge(new ModelAnswer(null, null), " (estimate, no answer)") : 0.0,
+                    refusal, true));
+        }
+
+        /** Whether the request is known never to go out. */
+        private boolean withdraw() {
+            return phase.compareAndSet(PREPARING, WITHDRAWN) || phase.get() == WITHDRAWN;
+        }
+
+        private void settle(Supplier<Settled> settlement) {
+            if (!settled.compareAndSet(false, true)) {
+                return;
+            }
+            AtomicReference<Settled> end = new AtomicReference<>(new Settled(null, 0.0, "the bridge model failed", true));
+            try {
+                org.run(() -> {
+                    try {
+                        end.set(settlement.get());
+                    } finally {
+                        spendGate.releaseHolds(owner, holds);
+                    }
+                });
+            } catch (RuntimeException e) {
+                LOGGER.warnf("A document bridge call could not be settled: %s", e.getClass().getSimpleName());
+            } finally {
+                // Only now, with the text stored: a reader that no longer finds the call finds
+                // the text.
+                flights.remove(id, this);
+                synchronized (leftRunning) {
+                    leftRunning.remove(this);
+                }
+                result.complete(end.get());
+            }
+        }
+
+        /**
+         * Lets the call run on without its turn, or not when too many already do.
+         */
+        private boolean leave() {
+            synchronized (leftRunning) {
+                if (settled.get()) {
+                    return true;
+                }
+                if (leftRunning.size() >= MAX_LEFT_RUNNING) {
+                    return false;
+                }
+                return leftRunning.add(this);
+            }
+        }
+
+        /** Stops the call; {@link #awaitAnswer} settles it. */
+        private void abort() {
+            withdraw();
+            request.cancel(true);
+        }
+
+        private double charge(ModelAnswer answer, String note) {
+            SpendOwner payer = payer();
+            String detail = (image ? "document bridge: figure description" : "document bridge: audio transcript") + note;
+            if (image) {
+                Map<String, Object> usage = answer != null && answer.usage() != null && !answer.usage().isEmpty()
+                        ? new HashMap<>(answer.usage())
+                        : imageUsage(settingsTokensPerImage() + promptTokens(model), maxOutputTokens(model));
+                putPricingModel(usage, model);
+                return SystemSpendMeter.charge(payer, key, PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M()), usage, detail);
+            }
+            return SystemSpendMeter.charge(payer, key, null, audioUsage(model, seconds), detail);
+        }
+
+        /**
+         * The owner admitted, without its user when the file is gone, names that user
+         * no more or cannot be asked: the user may have been erased while the call ran,
+         * and a charge must not bring back a daily counter under that id. The spend
+         * guard does not stop that: it judges a charge by when it is incurred, which is
+         * now, after the erasure. The tenant pays either way. A document of a personal
+         * library is not gone because this conversation, or its grant, is.
+         */
+        private SpendOwner payer() {
+            try {
+                OwnerRef now = store.ownerOf(root, conversationId);
+                if (now != null) {
+                    return now.scope() == OwnerScope.CONVERSATION || Objects.equals(now.ownerUserId(), owner.userId())
+                            ? owner
+                            : new SpendOwner(owner.ownerKey(), now.ownerUserId(), owner.teamSpaceId(), owner.tenantId());
+                }
+            } catch (AttachmentNotFoundException e) {
+                if (inItsLibrary()) {
+                    return owner;
+                }
+            } catch (AttachmentStoreException | RuntimeException e) {
+                // Not known, and a counter must not come back.
+            }
+            return new SpendOwner(null, null, owner.teamSpaceId(), owner.tenantId());
+        }
+
+        /**
+         * Whether the file is still in the personal library of the owner admitted,
+         * which an erasure of that user deletes. A team document says nothing: it stays
+         * after its contributor's erasure.
+         */
+        private boolean inItsLibrary() {
+            try {
+                return store.getLibraryEntry(owner.ownerKey(), root)
+                        .filter(entry -> entry.scope() == OwnerScope.USER && Objects.equals(entry.contributedBy(), owner.userId())).isPresent();
+            } catch (RuntimeException e) {
+                return false; // not known, and a counter must not come back
+            }
+        }
+    }
+
+    /**
+     * The node stops, after its turns were drained: a call still running is
+     * cancelled and charged at the estimate, since its answer would be lost.
+     */
+    void onShutdown(@Observes
+    @Priority(Integer.MAX_VALUE) ShutdownEvent event) {
+        for (Flight flight : List.copyOf(flights.values())) {
+            try {
+                flight.unanswered(true, "the server is shutting down");
+                flight.request.cancel(true);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("A document bridge call could not be settled at shutdown: %s", e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** Calls running on after their turn, for tests. */
+    int leftRunning() {
+        synchronized (leftRunning) {
+            return leftRunning.size();
+        }
+    }
+
+    /**
      * One forwarding pass: shared by every part it sends, so a failure stops the
      * modality for the rest of the request and the turn's budget is read fresh for
      * every call.
@@ -363,6 +679,14 @@ public class DocumentModalityBridge {
         private boolean audioStopped;
         private String budgetSpent;
         private final long deadlineNanos;
+        /** Whether the turn ends this pass sooner than {@link #PASS_DEADLINE}. */
+        private final boolean endsWithTurn;
+        /**
+         * The longest call of this pass so far: the next one may take as long, and one
+         * that does not fit holds the turn up to its end and brings nothing to it. So a
+         * slow first call can end a pass early; "ask again" then goes on.
+         */
+        private long longestCallNanos;
         private int charsLeft = MAX_BRIDGED_CHARS_PER_PASS;
 
         private Session(IConversationMemory memory, EffectiveDocumentsConfig.Bridge bridge, boolean mayCall) {
@@ -370,7 +694,28 @@ public class DocumentModalityBridge {
             this.bridge = bridge;
             this.mayCall = mayCall;
             this.access = SecretAccess.agent(memory.getAgentId());
-            this.deadlineNanos = System.nanoTime() + PASS_DEADLINE.toNanos();
+            Duration allowed = DocumentTurnTime.atMost(PASS_DEADLINE, memory);
+            this.endsWithTurn = allowed.compareTo(PASS_DEADLINE) < 0;
+            this.deadlineNanos = nanoTime.getAsLong() + allowed.toNanos();
+        }
+
+        /**
+         * What the pass has left for one more call, or 0 when none is started any more:
+         * its time is used up or, where the turn ends it, the call would not fit.
+         */
+        private long callNanosLeft() {
+            long left = deadlineNanos - nanoTime.getAsLong();
+            if (left <= 0 || (endsWithTurn && left < Math.max(MIN_CALL.toNanos(), longestCallNanos))) {
+                return 0;
+            }
+            return left;
+        }
+
+        /** Ends the pass: this and every later medium that needs a call. */
+        private Bridged outOfTime() {
+            budgetSpent = endsWithTurn ? TURN_TIME_USED : PASS_TIME_USED;
+            refused("BRIDGE_PASS_DEADLINE");
+            return Bridged.refused(budgetSpent);
         }
 
         /**
@@ -379,7 +724,7 @@ public class DocumentModalityBridge {
          */
         private Bridged deliver(String text) {
             if (charsLeft <= 0) {
-                return Bridged.refused("the bridge's text budget of this request was used up");
+                return Bridged.refused(TEXT_BUDGET_USED);
             }
             charsLeft -= text.length();
             return Bridged.of(text);
@@ -448,6 +793,11 @@ public class DocumentModalityBridge {
                     if (!mayCall) {
                         return Bridged.refused("not " + (image ? "described" : "transcribed") + " in this pass");
                     }
+                    String flightId = root + "|" + key;
+                    Flight running = flights.get(flightId);
+                    if (running != null) {
+                        return join(running, conversationId);
+                    }
                     if (budgetSpent != null) {
                         return Bridged.refused(budgetSpent);
                     }
@@ -455,16 +805,13 @@ public class DocumentModalityBridge {
                         return Bridged.refused("the bridge model failed earlier in this turn");
                     }
                     if (charsLeft <= 0) {
-                        return Bridged.refused("the bridge's text budget of this request was used up");
+                        return Bridged.refused(TEXT_BUDGET_USED);
                     }
                     if (audio != null && audio.bytes() > MAX_TRANSCRIPTION_BYTES) {
                         return Bridged.refused("it is larger than the " + MAX_TRANSCRIPTION_BYTES + " bytes a transcription takes");
                     }
-                    long remainingNanos = deadlineNanos - System.nanoTime();
-                    if (remainingNanos <= 0) {
-                        budgetSpent = "the bridge's time for this request was used up";
-                        refused("BRIDGE_PASS_DEADLINE");
-                        return Bridged.refused(budgetSpent);
+                    if (callNanosLeft() <= 0) {
+                        return outOfTime();
                     }
                     double seconds = audio != null && audio.seconds() != null && audio.seconds() > 0 ? audio.seconds() : UNKNOWN_AUDIO_SECONDS;
                     double estimate = image ? imageEstimate(model) : audioCost(model, seconds);
@@ -494,6 +841,7 @@ public class DocumentModalityBridge {
                         // grantee's prompt must not show
                         return Bridged.refused(admissionRefusal(admission.refusal()));
                     }
+                    Flight flight = null;
                     try {
                         LoadedImage loaded = load(loader, mediaId);
                         if (loaded == null || (!image && loaded.bytes().length > MAX_TRANSCRIPTION_BYTES)) {
@@ -501,85 +849,140 @@ public class DocumentModalityBridge {
                         }
                         String mime = image ? imageMime(loaded) : audio.mimeType();
                         // Owner lookup, admission and loading took time: the allowance is read again.
-                        long callNanos = deadlineNanos - System.nanoTime();
+                        long callNanos = callNanosLeft();
                         if (callNanos <= 0) {
-                            budgetSpent = "the bridge's time for this request was used up";
-                            refused("BRIDGE_PASS_DEADLINE");
-                            return Bridged.refused(budgetSpent);
+                            return outOfTime();
                         }
-                        ModelAnswer answer;
+                        Flight own = new Flight(flightId, image, model, root, key, page, seconds, conversationId, owner, holds);
+                        running = flights.putIfAbsent(flightId, own);
+                        if (running != null) {
+                            return join(running, conversationId);
+                        }
+                        flight = own; // from here on it gives the holds back
+                        cached = cached(root, key, conversationId);
+                        if (cached.isPresent()) { // stored by a call that ended just now
+                            String text = cached.get();
+                            flight.settle(() -> new Settled(text, 0.0, null, false));
+                            return deliver(text);
+                        }
+                        if (callNanosLeft() <= 0) { // the lookup took what was left: nothing is sent
+                            Bridged late = outOfTime();
+                            flight.settle(() -> new Settled(null, 0.0, late.refusal(), false));
+                            return late;
+                        }
                         addCall();
-                        // Claimed by the worker just before the request goes out, or by a
-                        // handler below, which then knows that it never will.
-                        AtomicBoolean dispatched = new AtomicBoolean();
-                        try {
-                            answer = call(() -> {
-                                Callable<ModelAnswer> send;
-                                if (image) {
-                                    send = describer.prepare(model, loaded.bytes(), mime, access);
-                                } else {
-                                    Callable<String> transcription = transcriber.prepare(model, loaded.bytes(), mime, access);
-                                    send = () -> new ModelAnswer(transcription.call(), null);
-                                }
-                                if (!dispatched.compareAndSet(false, true)) {
-                                    throw new CancellationException();
-                                }
-                                return send.call();
-                            }, Math.min(CALL_TIMEOUT.toNanos(), callNanos));
-                        } catch (TimeoutException | InterruptedException e) {
-                            stop(image);
-                            refused("BRIDGE_TIMEOUT");
-                            if (!dispatched.compareAndSet(false, true)) {
-                                chargeUnanswered(image, model, key, seconds);
+                        long calledAt = nanoTime.getAsLong();
+                        flight.start(() -> {
+                            if (image) {
+                                return describer.prepare(model, loaded.bytes(), mime, access);
                             }
-                            return Bridged.refused("the bridge model did not answer in time");
-                        } catch (Exception e) {
+                            Callable<String> transcription = transcriber.prepare(model, loaded.bytes(), mime, access);
+                            return () -> new ModelAnswer(transcription.call(), null);
+                        });
+                        // What the lookup and the admission took is gone from the time to wait.
+                        Settled end = await(flight, Math.max(0, deadlineNanos - nanoTime.getAsLong()), estimate);
+                        if (end == null) {
+                            return cutByTurn(flight, estimate);
+                        }
+                        longestCallNanos = Math.max(longestCallNanos, nanoTime.getAsLong() - calledAt);
+                        addSpent(end.usd());
+                        if (end.failed()) {
                             stop(image);
-                            refused("BRIDGE_FAILED");
-                            if (!dispatched.compareAndSet(false, true) && !neverBilled(e)) {
-                                chargeUnanswered(image, model, key, seconds);
-                            }
-                            LOGGER.debugf("A document bridge call failed for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                                    rootCause(e).getClass().getSimpleName());
-                            return Bridged.refused("the bridge model failed");
                         }
-                        double usd = charge(image, model, key, answer, seconds, "");
-                        addSpent(usd);
-                        String text = answer.text() == null ? "" : answer.text().strip();
-                        if (text.isEmpty()) {
-                            return Bridged.refused("the bridge model returned nothing");
-                        }
-                        storeText(root, key, text, page, conversationId);
-                        return deliver(text);
+                        return end.text() != null ? deliver(end.text()) : Bridged.refused(end.refusal());
                     } finally {
-                        SpendOwner paying = owner;
-                        uninterrupted(() -> spendGate.releaseHolds(paying, holds));
+                        if (flight == null) {
+                            SpendOwner paying = owner;
+                            uninterrupted(() -> spendGate.releaseHolds(paying, holds));
+                        }
                     }
-                }
-
-                /**
-                 * Charges a request that went out and brought back no usage, at what admission
-                 * estimated: the provider may have billed it.
-                 */
-                private void chargeUnanswered(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, double seconds) {
-                    uninterrupted(() -> addSpent(charge(image, model, key, new ModelAnswer(null, null), seconds,
-                            " (estimate, no answer)")));
-                }
-
-                private double charge(boolean image, EffectiveDocumentsConfig.Bridge.Model model, String key, ModelAnswer answer,
-                                      double seconds, String note) {
-                    String detail = (image ? "document bridge: figure description" : "document bridge: audio transcript") + note;
-                    if (image) {
-                        Map<String, Object> usage = answer.usage() != null && !answer.usage().isEmpty()
-                                ? new HashMap<>(answer.usage())
-                                : imageUsage(settingsTokensPerImage() + promptTokens(model), maxOutputTokens(model));
-                        putPricingModel(usage, model);
-                        return SystemSpendMeter.charge(owner, key, PriceOverride.of(model.inputPricePer1M(), model.outputPricePer1M()), usage,
-                                detail);
-                    }
-                    return SystemSpendMeter.charge(owner, key, null, audioUsage(model, seconds), detail);
                 }
             };
+        }
+
+        /**
+         * What {@code flight} ended with, or null when this pass has no more time for
+         * it. A cancelled turn ends its call too, unless another reader waits for it.
+         */
+        private Settled await(Flight flight, long nanos, double estimate) {
+            try {
+                return flight.result.get(nanos, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                return null;
+            } catch (InterruptedException e) {
+                if (flight.readers.get() > 0 && flight.leave()) {
+                    Thread.currentThread().interrupt();
+                    return new Settled(null, estimate, STILL_RUNNING, false);
+                }
+                flight.abort();
+                // Only the settlement, a few store calls, and only for so long. On a copy: the
+                // result itself is for every reader.
+                Settled end = flight.result.copy().completeOnTimeout(null, SETTLE_WAIT.toNanos(), TimeUnit.NANOSECONDS).join();
+                Thread.currentThread().interrupt();
+                return end != null ? end : new Settled(null, estimate, TURN_TIME_USED, true);
+            } catch (ExecutionException e) {
+                return new Settled(null, 0.0, "the bridge model failed", true); // never completed so
+            }
+        }
+
+        /**
+         * This pass has no more time for the call it made. One that went out runs on,
+         * since cutting it off would be paid for and bring nothing, and the next turn
+         * would do the same again. The turn's budget counts the estimate; the owner is
+         * charged when the call ends.
+         */
+        private Bridged cutByTurn(Flight flight, double estimate) {
+            budgetSpent = endsWithTurn ? TURN_TIME_USED : PASS_TIME_USED;
+            refused("BRIDGE_PASS_DEADLINE");
+            if (flight.withdraw()) {
+                flight.abort();
+                return Bridged.refused(budgetSpent);
+            }
+            addSpent(estimate);
+            if (flight.leave()) {
+                return Bridged.refused(STILL_RUNNING);
+            }
+            flight.abort();
+            return Bridged.refused(budgetSpent);
+        }
+
+        /**
+         * Waits for a call another reader, or an earlier turn, made for the same
+         * medium. It is not this turn's to charge, to count or to stop.
+         */
+        private Bridged join(Flight running, String conversationId) {
+            if (charsLeft <= 0) {
+                return Bridged.refused(TEXT_BUDGET_USED); // nothing it brings could be delivered
+            }
+            running.readers.incrementAndGet();
+            Settled end = null;
+            try {
+                end = running.result.get(Math.max(0, deadlineNanos - nanoTime.getAsLong()), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (TimeoutException | ExecutionException e) {
+                // still running
+            } finally {
+                running.readers.decrementAndGet();
+            }
+            if (end == null) {
+                return Bridged.refused(STILL_RUNNING);
+            }
+            // Access is each reader's own: the call was made for another one, and this
+            // one's grant can have ended while it ran.
+            if (!stillReads(running.root, conversationId)) {
+                return Bridged.refused("the file could not be read");
+            }
+            return end.text() != null ? deliver(end.text()) : Bridged.refused(end.refusal());
+        }
+
+        /** Whether the store says, now, that the conversation reads the file. */
+        private boolean stillReads(String root, String conversationId) {
+            try {
+                return store.ownerOf(root, conversationId) != null;
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return false;
+            }
         }
 
         /** Stops a modality for the rest of the turn: here, and on the step. */
@@ -818,15 +1221,44 @@ public class DocumentModalityBridge {
     }
 
     private void storeText(String root, String key, String text, int page, String conversationId) {
+        for (int attempt = 1;; attempt++) {
+            try {
+                byte[] payload = JSON.writeValueAsBytes(new StoredText(1, key, text));
+                store.storeDerived(payload, "application/json", "description-" + sha256(key).substring(0, 12) + ".json",
+                        Derivation.of(root, Derivation.Kind.DESCRIPTION, key).withPage(Math.max(1, page)), conversationId);
+                return;
+            } catch (AttachmentStoreException | RuntimeException | IOException e) {
+                // The answer is paid for, so a write that may work a moment later is tried
+                // again. A settling thread is a virtual one.
+                if (attempt < STORE_ATTEMPTS && mayPass(e) && pause()) {
+                    continue;
+                }
+                // Used this turn all the same; the next turn pays for it again
+                refused("BRIDGE_NOT_CACHED");
+                LOGGER.debugf("A document bridge text could not be stored for conversation='%s': %s",
+                        LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+                return;
+            }
+        }
+    }
+
+    /**
+     * Whether a failed write may work a moment later. The stores report a busy lock
+     * and a failed database call as the plain store exception; its subclasses say
+     * the file is gone, refused, damaged or full.
+     */
+    private static boolean mayPass(Exception e) {
+        return e.getClass() == AttachmentStoreException.class || e instanceof AttachmentBusyException || e instanceof RuntimeException;
+    }
+
+    /** @return false when interrupted */
+    private static boolean pause() {
         try {
-            byte[] payload = JSON.writeValueAsBytes(new StoredText(1, key, text));
-            store.storeDerived(payload, "application/json", "description-" + sha256(key).substring(0, 12) + ".json",
-                    Derivation.of(root, Derivation.Kind.DESCRIPTION, key).withPage(Math.max(1, page)), conversationId);
-        } catch (AttachmentStoreException | RuntimeException | IOException e) {
-            // Used this turn all the same; the next turn pays for it again
-            refused("BRIDGE_NOT_CACHED");
-            LOGGER.debugf("A document bridge text could not be stored for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                    e.getClass().getSimpleName());
+            Thread.sleep(STORE_RETRY_MILLIS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -850,23 +1282,6 @@ public class DocumentModalityBridge {
             case NO_ACCOUNTABLE_SUBJECT -> "a daily document spend ceiling is set and the file has no owner to count it against";
             case ACCOUNTING_UNAVAILABLE -> "document spend could not be checked";
         };
-    }
-
-    private static <T> T call(Callable<T> call, long timeoutNanos) throws Exception {
-        // The pass runs on another thread: carry the org binding across (plan 6.3).
-        Future<T> future = CALLS.submit(OrgPropagation.wrap(call));
-        try {
-            return future.get(timeoutNanos, TimeUnit.NANOSECONDS);
-        } catch (TimeoutException e) {
-            future.cancel(true);
-            throw e;
-        } catch (InterruptedException e) {
-            future.cancel(true);
-            Thread.currentThread().interrupt();
-            throw e;
-        } catch (ExecutionException e) {
-            throw e.getCause() instanceof Exception cause ? cause : e;
-        }
     }
 
     private static Throwable rootCause(Throwable e) {

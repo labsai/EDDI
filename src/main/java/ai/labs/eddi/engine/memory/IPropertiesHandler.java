@@ -91,6 +91,14 @@ public interface IPropertiesHandler {
     }
 
     /**
+     * {@link #getAttachmentPartResolver()} for the turn of {@code memory}, whose
+     * remaining time it may use.
+     */
+    default AttachmentContextExtractor.PartResolver getAttachmentPartResolver(IConversationMemory memory) {
+        return getAttachmentPartResolver();
+    }
+
+    /**
      * Counts an outcome of a turn's long-term memory writes
      * ({@code eddi_turn_long_term_writes_total{outcome}}), e.g. a make-up write
      * skipped because a newer value is stored. Does nothing by default.

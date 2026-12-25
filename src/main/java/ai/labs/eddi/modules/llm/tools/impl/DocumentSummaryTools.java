@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
@@ -182,6 +183,9 @@ public class DocumentSummaryTools {
         try {
             manifest = structure.availableManifest(root.rootRef(), conversationId, request.split());
         } catch (RuntimeException e) {
+            if (e instanceof SelectorException unread && unread.reason() == SelectorException.Reason.UNREADABLE) {
+                return "Not summarized: " + documentTools.reason(root, unread);
+            }
             manifest = Optional.empty();
         }
         Optional<DocumentJob> job = summaries.job(root.rootRef(), request);

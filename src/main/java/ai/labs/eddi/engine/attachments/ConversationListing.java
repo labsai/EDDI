@@ -66,9 +66,16 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * @param numbering
  *            the {@link Entry#key() keys} of the entries the numbers 1, 2, …
  *            stand for; {@code null} numbers {@code entries} as they are
+ * @param incomplete
+ *            the store did not answer for all of it: a file the conversation
+ *            has may be missing here, so a name or a number that is not listed
+ *            must not be called "not found" or gone
+ *            ({@link StoredFileProblem#UNREACHABLE} is the answer). A number
+ *            that is listed is still the same file's
  * @since 6.7.0
  */
-public record ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs, List<String> numbering) {
+public record ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs, List<String> numbering,
+        boolean incomplete) {
 
     private static final Logger LOGGER = Logger.getLogger(ConversationListing.class);
 
@@ -76,6 +83,7 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
     public static final String UNNAMED = "(unnamed)";
 
     private static final ConversationListing EMPTY = new ConversationListing(null, List.of(), Set.of());
+    private static final ConversationListing NOT_ANSWERED = new ConversationListing(null, List.of(), Set.of(), null, true);
 
     /** Listing order: display name (case-insensitive), then the references. */
     private static final Comparator<Entry> ORDER = Comparator
@@ -91,9 +99,12 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         numbering = numbering == null ? entries.stream().map(Entry::key).toList() : List.copyOf(numbering);
     }
 
-    /** A listing whose entries are numbered as they are. */
+    /**
+     * A listing the store answered for completely, its entries numbered as they
+     * are.
+     */
     public ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs) {
-        this(conversationId, entries, withheldRootRefs, null);
+        this(conversationId, entries, withheldRootRefs, null, false);
     }
 
     /**
@@ -189,7 +200,9 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
      * Builds the listing of {@code conversationId}.
      * <p>
      * Never throws: no conversation id, no store or a failing store all give an
-     * empty listing, so every name then resolves to "not found".
+     * empty listing. One that a failing store caused is marked {@link #incomplete},
+     * and so is one that lacks a recorded part because the store did not answer for
+     * it.
      *
      * @param conversationId
      *            the conversation whose model names files — the tool's bound
@@ -218,7 +231,7 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not list the attachments of conversation '%s': %s", sanitize(conversationId),
                     sanitize(e.getMessage()));
-            return EMPTY;
+            return NOT_ANSWERED;
         }
         if (accessible == null) {
             accessible = List.of();
@@ -243,10 +256,11 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
                     new Entry(name, AttachmentSelector.wholeFile(a.storageRef()), a.mimeType(), a.sizeBytes(), false));
         }
         Map<String, Entry> roots = new LinkedHashMap<>(unique);
+        boolean[] incomplete = {false};
         if (recordedDerived != null) {
             Set<AttachmentSelector> seen = new HashSet<>();
             for (Attachment recorded : recordedDerived) {
-                Entry entry = derivedEntry(conversationId, store, recorded, roots, withheldCopy);
+                Entry entry = derivedEntry(conversationId, store, recorded, roots, withheldCopy, incomplete);
                 if (entry != null && seen.add(entry.selector())) {
                     unique.put("derived:" + seen.size(), entry);
                 }
@@ -254,15 +268,17 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         }
         List<Entry> ordered = new ArrayList<>(unique.values());
         ordered.sort(ORDER);
-        return new ConversationListing(conversationId, ordered, withheldCopy);
+        return new ConversationListing(conversationId, ordered, withheldCopy, null, incomplete[0]);
     }
 
     /**
      * The entry for a recorded derived selector, or {@code null} when it is not
      * one, its root cannot be confirmed, or the root is not listed or is withheld.
+     * {@code incomplete[0]} is set when that is only because the store did not
+     * answer.
      */
     private static Entry derivedEntry(String conversationId, IAttachmentStore store, Attachment recorded, Map<String, Entry> roots,
-                                      Set<String> withheld) {
+                                      Set<String> withheld, boolean[] incomplete) {
         if (recorded == null || recorded.getStorageRef() == null || recorded.getStorageRef().isBlank()
                 || recorded.getMetadata() == null || !"true".equals(recorded.getMetadata().get(AttachmentSelector.META_DERIVED))) {
             return null;
@@ -273,6 +289,7 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
             // The store decides the root; the recorded doc.root is only a hint.
             root = store.rootOf(ref, conversationId);
         } catch (Exception e) {
+            incomplete[0] |= StoredFileProblem.of(e).filter(StoredFileProblem.UNREACHABLE::equals).isPresent();
             return null;
         }
         Entry rootEntry = root != null ? roots.get(root) : null;
@@ -285,6 +302,7 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
             // reference than the one listAccessible returns.
             view = store.getDerivation(ref, conversationId).isPresent();
         } catch (Exception e) {
+            incomplete[0] |= StoredFileProblem.of(e).filter(StoredFileProblem.UNREACHABLE::equals).isPresent();
             return null;
         }
         AttachmentSelector selector = AttachmentSelector.fromAttachment(recorded);
@@ -313,7 +331,7 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
 
     /** This listing with the numbers of {@code keys}. */
     public ConversationListing numberedAs(List<String> keys) {
-        return new ConversationListing(conversationId, entries, withheldRootRefs, keys);
+        return new ConversationListing(conversationId, entries, withheldRootRefs, keys, incomplete);
     }
 
     /**
@@ -398,7 +416,8 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         String ownNumbers = entries.stream().filter(e -> !e.derived() && namedRoots.contains(e.rootRef())).map(this::numberOf)
                 .filter(n -> n != null && !displayNames.contains(String.valueOf(n))).map(String::valueOf).collect(Collectors.joining(", "));
         return Optional.of("'" + text + "' is both a file name and number " + text + " of the list, which is "
-                + (published == null ? "no longer available" : "'" + published.displayName() + "'") + ". "
+                + (published == null ? (incomplete ? "not available at the moment" : "no longer available") : "'" + published.displayName() + "'")
+                + ". "
                 + (ownNumbers.isEmpty()
                         ? "Ask the user to rename the file called '" + text + "'."
                         : "For the file called '" + text + "', use its number (" + ownNumbers + ").")

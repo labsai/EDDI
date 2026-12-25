@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -162,6 +163,16 @@ class DocumentSummaryToolsTest {
         assertTrue(answer.startsWith("Summary of 'book.pdf', pages 1-2."), answer);
         assertTrue(answer.contains(DocumentTools.DATA_HEADER), answer);
         assertTrue(answer.contains("<<<summary>>>\nThe whole book.\n<<<end of summary>>>"), answer);
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a store that is away is the reason, not a page count nobody knows")
+    void storeAway() {
+        when(structure.availableManifest(anyString(), anyString(), any()))
+                .thenThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "the file cannot be read at the moment; try again later"));
+        assertEquals("Not summarized: the file cannot be read at the moment; try again later.",
+                tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, null));
         verify(jobs, never()).request(any());
     }
 

@@ -4,18 +4,35 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.PagesTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
 import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -23,7 +40,13 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 @DisplayName("PdfStructureExtractor.blocks with renders: what is rendered, where it stands, and the caps")
 class PdfStructureExtractorRenderTest {
@@ -37,6 +60,13 @@ class PdfStructureExtractorRenderTest {
         final List<ExtractedImage> accepted = new ArrayList<>();
         final Set<String> known;
         int timeouts;
+        int cuts;
+        Duration had = Duration.ZERO;
+
+        @Override
+        public Duration renderTimeHad(int page) {
+            return had;
+        }
 
         Sink(Set<String> known) {
             this.known = known;
@@ -54,14 +84,29 @@ class PdfStructureExtractorRenderTest {
         }
 
         @Override
-        public void renderTimedOut() {
-            timeouts++;
+        public void renderCut(int page, Duration had, boolean alone, Duration given) {
+            cuts++;
+            timeouts += alone ? 1 : 0;
         }
     }
 
     private static BlockOptions.Renders renders(BlockOptions.Pages pages, boolean tables, int maxRenders, Duration timeout, String unavailable,
                                                 ImageSink sink) {
         return new BlockOptions.Renders(pages, tables, 72, 1568, 40_000_000, maxRenders, timeout, unavailable, sink);
+    }
+
+    @Test
+    @DisplayName("reading used up the turn's share: nothing is rendered, and nothing is recorded against a page")
+    void turnOverByTheTimeRenderingStarts() {
+        var sink = new Sink(Set.of());
+        // Counted when the read was planned: the whole limit. The end has passed since.
+        var time = new RenderTime(Duration.ofSeconds(30), Duration.ofSeconds(30), Instant.now().minusSeconds(1));
+        var renders = new BlockOptions.Renders(BlockOptions.Pages.SCANNED, false, 72, 1568, 40_000_000, 30, time, null, null, sink);
+        var blocks = read(RenderFixtures.textThenScan(), 2, BlockOptions.of(null, renders));
+        assertTrue(sink.accepted.isEmpty(), "rendered past the turn's share");
+        assertEquals(0, sink.cuts);
+        assertEquals(1, placeholders(blocks).size(), blocks.toString());
+        assertTrue(placeholders(blocks).getFirst().contains(PdfStructureExtractor.RENDER_NO_TIME), placeholders(blocks).toString());
     }
 
     private List<Block> read(byte[] pdf, int pages, BlockOptions options) {
@@ -167,6 +212,156 @@ class PdfStructureExtractorRenderTest {
         assertTrue(blocks.getFirst() instanceof ImageBlock, blocks.toString());
     }
 
+    /** One page per program; compressed when {@code flate}, else as written. */
+    private static byte[] pages(boolean flate, String... programs) throws IOException {
+        try (var document = new PDDocument(); var out = new ByteArrayOutputStream()) {
+            for (String program : programs) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                if (program == null) {
+                    continue;
+                }
+                COSStream stream = document.getDocument().createCOSStream();
+                try (OutputStream content = flate ? stream.createOutputStream(COSName.FLATE_DECODE) : stream.createRawOutputStream()) {
+                    content.write(program.getBytes(StandardCharsets.ISO_8859_1));
+                }
+                if (!flate) {
+                    stream.setItem(COSName.FILTER, COSName.FLATE_DECODE);
+                }
+                page.setContents(new PDStream(stream));
+            }
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    @DisplayName("a page whose content is damaged is said to be unreadable, not shown as a blank picture")
+    void damagedPages() throws Exception {
+        byte[] swallowed = pages(true, "q 1 0 0 1 BT /F9 12 Tf ((( unbalanced cm Do /Nope Do ] >> 5 5 l S BI ID xx");
+        byte[] notFlate = pages(false, "this is not flate data at all");
+        for (byte[] pdf : List.of(swallowed, notFlate)) {
+            for (var pages : List.of(BlockOptions.Pages.ALWAYS, BlockOptions.Pages.VECTOR)) {
+                var sink = new Sink(Set.of());
+                var blocks = read(pdf, 1, BlockOptions.of(null, renders(pages, false, 30, Duration.ofSeconds(60), null, sink)));
+                assertEquals(List.of("[Page 1 " + PdfStructureExtractor.PAGE_UNREADABLE + "]"),
+                        blocks.stream().map(b -> b instanceof NoteBlock n ? n.text() : b.toString()).toList(), "a note: never searched or indexed");
+                assertTrue(sink.accepted.isEmpty());
+            }
+            assertTrue(read(pdf, 1, BlockOptions.of(null, (BlockOptions.Renders) null)).stream()
+                    .anyMatch(b -> b instanceof NoteBlock n && n.text().contains("could not be read")), "also without renderings");
+        }
+    }
+
+    @Test
+    @DisplayName("a page that is blank, or only draws, is not called unreadable")
+    void blankIsNotDamaged() throws Exception {
+        byte[] pdf = pages(true, null, "", "q 1 0 0 1 0 0 cm Q", "10 10 m 200 200 l S", "BT ET");
+        var sink = new Sink(Set.of());
+        var blocks = read(pdf, 5, BlockOptions.of(null, renders(BlockOptions.Pages.ALWAYS, false, 30, Duration.ofSeconds(60), null, sink)));
+        assertEquals(4, images(blocks).size(), "a page without any program has nothing to render: " + blocks);
+        assertTrue(blocks.stream().noneMatch(b -> b instanceof NoteBlock n && n.text().contains("could not be read")), blocks.toString());
+    }
+
+    /**
+     * Twelve pages of one figure each; what page 5 draws inflates to 29 MB. Its
+     * program is an array of streams, as many writers leave it: a read inflates
+     * such a program most often.
+     */
+    private static byte[] oneHeavyPage() throws Exception {
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        String[] programs = new String[12];
+        Arrays.fill(programs, stroke);
+        programs[4] = stroke.repeat(29_000_000 / stroke.length());
+        return inArrays(pages(true, programs), 5);
+    }
+
+    /** The program of each of the {@code pages} as an array of streams. */
+    private static byte[] inArrays(byte[] pdf, int... pages) throws IOException {
+        try (var document = Loader.loadPDF(pdf); var out = new ByteArrayOutputStream()) {
+            for (int page : pages) {
+                var contents = new COSArray();
+                contents.add(document.getPage(page - 1).getCOSObject().getItem(COSName.CONTENTS));
+                document.getPage(page - 1).getCOSObject().setItem(COSName.CONTENTS, contents);
+            }
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test
+    @DisplayName("a page whose program takes the whole decode budget is named, and the others are read and drawn")
+    void oneHeavyPageIsLeftOut() throws Exception {
+        byte[] pdf = oneHeavyPage();
+        assertTrue(pdf.length < 1_000_000, "it is small in the file");
+        var sink = new Sink(Set.of());
+        var blocks = read(pdf, 12, BlockOptions.of(null, renders(BlockOptions.Pages.ALWAYS, true, 30, Duration.ofSeconds(20), null, sink)));
+        assertEquals(11, images(blocks).size(), blocks.toString());
+        assertEquals(List.of(5), blocks.stream().filter(NoteBlock.class::isInstance).map(Block::page).toList());
+        String note = ((NoteBlock) blocks.get(4)).text();
+        assertTrue(note.contains(PdfStructureExtractor.PAGE_TOO_LARGE), note);
+        assertFalse(note.contains(PdfStructureExtractor.PAGE_ALONE), "it is refused alone too: " + note);
+    }
+
+    @Test
+    @DisplayName("two pages that only together take too much: one is left out, and may be read alone")
+    void heavyTogether() throws Exception {
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        byte[] pdf = inArrays(pages(true, stroke.repeat(17_000_000 / stroke.length()), stroke.repeat(18_000_000 / stroke.length())), 1, 2);
+        var options = BlockOptions.of(null, renders(BlockOptions.Pages.VECTOR, true, 0, Duration.ofSeconds(20), null, new Sink(Set.of())),
+                BlockOptions.Tables.defaults(0.7f, false));
+        var blocks = read(pdf, 2, options);
+        var note = blocks.stream().filter(NoteBlock.class::isInstance).map(NoteBlock.class::cast).toList();
+        assertEquals(List.of(2), note.stream().map(NoteBlock::page).toList(), blocks.toString());
+        assertTrue(note.getFirst().text().contains(PdfStructureExtractor.PAGE_ALONE), note.toString());
+        var alone = extractor.blocks(pdf, new DocumentUnit(null, null, 1, null, 2, 2, 0, 0, 0, 0), options, ExtractionLimits.defaults());
+        // No note that it was left out. The page has no text, and more strokes than
+        // figures are looked for in.
+        assertTrue(alone.stream().noneMatch(NoteBlock.class::isInstance), alone.toString());
+    }
+
+    @Test
+    @DisplayName("three very large programs do not cost the ordinary pages behind them: only the three are left out")
+    void ordinaryPagesBehindHeavyOnes() throws Exception {
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        String[] programs = new String[12];
+        Arrays.fill(programs, stroke.repeat(2_000_000 / stroke.length()));
+        Arrays.fill(programs, 0, 3, stroke.repeat(45_000_000 / stroke.length()));
+        var blocks = read(pages(true, programs), 12,
+                BlockOptions.of(null,
+                        renders(BlockOptions.Pages.ALWAYS, false, 0, Duration.ofSeconds(20), "it was switched off", new Sink(Set.of()))));
+        assertEquals(List.of(1, 2, 3), blocks.stream().filter(NoteBlock.class::isInstance).map(Block::page).toList(), blocks.toString());
+        assertEquals(9, placeholders(blocks).size());
+    }
+
+    @Test
+    @DisplayName("with every option on a program is read most often: the pages that are left fit into the budget all the same")
+    void heavyPagesWithEveryOption() throws Exception {
+        var images = new BlockOptions.Images(20, 1568, 48, 40_000_000L, Set.of(), new Sink(Set.of()));
+        var options = BlockOptions.of(images, renders(BlockOptions.Pages.VECTOR, true, 0, Duration.ofSeconds(20), null, new Sink(Set.of())),
+                BlockOptions.Tables.defaults(0.7f, false));
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        byte[] pdf = inArrays(pages(true, stroke.repeat(24_000_000 / stroke.length()), stroke.repeat(22_000_000 / stroke.length()), stroke),
+                1, 2);
+        assertEquals(List.of(1, 2), read(pdf, 3, options).stream().filter(NoteBlock.class::isInstance).map(Block::page).toList());
+    }
+
+    @Test
+    @DisplayName("alone, it is refused with the true reason: the decode budget is the same as ever")
+    void heavyPageAlone() throws Exception {
+        byte[] pdf = oneHeavyPage();
+        var options = BlockOptions.of(null, renders(BlockOptions.Pages.ALWAYS, true, 30, Duration.ofSeconds(20), null, new Sink(Set.of())));
+        var unit = new DocumentUnit(null, null, 1, null, 5, 5, 0, 0, 0, 0);
+        var refused = assertThrows(PagesTooLargeException.class, () -> extractor.blocks(pdf, unit, options, ExtractionLimits.defaults()));
+        assertEquals("this page needs more memory to read than is allowed (128 MB)", refused.getMessage());
+
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        byte[] all = inArrays(pages(true, stroke.repeat(29_000_000 / stroke.length()), stroke.repeat(29_000_000 / stroke.length())), 1, 2);
+        var both = new DocumentUnit(null, null, 1, null, 1, 2, 0, 0, 0, 0);
+        refused = assertThrows(PagesTooLargeException.class, () -> extractor.blocks(all, both, options, ExtractionLimits.defaults()));
+        assertEquals("these pages need more memory to read than is allowed (128 MB)", refused.getMessage());
+    }
+
     @Test
     @DisplayName("while rendering is unavailable, placeholders say why and nothing is rendered")
     void unavailable() {
@@ -176,6 +371,11 @@ class PdfStructureExtractorRenderTest {
         assertTrue(images(blocks).isEmpty());
         assertTrue(sink.accepted.isEmpty());
         assertEquals(List.of("[Image on page 2 (the page, rendered) not included: it was switched off.]"), placeholders(blocks));
+
+        // One that is stored already is shown whatever the reason.
+        blocks = read(RenderFixtures.textThenScan(), 2, BlockOptions.of(null,
+                renders(BlockOptions.Pages.SCANNED, false, 30, Duration.ofSeconds(60), "it was switched off", new Sink(Set.of("p-2")))));
+        assertEquals(1, images(blocks).size());
     }
 
     @Test
@@ -225,5 +425,20 @@ class PdfStructureExtractorRenderTest {
             holder.join(10_000);
             queued.join(10_000);
         }
+    }
+
+    @Test
+    @DisplayName("a read that may render nothing does not open the file in the renderer, and says which limit it was")
+    void noRendersNoDispatch() {
+        var renderer = spy(new PdfPageRenderer(RenderExecutor.shared(), new ImageNormalizer()));
+        var none = new PdfStructureExtractor(new ImageNormalizer(), renderer);
+        var sink = new Sink(Set.of());
+        sink.had = Duration.ofSeconds(1); // a page tried before is asked for even then
+        var blocks = none.blocks(RenderFixtures.textThenScan(), new DocumentUnit(null, null, 1, null, 1, 2, 0, 0, 0, 0),
+                BlockOptions.of(null, renders(BlockOptions.Pages.SCANNED, false, 0, Duration.ofSeconds(30), null, sink)),
+                ExtractionLimits.defaults());
+
+        verify(renderer, never()).render(any(), any(), any(RenderTime.class), any(), anyLong());
+        assertTrue(placeholders(blocks).getFirst().contains("limit of 0 renderings"), placeholders(blocks).toString());
     }
 }

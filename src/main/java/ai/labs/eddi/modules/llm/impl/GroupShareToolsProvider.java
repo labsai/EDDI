@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -143,7 +144,8 @@ class GroupShareToolsProvider implements ToolSourceProvider {
         }
         var policy = new SharePolicy(Math.min(sharing.maxFilesPerShare(), perTurn), sharing.maxSharesPerTurn(), maxDepth,
                 DynamicAgentToolsProvider.resolveAttachmentShareDepth(memory), Set.of(),
-                TurnCounter.onStep(memory, DynamicAgentToolsProvider.KEY_SHARES), DocumentStructureService.splitConfig(effective.split()));
+                TurnCounter.onStep(memory, DynamicAgentToolsProvider.KEY_SHARES), DocumentStructureService.splitConfig(effective.split()),
+                ReadTime.of(memory));
         // The HUMAN rule must see every person the files can reach, so the roster
         // includes those of nested groups; one that cannot be read withholds the tool.
         List<AgentGroupConfiguration.GroupMember> roster = new ArrayList<>();

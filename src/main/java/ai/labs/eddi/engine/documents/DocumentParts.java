@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.Heading;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
@@ -269,8 +270,14 @@ public final class DocumentParts {
      * The stored text of pages {@code first..last} of a root, as blocks in page
      * order — when a job stored text parts that cover every one of those pages.
      * Only the parts that overlap the range are read. Empty otherwise.
+     *
+     * @throws AttachmentStoreException
+     *             when a part is there but the store cannot hand it out:
+     *             {@link StoredFileProblem#of} says whether its bytes are lost or
+     *             the store does not answer
      */
-    public static Optional<List<Block>> text(IAttachmentStore store, String rootRef, String conversationId, int first, int last) {
+    public static Optional<List<Block>> text(IAttachmentStore store, String rootRef, String conversationId, int first, int last)
+            throws AttachmentStoreException {
         if (first < 1 || last < first) {
             return Optional.empty();
         }
@@ -311,7 +318,28 @@ public final class DocumentParts {
             return next > last ? Optional.of(List.copyOf(blocks)) : Optional.empty();
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document's text parts could not be read: %s", LogSanitizer.sanitize(e.getMessage()));
+            if (StoredFileProblem.of(e).isPresent()) {
+                throw e instanceof AttachmentStoreException reported
+                        ? reported
+                        : new AttachmentStoreException("A document's text parts could not be read", e);
+            }
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Why the structure a job stored for a root cannot be read, for a job that says
+     * it stored it: its first outline or window part that the store does not hand
+     * out. Empty when the store hands out all there are.
+     */
+    public static Optional<StoredFileProblem> structureProblem(IAttachmentStore store, String rootRef, String conversationId) {
+        try {
+            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+                store.load(part.storageRef(), conversationId);
+            }
+            return Optional.empty();
+        } catch (AttachmentStoreException | RuntimeException e) {
+            return StoredFileProblem.of(e);
         }
     }
 

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -27,7 +29,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Cut;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Rendered;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Request;
+import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer.Result;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * PDFs for the page-render tests: a vector chart, a ruled table, a scanned
@@ -36,6 +55,96 @@ import java.util.List;
 public final class RenderFixtures {
 
     private RenderFixtures() {
+    }
+
+    /**
+     * A renderer that plays the drawing by the rules of
+     * {@link PdfPageRenderer#render}: opening and pages cost what the test says,
+     * and no test waits for them.
+     */
+    public static final class Played {
+        /** What opening the document takes of a read's time. */
+        public Duration opening = Duration.ZERO;
+        /** What drawing a page takes; a page not named takes a second. */
+        public final Map<Integer, Duration> costs = new ConcurrentHashMap<>();
+        /** Pages that fail once their time is over. */
+        public final Set<Integer> broken = ConcurrentHashMap.newKeySet();
+        /** The pages each read began to draw, in that order. */
+        public final List<List<Integer>> reads = Collections.synchronizedList(new ArrayList<>());
+        /** The time each read was given to draw in. */
+        public final List<RenderTime> times = Collections.synchronizedList(new ArrayList<>());
+        /** Runs once, while the next read draws; null: nothing does. */
+        public Runnable meanwhile;
+
+        public PdfStructureExtractor extractor() {
+            PdfPageRenderer renderer = mock(PdfPageRenderer.class);
+            doAnswer(call -> new RenderExecutor.Done<>(draw(call.getArgument(1), call.getArgument(2)))).when(renderer).render(any(byte[].class),
+                    any(), any(RenderTime.class), any(), anyLong());
+            return new PdfStructureExtractor(new ImageNormalizer(), renderer);
+        }
+
+        private Result draw(List<Request> requests, RenderTime time) {
+            times.add(time);
+            // Whole seconds: what the test passed, without what has passed since.
+            Duration given = Duration.ofSeconds(Math.round(time.drawingAfter(Duration.ZERO).toMillis() / 1000.0));
+            given = given.compareTo(time.limit()) >= 0 ? time.limit() : given;
+            Runnable other = meanwhile;
+            meanwhile = null;
+            if (other != null) {
+                other.run();
+            }
+            Duration used = opening;
+            boolean drew = false;
+            Cut cut = opening.compareTo(given) > 0 ? new Cut(0, given, true) : null;
+            List<Rendered> all = new ArrayList<>();
+            List<Integer> begun = new ArrayList<>();
+            Map<Integer, Duration> failed = new HashMap<>();
+            for (Request request : requests) {
+                if (cut != null) {
+                    all.add(Rendered.failed(request, PdfPageRenderer.OUT_OF_TIME));
+                    continue;
+                }
+                begun.add(request.page());
+                Duration cost = costs.getOrDefault(request.page(), Duration.ofSeconds(1));
+                if (used.plus(cost).compareTo(given) > 0) {
+                    boolean alone = !drew && used.minus(opening).multipliedBy(10).compareTo(given.minus(opening)) <= 0;
+                    cut = new Cut(request.page(), given.minus(used), alone);
+                    all.add(Rendered.failed(request, alone ? PdfPageRenderer.TOO_SLOW : PdfPageRenderer.OUT_OF_TIME));
+                    continue;
+                }
+                used = used.plus(cost);
+                if (broken.contains(request.page())) {
+                    all.add(Rendered.failed(request, PdfPageRenderer.IMAGE_LEFT_OUT));
+                    failed.put(request.page(), cost);
+                } else {
+                    drew = true;
+                    all.add(new Rendered(request, request.imageId().getBytes(StandardCharsets.UTF_8), "image/png", 10, 10, null));
+                }
+            }
+            reads.add(begun);
+            return new Result(all, 0, given, cut, failed);
+        }
+    }
+
+    /**
+     * {@code pdf} with a drawing program of {@code bytes} on one page, as an array
+     * of streams.
+     */
+    public static byte[] withHeavyPage(byte[] pdf, int page, int bytes) {
+        try (PDDocument document = Loader.loadPDF(pdf); var out = new ByteArrayOutputStream()) {
+            String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+            var stream = document.getDocument().createCOSStream();
+            try (var content = stream.createOutputStream(COSName.FLATE_DECODE)) {
+                content.write(stroke.repeat(bytes / stroke.length()).getBytes(StandardCharsets.US_ASCII));
+            }
+            var contents = new COSArray();
+            contents.add(stream);
+            document.getPage(page - 1).getCOSObject().setItem(COSName.CONTENTS, contents);
+            document.save(out);
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     @FunctionalInterface
@@ -265,6 +374,40 @@ public final class RenderFixtures {
                     for (int i = 0; i < fanOut; i++) {
                         content.drawForm(a);
                     }
+                }
+            }
+        });
+    }
+
+    /**
+     * One page per entry, drawn by an annotation the text read never runs: it
+     * strokes a dear curve that many times, so a page's drawing time grows with its
+     * number; a negative number never ends.
+     */
+    public static byte[] slowPages(int... strokes) {
+        return build(document -> {
+            PDFormXObject c = form(document, "q [0.5 0.5] 0 d 2 w 0 0 m 200 0 200 200 0 200 c S Q\n", null, null);
+            PDFormXObject b = form(document, repeat("/C Do\n", 1000), "C", c);
+            PDFormXObject a = form(document, repeat("/C Do\n", 1000), "C", b);
+            for (int i = 0; i < strokes.length; i++) {
+                var page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                var appearance = new PDAppearanceStream(document);
+                appearance.setBBox(new PDRectangle(0, 0, 200, 200));
+                var resources = new PDResources();
+                resources.put(COSName.getPDFName("C"), strokes[i] < 0 ? a : c);
+                appearance.setResources(resources);
+                try (var out = appearance.getContentStream().createOutputStream(COSName.FLATE_DECODE)) {
+                    out.write(repeat("/C Do\n", strokes[i] < 0 ? 1000 : strokes[i]).getBytes(StandardCharsets.US_ASCII));
+                }
+                var square = new PDAnnotationSquare();
+                square.setRectangle(new PDRectangle(72, 72, 200, 200));
+                var dictionary = new PDAppearanceDictionary();
+                dictionary.setNormalAppearance(appearance);
+                square.setAppearance(dictionary);
+                page.setAnnotations(List.of(square));
+                try (var content = new PDPageContentStream(document, page)) {
+                    text(content, 72, 720, 12, "Page " + (i + 1) + ".");
                 }
             }
         });

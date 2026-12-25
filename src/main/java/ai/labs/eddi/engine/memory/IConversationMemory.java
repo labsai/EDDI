@@ -28,6 +28,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.locks.ReentrantLock;
@@ -155,6 +156,23 @@ public interface IConversationMemory extends Serializable {
      * Set (or clear, with {@code null}) the deadline of the turn about to run.
      */
     default void setTurnDeadline(TurnDeadline turnDeadline) {
+        // no-op by default
+    }
+
+    /**
+     * When the engine gives up on the turn now running, in epoch milliseconds: the
+     * watchdog of {@code systemRuntime.agentTimeoutInSeconds}, or the moment its
+     * caller stops waiting if that is earlier. Empty when it is not known.
+     * Transient, set before each turn. Unlike {@link #getTurnDeadline()} it is not
+     * asked for by the agent or the caller: it always applies, and a turn that
+     * passes it is lost, so optional work must end well before it.
+     */
+    default OptionalLong getTurnAbandonedAtEpochMs() {
+        return OptionalLong.empty();
+    }
+
+    /** Sets {@link #getTurnAbandonedAtEpochMs()}; 0 or less clears it. */
+    default void setTurnAbandonedAtEpochMs(long epochMs) {
         // no-op by default
     }
 

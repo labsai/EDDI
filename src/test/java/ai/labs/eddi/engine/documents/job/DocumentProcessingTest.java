@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,7 +58,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob job(State state, List<Stage> stages, String reason) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, stages, "h", state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
     }
 
     @Test
@@ -144,7 +145,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob hashed(String hash, State state, String reason) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, DocumentProcessing.STAGES, hash, state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(2, List.of(), 100, 400, 0.0), reason, NOW, NOW);
     }
 
     @Test
@@ -161,6 +162,23 @@ class DocumentProcessingTest {
         when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
 
         assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
+    }
+
+    @Test
+    void howAJobEndedIsItsReasonAlone() {
+        assertNull(processing.ended(ROOT), "nobody asked for it");
+        for (State state : List.of(State.RUNNING, State.READY)) {
+            when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(state, DocumentProcessing.STAGES, "an older reason")));
+            assertNull(processing.ended(ROOT), state.name());
+        }
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, "time was up")));
+        assertEquals("failed: time was up", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.CANCELLED, DocumentProcessing.STAGES, "erased")));
+        assertEquals("stopped: erased", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, null)));
+        assertEquals("failed.", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenThrow(new IllegalStateException("db down"));
+        assertNull(processing.ended(ROOT));
     }
 
     @Test
@@ -210,7 +228,7 @@ class DocumentProcessingTest {
 
     private static DocumentJob with(State state, List<Stage> stages, String hash, int pagesDone, List<String> failedWindows) {
         return new DocumentJob("65a1b2c3d4e5f60718293a99", OwnerScope.CONVERSATION, OWNER_CONV, ROOT, stages, hash, state,
-                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, new Progress(1, failedWindows, pagesDone, 130, 0.0), null, NOW,
+                new ActingAs("owner", List.of(), null), "owner", null, null, 0, 0, 0, new Progress(1, failedWindows, pagesDone, 130, 0.0), null, NOW,
                 NOW);
     }
 
@@ -331,5 +349,15 @@ class DocumentProcessingTest {
 
         assertEquals(Phase.UNAVAILABLE, none.status(ROOT).phase());
         assertEquals(Phase.UNAVAILABLE, none.request(ROOT, CONV, "u").phase());
+    }
+
+    @Test
+    void howAJobEndedComesFromOneReadOfTheJob() {
+        // Read again, the job has been reopened and cancelled in between
+        when(jobs.statusOfRootWithout(eq(ROOT), any()))
+                .thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, "time was up")))
+                .thenReturn(List.of(job(State.CANCELLED, DocumentProcessing.STAGES, "It was cancelled.")));
+
+        assertEquals("failed: time was up", processing.ended(ROOT));
     }
 }

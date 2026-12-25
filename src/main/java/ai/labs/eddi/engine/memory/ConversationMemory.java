@@ -41,6 +41,7 @@ import java.util.Objects;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.Stack;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -146,6 +147,8 @@ public class ConversationMemory implements IConversationMemory {
      * Transient — never serialized. The running turn's deadline, set per turn.
      */
     private transient TurnDeadline turnDeadline;
+    /** Transient — when the engine gives up on the running turn; 0 = not known. */
+    private transient long turnAbandonedAtEpochMs;
     /** The agent's per-conversation cost ceiling; NOT persisted. */
     private transient Double maxCostPerConversationUsd;
     /**
@@ -753,6 +756,16 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setTurnDeadline(TurnDeadline turnDeadline) {
         this.turnDeadline = turnDeadline;
+    }
+
+    @Override
+    public OptionalLong getTurnAbandonedAtEpochMs() {
+        return turnAbandonedAtEpochMs > 0 ? OptionalLong.of(turnAbandonedAtEpochMs) : OptionalLong.empty();
+    }
+
+    @Override
+    public void setTurnAbandonedAtEpochMs(long epochMs) {
+        this.turnAbandonedAtEpochMs = epochMs;
     }
 
     @Override

@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.utils.StringUtilities;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.SelectorText;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
@@ -207,7 +209,7 @@ public class LibrarySaveTool {
                 entry = Optional.of(exact.get(0));
             } else {
                 ConversationListing.Numbered numbered = listing.byNumber(name).orElse(null);
-                if (numbered != null && numbered.entry() == null) {
+                if (numbered != null && numbered.entry() == null && !listing.incomplete()) {
                     if (library != null) {
                         library.countRefusal(Reason.NOT_FOUND);
                     }
@@ -218,6 +220,12 @@ public class LibrarySaveTool {
         }
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
+        if (root.isEmpty() && listing.incomplete()) {
+            if (library != null) {
+                library.countRefusal(Reason.UNAVAILABLE);
+            }
+            return new Lookup(null, refusedPrefix + ": " + StringUtilities.endSentence(StoredFileProblem.UNREACHABLE.sentence()));
+        }
         if (root.isEmpty()) {
             if (library != null) {
                 library.countRefusal(Reason.NOT_FOUND);

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import java.sql.SQLException;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -30,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import com.mongodb.MongoGridFSException;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -149,6 +152,58 @@ class EgressGateTest {
     @Nested
     @DisplayName("call-level conditions")
     class CallLevel {
+
+        @Test
+        @DisplayName("while the store does not list the files, none is \"not found\"")
+        void storeAway() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            doThrow(new MongoTimeoutException("db:27017")).when(spyStore).listAccessible(any());
+            assertEquals(EgressGate.Refusal.UNREACHABLE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a listed file the store does not check or hand out: an outage and lost bytes are named, a refusal is not")
+        void notHandedOut() throws Exception {
+            List<String> report = List.of("report.pdf");
+            var away = new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"));
+            var denied = new IAttachmentStore.AttachmentAccessDeniedException("no");
+            for (Exception failure : List.of(away, denied)) {
+                String expected = (failure == away ? EgressGate.Refusal.UNREACHABLE : EgressGate.Refusal.NOT_FOUND).text();
+                IAttachmentStore metadata = spyGate();
+                doThrow(failure).when(metadata).getMetadata(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore root = spyGate();
+                doThrow(failure).when(root).rootOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore owner = spyGate();
+                doThrow(failure).when(owner).ownerOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore bytes = spyGate();
+                doThrow(failure).when(bytes).load(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+            }
+        }
+
+        @Test
+        @DisplayName("lost bytes are not a store to try again later")
+        void lostBytes() throws Exception {
+            doThrow(new MongoGridFSException("chunk")).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.DAMAGED.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a listed file above the memory guard is too large, not misspelled")
+        void aboveTheMemoryGuard() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(28_038_701, 20_971_520)).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.TOO_LARGE_TO_LOAD.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        private IAttachmentStore spyGate() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            return spyStore;
+        }
 
         @Test
         @DisplayName("a cleared call hands over the stored bytes, in the order named")
