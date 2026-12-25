@@ -157,6 +157,54 @@ describe("ModelPricesPage", () => {
       expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
     });
 
+    it("measures the file against the policy in force when it has been read", async () => {
+      fireEvent.change(screen.getByTestId("model-prices-policy-select"), { target: { value: "ALLOW" } });
+      let finishReading = (_: string) => {};
+      const slow = new File([], "prices.json");
+      slow.text = () => new Promise((resolve) => (finishReading = resolve));
+      fireEvent.change(screen.getByTestId("model-prices-import-file"), { target: { files: [slow] } });
+      fireEvent.change(screen.getByTestId("model-prices-policy-select"), { target: { value: "REFUSE" } });
+      finishReading(JSON.stringify({ unpricedPolicy: "ALLOW", entries: [entry] }));
+      expect(await screen.findByTestId("model-prices-policy-loosened")).toHaveTextContent(/REFUSE.*ALLOW/);
+    });
+
+    describe("while a save is running", () => {
+      let answer = () => {};
+      const saveSlowly = () => {
+        const wait = new Promise<void>((resolve) => (answer = resolve));
+        server.use(
+          http.put("*/administration/model-prices", async ({ request }) => {
+            const body = (await request.json()) as object;
+            await wait;
+            return HttpResponse.json({ ...body, revision: 2 });
+          }),
+        );
+        fireEvent.click(screen.getByTestId("model-prices-save"));
+      };
+
+      it("drops the warning once the policy is saved, and keeps the entry edited meanwhile", async () => {
+        importFile({ unpricedPolicy: "ALLOW", entries: [entry, { ...entry, model: "n" }] });
+        await screen.findByTestId("model-prices-policy-loosened");
+        saveSlowly();
+        fireEvent.click(screen.getAllByTestId("model-prices-delete")[0]!);
+        answer();
+        await waitFor(() => expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull());
+        expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
+        expect(screen.getByTestId("model-prices-dirty")).toBeInTheDocument();
+      });
+
+      it("keeps the warning for a policy imported meanwhile, which is not saved yet", async () => {
+        importFile({ entries: [entry] });
+        await waitFor(() => expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1));
+        saveSlowly();
+        importFile({ unpricedPolicy: "ALLOW", entries: [entry] });
+        await screen.findByTestId("model-prices-policy-loosened");
+        answer();
+        await waitFor(() => expect(screen.getByTestId("model-prices-save")).toBeEnabled());
+        expect(screen.getByTestId("model-prices-policy-loosened")).toHaveTextContent(/REFUSE.*ALLOW/);
+      });
+    });
+
     it("changes nothing when the file names an unknown policy", async () => {
       importFile({ unpricedPolicy: "FOO", entries: [entry] });
       await new Promise((resolve) => setTimeout(resolve, 50));

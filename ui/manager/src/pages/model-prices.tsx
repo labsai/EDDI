@@ -95,10 +95,13 @@ export function ModelPricesPage() {
     if (next.entries) setPreview(null);
   }, []);
 
+  // What the page holds now, for work that ends later: a save, or reading a file.
   const formRef = useRef(form);
+  const loosenedFromRef = useRef(loosenedFrom);
   useEffect(() => {
     formRef.current = form;
-  }, [form]);
+    loosenedFromRef.current = loosenedFrom;
+  }, [form, loosenedFrom]);
 
   const handleSave = useCallback(() => {
     if (!form || invalid) return;
@@ -113,6 +116,9 @@ export function ModelPricesPage() {
         } else {
           // edited while the save was in flight: keep those edits, on top of the stored revision
           setForm((prev) => (prev ? { ...prev, revision: stored.revision } : stored));
+          // Only a policy looser than the one now stored still has to be pointed out.
+          const policy = formRef.current?.unpricedPolicy ?? stored.unpricedPolicy;
+          setLoosenedFrom((from) => (from && loosensPolicy(stored.unpricedPolicy, policy) ? stored.unpricedPolicy : null));
         }
         setConflict(false);
         toast.success(t("modelPrices.saved", "Prices saved"));
@@ -169,7 +175,8 @@ export function ModelPricesPage() {
       update(parsed);
       if (parsed.unpricedPolicy) {
         // Measured against the strictest policy this edit started from, so a second import cannot hide the first.
-        const before = loosenedFrom ?? form.unpricedPolicy;
+        // Read now: both may have changed while the file was being read.
+        const before = loosenedFromRef.current ?? formRef.current?.unpricedPolicy ?? form.unpricedPolicy;
         setLoosenedFrom(loosensPolicy(before, parsed.unpricedPolicy) ? before : null);
       }
       toast.success(t("modelPrices.imported", "Imported — review and save"));
