@@ -1,0 +1,247 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.mcp;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.security.identity.SecurityIdentity;
+import io.quarkus.vertx.http.runtime.filters.Filters;
+import io.quarkus.vertx.http.runtime.security.QuarkusHttpUser;
+import io.vertx.core.Handler;
+import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.ext.web.RoutingContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.security.Principal;
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * An MCP session answers only the account that opened it.
+ */
+class McpSessionOwnershipTest {
+
+    private static final String SESSION = "c0ffee00-1111-2222-3333-444455556666";
+
+    private SimpleMeterRegistry meters;
+    private McpSessionOwnership ownership;
+
+    @BeforeEach
+    void setUp() {
+        meters = new SimpleMeterRegistry();
+        ownership = new McpSessionOwnership(true, true, "/mcp", Duration.ofMinutes(30), meters);
+    }
+
+    /** One request, with the response it would get. */
+    private static final class Exchange {
+        final RoutingContext context = mock(RoutingContext.class);
+        final HttpServerRequest request = mock(HttpServerRequest.class);
+        final HttpServerResponse response = mock(HttpServerResponse.class);
+        final MultiMap responseHeaders = MultiMap.caseInsensitiveMultiMap();
+
+        Exchange(HttpMethod method, String path, String principal, String sessionHeader) {
+            when(context.normalizedPath()).thenReturn(path);
+            when(context.request()).thenReturn(request);
+            when(context.response()).thenReturn(response);
+            when(request.method()).thenReturn(method);
+            when(request.getHeader(McpSessionOwnership.SESSION_HEADER)).thenReturn(sessionHeader);
+            when(response.headers()).thenReturn(responseHeaders);
+            when(response.setStatusCode(anyInt())).thenReturn(response);
+            when(response.putHeader(anyString(), anyString())).thenReturn(response);
+            if (principal != null) {
+                SecurityIdentity identity = mock(SecurityIdentity.class);
+                Principal named = () -> principal;
+                when(identity.getPrincipal()).thenReturn(named);
+                when(identity.isAnonymous()).thenReturn(false);
+                when(context.user()).thenReturn(new QuarkusHttpUser(identity));
+            }
+        }
+
+        /** Sends the answer's headers, as the server does when it responds. */
+        @SuppressWarnings("unchecked")
+        void answerWithSession(String session) {
+            ArgumentCaptor<Handler<Void>> onHeaders = ArgumentCaptor.forClass(Handler.class);
+            verify(context).addHeadersEndHandler(onHeaders.capture());
+            if (session != null) {
+                responseHeaders.set(McpSessionOwnership.SESSION_HEADER, session);
+            }
+            onHeaders.getValue().handle(null);
+        }
+
+        void assertPassedOn() {
+            verify(context).next();
+            verify(response, never()).setStatusCode(anyInt());
+        }
+
+        void assertNotFound() {
+            verify(context, never()).next();
+            verify(response).setStatusCode(404);
+            verify(response).end(anyString());
+        }
+    }
+
+    private void open(String principal, String session) {
+        Exchange initialize = new Exchange(HttpMethod.POST, "/mcp", principal, null);
+        ownership.handle(initialize.context);
+        initialize.assertPassedOn();
+        initialize.answerWithSession(session);
+    }
+
+    @Test
+    @DisplayName("the account that opened a session keeps using it")
+    void ownerIsServed() {
+        open("alice", SESSION);
+
+        Exchange call = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(call.context);
+
+        call.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("another account naming the session is answered 404, for a call, the event stream and a termination")
+    void anotherAccountIsRefused() {
+        open("alice", SESSION);
+
+        for (HttpMethod method : new HttpMethod[]{HttpMethod.POST, HttpMethod.GET, HttpMethod.DELETE}) {
+            Exchange foreign = new Exchange(method, "/mcp", "mallory", SESSION);
+            ownership.handle(foreign.context);
+            foreign.assertNotFound();
+        }
+        assertEquals(3.0, meters.counter(McpSessionOwnership.REFUSED_METRIC).count());
+
+        // The refused termination must not have ended the owner's session.
+        Exchange owner = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(owner.context);
+        owner.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("a renewed token of the same account keeps the session: the principal is what is compared")
+    void sameAccountNewToken() {
+        open("alice", SESSION);
+
+        // A second request builds a new identity object for the same principal name.
+        Exchange afterRefresh = new Exchange(HttpMethod.GET, "/mcp", "alice", SESSION);
+        ownership.handle(afterRefresh.context);
+
+        afterRefresh.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("a session this node has no record of is answered 404 and not counted as an attempt")
+    void unknownSessionIsNotFound() {
+        Exchange stale = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(stale.context);
+
+        stale.assertNotFound();
+        assertEquals(0.0, meters.counter(McpSessionOwnership.REFUSED_METRIC).count());
+    }
+
+    @Test
+    @DisplayName("a request that opens no session records nothing")
+    void noSessionOnTheAnswerRecordsNothing() {
+        Exchange stateless = new Exchange(HttpMethod.POST, "/mcp", "alice", null);
+        ownership.handle(stateless.context);
+        stateless.answerWithSession(null);
+
+        Exchange later = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(later.context);
+        later.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("an owner's termination ends the record, so the id cannot be picked up afterwards")
+    void terminationForgetsTheSession() {
+        open("alice", SESSION);
+
+        Exchange end = new Exchange(HttpMethod.DELETE, "/mcp", "alice", SESSION);
+        ownership.handle(end.context);
+        end.assertPassedOn();
+
+        Exchange reuse = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(reuse.context);
+        reuse.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("the first account on an answer owns the session; a later answer cannot re-assign it")
+    void anExistingRecordIsNotReplaced() {
+        open("alice", SESSION);
+        open("mallory", SESSION);
+
+        Exchange foreign = new Exchange(HttpMethod.POST, "/mcp", "mallory", SESSION);
+        ownership.handle(foreign.context);
+        foreign.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("the old transport's message path belongs to whoever uses its id first")
+    void legacyPathIsClaimedOnFirstUse() {
+        Exchange first = new Exchange(HttpMethod.POST, "/mcp/messages/" + SESSION, "alice", null);
+        ownership.handle(first.context);
+        first.assertPassedOn();
+
+        Exchange foreign = new Exchange(HttpMethod.POST, "/mcp/messages/" + SESSION, "mallory", null);
+        ownership.handle(foreign.context);
+        foreign.assertNotFound();
+
+        Exchange again = new Exchange(HttpMethod.POST, "/mcp/messages/" + SESSION, "alice", null);
+        ownership.handle(again.context);
+        again.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("an unsigned request is its own caller and cannot use a signed account's session")
+    void anonymousIsNotTheOwner() {
+        open("alice", SESSION);
+
+        Exchange unsigned = new Exchange(HttpMethod.POST, "/mcp", null, SESSION);
+        ownership.handle(unsigned.context);
+
+        unsigned.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("paths outside the MCP endpoint are not looked at")
+    void otherPathsPass() {
+        Exchange other = new Exchange(HttpMethod.POST, "/mcpx", "mallory", SESSION);
+        ownership.handle(other.context);
+        other.assertPassedOn();
+
+        Exchange api = new Exchange(HttpMethod.GET, "/agentstore/agents", "mallory", SESSION);
+        ownership.handle(api.context);
+        api.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("the filter is registered only when authorization is on and the check is not switched off")
+    void registeredOnlyWhenItCanTellCallersApart() {
+        Filters filters = mock(Filters.class);
+
+        new McpSessionOwnership(false, true, "/mcp", Duration.ofMinutes(30), meters).register(filters);
+        new McpSessionOwnership(true, false, "/mcp", Duration.ofMinutes(30), meters).register(filters);
+        verify(filters, never()).register(any(), anyInt());
+
+        ownership.register(filters);
+        ArgumentCaptor<Integer> priority = ArgumentCaptor.forClass(Integer.class);
+        verify(filters).register(any(), priority.capture());
+        assertTrue(priority.getValue() < 100, "must run after authentication (200) and authorization (100)");
+    }
+}
