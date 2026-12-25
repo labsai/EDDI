@@ -17,10 +17,11 @@ import java.util.Map;
  * Turns the arguments an approver edited in Slack — which only ever showed the
  * REDACTED arguments — into the amended raw arguments, server-side.
  * <ul>
- * <li>A leaf the approver left as shown keeps its RAW value (a redacted secret
- * survives without ever reaching Slack).</li>
- * <li>A leaf that was redacted cannot be changed from Slack: changing it is an
- * error ("edit in the Manager").</li>
+ * <li>Arguments submitted exactly as shown keep their RAW values (a redacted
+ * secret survives without ever reaching Slack).</li>
+ * <li>A call that holds a redacted value cannot be changed from Slack at all:
+ * changing the value, or any field beside it, is an error ("edit in the
+ * Manager").</li>
  * <li>A new or changed value carrying the redaction marker is an error — the
  * marker would otherwise end up as the literal argument.</li>
  * </ul>
@@ -69,6 +70,12 @@ final class SlackRedactedArgumentsMerge {
             throw new MergeException("the arguments must be a JSON object");
         }
         JsonNode merged = mergeNode("$", rawNode, redactedNode, submittedNode);
+        // After the walk, which names the path when the masked value itself was edited.
+        // The masked value would be sent along with whatever else changed (another URL,
+        // another recipient), by someone who never saw that it is there.
+        if (!redactedNode.equals(rawNode) && !submittedNode.equals(redactedNode)) {
+            throw new MergeException("this call holds a redacted secret and cannot be edited in Slack — edit it in the Manager");
+        }
         try {
             return JSON.writeValueAsString(merged);
         } catch (Exception e) {
