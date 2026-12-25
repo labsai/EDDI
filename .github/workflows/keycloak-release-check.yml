@@ -89,8 +89,14 @@ jobs:
             --jq "[.[] | select(.title | startswith(\"${PREFIX}\"))] | first | if . == null then \"\" else \"\(.number)\t\(.title)\" end")
           if [ -z "$EXISTING" ]; then
             gh issue create --title "$TITLE" --label "dependencies,security" --body "$BODY"
-          elif [ "${EXISTING#*$'\t'}" != "$TITLE" ]; then
-            gh issue edit "${EXISTING%%$'\t'*}" --title "$TITLE" --body "$BODY"
           else
-            echo "Issue #${EXISTING%%$'\t'*} already reports ${LATEST}."
+            # The body names the pinned version too, which can change while the newest
+            # release, and with it the title, stays the same.
+            NUMBER="${EXISTING%%$'\t'*}"
+            CURRENT=$(gh issue view "$NUMBER" --json title,body --jq '.title + "\n" + .body' | tr -d '\r')
+            if [ "$CURRENT" != "$TITLE"$'\n'"$BODY" ]; then
+              gh issue edit "$NUMBER" --title "$TITLE" --body "$BODY"
+            else
+              echo "Issue #${NUMBER} already reports ${LATEST}."
+            fi
           fi

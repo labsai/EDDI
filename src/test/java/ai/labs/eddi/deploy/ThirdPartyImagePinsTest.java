@@ -137,6 +137,7 @@ class ThirdPartyImagePinsTest {
             assertTrue(uses.group(1).matches("[\\w./-]+@[0-9a-f]{40}"), uses.group(1) + " must be pinned to a commit");
         }
         assertTrue(text.contains("cron:"), "the check must run on a schedule");
+        assertTrue(text.contains("--json title,body"), "the issue text names the pinned version, so it is compared as well as the title");
         assertTrue(withoutComments(read(Path.of("docker-compose.auth.yml"))).lines()
                 .anyMatch(line -> line.matches(".*image: *quay\\.io/keycloak/keycloak:[0-9.]*@sha256:.*")),
                 "the workflow reads the pinned version from docker-compose.auth.yml in this form");

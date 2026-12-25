@@ -171,6 +171,12 @@ class AutoApproveCopilotPolicyTest {
                 "github.rest.pulls.createReview(")) {
             assertTrue(dismissal < workflow.indexOf(gate), "the withdrawal must come before `" + gate + "`");
         }
+        int reviews = workflow.indexOf("github.rest.pulls.listReviews");
+        int headAgain = workflow.indexOf("currentSha = (await github.rest.pulls.get(");
+        assertTrue(reviews > 0 && reviews < headAgain && headAgain < dismissal,
+                "the head must be read again after the reviews, or the approval of a newer commit could be withdrawn");
+        assertTrue(workflow.contains("isStaleBotApproval(r, BOT_LOGIN, currentSha)"), "and the withdrawal must compare with that head");
+        assertTrue(workflow.contains("if (currentSha !== headSha) {"), "a run for an older commit must not go on to approve");
         String failure = workflow.substring(dismissal, workflow.indexOf("if (pr.draft)"));
         assertTrue(failure.contains("core.setFailed(") && failure.contains("continue;"),
                 "a failed withdrawal must be visible and must not lead to an approval");

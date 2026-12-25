@@ -327,9 +327,13 @@ jobs:
                 });
 
                 // Before every other gate: a PR that became a draft or changed its base
-                // must not keep an approval of an older commit either.
+                // must not keep an approval of an older commit either. "Older" is judged
+                // by the head read AFTER the reviews: runs for different commits do not
+                // wait for each other, so a newer run may have approved a newer head since.
+                let currentSha;
                 try {
-                  for (const stale of reviews.filter(r => isStaleBotApproval(r, BOT_LOGIN, headSha))) {
+                  currentSha = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data.head.sha;
+                  for (const stale of reviews.filter(r => isStaleBotApproval(r, BOT_LOGIN, currentSha))) {
                     await github.rest.pulls.dismissReview({
                       owner, repo, pull_number: number, review_id: stale.id,
                       message: `Approved an earlier commit (${stale.commit_id}). The current one is evaluated again once `
@@ -341,6 +345,10 @@ jobs:
                   // Red on purpose: the old approval still counts until someone dismisses it.
                   core.setFailed(`PR #${number}: could not withdraw the approval of an older commit: ${err.message}. `
                     + `Dismiss the review of ${BOT_LOGIN} on the PR by hand, and check that the bot may dismiss reviews.`);
+                  continue;
+                }
+                if (currentSha !== headSha) {
+                  core.info(`PR #${number}: a newer commit arrived; its own run evaluates it.`);
                   continue;
                 }
 
