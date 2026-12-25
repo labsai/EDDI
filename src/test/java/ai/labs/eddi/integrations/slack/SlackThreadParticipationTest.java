@@ -834,16 +834,16 @@ class SlackThreadParticipationTest {
     @DisplayName("the second and later ignored replies of a user in a thread read no mapping from the database")
     void repeatedIgnoredReplies_readTheDatabaseOnce() throws Exception {
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "first"), BOT, origin());
-        verify(userConversationStore, timeout(2000).times(3)).readUserConversation(anyString(), anyString());
+        verify(userConversationStore, timeout(2000).times(4)).readUserConversation(anyString(), anyString());
         waitFor(() -> caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE).size() == 1);
 
         handler.handleEventAsync(id(), threadReply("100.1", "100.6", "second"), BOT, origin());
         handler.handleEventAsync(id(), threadReply("100.1", "100.7", "third"), BOT, origin());
 
-        // Two reads per channel target (the namespaced id, then the raw id of a
-        // mapping written before namespacing) plus the follow-up mapping, for the
-        // first reply only.
-        verify(userConversationStore, after(700).times(3)).readUserConversation(anyString(), anyString());
+        // Three reads per channel target (the namespaced id, then the two older
+        // forms a mapping may have been written under: the raw id and the id without
+        // a workspace) plus the follow-up mapping, for the first reply only.
+        verify(userConversationStore, after(700).times(4)).readUserConversation(anyString(), anyString());
         verify(router, times(3)).resolveThreadTarget("slack", CHANNEL, "100.1");
         assertEquals(3.0, meters.counter("eddi.slack.thread.replies.ignored").count());
         assertEquals("slack-thread-nonparticipants", SlackEventHandler.NON_PARTICIPATION_CACHE);
@@ -860,15 +860,15 @@ class SlackThreadParticipationTest {
         verify(userConversationStore, timeout(2000).times(2)).readUserConversation(anyString(), anyString());
         handler.handleEventAsync(id(), threadReply("100.1", "100.6", "second"), BOT, origin());
 
-        // The second reply reads again: namespaced id, raw id, follow-up.
-        verify(userConversationStore, timeout(2000).times(5)).readUserConversation(anyString(), anyString());
+        // The second reply reads again: namespaced id, the two older forms, follow-up.
+        verify(userConversationStore, timeout(2000).times(6)).readUserConversation(anyString(), anyString());
     }
 
     @Test
     @DisplayName("a user's non-participation is forgotten when a mapping for them in the thread is created")
     void newMappingForgetsNonParticipation() throws Exception {
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "first"), BOT, origin());
-        verify(userConversationStore, timeout(2000).times(3)).readUserConversation(anyString(), anyString());
+        verify(userConversationStore, timeout(2000).times(4)).readUserConversation(anyString(), anyString());
         waitFor(() -> caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE).size() == 1);
         var negatives = caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE);
 
