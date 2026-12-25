@@ -30,7 +30,10 @@
     Enable all options: PostgreSQL, Keycloak, Monitoring.
 
 .PARAMETER Local
-    Use locally built Docker image instead of pulling from Docker Hub.
+    Use locally built Docker image instead of pulling from Docker Hub, with the
+    compose and support files beside this script. Set EDDI_LOCAL_FILES=true to use
+    those files with a published image (an offline install, for example); without
+    either, the released files are downloaded and checked.
 
 .PARAMETER EddiPort
     HTTP port for EDDI (default: 7070, or EDDI_PORT env var).
@@ -1123,6 +1126,23 @@ function Confirm-DownloadChecksum {
     }
 }
 
+# The file beside this script when the caller asked for such files (-Local, or
+# EDDI_LOCAL_FILES=true for an offline install or a modified checkout), nothing
+# otherwise. A file that merely lies there, in a downloads folder or an old
+# checkout, would skip the checksum every download is compared with.
+function Get-LocalFileSource([string]$ScriptDir, [string]$RelativePath) {
+    if (-not $ScriptDir) { return "" }
+    $file = Join-Path -Path $ScriptDir -ChildPath $RelativePath
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return "" }
+    if ($Local -or $env:EDDI_LOCAL_FILES -eq "true") { return $file }
+    if (-not $script:LocalFilesNoted) {
+        $script:LocalFilesNoted = $true
+        Write-Information -MessageData "  Not using $RelativePath from ${ScriptDir}: the installer downloads the released files."
+        Write-Information -MessageData "  To install from your own copies instead, set EDDI_LOCAL_FILES=true."
+    }
+    return ""
+}
+
 function Get-ComposeFiles {
     New-Item -ItemType Directory -Force -Path $EddiDir | Out-Null
     Initialize-ReleaseChecksums
@@ -1161,18 +1181,16 @@ function Get-ComposeFiles {
         $neededFiles += "docker-compose.monitoring.yml"
     }
 
-    # Resolve each file: prefer local copy, fall back to download
+    # Resolve each file: download it, or copy it when local files were asked for
     foreach ($f in $neededFiles) {
         $target = Join-Path -Path $EddiDir -ChildPath $f
-        $localFile = if ($ScriptDir) { Join-Path -Path $ScriptDir -ChildPath $f } else { "" }
+        $localFile = Get-LocalFileSource $ScriptDir $f
 
-        if ($localFile -and (Test-Path $localFile)) {
-            # File exists next to the script -- copy to install dir
+        if ($localFile) {
             Copy-Item -Path $localFile -Destination $target -Force
             Write-Information -MessageData "  Using local $f ✅"
         }
         else {
-            # Not available locally -- download from GitHub
             $downloadUrl = "$ComposeBaseUrl/$f"
             Write-Information -MessageData "  Downloading $f... "
             try {
@@ -1200,11 +1218,11 @@ function Get-ComposeFiles {
             $mfOptional = $mf.StartsWith('?')
             if ($mfOptional) { $mf = $mf.Substring(1) }
             $mfTarget = Join-Path -Path $EddiDir -ChildPath $mf
-            $mfLocalFile = if ($ScriptDir) { Join-Path -Path $ScriptDir -ChildPath $mf } else { "" }
+            $mfLocalFile = Get-LocalFileSource $ScriptDir $mf
             $mfDir = Split-Path -Path $mfTarget -Parent
             if (-not (Test-Path $mfDir)) { New-Item -ItemType Directory -Force -Path $mfDir | Out-Null }
 
-            if ($mfLocalFile -and (Test-Path $mfLocalFile)) {
+            if ($mfLocalFile) {
                 Copy-Item -Path $mfLocalFile -Destination $mfTarget -Force
             }
             else {
@@ -1261,11 +1279,11 @@ function Get-ComposeFiles {
         $kcFiles = @("keycloak/eddi-realm.json")
         foreach ($kf in $kcFiles) {
             $kfTarget = Join-Path -Path $EddiDir -ChildPath $kf
-            $kfLocalFile = if ($ScriptDir) { Join-Path -Path $ScriptDir -ChildPath $kf } else { "" }
+            $kfLocalFile = Get-LocalFileSource $ScriptDir $kf
             $kfDir = Split-Path -Path $kfTarget -Parent
             if (-not (Test-Path $kfDir)) { New-Item -ItemType Directory -Force -Path $kfDir | Out-Null }
 
-            if ($kfLocalFile -and (Test-Path $kfLocalFile)) {
+            if ($kfLocalFile) {
                 Copy-Item -Path $kfLocalFile -Destination $kfTarget -Force
                 Write-Information -MessageData "  Using local $kf ✅"
             }

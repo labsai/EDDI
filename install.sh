@@ -512,6 +512,8 @@ for arg in "$@"; do
       echo "  EDDI_VERSION        Image tag to pull (default: latest)"
       echo "  EDDI_BRANCH         Git ref to fetch compose files from (default: the"
       echo "                      EDDI_VERSION tag; for latest, the newest release)"
+      echo "  EDDI_LOCAL_FILES    true: use the compose and support files beside this script"
+      echo "                      instead of downloading them (implied by --local)"
       echo ""
       echo "  Every port is resolved before the containers start. A port left"
       echo "  at its default is kept when free and moved to the next free port"
@@ -1023,6 +1025,24 @@ else
   SCRIPT_DIR=""
 fi
 
+# local_file_source <repository path>: sets LOCAL_FILE_SOURCE to the file beside
+# this script when the caller asked for such files (--local, or
+# EDDI_LOCAL_FILES=true for an offline install or a modified checkout), and to
+# nothing otherwise. A file that merely lies there, in a downloads folder or an
+# old checkout, would skip the checksum every download is compared with.
+LOCAL_FILES_NOTED=false
+local_file_source() {
+  LOCAL_FILE_SOURCE=""
+  [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$1" ]] || return 0
+  if [[ "$LOCAL_IMAGE" == "true" || "${EDDI_LOCAL_FILES:-}" == "true" ]]; then
+    LOCAL_FILE_SOURCE="$SCRIPT_DIR/$1"
+  elif [[ "$LOCAL_FILES_NOTED" != "true" ]]; then
+    LOCAL_FILES_NOTED=true
+    echo -e "  ${DIM}Not using $1 from ${SCRIPT_DIR}: the installer downloads the released files.${RESET}"
+    echo -e "  ${DIM}To install from your own copies instead, set EDDI_LOCAL_FILES=true.${RESET}"
+  fi
+}
+
 # ── Install folder permissions ─────────────────────────────
 #
 # The install folder holds the `eddi` command and the compose files, which the
@@ -1269,16 +1289,15 @@ resolve_compose_files() {
     needed_files+=("docker-compose.monitoring.yml")
   fi
 
-  # Resolve each file: prefer local copy, fall back to download
+  # Resolve each file: download it, or copy it when local files were asked for
   for f in "${needed_files[@]}"; do
     local target="$EDDI_DIR/$f"
 
-    if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$f" ]]; then
-      # File exists next to the script — copy to install dir
-      cp "$SCRIPT_DIR/$f" "$target"
+    local_file_source "$f"
+    if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+      cp "$LOCAL_FILE_SOURCE" "$target"
       echo -e "  Using local ${f} ${GREEN}✅${RESET}"
     else
-      # Not available locally — download from GitHub
       local download_url="${COMPOSE_BASE_URL}/${f}"
       echo -ne "  Downloading ${f}... "
       if curl -fsSL "${download_url}" -o "$target"; then
@@ -1326,8 +1345,9 @@ resolve_compose_files() {
       mf_dir=$(dirname "$mf_target")
       mkdir -p "$mf_dir"
 
-      if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$mf" ]]; then
-        cp "$SCRIPT_DIR/$mf" "$mf_target"
+      local_file_source "$mf"
+      if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+        cp "$LOCAL_FILE_SOURCE" "$mf_target"
       else
         local mf_url="${COMPOSE_BASE_URL}/${mf}" mf_tmp="${mf_target}.tmp" mf_code
         echo -ne "  Downloading ${mf}... "
@@ -1407,8 +1427,9 @@ resolve_compose_files() {
       kf_dir=$(dirname "$kf_target")
       mkdir -p "$kf_dir"
 
-      if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$kf" ]]; then
-        cp "$SCRIPT_DIR/$kf" "$kf_target"
+      local_file_source "$kf"
+      if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+        cp "$LOCAL_FILE_SOURCE" "$kf_target"
         echo -e "  Using local ${kf} ${GREEN}✅${RESET}"
       else
         local kf_url="${COMPOSE_BASE_URL}/${kf}"
@@ -2136,8 +2157,9 @@ repair_running_keycloak() {
     echo -e "  Checking Keycloak identity scopes  ${YELLOW}⚠️${RESET}  ${DIM}(could not create a temporary file — see docs/security.md, Identity claims)${RESET}"
     return 0
   fi
-  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/keycloak/eddi-realm.json" ]]; then
-    cp "$SCRIPT_DIR/keycloak/eddi-realm.json" "$realm_defs" 2>/dev/null || : > "$realm_defs"
+  local_file_source keycloak/eddi-realm.json
+  if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+    cp "$LOCAL_FILE_SOURCE" "$realm_defs" 2>/dev/null || : > "$realm_defs"
   else
     if curl -fsSL "${COMPOSE_BASE_URL}/keycloak/eddi-realm.json" -o "$realm_defs" 2>/dev/null; then
       # These definitions are POSTed to Keycloak with admin authority, so they get

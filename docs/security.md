@@ -1702,7 +1702,9 @@ theme, and the monitoring configuration from `raw.githubusercontent.com` at a gi
 the ref is a release tag the installers check every downloaded file against it and refuse
 one whose hash differs. A ref without the asset (`main`, a branch, a release published
 before it existed) still installs, with a warning that only TLS vouches for the files; an
-unlisted file is warned about, not refused. The installers do not verify themselves —
+unlisted file is warned about, not refused. Files of the same name lying beside the installer
+are not used, and the installer says so; `--local` / `-Local`, or `EDDI_LOCAL_FILES=true` for
+an offline install, takes them instead, unchecked. The installers do not verify themselves —
 fetch `install.sh` from a release tag rather than `main` for a pinned install; the release
 job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` can be compared
 with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
