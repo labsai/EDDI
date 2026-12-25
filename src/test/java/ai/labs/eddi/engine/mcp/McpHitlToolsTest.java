@@ -481,9 +481,11 @@ class McpHitlToolsTest {
         assertFalse(out.contains("attachments:numbering") || out.contains("digest-1"), out);
     }
 
-    /** As the REST surface: no VIEW on the agent, no compiled system prompt. */
+    /**
+     * As the REST surface: no compiled system prompt for a caller who is no author.
+     */
     @Test
-    void getApprovalStatus_detailFull_withholdsCompiledPromptWithoutView() throws Exception {
+    void getApprovalStatus_detailFull_withholdsCompiledPromptFromAnApprover() throws Exception {
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
         snapshot.setAgentId("agent-1");
@@ -495,13 +497,13 @@ class McpHitlToolsTest {
         snapshot.getConversationSteps().add(step);
         when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
         when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
-        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
         json = new JsonSerialization(new ObjectMapper());
         tools = build(true, true);
 
         String out = tools.getApprovalStatus("c1", "full");
 
-        assertFalse(out.contains("SYSTEM PROMPT"), "the compiled prompt must not be served without VIEW: " + out);
+        assertFalse(out.contains("SYSTEM PROMPT"), "the compiled prompt is for authors: " + out);
     }
 
     @Test

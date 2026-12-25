@@ -20,6 +20,7 @@ import java.util.Collection;
 import java.util.concurrent.Callable;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.V6RenameMigration;
+import io.quarkus.security.identity.SecurityIdentity;
 import org.mockito.ArgumentCaptor;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
@@ -236,10 +237,11 @@ class RestConversationStoreTest {
         }
 
         @Test
-        @DisplayName("withholds the compiled system prompt from a caller without VIEW on the agent")
-        void withholdsCompiledPromptWithoutView() throws Exception {
+        @DisplayName("withholds the compiled system prompt from an owner who only chats, also with workspaces off")
+        void withholdsCompiledPromptFromAChatUser() throws Exception {
             when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshotWithCompiledPrompt());
-            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(false);
+            // VIEW open to everyone, as with workspaces off.
+            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
 
             var keys = stepKeys(restConversationStore.readRawConversationLog("conv-1"));
 
@@ -249,7 +251,7 @@ class RestConversationStoreTest {
         }
 
         @Test
-        @DisplayName("leaves the file numbering out, from the steps and the redo cache, for a caller with VIEW too")
+        @DisplayName("leaves the file numbering out, from the steps and the redo cache, for an administrator too")
         void leavesFileNumberingOut() throws Exception {
             var snapshot = snapshotWithCompiledPrompt();
             snapshot.getRedoCache().push(snapshotWithCompiledPrompt().getConversationSteps().getFirst());
@@ -258,7 +260,7 @@ class RestConversationStoreTest {
                         "attachments:numbering", List.of("digest-1"), List.of(), new Date(), null, false));
             }
             when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
-            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+            when(resourceAccessGuard.isAdmin()).thenReturn(true);
 
             String raw = JsonMapperParityTest.restMapper().writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
 
@@ -267,11 +269,20 @@ class RestConversationStoreTest {
         }
 
         @Test
-        @DisplayName("keeps the compiled system prompt for a caller with VIEW on the agent")
-        void keepsCompiledPromptWithView() throws Exception {
-            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshotWithCompiledPrompt());
+        @DisplayName("keeps the compiled system prompt for an editor who may view the agent, and for an administrator")
+        void keepsCompiledPromptForItsAudience() throws Exception {
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenAnswer(call -> snapshotWithCompiledPrompt());
             when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+            SecurityIdentity editor = mock(SecurityIdentity.class);
+            when(editor.hasRole("eddi-editor")).thenReturn(true);
+            when(resourceAccessGuard.checkPrincipalLevel(eq("agent-1"), any(), any(), eq(false), eq(AccessLevel.VIEW)))
+                    .thenReturn(ResourceAccessGuard.UseCheck.ALLOWED);
+            restConversationStore.identity = editor;
 
+            assertTrue(stepKeys(restConversationStore.readRawConversationLog("conv-1")).contains("audit:compiled_prompt"));
+
+            restConversationStore.identity = null;
+            when(resourceAccessGuard.isAdmin()).thenReturn(true);
             assertTrue(stepKeys(restConversationStore.readRawConversationLog("conv-1")).contains("audit:compiled_prompt"));
         }
     }
