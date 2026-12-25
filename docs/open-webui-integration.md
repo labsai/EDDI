@@ -98,6 +98,8 @@ services:
     ports: ["7070:7070"]
     environment:
       EDDI_OPENAI_COMPAT_ENABLED: "true"
+      # Replace it: `openssl rand -hex 32`. With authentication on, EDDI does not
+      # start in production on this example value.
       EDDI_OPENAI_COMPAT_API_KEY: "sk-eddi-change-me"
     depends_on: [mongodb]
 
@@ -265,7 +267,8 @@ Because every message goes through `IConversationService`, the whole pipeline ap
 | Property | Default | Purpose |
 |---|---|---|
 | `eddi.openai-compat.enabled` | `false` | Master switch. |
-| `eddi.openai-compat.api-key` | *(empty)* | Shared bearer secret. Required when `http-policy=permit` and authorization is on. |
+| `eddi.openai-compat.api-key` | *(empty)* | Shared bearer secret. Required when `http-policy=permit` and authorization is on. It is the only credential of `/v1` in that mode, so with authorization on a production start refuses a published example key (`sk-eddi-demo`, `sk-eddi-change-me`), a key shorter than 16 characters or one with too few distinct characters; without authorization, and in dev mode, the start warns instead. Generate one with `openssl rand -hex 32`. |
+| `eddi.openai-compat.allow-weak-api-key` | `false` | Starts on such a key anyway, with a warning — only to get a running deployment onto a new key. |
 | `eddi.openai-compat.http-policy` | `permit` | `permit` → the adapter authenticates; `authenticated` → Quarkus OIDC does, and with `authorization.enabled=true` the token must carry `eddi-admin`, `eddi-editor` or `eddi-user`. |
 | `eddi.openai-compat.trust-user-headers` | `true` | Believe `X-OpenWebUI-User-Id` as the EDDI userId. |
 | `eddi.openai-compat.allow-anonymous` | `false` | Serve callers with no resolvable identity. See the warning in §4. |
