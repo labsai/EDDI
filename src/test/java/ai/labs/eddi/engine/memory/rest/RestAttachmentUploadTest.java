@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -41,6 +42,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -306,7 +308,7 @@ class RestAttachmentUploadTest {
         void shouldReturn400WhenStoreRejects() throws Exception {
             when(attachmentStore.store(any(byte[].class), anyString(),
                     anyString(), anyString(), any(), any()))
-                    .thenThrow(new AttachmentStoreException(
+                    .thenThrow(new AttachmentRejectedException(
                             "File too large"));
 
             Path tempFile = Files.createTempFile("test-upload", ".exe");
@@ -323,8 +325,49 @@ class RestAttachmentUploadTest {
             @SuppressWarnings("unchecked")
             var body = (Map<String, Object>) response.getEntity();
             assertEquals("ATTACHMENT_REJECTED", body.get("code"));
+            assertEquals("File too large", body.get("error"));
 
             Files.deleteIfExists(tempFile);
+        }
+
+        @Test
+        void anUploadTheStoreIsTooBusyForKeepsItsReason() throws Exception {
+            Response response = uploadFailingWith(new IAttachmentStore.AttachmentBusyException("Another upload is running; try again"));
+
+            assertEquals(400, response.getStatus());
+            assertEquals(Map.of("error", "Another upload is running; try again", "code", "ATTACHMENT_REJECTED"), response.getEntity());
+        }
+
+        @Test
+        void aStoreThatFailsIsAServerErrorWithoutItsDetail() throws Exception {
+            Response response = uploadFailingWith(
+                    new AttachmentStoreException("Failed to store attachment", new SQLException("relation \"attachments\" does not exist")));
+
+            assertEquals(500, response.getStatus());
+            assertEquals(Map.of("error", "Failed to store attachment", "code", "ATTACHMENT_UPLOAD_FAILED"), response.getEntity());
+        }
+
+        @Test
+        void theStoresOwnWordsForAFailureAreNotShown() throws Exception {
+            Response response = uploadFailingWith(new AttachmentStoreException("could not reach db-7.internal:5432"));
+
+            assertEquals(500, response.getStatus());
+            assertFalse(String.valueOf(response.getEntity()).contains("db-7"), String.valueOf(response.getEntity()));
+        }
+
+        private Response uploadFailingWith(AttachmentStoreException failure) throws Exception {
+            when(attachmentStore.store(any(byte[].class), any(), any(), any(), any(), any())).thenThrow(failure);
+            Path tempFile = Files.createTempFile("test-upload", ".txt");
+            Files.write(tempFile, "hello".getBytes());
+            FileUpload file = mock(FileUpload.class);
+            when(file.fileName()).thenReturn("a.txt");
+            when(file.contentType()).thenReturn("text/plain");
+            when(file.uploadedFile()).thenReturn(tempFile);
+            try {
+                return captureAsync(ar -> endpoint.uploadAttachment("conv-1", file, null, ar));
+            } finally {
+                Files.deleteIfExists(tempFile);
+            }
         }
 
         @Test
@@ -474,6 +517,7 @@ class RestAttachmentUploadTest {
             Response response = captureAsync(ar -> endpoint.listAttachments("conv-err", ar));
 
             assertEquals(500, response.getStatus());
+            assertEquals(Map.of("error", "Failed to list attachments", "code", "ATTACHMENT_STORE_ERROR"), response.getEntity());
         }
     }
 
@@ -701,6 +745,34 @@ class RestAttachmentUploadTest {
             Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
 
             assertEquals(500, response.getStatus());
+            assertEquals(Map.of("error", "Failed to download attachment", "code", "ATTACHMENT_STORE_ERROR"), response.getEntity());
+        }
+
+        @Test
+        void everyOtherServerErrorNamesACode() throws Exception {
+            when(attachmentStore.rootOf("ref-1", "conv-1")).thenThrow(new RuntimeException("unexpected"));
+            when(attachmentStore.delete("ref-1", "conv-1")).thenThrow(new RuntimeException("unexpected"));
+            when(attachmentStore.deleteByConversation("conv-1")).thenThrow(new RuntimeException("unexpected"));
+
+            for (Response response : List.of(captureAsync(ar -> endpoint.getStructure("conv-1", "ref-1", ar)),
+                    captureAsync(ar -> endpoint.deleteAttachment("conv-1", "ref-1", ar)),
+                    captureAsync(ar -> endpoint.deleteAttachments("conv-1", ar)))) {
+                assertEquals(500, response.getStatus());
+                assertEquals("ATTACHMENT_STORE_ERROR", ((Map<?, ?>) response.getEntity()).get("code"), String.valueOf(response.getEntity()));
+            }
+        }
+
+        @Test
+        void aLoadedFileAnnouncesItsLength() throws Exception {
+            // The server adds the header to a GET by itself, but not to a HEAD.
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(new Attachment("ref-1", "a.txt", "text/plain", 3, "conv-1"));
+            for (int length : new int[]{3, 0}) {
+                when(attachmentStore.load("ref-1", "conv-1")).thenReturn(new byte[length]);
+
+                Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+                assertEquals(List.of(String.valueOf(length)), response.getHeaders().get("Content-Length"));
+            }
         }
 
         @Test
@@ -934,6 +1006,7 @@ class RestAttachmentUploadTest {
                 var answered = ArgumentCaptor.forClass(Response.class);
                 verify(response).resume(answered.capture());
                 assertEquals(503, answered.getValue().getStatus());
+                assertEquals("UNAVAILABLE", ((Map<?, ?>) answered.getValue().getEntity()).get("code"));
             }
 
             verifyNoInteractions(attachmentStore);

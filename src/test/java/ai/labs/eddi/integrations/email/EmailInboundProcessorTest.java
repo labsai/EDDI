@@ -2017,6 +2017,28 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a file the store refuses and a store that fails are told apart")
+        void refusedOrUnavailable() throws Exception {
+            when(attachmentStore.store(any(), anyString(), any(), anyString(), any(), anyString()))
+                    .thenThrow(new IAttachmentStore.AttachmentRejectedException("MIME type mismatch"))
+                    .thenThrow(new IAttachmentStore.AttachmentQuotaExceededException("user", "full"))
+                    .thenThrow(new IAttachmentStore.AttachmentStoreException("no connection"))
+                    .thenThrow(new IllegalStateException("no connection"));
+            EmailTestMail mail = EmailTestMail.mail();
+            for (int i = 0; i < 4; i++) {
+                mail.attachment("a" + i + ".pdf", "application/pdf", "%PDF-1.7\n" + i);
+            }
+
+            processor.process(context(Map.of("attachments", "store", "attachmentMimeTypes", "application/pdf")), mail.polled(1), Instant.now());
+
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> described = (List<Map<String, Object>>) ((Map<String, Object>) inputs.get(0).getContext().get("mail")
+                    .getValue()).get("attachments");
+            assertEquals(List.of("store_refused", "store_refused", "store_unavailable", "store_unavailable"),
+                    described.stream().map(entry -> entry.get("skipped")).toList());
+        }
+
+        @Test
         @DisplayName("drop (the default) passes nothing on")
         void dropByDefault() throws Exception {
             processor.process(context(Map.of()), EmailTestMail.mail().attachment("invoice.pdf", "application/pdf", "%PDF-1.7\n").polled(1),

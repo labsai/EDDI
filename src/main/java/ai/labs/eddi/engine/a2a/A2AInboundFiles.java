@@ -9,7 +9,10 @@ import ai.labs.eddi.engine.a2a.A2AModels.FilePart;
 import ai.labs.eddi.engine.a2a.A2AModels.InboundFileMode;
 import ai.labs.eddi.engine.a2a.A2AModels.InvalidA2ARequestException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentRejectedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
@@ -263,6 +266,8 @@ public class A2AInboundFiles {
      *            the files count against
      * @throws InvalidA2ARequestException
      *             when the store refuses a file (a quota, most likely)
+     * @throws IllegalStateException
+     *             when the store fails
      */
     Map<String, Context> storeLoaded(List<Loaded> files, String conversationId, String userId) {
         if (files == null || files.isEmpty()) {
@@ -327,9 +332,11 @@ public class A2AInboundFiles {
      *
      * @return the context entries naming the copies
      * @throws InvalidA2ARequestException
-     *             when a copy cannot be stored; copies made so far are deleted, and
-     *             so are the originals not yet moved, so a refused message leaves
-     *             no file behind in either conversation
+     *             when a copy is refused; copies made so far are deleted, and so
+     *             are the originals not yet moved, so a refused message leaves no
+     *             file behind in either conversation
+     * @throws IllegalStateException
+     *             when the store fails, after the same clean-up
      */
     Map<String, Context> rehome(Map<String, Context> attachments, String from, String to, String userId) {
         if (attachments == null || attachments.isEmpty()) {
@@ -355,8 +362,10 @@ public class A2AInboundFiles {
                 try {
                     original = store.getMetadata(ref, from);
                     bytes = store.load(ref, from);
-                } catch (AttachmentStoreException e) {
+                } catch (AttachmentNotFoundException | AttachmentAccessDeniedException e) {
                     throw new InvalidA2ARequestException(REFUSED_NOT_STORED);
+                } catch (AttachmentStoreException e) {
+                    throw storeFailed(e);
                 }
                 deleteQuietly(store, List.of(ref), from);
                 notYetMoved.remove(ref);
@@ -491,10 +500,20 @@ public class A2AInboundFiles {
             return store.store(bytes, mimeType, fileName, conversationId, null, userId);
         } catch (AttachmentQuotaExceededException e) {
             throw new InvalidA2ARequestException(REFUSED_QUOTA);
-        } catch (AttachmentStoreException e) {
+        } catch (AttachmentRejectedException e) {
             LOGGER.debugf("A2A file part refused by the attachment store: %s", sanitize(e.getMessage()));
             throw new InvalidA2ARequestException(REFUSED_NOT_STORED);
+        } catch (AttachmentStoreException e) {
+            throw storeFailed(e);
         }
+    }
+
+    /**
+     * The store failed: nothing the peer can correct in its message, so it is
+     * answered as an internal error, whose detail stays in the log.
+     */
+    private static IllegalStateException storeFailed(AttachmentStoreException e) {
+        return new IllegalStateException("The attachment store failed on a file part", e);
     }
 
     private static void deleteQuietly(IAttachmentStore store, List<String> refs, String conversationId) {

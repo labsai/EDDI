@@ -2257,7 +2257,8 @@ public class EmailInboundProcessor {
                         context.put("attachment_" + stored, new Context(Context.ContextType.object, reference));
                         stored++;
                     } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
-                        skipped = "store_refused";
+                        skipped = e instanceof IAttachmentStore.AttachmentRejectedException
+                                || e instanceof IAttachmentStore.AttachmentQuotaExceededException ? "store_refused" : "store_unavailable";
                         LOGGER.infof("Email integration %s: an attachment was not stored: %s", sanitize(ctx.integrationId()), e.getMessage());
                     }
                 }

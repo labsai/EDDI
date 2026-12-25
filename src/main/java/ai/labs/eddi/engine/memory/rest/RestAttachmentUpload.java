@@ -251,7 +251,8 @@ public class RestAttachmentUpload {
     /** When that could not be done, nothing is served. */
     private static Response grantsUnchecked() {
         return Response.status(Response.Status.SERVICE_UNAVAILABLE)
-                .entity(Map.of("error", "Access to team documents could not be checked. Please try again.")).build();
+                .entity(Map.of("error", "Access to team documents could not be checked. Please try again.", "code", "UNAVAILABLE"))
+                .build();
     }
 
     /**
@@ -315,8 +316,8 @@ public class RestAttachmentUpload {
                        + "Returns a storage reference usable in the "
                        + "'attachment_url' context field or via STORED content source.")
     @APIResponse(responseCode = "201", description = "Attachment stored. Response contains storageRef.")
-    @APIResponse(responseCode = "400", description = "No file provided, file too large, or MIME mismatch.")
-    @APIResponse(responseCode = "500", description = "Storage error.")
+    @APIResponse(responseCode = "400", description = "No file provided, file too large, MIME mismatch, or a quota.")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_UPLOAD_FAILED): the file was not refused and may be sent again.")
     public void uploadAttachment(
                                  @Parameter(description = "Conversation to attach the file to.")
                                  @PathParam("conversationId") String conversationId,
@@ -405,24 +406,8 @@ public class RestAttachmentUpload {
                                 "forwardableInline", attachment.sizeBytes() <= maxForwardBytes))
                         .build());
 
-            } catch (IAttachmentStore.AttachmentQuotaExceededException e) {
-                LOGGER.warnf("Attachment upload over the %s quota for conversation '%s': %s",
-                        e.getScope(), sanitize(conversationId), e.getMessage());
-                meterRegistry.counter("eddi.attachments.quota.rejected", "scope", e.getScope()).increment();
-                asyncResponse.resume(Response.status(Response.Status.BAD_REQUEST)
-                        .entity(Map.of(
-                                "error", e.getMessage(),
-                                "code", "ATTACHMENT_REJECTED",
-                                "quota", e.getScope()))
-                        .build());
             } catch (IAttachmentStore.AttachmentStoreException e) {
-                LOGGER.warnf("Attachment upload rejected for conversation '%s': %s",
-                        sanitize(conversationId), e.getMessage());
-                asyncResponse.resume(Response.status(Response.Status.BAD_REQUEST)
-                        .entity(Map.of(
-                                "error", e.getMessage(),
-                                "code", "ATTACHMENT_REJECTED"))
-                        .build());
+                asyncResponse.resume(notStored(e, conversationId));
             } catch (IOException e) {
                 LOGGER.errorf(e, "Failed to read uploaded file for conversation '%s'",
                         sanitize(conversationId));
@@ -472,6 +457,7 @@ public class RestAttachmentUpload {
     @APIResponse(responseCode = "400", description = "Bad URL, a refused address, a failed or too large download, a type not accepted, or a quota.")
     @APIResponse(responseCode = "404", description = "Uploads by URL are not enabled on this server, or the conversation does not exist.")
     @APIResponse(responseCode = "429", description = "Another download from a URL is still running for this user.")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_UPLOAD_FAILED): the file was not refused and may be sent again.")
     @APIResponse(responseCode = "503", description = "The working disk space for large documents is in use.")
     public void uploadAttachmentFromUrl(
                                         @Parameter(description = "Conversation to attach the file to.")
@@ -574,7 +560,7 @@ public class RestAttachmentUpload {
                     sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());
             return Response.status(Response.Status.CREATED).entity(attachmentBody(attachment, null)).build();
         } catch (IAttachmentStore.AttachmentStoreException e) {
-            return storeRefused(e, conversationId);
+            return notStored(e, conversationId);
         }
     }
 
@@ -669,7 +655,7 @@ public class RestAttachmentUpload {
             attachment = attachmentStore.store(in, size, detected, fileName, conversationId, tenantId, ownerUserId, null,
                     QuotaMode.LARGE_PER_USER);
         } catch (IAttachmentStore.AttachmentStoreException e) {
-            return storeRefused(e, conversationId);
+            return notStored(e, conversationId);
         }
         Response dropped = dropIfDeleted(attachment, conversationId);
         if (dropped != null) {
@@ -746,7 +732,13 @@ public class RestAttachmentUpload {
                 "code", "ATTACHMENT_TYPE_NOT_ALLOWED")).build();
     }
 
-    private Response storeRefused(IAttachmentStore.AttachmentStoreException e, String conversationId) {
+    /**
+     * The answer when the store took no file: {@code 400} with the store's reason
+     * when it refused this one (a quota, the size, the content, or another upload
+     * in the way), {@code 500} without one when the store itself failed: the file
+     * is fine, and may be sent again.
+     */
+    private Response notStored(IAttachmentStore.AttachmentStoreException e, String conversationId) {
         if (e instanceof IAttachmentStore.AttachmentQuotaExceededException quota) {
             LOGGER.warnf("Attachment upload over the %s quota for conversation '%s': %s", quota.getScope(), sanitize(conversationId),
                     e.getMessage());
@@ -754,8 +746,13 @@ public class RestAttachmentUpload {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Map.of("error", e.getMessage(), "code", "ATTACHMENT_REJECTED", "quota", quota.getScope())).build();
         }
-        LOGGER.warnf("Attachment upload rejected for conversation '%s': %s", sanitize(conversationId), e.getMessage());
-        return refused(e.getMessage(), "ATTACHMENT_REJECTED");
+        if (e instanceof IAttachmentStore.AttachmentRejectedException || e instanceof IAttachmentStore.AttachmentBusyException) {
+            LOGGER.warnf("Attachment upload rejected for conversation '%s': %s", sanitize(conversationId), e.getMessage());
+            return refused(e.getMessage(), "ATTACHMENT_REJECTED");
+        }
+        LOGGER.errorf(e, "Attachment store error storing an upload for conversation '%s'", sanitize(conversationId));
+        return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                .entity(Map.of("error", "Failed to store attachment", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
     }
 
     private static Response refused(String message, String code) {
@@ -799,6 +796,7 @@ public class RestAttachmentUpload {
                summary = "List attachments for a conversation",
                description = "Returns metadata for all attachments stored against this conversation.")
     @APIResponse(responseCode = "200", description = "List of attachment metadata.")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_STORE_ERROR).")
     public void listAttachments(
                                 @Parameter(description = "Conversation ID to list attachments for.")
                                 @PathParam("conversationId") String conversationId,
@@ -812,7 +810,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to list attachments for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to list attachments")).build());
+                        .entity(Map.of("error", "Failed to list attachments", "code", "ATTACHMENT_STORE_ERROR")).build());
             }
         }, managedExecutor);
     }
@@ -859,6 +857,8 @@ public class RestAttachmentUpload {
                        + "unguessable.")
     @APIResponse(responseCode = "200", description = "Attachment bytes with Content-Type and Content-Disposition.")
     @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_STORE_ERROR).")
+    @APIResponse(responseCode = "503", description = "Access to team documents could not be checked (UNAVAILABLE); try again.")
     public void downloadAttachment(
                                    @Parameter(description = "Owning conversation ID.")
                                    @PathParam("conversationId") String conversationId,
@@ -878,14 +878,17 @@ public class RestAttachmentUpload {
             try {
                 Attachment meta = attachmentStore.getMetadata(storageRef, conversationId);
                 Object body;
-                long streamedLength = 0;
+                // -1: not known, no Content-Length is sent.
+                long length;
                 try {
-                    body = attachmentStore.load(storageRef, conversationId);
+                    byte[] bytes = attachmentStore.load(storageRef, conversationId);
+                    body = bytes;
+                    length = bytes.length;
                 } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
                     // Readable still: a guard lowered after the file was stored streams it.
-                    streamedLength = Math.max(0, meta.sizeBytes());
+                    length = meta.sizeBytes() > 0 ? meta.sizeBytes() : -1;
                     InputStream opened = attachmentStore.open(storageRef, conversationId);
-                    PushbackInputStream in = new PushbackInputStream(streamedLength > 0 ? exactly(opened, streamedLength) : opened);
+                    PushbackInputStream in = new PushbackInputStream(length > 0 ? exactly(opened, length) : opened);
                     streamed = in;
                     requireFirstByte(in);
                     // A HEAD request gets the headers of a GET, and its body is never written.
@@ -901,11 +904,14 @@ public class RestAttachmentUpload {
                 Response.ResponseBuilder response = Response.ok(body)
                         .header("Content-Type", meta.mimeType() != null ? meta.mimeType() : "application/octet-stream")
                         .header("Content-Disposition", "attachment; filename=\"" + downloadName + "\"");
-                if (streamedLength > 0) {
-                    // A failure while the body is sent breaks the connection, but the server may
-                    // still send the end of a chunked body first: only the length tells a client
-                    // that bytes are missing.
-                    response.header("Content-Length", String.valueOf(streamedLength));
+                if (length >= 0) {
+                    // Of a streamed body: a failure while it is sent breaks the connection, but the
+                    // server may still send the end of a chunked body first: only the length tells
+                    // a
+                    // client that bytes are missing. Of a loaded one: the server adds it to a GET
+                    // by
+                    // itself, but not to a HEAD.
+                    response.header("Content-Length", String.valueOf(length));
                 }
                 submitted = asyncResponse.resume(response.build());
             } catch (IAttachmentStore.AttachmentAccessDeniedException e) {
@@ -927,7 +933,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to download attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to download attachment")).build());
+                        .entity(Map.of("error", "Failed to download attachment", "code", "ATTACHMENT_STORE_ERROR")).build());
             } finally {
                 if (streamed != null && !submitted) {
                     closeQuietly(streamed);
@@ -1009,6 +1015,8 @@ public class RestAttachmentUpload {
     @APIResponse(responseCode = "200", description = "The structure and processing state.")
     @APIResponse(responseCode = "400", description = "The attachment is not a PDF.")
     @APIResponse(responseCode = "404", description = "Attachment not found, or not accessible to this conversation (the two are indistinguishable).")
+    @APIResponse(responseCode = "500", description = "Storage error (ATTACHMENT_STORE_ERROR).")
+    @APIResponse(responseCode = "503", description = "Access to team documents could not be checked (UNAVAILABLE); try again.")
     public void getStructure(
                              @Parameter(description = "Conversation the attachment belongs to or is granted to.")
                              @PathParam("conversationId") String conversationId,
@@ -1051,7 +1059,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to read an attachment structure for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to read the attachment structure")).build());
+                        .entity(Map.of("error", "Failed to read the attachment structure", "code", "ATTACHMENT_STORE_ERROR")).build());
             }
         }, managedExecutor);
     }
@@ -1129,7 +1137,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to delete attachment for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to delete attachment")).build());
+                        .entity(Map.of("error", "Failed to delete attachment", "code", "ATTACHMENT_STORE_ERROR")).build());
             }
         }, managedExecutor);
     }
@@ -1157,7 +1165,7 @@ public class RestAttachmentUpload {
             } catch (Exception e) {
                 LOGGER.errorf(e, "Failed to delete attachments for conversation '%s'", sanitize(conversationId));
                 asyncResponse.resume(Response.status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity(Map.of("error", "Failed to delete attachments")).build());
+                        .entity(Map.of("error", "Failed to delete attachments", "code", "ATTACHMENT_STORE_ERROR")).build());
             }
         }, managedExecutor);
     }
