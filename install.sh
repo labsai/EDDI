@@ -482,7 +482,8 @@ for arg in "$@"; do
       echo "  --defaults              Accept all defaults (non-interactive)"
       echo "  --db=mongodb            Use MongoDB (default)"
       echo "  --db=postgres           Use PostgreSQL"
-      echo "  --vault-key=<key>       Set vault master key (min 16 chars)"
+      echo "  --vault-key=<key>       Set vault master key (min 16 chars); visible in the process"
+      echo "                          list, so prefer the EDDI_VAULT_KEY environment variable"
       echo "  --with-auth             Include Keycloak authentication"
       echo "  --with-monitoring       Include Grafana + Prometheus"
       echo "  --demo-users            With --with-auth: also give the realm's unprivileged"
@@ -495,6 +496,8 @@ for arg in "$@"; do
       echo "                          files would come from, then exit (changes nothing)"
       echo ""
       echo "Environment variables:"
+      echo "  EDDI_VAULT_KEY      Vault master key for a new installation (min 16 chars; default:"
+      echo "                      generated). An existing installation keeps its key"
       echo "  EDDI_PORT           HTTP port (default: 7070)"
       echo "  EDDI_HTTPS_PORT     HTTPS port (default: 7443)"
       echo "  MONGO_PORT          Host port for MongoDB (default: 27017)"
@@ -740,7 +743,10 @@ check_prerequisites() {
 # ── Wizard steps ───────────────────────────────────────────
 
 TOTAL_STEPS=5
+# Not exported, even when the caller did: Compose lets the environment win over .env,
+# so the first start would use another form of the key than every later one.
 EDDI_VAULT_MASTER_KEY=""
+export -n EDDI_VAULT_MASTER_KEY
 # Set instead of EDDI_VAULT_MASTER_KEY when the key comes from an existing .env.
 EDDI_VAULT_KEY_STORED=""
 
@@ -889,13 +895,48 @@ vault_key_env_value() {
   fi
 }
 
+# Why a NEW passphrase cannot be used, or nothing. Docker Compose changes $ and \
+# inside the double quotes the key is stored in, so the key would not be the text
+# that was typed.
+vault_passphrase_problem() {
+  if [[ ${#1} -lt 16 ]]; then
+    echo "The passphrase must have at least 16 characters."
+  elif [[ "$1" == *'$'* || "$1" == *'\'* ]]; then
+    echo 'The passphrase must not contain $ or \ (Docker Compose changes them).'
+  fi
+}
+
+# compose_rewrites_vault_value <text after EDDI_VAULT_MASTER_KEY= in .env>: whether
+# Compose reads it as something else than it looks like. Text in single quotes is
+# taken as it is, and \" in double quotes is just how a double quote is written.
+compose_rewrites_vault_value() {
+  local value="$1"
+  [[ "$value" == "'"*"'" ]] && return 1
+  value="${value//\\\"/}"
+  [[ "$value" == *'$'* || "$value" == *'\'* ]]
+}
+
+# The key keeps working and is not touched: changing how it is written would
+# change the key, and with it everything in the vault would be unreadable.
+warn_rewritten_vault_key() {
+  if compose_rewrites_vault_value "$(vault_key_env_value)"; then
+    warn "Docker Compose changes \$ and \\\\ in the vault key, so the key EDDI uses is not exactly the text\n     you chose and can be weaker. EDDI keeps working with it. To move to a stronger key, see\n     'Vault passphrase characters' in docs/secrets-vault.md."
+  fi
+}
+
 wizard_security() {
+  # Read once and removed from the environment, so no program started later gets it.
+  local env_key="${EDDI_VAULT_KEY:-}"
+  unset EDDI_VAULT_KEY
+
   # If a key was provided via CLI arg, use it
   if [[ -n "$VAULT_KEY_ARG" ]]; then
     if [[ ${#VAULT_KEY_ARG} -lt 16 ]]; then
       fail "Vault key must be at least 16 characters (got ${#VAULT_KEY_ARG})"
     fi
     EDDI_VAULT_MASTER_KEY="$VAULT_KEY_ARG"
+    warn_rewritten_vault_key
+    echo -e "  ${DIM}Tip: other users can see --vault-key in the process list. EDDI_VAULT_KEY in the environment does the same unseen.${RESET}"
     return
   fi
 
@@ -909,8 +950,22 @@ wizard_security() {
       # the environment, and Compose lets the shell win over --env-file: it would
       # disable the vault. Un-export it so .env is the only source of the key.
       export -n EDDI_VAULT_MASTER_KEY
+      if [[ -n "$env_key" ]]; then
+        warn "EDDI_VAULT_KEY is ignored: this installation already has a vault key, and another one could not read\n     the secrets stored with it. To replace the key anyway, pass it with --vault-key."
+      fi
+      warn_rewritten_vault_key
       return
     fi
+  fi
+
+  if [[ -n "$env_key" ]]; then
+    if [[ ${#env_key} -lt 16 ]]; then
+      fail "EDDI_VAULT_KEY must have at least 16 characters (got ${#env_key})"
+    fi
+    EDDI_VAULT_MASTER_KEY="$env_key"
+    info "Vault key taken from EDDI_VAULT_KEY"
+    warn_rewritten_vault_key
+    return
   fi
 
   step 2 "Security"
@@ -935,13 +990,16 @@ wizard_security() {
     EDDI_VAULT_MASTER_KEY=$(generate_vault_key)
     info "Vault master key generated"
   else
+    echo '  At least 16 characters; every character is fine except $ and \ .' >&2
+    echo "  Moving an existing vault here? Stop with Ctrl+C and pass its key in EDDI_VAULT_KEY." >&2
     while true; do
       echo -ne "  Enter passphrase: " >&2
-      local passphrase
+      local passphrase problem
       read -rs passphrase </dev/tty 2>/dev/null || passphrase=""
       echo "" >&2
-      if [[ ${#passphrase} -lt 16 ]]; then
-        echo -e "  ${YELLOW}Passphrase must be at least 16 characters${RESET}" >&2
+      problem=$(vault_passphrase_problem "$passphrase")
+      if [[ -n "$problem" ]]; then
+        printf '  %b%s%b\n' "$YELLOW" "$problem" "$RESET" >&2
       else
         EDDI_VAULT_MASTER_KEY="$passphrase"
         info "Custom passphrase set"

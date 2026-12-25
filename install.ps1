@@ -14,7 +14,9 @@
     Database engine: 'mongodb' (default) or 'postgres'.
 
 .PARAMETER VaultKey
-    Custom vault master key for encrypting API keys (min 16 characters).
+    Custom vault master key for encrypting API keys (min 16 characters). A command
+    line can end up in logs and the process list: the EDDI_VAULT_KEY environment
+    variable does the same for a new installation without that.
 
 .PARAMETER WithAuth
     Include Keycloak authentication (multi-user OIDC).
@@ -823,13 +825,48 @@ function Get-VaultKeyEnvValue {
     return '"' + ($script:EddiVaultMasterKey -replace '"', '\"') + '"'
 }
 
+# Why a NEW passphrase cannot be used, or nothing. Docker Compose changes $ and \
+# inside the double quotes the key is stored in, so the key would not be the text
+# that was typed.
+function Get-VaultPassphraseProblem([string]$Passphrase) {
+    if ($Passphrase.Length -lt 16) { return 'The passphrase must have at least 16 characters.' }
+    if ($Passphrase -match '[$\\]') { return 'The passphrase must not contain $ or \ (Docker Compose changes them).' }
+    return ""
+}
+
+# Whether Compose reads the text after "EDDI_VAULT_MASTER_KEY=" as something else
+# than it looks like. Text in single quotes is taken as it is, and \" in double
+# quotes is just how a double quote is written.
+function Test-ComposeRewritesVaultValue([string]$Value) {
+    if ($Value -match "^'.*'\z") { return $false }
+    return ($Value.Replace('\"', '') -match '[$\\]')
+}
+
+# The key keeps working and is not touched: changing how it is written would
+# change the key, and with it everything in the vault would be unreadable.
+function Write-RewrittenVaultKeyWarning([string]$Value) {
+    if (Test-ComposeRewritesVaultValue $Value) {
+        Write-Warn ("Docker Compose changes `$ and \ in the vault key, so the key EDDI uses is not exactly the text`n" +
+            "     you chose and can be weaker. EDDI keeps working with it. To move to a stronger key, see`n" +
+            "     'Vault passphrase characters' in docs/secrets-vault.md.")
+    }
+}
+
 function Step-Security {
+    # Read once and removed from the environment, so no program started later gets it.
+    $environmentKey = $env:EDDI_VAULT_KEY
+    Remove-Item Env:\EDDI_VAULT_KEY -ErrorAction SilentlyContinue
+    # Compose lets the environment win over .env, so a value the caller exported would
+    # be the key of the first start and .env the key of every later one.
+    Remove-Item Env:\EDDI_VAULT_MASTER_KEY -ErrorAction SilentlyContinue
+
     # If a key was provided via CLI parameter, use it
     if ($VaultKey) {
         if ($VaultKey.Length -lt 16) {
             Write-Fail "Vault key must be at least 16 characters (got $($VaultKey.Length))"
         }
         $script:EddiVaultMasterKey = $VaultKey
+        Write-RewrittenVaultKeyWarning (Get-VaultKeyEnvValue)
         return
     }
 
@@ -837,6 +874,21 @@ function Step-Security {
     $script:StoredVaultKeyValue = Get-StoredVaultKeyValue (Join-Path -Path $EddiDir -ChildPath ".env")
     if ($script:StoredVaultKeyValue) {
         Write-Ok "Vault key preserved from previous install"
+        if ($environmentKey) {
+            Write-Warn ("EDDI_VAULT_KEY is ignored: this installation already has a vault key, and another one could not read`n" +
+                "     the secrets stored with it. To replace the key anyway, pass it with -VaultKey.")
+        }
+        Write-RewrittenVaultKeyWarning $script:StoredVaultKeyValue
+        return
+    }
+
+    if ($environmentKey) {
+        if ($environmentKey.Length -lt 16) {
+            Write-Fail "EDDI_VAULT_KEY must have at least 16 characters (got $($environmentKey.Length))"
+        }
+        $script:EddiVaultMasterKey = $environmentKey
+        Write-Ok "Vault key taken from EDDI_VAULT_KEY"
+        Write-RewrittenVaultKeyWarning (Get-VaultKeyEnvValue)
         return
     }
 
@@ -862,6 +914,8 @@ function Step-Security {
         Write-Ok "Vault master key generated"
     }
     else {
+        Write-Information -MessageData '  At least 16 characters; every character is fine except $ and \ .'
+        Write-Information -MessageData "  Moving an existing vault here? Stop with Ctrl+C and pass its key in EDDI_VAULT_KEY."
         while ($true) {
             $passphrase = Read-Host -Prompt "  Enter passphrase" -AsSecureString
             $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($passphrase)
@@ -871,8 +925,9 @@ function Step-Security {
             finally {
                 [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
             }
-            if ($plaintext.Length -lt 16) {
-                Write-Information -MessageData "  Passphrase must be at least 16 characters"
+            $problem = Get-VaultPassphraseProblem $plaintext
+            if ($problem) {
+                Write-Information -MessageData "  $problem"
             }
             else {
                 $script:EddiVaultMasterKey = $plaintext
@@ -2876,6 +2931,7 @@ catch {
 finally {
     # Scrub vault key from process environment and variable (defense-in-depth)
     Remove-Item Env:\EDDI_VAULT_MASTER_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:\EDDI_VAULT_KEY -ErrorAction SilentlyContinue
     $EddiVaultMasterKey = $null
     $StoredVaultKeyValue = $null
     $KeycloakAdminSecret = $null
