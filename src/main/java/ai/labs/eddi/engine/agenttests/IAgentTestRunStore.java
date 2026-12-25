@@ -48,6 +48,19 @@ public interface IAgentTestRunStore {
     /** Runs in {@code status}, newest first, at most {@code limit}. */
     List<AgentTestRun> listByStatus(AgentTestRun.Status status, int limit) throws IResourceStore.ResourceStoreException;
 
+    /** Runs this principal started, newest first, at most {@code limit}. */
+    List<AgentTestRun> listByStarter(String startedBy, int limit) throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Replaces {@code person} with {@code pseudonym} on every run that names it as
+     * the principal that started or cancelled it. A run of theirs still
+     * {@code RUNNING} is closed as {@code ABORTED}, because the node executing it
+     * would write the name back with the final record; that node notices and stops.
+     *
+     * @return how many runs were changed
+     */
+    int pseudonymize(String person, String pseudonym) throws IResourceStore.ResourceStoreException;
+
     /**
      * Deletes all but the {@code keep} newest runs of {@code agentId}.
      *

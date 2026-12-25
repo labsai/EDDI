@@ -460,6 +460,20 @@ each of their conversations, and every node drains its asynchronous writers — 
     name even when the erasure reports success. Erase while the user can no longer sign in, or run
     the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
+
+    **Agent test runs** (`agentTestRuns`) — **pseudonymized**: a run that names the erased user as
+    the one who started or cancelled it names the keyed pseudonym instead. Its results describe the
+    agent and stay. A run of theirs that is still executing is stopped (`ABORTED`), because its node
+    would otherwise write the name back.
+
+    **Spending-control changes** (`spendControlChanges`) — **pseudonymized**: the user as proposer or
+    decider is replaced by the pseudonym, and the reason or note they wrote is removed. A proposal of
+    theirs that nobody decided yet is withdrawn; somebody else can file it again. An approval that is
+    being written at that moment fails the step, and a repeated erasure finishes it.
+
+    **Version 5 user data** (`legacyProperties`, MongoDB only) — **permanently deleted**: the user's
+    documents in `properties` and in its backup `properties_migrated_v6`. Documents there that name no
+    user cannot be matched to anybody; a line in `notices` says how many there are.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
@@ -996,6 +1010,12 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   blocks new ratings
 - Configuration changes the user made (`configChanges`: resource, version, kind, time,
   origin, client, note and changeset, under `changes`; capped at 10,000)
+- Agent test runs the user started (`agentTestRuns`: run, suite, agent, status and times, under
+  `runs`; capped at 10,000)
+- Spending-control changes the user proposed or decided (`spendControlChanges`: what changed, status,
+  time and their own reason or note; the other person is not named)
+- Version 5 user data (`legacyProperties`, MongoDB only: the user's values from `properties` and
+  `properties_migrated_v6`). Credentials are left out, and `withheldCredentials` names the fields
 - HITL oversight (`hitlOversight`): audit samples of the user's conversations (redacted tool arguments) and the approval-decision
   facts of their conversations and decisions (capped at 10,000 each)
 - Alerting (`alerts`): for a user who runs agents, the alert rules they created or last
@@ -1348,6 +1368,8 @@ should name them and the measure that bounds each one.
 | --- | --- | --- |
 | **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
+| **Who last saved a deployment setting** (`updatedBy` of the model price catalog, the workspace settings and the connection settings) | One name per setting, replaced by the next save. It shows which administrator is responsible for a setting in force | Save the setting again with another administrator account |
+| **Version 5 documents without a user** (`properties`, `properties_migrated_v6`) | They name nobody, so no request can be matched to them | Check them by hand and drop the collection once the upgrade is verified |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |
 | **Approver identity in other users' `hitl.approval` ledger entries** | The ledger is redacted by the entry's `userId`, which is the conversation owner; an approver named in `output.decidedBy` of another user's entry keeps that entry as it was (record-keeping duty) | The approval analytics derived from those entries do not re-expose them: a rebuild consults `gdpr_erased_subjects` and stores the pseudonym ([HITL Oversight](hitl-oversight.md#gdpr)). Bound the ledger itself by its access controls |

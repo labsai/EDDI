@@ -114,6 +114,24 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
                 keepConversations, error, ownerNode, heartbeatAt);
     }
 
+    /** The {@link #error} of a run that {@code who} cancelled. */
+    public static String cancelledText(String who) {
+        return "Cancelled by " + who + " before it finished; the cases that did not run to the end are failed.";
+    }
+
+    /**
+     * This run naming {@code pseudonym} wherever it named {@code person}: as the
+     * principal that started it and as the one that cancelled it. The heartbeat
+     * moves by one, so a writer that read the run before this change does not
+     * overwrite it.
+     */
+    public AgentTestRun withoutPerson(String person, String pseudonym) {
+        return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status,
+                person.equals(startedBy) ? pseudonym : startedBy, startedAt, finishedAt, durationMs, totalCostUsd, maxCostPerRun,
+                costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations,
+                cancelledText(person).equals(error) ? cancelledText(pseudonym) : error, ownerNode, heartbeatAt != null ? heartbeatAt + 1 : null);
+    }
+
     /** This run with a fresh heartbeat. */
     public AgentTestRun withHeartbeat(long now) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,

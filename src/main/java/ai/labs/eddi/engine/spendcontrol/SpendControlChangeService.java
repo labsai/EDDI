@@ -75,6 +75,8 @@ public class SpendControlChangeService {
     public static final Duration PENDING_TTL = Duration.ofDays(7);
     /** Decided proposals are kept this long (the audit ledger keeps the record). */
     public static final Duration RETENTION = Duration.ofDays(90);
+    /** An approval this recent may still be writing its result. */
+    static final Duration DECISION_IN_PROGRESS = Duration.ofMinutes(1);
     public static final int MAX_REASON = 1000;
     public static final int MAX_ENTRIES_PER_WRITE = 50;
     public static final int MAX_LIST = 100;
@@ -521,6 +523,55 @@ public class SpendControlChangeService {
         audit.record(SpendControlAudit.WITHDRAWN, actor, decisionDetails(change, why));
         count(change.kind(), "WITHDRAWN");
         return withdrawn;
+    }
+
+    /** The changes this person proposed or decided, newest first. */
+    public List<SpendControlChange> changesNaming(String person) {
+        return store.list(null, Integer.MAX_VALUE).stream().filter(change -> names(change, person)).toList();
+    }
+
+    /**
+     * Puts {@code pseudonym} in place of a person whose account is erased and drops
+     * the texts they wrote. A change of theirs still waiting for a decision is
+     * withdrawn: the rule that nobody approves their own proposal compares the
+     * proposer's name, so a pending row must not lose it.
+     *
+     * @return how many changes were rewritten
+     * @throws IllegalStateException
+     *             if a change still names the person, because it was being decided
+     *             at the same moment; a repeated erasure finishes it
+     */
+    public long pseudonymize(String person, String pseudonym) {
+        long rewritten = 0;
+        for (SpendControlChange change : changesNaming(person)) {
+            if (change.status() == Status.APPLYING && change.decidedAtMillis() != null
+                    && clock.millis() - change.decidedAtMillis() < DECISION_IN_PROGRESS.toMillis()) {
+                continue; // the running approval would write the name back
+            }
+            boolean withdraw = change.status() == Status.PENDING;
+            SpendControlChange next = change.withoutPerson(person, pseudonym);
+            if (withdraw) {
+                next = next.decided(Status.WITHDRAWN, pseudonym, clock.millis(), null,
+                        "withdrawn because the account that proposed it was erased; nothing was applied");
+            }
+            if (store.compareAndSetStatus(change.id(), change.status(), next)) {
+                rewritten++;
+                if (withdraw) {
+                    audit.record(SpendControlAudit.WITHDRAWN, pseudonym, decisionDetails(next, null));
+                    count(change.kind(), "WITHDRAWN");
+                }
+            }
+        }
+        int left = changesNaming(person).size();
+        if (left > 0) {
+            throw new IllegalStateException(left + " spend-control change(s) were being decided meanwhile and still name the person");
+        }
+        return rewritten;
+    }
+
+    private static boolean names(SpendControlChange change, String person) {
+        return person.equals(change.proposedBy()) || person.equals(change.decidedBy())
+                || (change.proposedCatalog() != null && person.equals(change.proposedCatalog().updatedBy()));
     }
 
     private SpendControlChange requirePending(String id) {

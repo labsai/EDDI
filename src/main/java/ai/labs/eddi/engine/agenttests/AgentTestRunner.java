@@ -335,7 +335,7 @@ public class AgentTestRunner {
             boolean allPassed = passed == cases.size() && !ctx.costCeilingReached().get();
             if (ctx.cancelledBy().get() != null) {
                 finished = finish(ctx, startNanos, AgentTestRun.Status.CANCELLED, cases, passed,
-                        "Cancelled by " + ctx.cancelledBy().get() + " before it finished; the cases that did not run to the end are failed.");
+                        AgentTestRun.cancelledText(ctx.cancelledBy().get()));
             } else {
                 finished = finish(ctx, startNanos, allPassed ? AgentTestRun.Status.PASSED : AgentTestRun.Status.FAILED, cases, passed, null);
             }

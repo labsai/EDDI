@@ -38,7 +38,14 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     private static final String FIELD_AGENT_ID = "agentId";
     private static final String FIELD_STARTED_AT = "startedAt";
     private static final String FIELD_STATUS = "status";
+    private static final String FIELD_STARTED_BY = "startedBy";
+    private static final String FIELD_ERROR = "error";
     private static final String FIELD_HEARTBEAT_AT = "heartbeatAt";
+
+    static final String STARTER_ERASED = "Stopped because the account that started the run was erased.";
+
+    /** Attempts to change one run that other nodes keep writing to. */
+    private static final int CHANGE_ATTEMPTS = 5;
 
     /**
      * Agent ids are hex ObjectIds or UUIDs. Anything else cannot have runs, and is
@@ -151,6 +158,89 @@ public class AgentTestRunStore implements IAgentTestRunStore {
             }
         }
         return results;
+    }
+
+    @Override
+    public List<AgentTestRun> listByStarter(String startedBy, int limit) throws IResourceStore.ResourceStoreException {
+        var results = new ArrayList<AgentTestRun>();
+        // One page holds at most MAX_RESULT_LIMIT rows, whatever was asked for.
+        for (int skip = 0; results.size() < limit; skip += IResourceStorage.MAX_RESULT_LIMIT) {
+            var ids = idsBy(FIELD_STARTED_BY, startedBy, skip);
+            for (var id : ids) {
+                AgentTestRun run = readIfPresent(id.getId());
+                if (run != null && results.size() < limit) {
+                    results.add(run);
+                }
+            }
+            if (ids.size() < IResourceStorage.MAX_RESULT_LIMIT) {
+                break;
+            }
+        }
+        return results;
+    }
+
+    @Override
+    public int pseudonymize(String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        return pseudonymize(FIELD_STARTED_BY, person, person, pseudonym)
+                + pseudonymize(FIELD_ERROR, AgentTestRun.cancelledText(person), person, pseudonym);
+    }
+
+    private int pseudonymize(String field, String value, String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        int changed = 0;
+        List<IResourceStore.IResourceId> ids;
+        do {
+            // Always the first page: a changed run no longer matches.
+            ids = idsBy(field, value, 0);
+            for (var id : ids) {
+                if (pseudonymizeRun(id.getId(), person, pseudonym)) {
+                    changed++;
+                }
+            }
+        } while (ids.size() >= IResourceStorage.MAX_RESULT_LIMIT);
+        return changed;
+    }
+
+    private boolean pseudonymizeRun(String runId, String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        for (int attempt = 0; attempt < CHANGE_ATTEMPTS; attempt++) {
+            AgentTestRun run = readIfPresent(runId);
+            if (run == null) {
+                return false;
+            }
+            AgentTestRun changed = run.withoutPerson(person, pseudonym);
+            if (run.status() == AgentTestRun.Status.RUNNING && person.equals(run.startedBy())) {
+                changed = changed.aborted(STARTER_ERASED, System.currentTimeMillis());
+            }
+            if (run.heartbeatAt() == null) {
+                update(changed);
+                return true;
+            }
+            try {
+                updateIfHeartbeat(changed, run.heartbeatAt());
+                return true;
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                return false;
+            } catch (IResourceStore.ResourceModifiedException e) {
+                // the run was written meanwhile: read it again
+            }
+        }
+        throw new IResourceStore.ResourceStoreException("An agent test run kept changing while a name on it was replaced");
+    }
+
+    private AgentTestRun readIfPresent(String runId) throws IResourceStore.ResourceStoreException {
+        try {
+            return read(runId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    private List<IResourceStore.IResourceId> idsBy(String field, String value, int skip) throws IResourceStore.ResourceStoreException {
+        try {
+            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
+            return storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, skip, IResourceStorage.MAX_RESULT_LIMIT);
+        } catch (RuntimeException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
+        }
     }
 
     @Override

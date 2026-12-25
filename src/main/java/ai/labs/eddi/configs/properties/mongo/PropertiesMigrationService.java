@@ -74,8 +74,8 @@ import java.util.regex.Pattern;
 public class PropertiesMigrationService {
 
     private static final Logger LOGGER = Logger.getLogger(PropertiesMigrationService.class);
-    private static final String LEGACY_COLLECTION = "properties";
-    private static final String BACKUP_COLLECTION = "properties_migrated_v6";
+    static final String LEGACY_COLLECTION = "properties";
+    static final String BACKUP_COLLECTION = "properties_migrated_v6";
 
     /** The default of {@code eddi.migration.properties.skip-keys}. */
     static final String DEFAULT_SKIP_KEYS = "userInfo";
@@ -251,6 +251,12 @@ public class PropertiesMigrationService {
         return false;
     }
 
+    /** Whether {@code value}, stored under {@code key}, holds a credential. */
+    boolean holdsCredential(String key, Object value) {
+        return hasCredentialName(key, value) || hasKnownCredentialFormat(value)
+                || secretScrubber.containsCredential(new Document(key, withoutIdentifiers(key, value)).toJson());
+    }
+
     /**
      * Whether the migration is running right now. Readiness stays DOWN while it is:
      * {@code AgentDeploymentManagement} runs it before it reports ready and before
@@ -354,8 +360,7 @@ public class PropertiesMigrationService {
                     continue;
                 }
                 Object value = doc.get(key);
-                if (hasCredentialName(key, value) || hasKnownCredentialFormat(value)
-                        || secretScrubber.containsCredential(new Document(key, withoutIdentifiers(key, value)).toJson())) {
+                if (holdsCredential(key, value)) {
                     skippedAsCredential.merge(key, 1, Integer::sum);
                     continue;
                 }
