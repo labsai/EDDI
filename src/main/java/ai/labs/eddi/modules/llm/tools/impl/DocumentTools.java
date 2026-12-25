@@ -1111,6 +1111,29 @@ public class DocumentTools {
     }
 
     /**
+     * What stands in the way of a document whose pages are not counted, as
+     * {@code describeDocument} would say it: how its reading job ended, or that it
+     * still waits or runs. {@code null} when describing the document may bring the
+     * number: it is read in the turn, no job reads it yet, or the job is done.
+     */
+    String pagesNotReadYet(ConversationListing.Entry root) {
+        if (!largeDocument(root)) {
+            return null;
+        }
+        Status status = statusOrNewRequest(root);
+        recordStatus(root, status);
+        if (status.phase().readable()) {
+            return structureProblem(root, status).map(problem -> "It was read in the background, but what was stored of its structure cannot "
+                    + "be read: " + StringUtilities.endSentence(problem)).orElse(null);
+        }
+        return switch (status.phase()) {
+            case QUEUED, RUNNING -> "Processing: " + StringUtilities.endSentence(status.sentence()) + " Ask again in a later turn.";
+            case FAILED, CANCELLED -> "Processing: " + StringUtilities.endSentence(status.sentence());
+            default -> null;
+        };
+    }
+
+    /**
      * Records the state in {@code attachments:processing}, so that a later turn
      * notices when it finishes.
      */
