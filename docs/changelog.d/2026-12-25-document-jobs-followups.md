@@ -1,8 +1,8 @@
 ## Document jobs: limits that hold across instances, and a second look at lost jobs (2026-12-25)
 
-**Repo:** EDDI. **Branch:** `fix/document-jobs-followups`, on top of `fix/document-jobs-live-findings`.
+**Repo:** EDDI. **Branch:** `fix/document-jobs-followups`.
 
-Follow-up to the background job fixes of 2026-12-24.
+Follow-up to the background job fixes of 2026-12-24 (#1812).
 
 - **The per-user and per-team limits hold across instances.** Two instances that counted the running jobs at the same moment both found room. A claim now takes one of the user's and one of the team's numbered places (`ClaimPlaces`), and a partial unique index in MongoDB and PostgreSQL gives each place to one running job. The one that finds no place leaves the job queued, without using an attempt. The lock that let the looks of one instance take turns is no longer needed for that and is gone from the sweep and from a request's own start. Exceptions are listed in [scheduling](../scheduling.md#document-job-sweeper): a job whose document moves to a team while it runs, and a MongoDB that cannot build the indexes: then claims take no place and the running jobs are only counted, as before, and jobs are still accepted. A later try builds the indexes.
 - **A job that stopped reporting too often is not lost for good.** When an instance was replaced during an outage, nobody wrote that the outage had ended the job, and the staleness rule ended it instead, which was final. A tool call may now run it again after the same wait, while it was run again fewer than two times. A job that itself brings its instance down is so claimed at most nine times by default, and never after that.
