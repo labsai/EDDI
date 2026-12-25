@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
@@ -369,5 +370,41 @@ class PdfPageRendererTest {
     void available() {
         var availability = PdfPageRenderer.availability();
         assertTrue(availability.available(), availability.reason());
+    }
+
+    @Test
+    @DisplayName("a render abandoned between two pages blames neither: what was drawn is kept and the next page stays untried")
+    void abandonedBetweenPages() throws Exception {
+        var release = new CountDownLatch(1);
+        var asked = new AtomicInteger();
+        InstantSource clock = () -> {
+            String caller = StackWalker.getInstance().walk(frames -> frames.skip(1).findFirst().orElseThrow().getMethodName());
+            // The third time the render loop itself asks: after page 1, before page 2
+            // begins
+            if (caller.equals("renderHere") && asked.incrementAndGet() == 3) {
+                boolean interrupted = false;
+                while (true) {
+                    try {
+                        release.await(30, TimeUnit.SECONDS);
+                        break;
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return Instant.now();
+        };
+        try {
+            Result result = done(new PdfPageRenderer(new RenderExecutor(1, 1), new ImageNormalizer(), clock).render(
+                    RenderFixtures.scans(2), pages(2), Duration.ofSeconds(8), ExtractionLimits.defaults(), 40_000_000));
+
+            assertEquals(Arrays.asList(null, PdfPageRenderer.OUT_OF_TIME), failures(result));
+            assertNull(result.cut());
+        } finally {
+            release.countDown();
+        }
     }
 }

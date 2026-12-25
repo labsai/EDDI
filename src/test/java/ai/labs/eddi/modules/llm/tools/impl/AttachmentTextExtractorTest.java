@@ -17,6 +17,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -31,6 +32,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.GregorianCalendar;
@@ -559,5 +561,17 @@ class AttachmentTextExtractorTest {
             doc.save(out);
             return out.toByteArray();
         }
+    }
+
+    @Test
+    @DisplayName("a read that must end by a time already past does not read")
+    void aPageReadEndsByTheGivenTime() throws Exception {
+        var extractor = new AttachmentTextExtractor(50_000);
+        byte[] pdf = PdfFixtures.plain(2);
+        Instant past = Instant.now().minusSeconds(1);
+
+        assertThrows(AttachmentTextExtractor.AttachmentExtractionException.class, () -> extractor.extractPdfText(pdf, 1, 2, 1_000, past));
+        assertThrows(AttachmentTextExtractor.AttachmentExtractionException.class, () -> extractor.extractPdfInfo(pdf, past));
+        assertEquals(2, extractor.extractPdfInfo(pdf, Instant.now().plusSeconds(60)).numberOfPages());
     }
 }

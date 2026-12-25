@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import java.time.Instant;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -52,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -331,6 +333,39 @@ class AttachmentForwarderBlocksTest {
 
             attach(pages("5-5"));
             assertTrue(unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()).contains("Text on page 5"), "its text is sent");
+        }
+
+        @Test
+        @DisplayName("a part whose read ran out of the turn's time is not read a second time for its text")
+        void noTextReadAfterTheTurnsTime() {
+            structure = spy(structure);
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "reading it took too long")).when(structure).blocks(any(),
+                    any(), any(), any(), any(), any(), any(), any());
+            attach(pages("5-5"));
+            memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() - 1_000);
+
+            assertEquals("[Attachment: report.pdf — p.5 — not forwarded: reading it took too long. No other part of the file was sent instead.]",
+                    unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()));
+        }
+
+        @Test
+        @DisplayName("with time left the second read for a part's text ends with the turn")
+        void theTextReadEndsWithTheTurn() throws Exception {
+            structure = spy(structure);
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "reading it took too long")).when(structure).blocks(any(),
+                    any(), any(), any(), any(), any(), any(), any());
+            attach(pages("5-5"));
+            long end = System.currentTimeMillis() + 300_000;
+            memory.setTurnAbandonedAtEpochMs(end);
+            var extractor = spy(new AttachmentTextExtractor(50_000));
+            var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), extractor, mock(OutboundHttp.class),
+                    new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
+
+            assertTrue(unfenced(send(forwarder, false, true, config(WITH_IMAGES)).getFirst()).contains("Text on page 5"));
+
+            var until = ArgumentCaptor.forClass(Instant.class);
+            verify(extractor).extractPdfText(any(), eq(5), eq(5), anyInt(), until.capture());
+            assertTrue(Math.abs(until.getValue().toEpochMilli() - end) < 5_000, until.getValue().toString());
         }
 
         @Test

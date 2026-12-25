@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.org.OrgContext;
@@ -629,6 +630,7 @@ class DocumentModalityBridgeTest {
     void nodeStops() throws Exception {
         var answering = new CountDownLatch(1);
         var ended = new CountDownLatch(1);
+        var worker = new AtomicReference<Thread>();
         var bridge = onPassClock(new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
                 (model, image, mime, access) -> () -> {
                     while (true) { // a client that does not notice the interrupt
@@ -639,6 +641,7 @@ class DocumentModalityBridgeTest {
                             // goes on
                         }
                     }
+                    worker.set(Thread.currentThread());
                     ended.countDown();
                     return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
                 }, (model, audio, mime, access) -> () -> null));
@@ -649,8 +652,10 @@ class DocumentModalityBridgeTest {
         assertEquals(0, bridge.leftRunning());
         answering.countDown();
         assertTrue(ended.await(10, TimeUnit.SECONDS));
+        // The signal comes before the answer is returned: the call is over when its
+        // thread is.
+        assertTrue(worker.get().join(Duration.ofSeconds(10)), "the call never ended");
         bridge.onShutdown(new ShutdownEvent());
-        Thread.sleep(100);
         assertEquals(ESTIMATE, spent(), 1e-12);
         verify(gate, times(1)).releaseHolds(any(), any());
     }
@@ -1188,5 +1193,72 @@ class DocumentModalityBridgeTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg", null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    @DisplayName("a reader whose access ended, or cannot be checked, while it waited for another's call gets no text")
+    void joinedWithoutAccess(boolean revoked) throws Exception {
+        store.grantAccess(ROOT, GRANTEE_CONV);
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        var grantee = memory(GRANTEE_CONV, GRANTEE_USER);
+        var joined = new AtomicReference<Bridged>();
+        Thread waiting = Thread.ofPlatform().start(() -> joined.set(part(bridge, grantee, FIGURES, true).describe(figure("i-1"), LOADER)));
+        eventually(() -> waiting.getState() == Thread.State.TIMED_WAITING, "never waited");
+
+        Exception gone = revoked ? new AttachmentNotFoundException("Attachment not found") : new AttachmentStoreException("store down");
+        doThrow(gone).when(store).ownerOf(ROOT, GRANTEE_CONV);
+        release.countDown();
+        waiting.join(10_000);
+
+        assertNull(joined.get().text());
+        assertEquals("the file could not be read", joined.get().refusal());
+    }
+
+    @Test
+    @DisplayName("a pass whose text budget is used up does not wait for another's call")
+    void noWaitWithoutTextBudget() throws Exception {
+        answer.set("x".repeat(DocumentModalityBridge.MAX_BRIDGED_CHARS_PER_PASS / 2));
+        MediaBridge first = part(bridge(gate), memory(OWNER_CONV, OWNER_USER), FIGURES, true);
+        assertNotNull(first.describe(figure("i-1"), LOADER).text());
+        assertNotNull(first.describe(figure("i-2"), LOADER).text());
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        try {
+            assertEquals(DocumentModalityBridge.STILL_RUNNING,
+                    part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-3"), LOADER).refusal());
+            MediaBridge next = part(bridge, turnOf(4_000), FIGURES, true);
+            assertNotNull(next.describe(figure("i-1"), LOADER).text());
+            assertNotNull(next.describe(figure("i-2"), LOADER).text());
+
+            assertEquals("the bridge's text budget of this request was used up", next.describe(figure("i-3"), LOADER).refusal());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @DisplayName("a cancelled turn whose only other reader has given up does not leave its call running")
+    void noReaderNoLeftover() throws Exception {
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        MediaBridge owner = part(bridge, memory(OWNER_CONV, OWNER_USER), FIGURES, true);
+        var turn = new Thread(() -> owner.describe(figure("i-1"), LOADER));
+        turn.start();
+        try {
+            eventually(() -> describeCalls.get() == 1, "never sent");
+            assertEquals(DocumentModalityBridge.STILL_RUNNING,
+                    part(bridge, turnOf(400), FIGURES, true).describe(figure("i-1"), LOADER).refusal());
+
+            turn.interrupt();
+            turn.join(10_000);
+
+            assertEquals(0, bridge.leftRunning());
+        } finally {
+            release.countDown();
+        }
     }
 }

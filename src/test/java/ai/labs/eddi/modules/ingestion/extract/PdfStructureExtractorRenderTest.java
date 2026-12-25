@@ -42,6 +42,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 @DisplayName("PdfStructureExtractor.blocks with renders: what is rendered, where it stands, and the caps")
 class PdfStructureExtractorRenderTest {
@@ -56,6 +61,12 @@ class PdfStructureExtractorRenderTest {
         final Set<String> known;
         int timeouts;
         int cuts;
+        Duration had = Duration.ZERO;
+
+        @Override
+        public Duration renderTimeHad(int page) {
+            return had;
+        }
 
         Sink(Set<String> known) {
             this.known = known;
@@ -411,5 +422,20 @@ class PdfStructureExtractorRenderTest {
             holder.join(10_000);
             queued.join(10_000);
         }
+    }
+
+    @Test
+    @DisplayName("a read that may render nothing does not open the file in the renderer, and says which limit it was")
+    void noRendersNoDispatch() {
+        var renderer = spy(new PdfPageRenderer(RenderExecutor.shared(), new ImageNormalizer()));
+        var none = new PdfStructureExtractor(new ImageNormalizer(), renderer);
+        var sink = new Sink(Set.of());
+        sink.had = Duration.ofSeconds(1); // a page tried before is asked for even then
+        var blocks = none.blocks(RenderFixtures.textThenScan(), new DocumentUnit(null, null, 1, null, 1, 2, 0, 0, 0, 0),
+                BlockOptions.of(null, renders(BlockOptions.Pages.SCANNED, false, 0, Duration.ofSeconds(30), null, sink)),
+                ExtractionLimits.defaults());
+
+        verify(renderer, never()).render(any(), any(), any(RenderTime.class), any(), anyLong());
+        assertTrue(placeholders(blocks).getFirst().contains("limit of 0 renderings"), placeholders(blocks).toString());
     }
 }

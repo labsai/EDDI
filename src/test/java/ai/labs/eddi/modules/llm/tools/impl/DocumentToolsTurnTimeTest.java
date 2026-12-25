@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.ReadTime;
+import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -23,12 +24,17 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * A document tool runs inside a turn, so every read it asks for is told what
@@ -109,5 +115,34 @@ class DocumentToolsTurnTimeTest {
         new DocumentTableTools(memory, structure, documentTools, SplitConfig.defaults(), tables, TurnCounter.local(), 3)
                 .exportTable("report.pdf", "t1.1", null);
         assertToldTheTurnsTime();
+    }
+
+    @Test
+    @DisplayName("a part whose read ran out of the turn's time does not start another read to count the pages")
+    void noRecoveryAfterTheTurnsTime() throws Exception {
+        memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() - 1_000);
+        doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "reading it took too long")).when(structure).resolve(any(),
+                any(), any(), any(), any(), any(), any(ReadTime.class));
+        var extractor = spy(new AttachmentTextExtractor(50_000));
+        var tools = new DocumentTools(memory, store, structure, extractor, SplitConfig.defaults(), TurnCounter.local(), 10);
+
+        String result = tools.readDocumentUnit("report.pdf", "p1");
+
+        verify(extractor, never()).extractPdfInfo(any());
+        assertTrue(result.contains("reading it took too long"), result);
+    }
+
+    @Test
+    @DisplayName("with time left the pages are counted by a read that ends with the turn")
+    void recoveryEndsWithTheTurn() throws Exception {
+        doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "it has no structure to read")).doCallRealMethod()
+                .when(structure).resolve(any(), any(), any(), any(), any(), any(), any(ReadTime.class));
+        var extractor = spy(new AttachmentTextExtractor(50_000));
+        var tools = new DocumentTools(memory, store, structure, extractor, SplitConfig.defaults(), TurnCounter.local(), 10);
+
+        String result = tools.readDocumentUnit("report.pdf", "p1");
+
+        verify(extractor).extractPdfInfo(any(), any(Instant.class));
+        assertFalse(result.startsWith("Could not"), result);
     }
 }

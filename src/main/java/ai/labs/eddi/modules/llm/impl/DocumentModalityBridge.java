@@ -192,6 +192,8 @@ public class DocumentModalityBridge {
     /** The turn's own time limit, not the bridge's, ended the pass. */
     static final String TURN_TIME_USED = "the time limit of this turn left no more time for it; ask again to continue";
 
+    private static final String TEXT_BUDGET_USED = "the bridge's text budget of this request was used up";
+
     /** The turn went on without a call that is still running. */
     static final String STILL_RUNNING = "it takes longer than this turn has time for and is still being worked on; ask again to get it";
 
@@ -457,8 +459,8 @@ public class DocumentModalityBridge {
         private final AtomicBoolean settled = new AtomicBoolean();
         private final CompletableFuture<Settled> result = new CompletableFuture<>();
         private volatile Future<ModelAnswer> request;
-        /** Whether another reader waits for it as well. */
-        private volatile boolean joined;
+        /** The readers waiting for it now, its owner not counted. */
+        private final AtomicInteger readers = new AtomicInteger();
 
         private Flight(String id, boolean image, EffectiveDocumentsConfig.Bridge.Model model, String root, String key, int page, double seconds,
                 String conversationId, SpendOwner owner, TenantCostHolds holds) {
@@ -722,7 +724,7 @@ public class DocumentModalityBridge {
          */
         private Bridged deliver(String text) {
             if (charsLeft <= 0) {
-                return Bridged.refused("the bridge's text budget of this request was used up");
+                return Bridged.refused(TEXT_BUDGET_USED);
             }
             charsLeft -= text.length();
             return Bridged.of(text);
@@ -794,7 +796,7 @@ public class DocumentModalityBridge {
                     String flightId = root + "|" + key;
                     Flight running = flights.get(flightId);
                     if (running != null) {
-                        return join(running);
+                        return join(running, conversationId);
                     }
                     if (budgetSpent != null) {
                         return Bridged.refused(budgetSpent);
@@ -803,7 +805,7 @@ public class DocumentModalityBridge {
                         return Bridged.refused("the bridge model failed earlier in this turn");
                     }
                     if (charsLeft <= 0) {
-                        return Bridged.refused("the bridge's text budget of this request was used up");
+                        return Bridged.refused(TEXT_BUDGET_USED);
                     }
                     if (audio != null && audio.bytes() > MAX_TRANSCRIPTION_BYTES) {
                         return Bridged.refused("it is larger than the " + MAX_TRANSCRIPTION_BYTES + " bytes a transcription takes");
@@ -854,7 +856,7 @@ public class DocumentModalityBridge {
                         Flight own = new Flight(flightId, image, model, root, key, page, seconds, conversationId, owner, holds);
                         running = flights.putIfAbsent(flightId, own);
                         if (running != null) {
-                            return join(running);
+                            return join(running, conversationId);
                         }
                         flight = own; // from here on it gives the holds back
                         cached = cached(root, key, conversationId);
@@ -903,7 +905,7 @@ public class DocumentModalityBridge {
             } catch (TimeoutException e) {
                 return null;
             } catch (InterruptedException e) {
-                if (flight.joined && flight.leave()) {
+                if (flight.readers.get() > 0 && flight.leave()) {
                     Thread.currentThread().interrupt();
                     return new Settled(null, estimate, STILL_RUNNING, false);
                 }
@@ -943,8 +945,11 @@ public class DocumentModalityBridge {
          * Waits for a call another reader, or an earlier turn, made for the same
          * medium. It is not this turn's to charge, to count or to stop.
          */
-        private Bridged join(Flight running) {
-            running.joined = true;
+        private Bridged join(Flight running, String conversationId) {
+            if (charsLeft <= 0) {
+                return Bridged.refused(TEXT_BUDGET_USED); // nothing it brings could be delivered
+            }
+            running.readers.incrementAndGet();
             Settled end = null;
             try {
                 end = running.result.get(Math.max(0, deadlineNanos - nanoTime.getAsLong()), TimeUnit.NANOSECONDS);
@@ -952,11 +957,27 @@ public class DocumentModalityBridge {
                 Thread.currentThread().interrupt();
             } catch (TimeoutException | ExecutionException e) {
                 // still running
+            } finally {
+                running.readers.decrementAndGet();
             }
             if (end == null) {
                 return Bridged.refused(STILL_RUNNING);
             }
+            // Access is each reader's own: the call was made for another one, and this
+            // one's grant can have ended while it ran.
+            if (!stillReads(running.root, conversationId)) {
+                return Bridged.refused("the file could not be read");
+            }
             return end.text() != null ? deliver(end.text()) : Bridged.refused(end.refusal());
+        }
+
+        /** Whether the store says, now, that the conversation reads the file. */
+        private boolean stillReads(String root, String conversationId) {
+            try {
+                return store.ownerOf(root, conversationId) != null;
+            } catch (AttachmentStoreException | RuntimeException e) {
+                return false;
+            }
         }
 
         /** Stops a modality for the rest of the turn: here, and on the step. */

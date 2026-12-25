@@ -1968,7 +1968,9 @@ public class PdfStructureExtractor {
             // What reading the file took of the turn is no longer there to draw in.
             RenderTime time = renders.time().startingAt(Instant.now());
             String all = time.noTimeLeft() ? RENDER_NO_TIME : null;
-            var outcome = all == null ? pageRenderer.render(pdf, now, time, limits, renders.maxPixels()) : null;
+            // Nothing to draw, nothing to open: an opening that ran out of time would be
+            // recorded against the whole document.
+            var outcome = all == null && !now.isEmpty() ? pageRenderer.render(pdf, now, time, limits, renders.maxPixels()) : null;
             if (outcome instanceof RenderExecutor.Done<PdfPageRenderer.Result> done && done.value() != null) {
                 PdfPageRenderer.Cut cut = done.value().cut();
                 boolean shortened = time.shortened(done.value().given());

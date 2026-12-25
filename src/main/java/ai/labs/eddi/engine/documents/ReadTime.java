@@ -36,6 +36,11 @@ public record ReadTime(Instant rendersUntil, Instant turnEnds) {
         return new ReadTime(now.plus(left.dividedBy(2)), now.plus(left));
     }
 
+    /** Whether a turn waits for the read and has no time left for it. */
+    public boolean turnTimeUsed() {
+        return turnEnds != null && !Instant.now().isBefore(turnEnds);
+    }
+
     /** The time left for renderings; null for no limit but their own. */
     public Duration forRenders() {
         return until(rendersUntil);

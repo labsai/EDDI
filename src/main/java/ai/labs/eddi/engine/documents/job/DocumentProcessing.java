@@ -216,13 +216,19 @@ public class DocumentProcessing {
      * that reports the job and does not ask for one. Never throws.
      */
     public String ended(String rootRef) {
-        Phase phase = status(rootRef).phase();
-        if (!phase.failed()) {
+        DocumentJobService service = jobs.get();
+        if (service == null) {
             return null;
         }
         try {
+            // One read of the job: a second one can find it reopened and ended otherwise.
+            DocumentJob job = job(service, rootRef).orElse(null);
+            Phase phase = job != null ? statusOf(job).phase() : null;
+            if (phase == null || !phase.failed()) {
+                return null;
+            }
             String how = phase == Phase.FAILED ? "failed" : "stopped";
-            return job(jobs.get(), rootRef).map(DocumentJob::reason).map(reason -> how + ": " + reason).orElse(how + ".");
+            return job.reason() != null ? how + ": " + job.reason() : how + ".";
         } catch (RuntimeException e) {
             LOGGER.debugf("How the processing of a document ended could not be read: %s", sanitize(e.getMessage()));
             return null;

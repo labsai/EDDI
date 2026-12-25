@@ -302,6 +302,8 @@ public final class PdfPageRenderer {
         private Instant deadline;
         private Instant drawingSince;
         private Instant pageSince;
+        /** Whether a page is being drawn now; {@link #pageSince} stays after it. */
+        private boolean drawing;
         private boolean drew;
         private int skippedImages;
         private Cut cut;
@@ -320,6 +322,7 @@ public final class PdfPageRenderer {
 
         synchronized void begin() {
             pageSince = clock.instant();
+            drawing = true;
         }
 
         synchronized void end(Rendered one, int skippedSoFar) {
@@ -329,6 +332,7 @@ public final class PdfPageRenderer {
                 failedPages.merge(one.request().page(), Duration.between(pageSince, clock.instant()), Duration::plus);
             }
             skippedImages = skippedSoFar;
+            drawing = false;
         }
 
         synchronized void notBegun(Rendered one, int skippedSoFar) {
@@ -367,14 +371,15 @@ public final class PdfPageRenderer {
 
         /**
          * What a call that never returned had finished; the page it is stuck in is the
-         * one that was cut. Null when it had not begun any.
+         * one that was cut, and none when it stopped between two pages. Null when it
+         * had not begun any.
          */
         synchronized Result whenAbandoned(List<Request> requests) {
             if (pageSince == null) {
                 return null;
             }
             List<Rendered> all = new ArrayList<>(done);
-            if (all.size() < requests.size() && cut == null) {
+            if (drawing && all.size() < requests.size() && cut == null) {
                 Request stuck = requests.get(all.size());
                 all.add(Rendered.failed(stuck, cut(stuck) ? TOO_SLOW : OUT_OF_TIME));
             }

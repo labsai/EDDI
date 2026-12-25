@@ -57,6 +57,7 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -812,20 +813,26 @@ public class DocumentTools {
      */
     private AttachmentSelector resolvePart(ConversationListing.Entry root, Part part) {
         String conversationId = memory.getConversationId();
+        // One for the read and its recovery: the second read gets what the first left.
+        ReadTime time = ReadTime.of(memory);
         try {
-            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, ReadTime.of(memory));
+            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, time);
         } catch (SelectorException e) {
             if (e.reason() != SelectorException.Reason.UNREADABLE || part.pages() == null || tooLargeToLoad(root)
-                    || StoredFileProblem.of(e).isPresent() || recordedPageCount(root) != null) {
-                // A file the store does not hand out has no pages to count either.
+                    || StoredFileProblem.of(e).isPresent() || time.turnTimeUsed() || recordedPageCount(root) != null) {
+                // A file the store does not hand out has no pages to count either, and once
+                // the turn's time is used no further read starts.
                 throw e;
             }
             try {
-                store.setPageCount(root.rootRef(), textExtractor.extractPdfInfo(store.load(root.rootRef(), conversationId)).numberOfPages());
+                byte[] bytes = store.load(root.rootRef(), conversationId);
+                Instant until = time.turnEnds();
+                var info = until == null ? textExtractor.extractPdfInfo(bytes) : textExtractor.extractPdfInfo(bytes, until);
+                store.setPageCount(root.rootRef(), info.numberOfPages());
             } catch (IAttachmentStore.AttachmentStoreException | AttachmentExtractionException | RuntimeException uncounted) {
                 throw e;
             }
-            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, ReadTime.of(memory));
+            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, time);
         }
     }
 

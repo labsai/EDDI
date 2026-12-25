@@ -74,6 +74,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -990,7 +991,8 @@ public class AttachmentForwarder {
         // A fallback from a PDF is recorded only when the text was actually sent;
         // a part that ends in a note records the note instead.
         boolean fellBack = capabilities.documents();
-        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack, failed));
+        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack, failed,
+                failed != null && blocks != null ? blocks.time() : ReadTime.NO_TURN));
     }
 
     /**
@@ -1371,8 +1373,16 @@ public class AttachmentForwarder {
      * whole rest of the document.
      */
     private Content rangeText(byte[] root, String ref, SelectorResolver.PageRange range, String part, String conversationId,
-                              List<String> extracts, List<String> errors, String reason, boolean fellBack, BlocksRead failed) {
-        Integer pageCount = pageCount(root, ref, conversationId);
+                              List<String> extracts, List<String> errors, String reason, boolean fellBack, BlocksRead failed,
+                              ReadTime fallback) {
+        // {@code fallback} is the turn's time when the part was already read once as
+        // blocks: no second read starts once that time is used, and one that starts
+        // gets only what is left of it.
+        if (fallback.turnTimeUsed()) {
+            return partNote(errors, part, failed.unreadable() != null ? failed.unreadable() : "this turn has no time left to read it");
+        }
+        Instant until = fallback.turnEnds();
+        Integer pageCount = pageCount(root, ref, conversationId, until);
         if (pageCount == null) {
             return partNote(errors, part, "the PDF could not be read");
         }
@@ -1388,7 +1398,9 @@ public class AttachmentForwarder {
         String shortened = read.equals(range) ? "" : " of the requested " + pagesText(range);
         String tooLarge = failed != null && failed.pagesTooLarge() ? failed.unreadable() : null;
         try {
-            String text = textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars());
+            String text = until == null
+                    ? textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars())
+                    : textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars(), until);
             if (text == null || text.isBlank()) {
                 if (tooLarge != null) {
                     return partNote(errors, part, tooLarge);
@@ -1424,7 +1436,7 @@ public class AttachmentForwarder {
         }
     }
 
-    private Integer pageCount(byte[] root, String ref, String conversationId) {
+    private Integer pageCount(byte[] root, String ref, String conversationId, Instant until) {
         try {
             Integer known = attachmentStore.pageCount(ref, conversationId);
             if (known != null && known > 0) {
@@ -1434,7 +1446,7 @@ public class AttachmentForwarder {
             LOGGER.debugf("The page count of a stored PDF is not recorded: %s", e.getClass().getSimpleName());
         }
         try {
-            return textExtractor.extractPdfInfo(root).numberOfPages();
+            return (until == null ? textExtractor.extractPdfInfo(root) : textExtractor.extractPdfInfo(root, until)).numberOfPages();
         } catch (AttachmentExtractionException e) {
             return null;
         }

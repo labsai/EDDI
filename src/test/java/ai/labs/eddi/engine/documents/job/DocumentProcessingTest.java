@@ -158,4 +158,14 @@ class DocumentProcessingTest {
         assertEquals(Phase.UNAVAILABLE, none.status(ROOT).phase());
         assertEquals(Phase.UNAVAILABLE, none.request(ROOT, CONV, "u").phase());
     }
+
+    @Test
+    void howAJobEndedComesFromOneReadOfTheJob() {
+        // Read again, the job has been reopened and cancelled in between
+        when(jobs.statusOfRootWithout(eq(ROOT), any()))
+                .thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, "time was up")))
+                .thenReturn(List.of(job(State.CANCELLED, DocumentProcessing.STAGES, "It was cancelled.")));
+
+        assertEquals("failed: time was up", processing.ended(ROOT));
+    }
 }
