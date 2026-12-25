@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.triggermanagement;
 
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import jakarta.annotation.security.RolesAllowed;
+import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 import jakarta.ws.rs.*;
@@ -31,14 +32,17 @@ public interface IRestUserConversationStore {
     @GET
     @Path("/{intent}/{userId}")
     @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Read user conversation mapping")
     UserConversation readUserConversation(@PathParam("intent") String intent, @PathParam("userId") String userId);
 
     @POST
     @Path("/{intent}/{userId}")
     @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Create user conversation mapping")
     Response createUserConversation(@PathParam("intent") String intent, @PathParam("userId") String userId, UserConversation userConversation);
 
     @DELETE
     @Path("/{intent}/{userId}")
+    @Operation(summary = "Delete user conversation mapping")
     Response deleteUserConversation(@PathParam("intent") String intent, @PathParam("userId") String userId);
 }
