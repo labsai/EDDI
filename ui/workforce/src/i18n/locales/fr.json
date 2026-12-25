@@ -101,6 +101,8 @@
       "addFailed": "Tout n'a pas pu être enregistré dans ce navigateur. Rien n'a été perdu ; libérez de l'espace et réessayez.",
       "added": "Ajouté à vos éléments enregistrés",
       "both": "{{templates}} et {{teams}}",
+      "changed": "Rien n'a été modifié : les éléments enregistrés dans ce navigateur ne sont plus les mêmes. Vérifiez les nouveaux nombres et choisissez à nouveau.",
+      "gone": "Rien n'a été modifié : ces éléments ont déjà été ajoutés ou supprimés, par exemple dans un autre onglet.",
       "label": "Éléments enregistrés auparavant dans ce navigateur",
       "question_many": "Enregistré dans ce navigateur avant que les éléments soient conservés par personne : {{items}}. Est-ce à vous ?",
       "question_one": "Enregistré dans ce navigateur avant que les éléments soient conservés par personne : {{items}}. Est-ce à vous ?",

@@ -101,6 +101,8 @@
       "addFailed": "Não foi possível salvar tudo neste navegador. Nada se perdeu; libere espaço e tente novamente.",
       "added": "Adicionado aos seus itens salvos",
       "both": "{{templates}} e {{teams}}",
+      "changed": "Nada foi alterado: os itens salvos neste navegador não são mais os mesmos. Confira os novos números e escolha novamente.",
+      "gone": "Nada foi alterado: estes itens já foram adicionados ou removidos, por exemplo em outra aba.",
       "label": "Itens salvos anteriormente neste navegador",
       "question_many": "Salvo neste navegador antes de os itens serem guardados por pessoa: {{items}}. É seu?",
       "question_one": "Salvo neste navegador antes de os itens serem guardados por pessoa: {{items}}. É seu?",

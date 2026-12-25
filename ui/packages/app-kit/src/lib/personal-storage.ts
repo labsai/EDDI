@@ -14,7 +14,8 @@
  *   agents, and this tab's pointers ({@link clearPersonalActivity}).
  * - **An entry an older version wrote under the bare name** belongs to nobody in
  *   particular. Where authentication is off, so that there is nobody to separate,
- *   it is taken over under the new name. Otherwise saved work ({@link SAVED_TEMPLATES_KEY},
+ *   it is taken over under the new name; saved work is merged by item, since a tab
+ *   still running the older version may write it again. Otherwise saved work ({@link SAVED_TEMPLATES_KEY},
  *   {@link PINNED_TEAMS_KEY}) stays where it is, unread, until the person says
  *   whether it is theirs ({@link readUnowned}, {@link removeUnowned}; Workforce
  *   asks). Everything else is removed the first time it is seen.
@@ -82,12 +83,50 @@ export function personalKey(base: string): string | null {
   return who === null ? null : `${base}:${encodeURIComponent(who)}`;
 }
 
+const itemId = (item: unknown): string => {
+  const id = typeof item === "object" && item !== null ? (item as { id?: unknown }).id : item;
+  return typeof id === "string" ? id : JSON.stringify(item);
+};
+
+function parseItems(raw: string | null): unknown[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Authentication is off: add the saved work under the bare name to the entry
+ * under `key` and return it. An item in both is kept as `key` has it, the newer
+ * version's copy. The bare entry goes only once its items are stored; one that
+ * cannot be read or stored stays.
+ */
+function takeOverSavedWork(base: string, key: string, unscoped: string): string | null {
+  const own = localStorage.getItem(key);
+  const older = parseItems(unscoped);
+  if (older === null) return own;
+  const items = parseItems(own) ?? [];
+  const known = new Set(items.map(itemId));
+  const merged = JSON.stringify([...items, ...older.filter((item) => !known.has(itemId(item)))]);
+  try {
+    localStorage.setItem(key, merged);
+    localStorage.removeItem(base);
+  } catch {
+    /* storage full: merged again at the next read */
+  }
+  return merged;
+}
+
 /** The current person's entry, or `null`. Throws only what `localStorage` throws. */
 export function readPersonal(base: string): string | null {
   const key = personalKey(base);
   if (key === null) return null;
   const unscoped = localStorage.getItem(base);
-  if (unscoped !== null && !(sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base))) {
+  if (unscoped !== null && SAVED_WORK_KEYS.includes(base)) {
+    if (sessionPrincipal === null) return takeOverSavedWork(base, key, unscoped);
+  } else if (unscoped !== null) {
     if (sessionPrincipal === null && localStorage.getItem(key) === null) localStorage.setItem(key, unscoped);
     localStorage.removeItem(base);
   }
@@ -111,9 +150,11 @@ export function readUnowned(base: string): string | null {
   return sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base) ? localStorage.getItem(base) : null;
 }
 
-/** Remove what {@link readUnowned} returned, once it was claimed or refused. */
-export function removeUnowned(base: string): void {
-  if (sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base)) localStorage.removeItem(base);
+/** Remove what {@link readUnowned} returned, once it was claimed or refused; `rest` is what stays of it. */
+export function removeUnowned(base: string, rest: string | null = null): void {
+  if (sessionPrincipal === null || !SAVED_WORK_KEYS.includes(base)) return;
+  if (rest === null) localStorage.removeItem(base);
+  else localStorage.setItem(base, rest);
 }
 
 function clearTabEntries(): void {

@@ -60,6 +60,37 @@ describe("personal entries", () => {
     expect(localStorage.getItem(base)).toBeNull();
   });
 
+  describe("where authentication is off", () => {
+    beforeEach(() => auth("none"));
+    const read = (base: string) => JSON.parse(readPersonal(base) ?? "null") as unknown;
+
+    it("what an older tab saves later is added by item, and the entry under the new name wins", () => {
+      writePersonal(SAVED_TEMPLATES_KEY, JSON.stringify([{ id: "a", name: "new" }]));
+      localStorage.setItem(SAVED_TEMPLATES_KEY, JSON.stringify([{ id: "a", name: "old" }, { id: "b", name: "late" }]));
+      expect(read(SAVED_TEMPLATES_KEY)).toEqual([{ id: "a", name: "new" }, { id: "b", name: "late" }]);
+      expect(localStorage.getItem(SAVED_TEMPLATES_KEY)).toBeNull();
+
+      writePersonal(PINNED_TEAMS_KEY, '["g1"]');
+      localStorage.setItem(PINNED_TEAMS_KEY, '["g2","g1"]');
+      expect(read(PINNED_TEAMS_KEY)).toEqual(["g1", "g2"]);
+    });
+
+    it("an older entry stays where it is when it cannot be read or stored", () => {
+      writePersonal(PINNED_TEAMS_KEY, '["g1"]');
+      localStorage.setItem(PINNED_TEAMS_KEY, "{broken");
+      expect(read(PINNED_TEAMS_KEY)).toEqual(["g1"]);
+      expect(localStorage.getItem(PINNED_TEAMS_KEY)).toBe("{broken");
+
+      localStorage.setItem(PINNED_TEAMS_KEY, '["g2"]');
+      const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+      expect(read(PINNED_TEAMS_KEY)).toEqual(["g1", "g2"]);
+      full.mockRestore();
+      expect(localStorage.getItem(PINNED_TEAMS_KEY)).toBe('["g2"]');
+    });
+  });
+
   it.each([SAVED_TEMPLATES_KEY, PINNED_TEAMS_KEY])("%s without an owner stays, unread, until it is claimed or refused", (base) => {
     localStorage.setItem(base, "somebody's");
     expect(readUnowned(base)).toBeNull(); // nobody is known yet
@@ -77,10 +108,10 @@ describe("personal entries", () => {
 
   it("an entry without an owner is kept where authentication is off", () => {
     auth("none");
-    localStorage.setItem(BASE, "mine");
-    expect(readPersonal(BASE)).toBe("mine");
+    localStorage.setItem(BASE, '["mine"]');
+    expect(readPersonal(BASE)).toBe('["mine"]');
     expect(localStorage.getItem(BASE)).toBeNull();
-    expect(readPersonal(BASE)).toBe("mine");
+    expect(readPersonal(BASE)).toBe('["mine"]');
   });
 });
 

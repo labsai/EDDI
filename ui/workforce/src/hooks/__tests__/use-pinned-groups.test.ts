@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
 
@@ -56,6 +56,37 @@ describe("usePinnedGroups", () => {
     // Check if another hook instance reads it
     const { result: result2 } = renderHook(() => usePinnedGroups());
     expect(result2.current.pinned.has("group-1")).toBe(true);
+  });
+
+  it("a toggle keeps what another tab stored meanwhile, and does what the pin on screen says", () => {
+    const key = "workforce-pinned-groups:anonymous";
+    localStorage.setItem(key, '["a"]');
+    const { result } = renderHook(() => usePinnedGroups());
+    localStorage.setItem(key, '["a","b"]');
+    act(() => result.current.togglePin("c"));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["a", "b", "c"]);
+    // Pinned here, already unpinned elsewhere: the click still means "unpin".
+    localStorage.setItem(key, '["b","c"]');
+    act(() => result.current.togglePin("a"));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(["b", "c"]);
+  });
+
+  it("shows what another tab pinned", () => {
+    const { result } = renderHook(() => usePinnedGroups());
+    localStorage.setItem("workforce-pinned-groups:anonymous", '["b"]');
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "workforce-pinned-groups:anonymous" })));
+    expect(result.current.isPinned("b")).toBe(true);
+  });
+
+  it("still pins on screen when the browser stores nothing", () => {
+    const { result } = renderHook(() => usePinnedGroups());
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    act(() => result.current.togglePin("a"));
+    act(() => result.current.togglePin("b"));
+    full.mockRestore();
+    expect([...result.current.pinned]).toEqual(["a", "b"]);
   });
 
   it("Handles corrupt localStorage gracefully", () => {

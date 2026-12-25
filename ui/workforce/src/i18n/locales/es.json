@@ -101,6 +101,8 @@
       "addFailed": "No se pudo guardar todo en este navegador. No se ha perdido nada; libera espacio e inténtalo de nuevo.",
       "added": "Añadido a tus elementos guardados",
       "both": "{{templates}} y {{teams}}",
+      "changed": "No se ha cambiado nada: los elementos guardados en este navegador ya no son los mismos. Revisa los nuevos números y elige de nuevo.",
+      "gone": "No se ha cambiado nada: estos elementos ya se añadieron o eliminaron, por ejemplo en otra pestaña.",
       "label": "Elementos guardados antes en este navegador",
       "question_many": "Guardado en este navegador antes de que los elementos se conservaran por persona: {{items}}. ¿Es tuyo?",
       "question_one": "Guardado en este navegador antes de que los elementos se conservaran por persona: {{items}}. ¿Es tuyo?",

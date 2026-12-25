@@ -3,12 +3,15 @@
  * asked about, and only then added or removed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { act, screen, within } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { setSessionPrincipal } from "@eddi/app-kit/lib/personal-storage";
 import { TemplatesPanel } from "@/components/workforce/templates-panel";
 import { OlderWorkNotice } from "@/components/workforce/older-work-notice";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const template = (id: string, name: string) => ({
   id, name, description: "", style: "DEBATE", members: [{ displayName: "Ana", role: "lead" }], maxRounds: 2, createdAt: "2026-01-01T00:00:00Z",
@@ -34,6 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.clearAllMocks();
   act(() => setSessionPrincipal(null));
 });
 
@@ -61,7 +65,7 @@ describe("older saved work", () => {
     put("workforce-templates:alice", [template("both", "My version")]);
     put("workforce-pinned-groups:alice", ["g2", "g3"]);
     show();
-    await userEvent.click(screen.getByRole("button", { name: "Add to mine" }));
+    await userEvent.click(screen.getByTestId("older-work-add"));
     expect(get("workforce-templates:alice")).toMatchObject([{ id: "both", name: "My version" }, { id: "t1", name: "Old one" }]);
     expect(get("workforce-pinned-groups:alice")).toEqual(["g2", "g3", "g1"]);
     expect(localStorage.getItem("workforce-templates")).toBeNull();
@@ -77,10 +81,10 @@ describe("older saved work", () => {
     put("workforce-pinned-groups:alice", ["g3"]);
     renderWithProviders(<OlderWorkNotice />);
     expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned team was saved");
-    await userEvent.click(screen.getByRole("button", { name: "Remove them" }));
+    await userEvent.click(screen.getByTestId("older-work-remove"));
     const dialog = await screen.findByRole("dialog");
     expect(get("workforce-pinned-groups")).toEqual(["g1"]);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Remove them" }));
+    await userEvent.click(within(dialog).getByTestId("alert-dialog-confirm"));
     expect(localStorage.getItem("workforce-pinned-groups")).toBeNull();
     expect(get("workforce-pinned-groups:alice")).toEqual(["g3"]);
     expect(screen.queryByTestId("older-work-notice")).toBeNull();
@@ -101,7 +105,7 @@ describe("older saved work", () => {
     put("workforce-templates", [null, template("t1", "Good"), { id: "broken" }]);
     show();
     expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 template was saved");
-    await userEvent.click(screen.getByRole("button", { name: "Add to mine" }));
+    await userEvent.click(screen.getByTestId("older-work-add"));
     expect(get("workforce-templates:alice")).toMatchObject([{ id: "t1" }]);
   });
 
@@ -111,9 +115,51 @@ describe("older saved work", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
-    await userEvent.click(screen.getByRole("button", { name: "Add to mine" }));
+    await userEvent.click(screen.getByTestId("older-work-add"));
     expect(get("workforce-templates")).toHaveLength(1);
     expect(screen.getByTestId("older-work-notice")).toBeInTheDocument();
+  });
+
+  it.each(["add", "remove"])("%s touches nothing when more was saved since the question was asked, and asks again", async (action) => {
+    put("workforce-templates", [template("t1", "Old one")]);
+    show();
+    const more = [template("t1", "Old one"), template("t2", "Later")];
+    if (action === "remove") {
+      await userEvent.click(screen.getByTestId("older-work-remove"));
+      put("workforce-templates", more);
+      await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+    } else {
+      put("workforce-templates", more);
+      await userEvent.click(screen.getByTestId("older-work-add"));
+    }
+    expect(get("workforce-templates")).toEqual(more);
+    expect(get("workforce-templates:alice")).toBeNull();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("2 templates");
+  });
+
+  it.each(["add", "remove"])("%s says so when the items are already gone", async (action) => {
+    put("workforce-pinned-groups", ["g1"]);
+    show();
+    localStorage.removeItem("workforce-pinned-groups");
+    await userEvent.click(screen.getByTestId(`older-work-${action}`));
+    if (action === "remove") await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("older-work-notice")).toBeNull();
+  });
+
+  it.each(["add", "remove"])("%s leaves what it did not count", async (action) => {
+    put("workforce-templates", "{not json");
+    put("workforce-pinned-groups", ["g1", 7]);
+    show();
+    await userEvent.click(screen.getByTestId(`older-work-${action}`));
+    if (action === "remove") await userEvent.click(await screen.findByTestId("alert-dialog-confirm"));
+    expect(localStorage.getItem("workforce-templates")).toBe("{not json");
+    expect(get("workforce-pinned-groups")).toEqual([7]);
+    expect(screen.queryByTestId("older-work-notice")).toBeNull();
   });
 
   it("is taken over without a question where authentication is off", () => {

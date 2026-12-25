@@ -3,16 +3,18 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@eddi/ui";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
-import { addOlderWork, countOlderWork, removeOlderWork } from "@/lib/saved-work";
+import { addOlderWork, readOlderWork, removeOlderWork, type OlderWorkOutcome } from "@/lib/saved-work";
 
 /**
  * Asks whose the templates and pinned teams are that an older version saved in
  * this browser without a name. Counts only: they may be somebody else's. Shown
- * until it is answered, and nothing waits for the answer.
+ * until it is answered, and nothing waits for the answer. An answer applies to
+ * the items that were counted; if they are others by then, the question is asked
+ * again with the new counts.
  */
 export function OlderWorkNotice() {
   const { t } = useTranslation();
-  const [counts, setCounts] = useState(countOlderWork);
+  const [counts, setCounts] = useState(readOlderWork);
   const [confirming, setConfirming] = useState(false);
 
   const total = counts.templates + counts.teams;
@@ -23,14 +25,21 @@ export function OlderWorkNotice() {
   const items =
     counts.teams === 0 ? templates : counts.templates === 0 ? teams : t("Workforce.olderWork.both", { templates, teams });
 
+  const settle = (outcome: OlderWorkOutcome) => {
+    if (outcome === "gone") toast.info(t("Workforce.olderWork.gone"));
+    if (outcome === "changed") toast.info(t("Workforce.olderWork.changed"));
+    setCounts(readOlderWork());
+  };
+
   const add = () => {
     try {
-      addOlderWork();
-      toast.success(t("Workforce.olderWork.added"));
+      const outcome = addOlderWork(counts);
+      if (outcome === "done") toast.success(t("Workforce.olderWork.added"));
+      settle(outcome);
     } catch {
       toast.error(t("Workforce.olderWork.addFailed"));
+      setCounts(readOlderWork());
     }
-    setCounts(countOlderWork());
   };
 
   return (
@@ -43,10 +52,10 @@ export function OlderWorkNotice() {
         {t("Workforce.olderWork.question", { count: total, items })}
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" onClick={add}>
+        <Button size="sm" onClick={add} data-testid="older-work-add">
           {t("Workforce.olderWork.add")}
         </Button>
-        <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>
+        <Button size="sm" variant="outline" onClick={() => setConfirming(true)} data-testid="older-work-remove">
           {t("Workforce.olderWork.remove")}
         </Button>
       </div>
@@ -59,9 +68,8 @@ export function OlderWorkNotice() {
         confirmLabel={t("Workforce.olderWork.remove")}
         cancelLabel={t("common.cancel", "Cancel")}
         onConfirm={() => {
-          removeOlderWork();
           setConfirming(false);
-          setCounts(countOlderWork());
+          settle(removeOlderWork(counts));
         }}
       />
     </section>

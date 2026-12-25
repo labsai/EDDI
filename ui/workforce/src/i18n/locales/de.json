@@ -101,6 +101,8 @@
       "addFailed": "Es konnte nicht alles in diesem Browser gespeichert werden. Nichts ging verloren; schaffen Sie Speicherplatz und versuchen Sie es erneut.",
       "added": "Zu Ihren gespeicherten Einträgen hinzugefügt",
       "both": "{{templates}} und {{teams}}",
+      "changed": "Nichts wurde geändert: Die in diesem Browser gespeicherten Einträge sind nicht mehr dieselben. Prüfen Sie die neuen Zahlen und wählen Sie erneut.",
+      "gone": "Nichts wurde geändert: Diese Einträge wurden bereits hinzugefügt oder entfernt, zum Beispiel in einem anderen Tab.",
       "label": "Früher in diesem Browser gespeicherte Einträge",
       "question_one": "{{items}} wurde in diesem Browser gespeichert, bevor Einträge pro Person aufbewahrt wurden. Gehört der Eintrag Ihnen?",
       "question_other": "{{items}} wurden in diesem Browser gespeichert, bevor Einträge pro Person aufbewahrt wurden. Gehören sie Ihnen?",
