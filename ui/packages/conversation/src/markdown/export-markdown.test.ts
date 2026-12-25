@@ -7,6 +7,7 @@ import { exportableMarkdown } from "./export-markdown";
 interface Node {
   type: string;
   value?: string;
+  url?: string;
   children?: Node[];
 }
 
@@ -25,7 +26,18 @@ describe("exportableMarkdown", () => {
     ["a picture with a title", `![a](${URL} "t")`, `[a](${URL} "t")`],
     ["a picture without a description", `![](${URL})`, `[image](${URL})`],
     ["a picture by reference", `![a][ref]\n\n[ref]: ${URL}`, `[a][ref]\n\n[ref]: ${URL}`],
-    ["a picture inside a link", `[![a](${URL})](https://docs.example)`, `[[a](${URL})](https://docs.example)`],
+    ["a picture inside a link", `[![a](${URL})](https://docs.example)`, `[a](https://docs.example) ([a](${URL}))`],
+    ["a picture and text inside a link", `[see **![a](${URL})** now](https://docs.example "t")`, `[see **a** now](https://docs.example "t") ([a](${URL}))`],
+    ["a picture by reference inside a link", `[![a][ref]](https://docs.example)\n\n[ref]: ${URL}`, `[a](https://docs.example) ([a][ref])\n\n[ref]: ${URL}`],
+    ["a picture without a description inside a link", `[![](${URL})](https://docs.example)`, `[image](https://docs.example) ([image](${URL}))`],
+    ["a picture with a link in its description", `![see [docs](https://docs.example)](${URL})`, `[see docs](${URL})`],
+    ["a picture with brackets in its description", `![a [1] b](${URL})`, `[a \\[1\\] b](${URL})`],
+    ["a picture with a blank description", `![  ](${URL})`, `[image](${URL})`],
+    ["a picture by reference without a description", `![][ref]\n\n[ref]: ${URL}`, `[image][ref]\n\n[ref]: ${URL}`],
+    ["a picture whose name is the reference", `![ref]\n\n[ref]: ${URL}`, `[ref]\n\n[ref]: ${URL}`],
+    ["a mark inside an address", "![chart](https://x.example/![v1].png)", "[chart](https://x.example/![v1].png)"],
+    ["a mark inside a title", `![chart](${URL} "![v1](x)")`, `[chart](${URL} "![v1](x)")`],
+    ["an escaped mark before a picture", `\\!![a](${URL})`, `\\![a](${URL})`],
     ["an HTML picture", `x <img src="${URL}"> y`, `x &lt;img src="${URL}"> y`],
     ["a tag with an attribute", `<b style="background:url(${URL})">x</b>`, `&lt;b style="background:url(${URL})">x</b>`],
   ])("%s becomes a link or text", (_, text, expected) => {
@@ -53,6 +65,10 @@ describe("exportableMarkdown", () => {
     ["a tag split over lines", `<img\nsrc="${URL}"\n>`],
     ["an unclosed tag", `<img src="${URL}"`],
     ["a fence inside HTML", `<div>\n\`\`\`\n</div>\n\n![a](${URL})\n<img src=x>`],
+    ["a linked picture in a table", `| a |\n| --- |\n| [![x \\| y](${URL})](https://docs.example) |`],
+    ["a linked picture over quoted lines", `> [![a\n> b](${URL}\n> "t")](https://docs.example)`],
+    ["a picture in a picture in a link", `[![![a](${URL})](${URL})](https://docs.example)`],
+    ["HTML in a description", `![<img src=x> & \`c\` [y]](${URL})`],
     ["an escaped mark", `\\![a](${URL}) \\\\![b](${URL})`],
     ["a processing instruction", `<?x ![a](${URL}) ?>\n![b](${URL})`],
     ["a script", "<script>\nalert(1)\n</script>"],
@@ -63,5 +79,10 @@ describe("exportableMarkdown", () => {
     expect(left.filter((n) => n.type === "image" || n.type === "imageReference")).toEqual([]);
     expect(left.filter((n) => n.type === "html" && !PLAIN.test(n.value ?? ""))).toEqual([]);
     expect(exportableMarkdown(out)).toBe(out);
+  });
+
+  it("keeps every address of a linked picture a working link", () => {
+    const urls = nodes(exportableMarkdown(`[![a](${URL})](https://docs.example) ![b](${URL}?2)`)).filter((n) => n.type === "link").map((n) => n.url);
+    expect(urls).toEqual(["https://docs.example", URL, `${URL}?2`]);
   });
 });

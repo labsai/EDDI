@@ -103,6 +103,7 @@ describe("generateMarkdown", () => {
     );
     expect(md).toContain("**Bold** [x](https://pictures.example/a.png)");
     expect(md).toContain('&lt;img src="https://pictures.example/b.png">');
+    expect(md).toContain("Which [plan](https://pictures.example/q.png)?");
     expect(md).not.toMatch(/!\[/);
   });
 
