@@ -110,9 +110,10 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * echoed. Greedy up to the LAST {@code @} before the path: an admin-typed,
      * un-encoded password such as {@code p@ss} would otherwise leave its tail
      * behind. A legal authority has no {@code @} after the userinfo, so greedy is
-     * strictly the safer reading.
+     * strictly the safer reading. The scheme is bounded, so a long text without a
+     * URL costs time in proportion to its length.
      */
-    private static final Pattern URL_USERINFO = Pattern.compile("(?i)\\b([a-z][a-z0-9+.-]*://)[^/\\s]+@");
+    private static final Pattern URL_USERINFO = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,30}+://)[^/\\s]+@");
 
     /**
      * Keys produced by {@link IMemoryItemConverter#convert} that carry
