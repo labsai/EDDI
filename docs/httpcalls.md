@@ -433,6 +433,9 @@ an unquoted position, inside CDATA or inside a comment is not covered: put it
 in an element's text or a quoted attribute. In a form or XML body a template
 that compares, cuts or base64-encodes an argument (`{#if q == 'a b'}`) sees the
 encoded text; set `escapeToolArguments: false` on a call that needs that.
+Deploying the agent logs a warning naming each such expression, and each argument
+that stands where a form body expects a field name (`a=b&{extra}`), because it no
+longer adds fields of its own.
 
 For a JSON body in detail:
 

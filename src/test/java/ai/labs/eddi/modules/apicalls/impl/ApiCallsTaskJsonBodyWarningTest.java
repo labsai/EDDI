@@ -6,13 +6,23 @@ package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Security review 2026-10-17, L16: a template expression spliced into a JSON
@@ -63,5 +73,112 @@ class ApiCallsTaskJsonBodyWarningTest {
         var optedOut = toolCall("text/plain", "say {q}");
         optedOut.setEscapeToolArguments(false);
         assertEquals(List.of(), ApiCallsTask.unguardedArguments(optedOut));
+    }
+
+    private static final String FORM = "application/x-www-form-urlencoded";
+    private static final String XML = "application/xml";
+
+    /** What deploying {@code call} logs. */
+    private static List<String> warningsOf(ApiCall call) {
+        var config = new ApiCallsConfiguration();
+        config.setHttpCalls(List.of(call));
+        var messages = new ArrayList<String>();
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                messages.add(record.getParameters() == null || record.getParameters().length == 0
+                        ? record.getMessage()
+                        : String.format(record.getMessage(), record.getParameters()));
+            }
+
+            @Override
+            public void flush() {
+                // nothing buffered
+            }
+
+            @Override
+            public void close() {
+                // nothing held
+            }
+        };
+        var logger = Logger.getLogger(ApiCallsTask.class.getName());
+        logger.addHandler(handler);
+        try {
+            ApiCallsTask.warnAboutUnescapedJsonValues(config, "eddi://calls/1");
+        } finally {
+            logger.removeHandler(handler);
+        }
+        return messages;
+    }
+
+    private static void assertNamed(String contentType, String body, String expression, String advice) {
+        List<String> warnings = warningsOf(toolCall(contentType, body));
+        assertEquals(1, warnings.size(), warnings.toString());
+        for (String part : List.of("httpCall 'c'", "uri:eddi://calls/1", expression, advice, "\"escapeToolArguments\": false")) {
+            assertTrue(warnings.getFirst().contains(part), part + " in " + warnings);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{encoder:urlEncode(q)}", "{str:upper(q)}", "{q.replace(' ', '+')}", "{json:serialize(q.name)}", "{q ? 'a' : 'b'}"})
+    @DisplayName("a form or XML body that computes with an argument is named, and what to do")
+    void computedArgumentIsNamed(String expression) {
+        assertNamed(FORM, "a=1&q=" + expression, expression, "Remove the template's own encoding");
+        assertNamed(XML, "<a>" + expression + "</a>", expression, "Remove the template's own encoding");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{#if q == 'a b'}", "{#if x}{#else if q != 'a b'}", "{#when q}", "{#if q.contains('&')}", "{#for t in q.split(',')}"})
+    @DisplayName("a section that compares or cuts an argument is named")
+    void comparedArgumentIsNamed(String tags) {
+        String tag = tags.substring(tags.lastIndexOf('{'));
+        assertNamed(FORM, "a=1&b=" + tags + "x{/}", tag, "works on the encoded text");
+        assertNamed(XML, "<a>" + tags + "x{/}</a>", tag, "works on the encoded text");
+    }
+
+    @Test
+    @DisplayName("an alias of an argument counts as the argument")
+    void aliasIsNamed() {
+        assertNamed(FORM, "{#for t in q}t={str:upper(t)}&{/for}", "{str:upper(t)}", "encoded text");
+        assertNamed(FORM, "{#let t=q}t={t.trim()}{/let}", "{t.trim()}", "encoded text");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a=b&{q}", "{q}&a=b", "{q}=b", "a=b{#if q}&{q}{/if}"})
+    @DisplayName("an argument that stands where a form field's name is expected is named; XML has no such place")
+    void argumentAsFieldIsNamed(String body) {
+        assertNamed(FORM, body, "{q}", "Write each field as key={name}");
+        assertEquals(List.of(), warningsOf(toolCall(XML, "<a>" + body + "</a>")));
+    }
+
+    @Test
+    @DisplayName("ordinary form and XML bodies log nothing")
+    void ordinaryBodiesAreQuiet() {
+        for (String body : List.of("q={q}&user={q.name}&key=${vault:q}", "q={json:serialize(q)}", "a=1{#if q}&q={q}{/if}", "q={q ?: 'none'}",
+                "{#for t in q}&t={t}{/for}", "a={str:upper(memory.current.input)}&q={q}", "a={encoder:base64('q')}", "{properties.base}&q={q}")) {
+            assertEquals(List.of(), warningsOf(toolCall(FORM, body)), body);
+        }
+        assertEquals(List.of(), warningsOf(toolCall(XML, "<a b=\"{q}\">{q.name}{#if q && !x}<c>{q}</c>{/if}</a>")));
+    }
+
+    @Test
+    @DisplayName("no warning when the call opted out, the body is one variable, or the value is a number")
+    void unaffectedCallsAreQuiet() {
+        var optedOut = toolCall(FORM, "a=b&{q}&c={str:upper(q)}");
+        optedOut.setEscapeToolArguments(false);
+        assertEquals(List.of(), warningsOf(optedOut));
+        assertEquals(List.of(), warningsOf(toolCall(FORM, "{q}")));
+        var number = toolCall(FORM, "a={#if q > 5}x{/if}");
+        number.setArgumentSchema(Map.of("type", "object", "properties", Map.of("q", Map.of("type", "integer"))));
+        assertEquals(List.of(), warningsOf(number));
+    }
+
+    @Test
+    @DisplayName("a long body is scanned in time proportional to its length")
+    void longBody() {
+        for (String part : List.of("{", "{q", "${", "{q ", "q.", "{#if q ", "&{q}", "'")) {
+            var call = toolCall(FORM, "a=" + part.repeat(200_000));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> ApiCallsTask.encodedArgumentReads(call), part);
+        }
     }
 }

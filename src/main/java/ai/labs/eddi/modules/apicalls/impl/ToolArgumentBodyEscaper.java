@@ -198,6 +198,18 @@ public final class ToolArgumentBodyEscaper {
      * {@code {json:serialize(name)}} with a plain name, as a form or XML has it.
      */
     private static final Pattern PLAIN_SERIALIZE = Pattern.compile("\\{\\s*+json:serialize\\(\\s*+([A-Za-z_][A-Za-z0-9_]*+)\\s*+\\)\\s*+}");
+    /**
+     * A dotted path as an expression reads data: {@code name}, {@code user.name}.
+     */
+    private static final String DATA_PATH = "(?:data:)?+[\\p{L}\\p{N}_$-]++(?:\\.[\\p{L}\\p{N}_$-]++|\\[[0-9]++])*+";
+    private static final Pattern PLAIN_PATH = Pattern.compile(DATA_PATH);
+    /**
+     * An expression that prints a path as it is, or a default when it is absent.
+     */
+    private static final Pattern PLAIN_OUTPUT = Pattern
+            .compile(DATA_PATH + "(?:\\?\\?)?+(?:\\s*+\\?:\\s*+(?:'[^']*+'|\"[^\"]*+\"|" + DATA_PATH + "))?+");
+    /** Longest construct quoted in a deployment warning. */
+    private static final int MAX_NAMED_CONSTRUCT = 120;
     /** A JSON number, as text. */
     private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
     private static final Pattern NAMESPACE = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*):");
@@ -970,6 +982,154 @@ public final class ToolArgumentBodyEscaper {
             return List.of();
         }
         return analyse(body, argumentNames).aliasedRaw().stream().map(expression -> "{" + expression + "}").toList();
+    }
+
+    /**
+     * The constructs of a form or XML body whose result depends on an argument
+     * being written there encoded.
+     *
+     * @param transformed
+     *            read an argument through a function, a method or a comparison,
+     *            which work on the encoded text
+     * @param asFields
+     *            stand where a form field's name is expected, so the argument is
+     *            one encoded name and adds no {@code key=value} part
+     */
+    record EncodedReads(List<String> transformed, List<String> asFields) {
+    }
+
+    /**
+     * What a deployment should know about a form or XML {@code body}: see
+     * {@link EncodedReads}. A plain {@code {name}}, a default for an absent one, a
+     * presence check and a loop over an argument read it as before and are not
+     * named. One pass over the body; names constructs, never values.
+     */
+    static EncodedReads encodedReads(String body, Set<String> argumentNames, boolean form) {
+        Set<String> transformed = new LinkedHashSet<>();
+        Set<String> asFields = new LinkedHashSet<>();
+        // An alias of an argument holds the encoded text as well.
+        Set<String> names = new HashSet<>(argumentNames);
+        Matcher reference = REFERENCE_OPENER.matcher(body);
+        boolean inFieldName = form;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            char next = i + 1 < body.length() ? body.charAt(i + 1) : 0;
+            if (next == '{' && (c == '\\' || c == '$' && reference.region(i, body.length()).lookingAt())) {
+                // an escaped brace, or a ${ns:…} reference, which is not an expression
+                i++;
+                continue;
+            }
+            if (c != '{') {
+                inFieldName = form && (c == '&' || c != '=' && inFieldName);
+                continue;
+            }
+            if (next == '!') {
+                int close = body.indexOf("!}", i + 2);
+                i = close < 0 ? body.length() : close + 1;
+                continue;
+            }
+            boolean section = next == '#';
+            if (!section && next != '/' && !isIdentifierStart(next)) {
+                continue;
+            }
+            int end = next == '/' ? body.indexOf('}', i) : tagEnd(body, i + 1);
+            if (end < 0) {
+                break;
+            }
+            String tag = body.substring(i + 1, end).trim();
+            i = end;
+            if (section) {
+                if (sectionTransforms(tag.substring(1).trim(), names)) {
+                    transformed.add(namedConstruct(tag));
+                }
+            } else if (next != '/' && mentionsAny(withoutLiterals(tag), names, new ArrayDeque<>())) {
+                if (!PLAIN_OUTPUT.matcher(tag).matches() && !PLAIN_SERIALIZE.matcher("{" + tag + "}").matches()) {
+                    transformed.add(namedConstruct(tag));
+                } else if (inFieldName) {
+                    asFields.add(namedConstruct(tag));
+                }
+            }
+        }
+        return new EncodedReads(List.copyOf(transformed), List.copyOf(asFields));
+    }
+
+    /**
+     * Whether a section tag computes with an argument instead of only testing its
+     * presence or walking it. The names it binds to an argument join {@code names}.
+     */
+    private static boolean sectionTransforms(String content, Set<String> names) {
+        String sectionName = leadingIdentifier(content);
+        String params = content.substring(sectionName.length()).trim();
+        if (!mentionsAny(withoutLiterals(readPart(sectionName, params)), names, new ArrayDeque<>())) {
+            return false;
+        }
+        switch (sectionName) {
+            case "for", "each" -> {
+                if (!PLAIN_PATH.matcher(readPart(sectionName, params).trim()).matches()) {
+                    return true;
+                }
+                names.add("each".equals(sectionName) ? "it" : leadingIdentifier(params));
+                return false;
+            }
+            case "let", "set" -> {
+                boolean computes = false;
+                for (String assignment : splitParams(params)) {
+                    int eq = assignment.indexOf('=');
+                    String value = assignment.substring(eq + 1);
+                    if (eq > 0 && mentionsAny(withoutLiterals(value), names, new ArrayDeque<>())) {
+                        computes |= !PLAIN_OUTPUT.matcher(value).matches();
+                        names.add(leadingIdentifier(assignment));
+                    }
+                }
+                return computes;
+            }
+            case "with" -> {
+                return !PLAIN_PATH.matcher(params).matches();
+            }
+            case "if" -> {
+                return !testsPresenceOnly(params);
+            }
+            case "else" -> {
+                return !testsPresenceOnly(params.startsWith("if ") ? params.substring(3) : params);
+            }
+            default -> {
+                return true;
+            }
+        }
+    }
+
+    /** Whether a condition only asks if values are there: {@code a && !b}. */
+    private static boolean testsPresenceOnly(String condition) {
+        boolean operandExpected = true;
+        for (String part : splitParams(condition.replace('!', ' ').replace('(', ' ').replace(')', ' '))) {
+            boolean operator = part.equals("&&") || part.equals("||") || part.equals("and") || part.equals("or");
+            if (operator == operandExpected || !operator && !PLAIN_PATH.matcher(part).matches()) {
+                return false;
+            }
+            operandExpected = operator;
+        }
+        return !operandExpected;
+    }
+
+    /** {@code text} with every quoted literal emptied. */
+    private static String withoutLiterals(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        char literal = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (literal == 0) {
+                out.append(c);
+                literal = c == '\'' || c == '"' ? c : 0;
+            } else if (c == literal) {
+                out.append(c);
+                literal = 0;
+            }
+        }
+        return out.toString();
+    }
+
+    private static String namedConstruct(String tag) {
+        return "{" + (tag.length() > MAX_NAMED_CONSTRUCT ? tag.substring(0, MAX_NAMED_CONSTRUCT) + "…" : tag) + "}";
     }
 
     /**

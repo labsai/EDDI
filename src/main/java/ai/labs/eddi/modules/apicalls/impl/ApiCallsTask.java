@@ -291,6 +291,7 @@ public class ApiCallsTask implements ILifecycleTask {
                             + "XML content type if the receiver accepts one, or limit the argument with an argumentSchema (see "
                             + "docs/httpcalls.md).", call.getName(), uriObj, request.getContentType(), String.join(", ", unguarded));
                 }
+                warnAboutEncodedArguments(call, uriObj);
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -318,6 +319,67 @@ public class ApiCallsTask implements ILifecycleTask {
                         String.join("; ", checkedPerCall));
             }
         }
+    }
+
+    /**
+     * Warns about a form or XML body that was written for raw argument text: EDDI
+     * encodes a tool argument there before the template reads it.
+     */
+    private static void warnAboutEncodedArguments(ApiCall call, Object uriObj) {
+        ToolArgumentBodyEscaper.EncodedReads reads = encodedArgumentReads(call);
+        if (!reads.transformed().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: EDDI now encodes the arguments for this form or XML body before the "
+                    + "template reads them, so %s works on the encoded text and may send or compare something else than before. Remove the "
+                    + "template's own encoding and write the argument as a plain {name}, or set \"escapeToolArguments\": false on this call "
+                    + "to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", reads.transformed()));
+        }
+        if (!reads.asFields().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s stands where this form body expects a field name. EDDI now "
+                    + "encodes the argument, so it no longer adds key=value fields of its own. Write each field as key={name}, or set "
+                    + "\"escapeToolArguments\": false on this call to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj,
+                    String.join(", ", reads.asFields()));
+        }
+    }
+
+    /**
+     * The constructs of a form or XML body that behave differently because its tool
+     * arguments are encoded. Empty when they are not: another content type, a body
+     * that is one variable, or a call that opted out.
+     */
+    static ToolArgumentBodyEscaper.EncodedReads encodedArgumentReads(ApiCall call) {
+        Request request = call.getRequest();
+        ToolArgumentBodyEscaper.BodyKind kind = ToolArgumentBodyEscaper.bodyKind(request);
+        boolean form = kind == ToolArgumentBodyEscaper.BodyKind.FORM;
+        Set<String> names = encodedArgumentNames(call);
+        if (request == null || request.getBody() == null || !call.escapesToolArguments() || names.isEmpty()
+                || !form && kind != ToolArgumentBodyEscaper.BodyKind.XML || ToolArgumentBodyEscaper.isWholeBodyVariable(request.getBody())) {
+            return new ToolArgumentBodyEscaper.EncodedReads(List.of(), List.of());
+        }
+        return ToolArgumentBodyEscaper.encodedReads(request.getBody(), names, form);
+    }
+
+    /**
+     * The declared arguments whose text encoding can change — not one the schema
+     * limits to a number or a boolean — and the item name of a {@code forEach} over
+     * one of them.
+     */
+    private static Set<String> encodedArgumentNames(ApiCall call) {
+        Set<String> names = declaredArgumentNames(call);
+        names.removeIf(String::isBlank);
+        if (call.getArgumentSchema() != null && call.getArgumentSchema().get("properties") instanceof Map<?, ?> properties) {
+            properties.forEach((name, schema) -> {
+                if (schema instanceof Map<?, ?> typed && typed.get("type") instanceof String type
+                        && Set.of("integer", "number", "boolean").contains(type)) {
+                    names.remove(String.valueOf(name));
+                }
+            });
+        }
+        ForEachInstruction forEach = call.getForEach();
+        if (forEach != null && forEach.getPathToTargetArray() != null && !isNullOrEmpty(forEach.getIterationObjectName())
+                && names.contains(ToolArgumentBodyEscaper.rootKey(forEach.getPathToTargetArray()))) {
+            names.add(forEach.getIterationObjectName().trim());
+        }
+        return names;
     }
 
     /**
