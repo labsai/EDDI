@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
@@ -102,11 +103,14 @@ class ApiCallsTaskJsonBodyWarningTest {
             }
         };
         var logger = Logger.getLogger(ApiCallsTask.class.getName());
+        Level previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
         logger.addHandler(handler);
         try {
             ApiCallsTask.warnAboutUnescapedJsonValues(config, "eddi://calls/1");
         } finally {
             logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
         }
         return messages;
     }
