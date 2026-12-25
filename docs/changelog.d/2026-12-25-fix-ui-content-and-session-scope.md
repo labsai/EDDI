@@ -16,9 +16,10 @@
 ### After upgrading
 
 - A script that sends a price list with `PUT /administration/model-prices` must send both fields. Read the list, change it and send it back whole.
-- With sign-in enabled, discussion templates, pinned teams and recent lists that an older version stored in a browser are not carried over, because nothing says whose they are. They have to be saved again once. With authentication off they are kept.
+- With sign-in enabled, nothing says whose the discussion templates and pinned teams are that an older version stored in a browser. Workforce keeps them unused and asks, showing only how many there are; the person adds them to their own or removes them, and may leave the question open. Old recent lists and the old workspace choice are dropped. With authentication off everything is kept without a question. ([`saved-work.ts`](../../ui/workforce/src/lib/saved-work.ts), [`older-work-notice.tsx`](../../ui/workforce/src/components/workforce/older-work-notice.tsx))
 
 ### Decisions
 
 - Mermaid's parsed diagram is checked for pictures instead of its text, since YAML and JSON can write one key in many ways; the finished drawing is checked again before it is shown.
 - Templates, pinned teams and the workspace survive sign-out because they are the person's own work and preferences; only traces of use are removed.
+- Saved work without an owner is asked about, neither deleted nor given to whoever signs in first. The question shows no names or contents, since the items may be somebody else's.

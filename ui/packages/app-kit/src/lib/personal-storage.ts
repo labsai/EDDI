@@ -13,9 +13,11 @@
  * - **Sign-out removes what is only a trace of use**: recently opened pages and
  *   agents, and this tab's pointers ({@link clearPersonalActivity}).
  * - **An entry an older version wrote under the bare name** belongs to nobody in
- *   particular. It is removed the first time it is seen; only where
- *   authentication is off, so that there is nobody to separate, is it kept, under
- *   the new name.
+ *   particular. Where authentication is off, so that there is nobody to separate,
+ *   it is taken over under the new name. Otherwise saved work ({@link SAVED_TEMPLATES_KEY},
+ *   {@link PINNED_TEAMS_KEY}) stays where it is, unread, until the person says
+ *   whether it is theirs ({@link readUnowned}, {@link removeUnowned}; Workforce
+ *   asks). Everything else is removed the first time it is seen.
  *
  * The auth provider says who is signed in ({@link setSessionPrincipal}) before
  * it renders the app. Until then, and for a session that names nobody, nothing
@@ -28,6 +30,11 @@ const ANONYMOUS_PRINCIPAL = "anonymous";
 
 export const RECENT_PAGES_KEY = "eddi-recent-pages";
 export const RECENT_AGENTS_KEY = "workforce-recent-agents";
+export const SAVED_TEMPLATES_KEY = "workforce-templates";
+export const PINNED_TEAMS_KEY = "workforce-pinned-groups";
+
+/** Entries that are somebody's saved work: one without an owner is asked about, not dropped. */
+const SAVED_WORK_KEYS: readonly string[] = [SAVED_TEMPLATES_KEY, PINNED_TEAMS_KEY];
 
 /** `localStorage` entries that only record what the person did; sign-out removes them. */
 const ACTIVITY_KEYS = [RECENT_PAGES_KEY, RECENT_AGENTS_KEY] as const;
@@ -80,7 +87,7 @@ export function readPersonal(base: string): string | null {
   const key = personalKey(base);
   if (key === null) return null;
   const unscoped = localStorage.getItem(base);
-  if (unscoped !== null) {
+  if (unscoped !== null && !(sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base))) {
     if (sessionPrincipal === null && localStorage.getItem(key) === null) localStorage.setItem(key, unscoped);
     localStorage.removeItem(base);
   }
@@ -93,6 +100,20 @@ export function writePersonal(base: string, value: string | null): void {
   if (key === null) return;
   if (value === null) localStorage.removeItem(key);
   else localStorage.setItem(key, value);
+}
+
+/**
+ * Saved work an older version stored without an owner, or `null`. Only for a
+ * signed-in person; without authentication {@link readPersonal} takes it over.
+ * It may be somebody else's: show nothing of it before the person claimed it.
+ */
+export function readUnowned(base: string): string | null {
+  return sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base) ? localStorage.getItem(base) : null;
+}
+
+/** Remove what {@link readUnowned} returned, once it was claimed or refused. */
+export function removeUnowned(base: string): void {
+  if (sessionPrincipal !== null && SAVED_WORK_KEYS.includes(base)) localStorage.removeItem(base);
 }
 
 function clearTabEntries(): void {

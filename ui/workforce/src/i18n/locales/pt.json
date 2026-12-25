@@ -96,6 +96,25 @@
       "artifactsClose": "Fechar artefatos compartilhados",
       "artifactsHint": "Os membros da equipe os escrevem com suas ferramentas. Você pode ler cada versão que o servidor ainda mantém."
     },
+    "olderWork": {
+      "add": "Adicionar aos meus",
+      "addFailed": "Não foi possível salvar tudo neste navegador. Nada se perdeu; libere espaço e tente novamente.",
+      "added": "Adicionado aos seus itens salvos",
+      "both": "{{templates}} e {{teams}}",
+      "label": "Itens salvos anteriormente neste navegador",
+      "question_many": "Salvo neste navegador antes de os itens serem guardados por pessoa: {{items}}. É seu?",
+      "question_one": "Salvo neste navegador antes de os itens serem guardados por pessoa: {{items}}. É seu?",
+      "question_other": "Salvo neste navegador antes de os itens serem guardados por pessoa: {{items}}. É seu?",
+      "remove": "Remover",
+      "removeConfirm": "Será excluído definitivamente deste navegador: {{items}}. Se for de outra pessoa que o usa, ela também o perderá.",
+      "removeTitle": "Remover estes itens salvos?",
+      "teams_many": "{{count}} equipes fixadas",
+      "teams_one": "{{count}} equipe fixada",
+      "teams_other": "{{count}} equipes fixadas",
+      "templates_many": "{{count}} modelos",
+      "templates_one": "{{count}} modelo",
+      "templates_other": "{{count}} modelos"
+    },
     "thread": {
       "fileTypeNotAllowed": "Este tipo de arquivo não é suportado",
       "attachmentLimit": "Máximo de {{max}} anexos por mensagem",

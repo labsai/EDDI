@@ -306,6 +306,11 @@ A team's preset **templates** (research pod, decision board, …) are for the pe
 creating a team from one needs the editor role. As a user, you start from the teams offered to you,
 which your organisation built, often from those templates.
 
+Templates you save yourself and the teams you pin are kept in this browser, for you only; signing out
+does not remove them. If this browser still holds some from before they were kept per person, a line
+beside the templates (or on your home page) says how many and asks whether they are yours. **Add to
+mine** puts them with your own, **Remove them** deletes them, and until you answer they stay unused.
+
 ---
 
 ## For administrators

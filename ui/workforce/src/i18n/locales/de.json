@@ -96,6 +96,22 @@
       "artifactsClose": "Geteilte Artefakte schließen",
       "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt."
     },
+    "olderWork": {
+      "add": "Zu meinen hinzufügen",
+      "addFailed": "Es konnte nicht alles in diesem Browser gespeichert werden. Nichts ging verloren; schaffen Sie Speicherplatz und versuchen Sie es erneut.",
+      "added": "Zu Ihren gespeicherten Einträgen hinzugefügt",
+      "both": "{{templates}} und {{teams}}",
+      "label": "Früher in diesem Browser gespeicherte Einträge",
+      "question_one": "{{items}} wurde in diesem Browser gespeichert, bevor Einträge pro Person aufbewahrt wurden. Gehört der Eintrag Ihnen?",
+      "question_other": "{{items}} wurden in diesem Browser gespeichert, bevor Einträge pro Person aufbewahrt wurden. Gehören sie Ihnen?",
+      "remove": "Entfernen",
+      "removeConfirm": "Endgültig aus diesem Browser gelöscht: {{items}}. Gehören sie jemand anderem, der ihn nutzt, verliert auch diese Person sie.",
+      "removeTitle": "Diese gespeicherten Einträge entfernen?",
+      "teams_one": "{{count}} angeheftetes Team",
+      "teams_other": "{{count}} angeheftete Teams",
+      "templates_one": "{{count}} Vorlage",
+      "templates_other": "{{count}} Vorlagen"
+    },
     "thread": {
       "fileTypeNotAllowed": "Dieser Dateityp wird nicht unterstützt",
       "attachmentLimit": "Maximal {{max}} Anhänge pro Nachricht",

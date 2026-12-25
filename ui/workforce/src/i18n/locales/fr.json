@@ -96,6 +96,25 @@
       "artifactsClose": "Fermer les artefacts partagés",
       "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore."
     },
+    "olderWork": {
+      "add": "Ajouter aux miens",
+      "addFailed": "Tout n'a pas pu être enregistré dans ce navigateur. Rien n'a été perdu ; libérez de l'espace et réessayez.",
+      "added": "Ajouté à vos éléments enregistrés",
+      "both": "{{templates}} et {{teams}}",
+      "label": "Éléments enregistrés auparavant dans ce navigateur",
+      "question_many": "Enregistré dans ce navigateur avant que les éléments soient conservés par personne : {{items}}. Est-ce à vous ?",
+      "question_one": "Enregistré dans ce navigateur avant que les éléments soient conservés par personne : {{items}}. Est-ce à vous ?",
+      "question_other": "Enregistré dans ce navigateur avant que les éléments soient conservés par personne : {{items}}. Est-ce à vous ?",
+      "remove": "Supprimer",
+      "removeConfirm": "Suppression définitive de ce navigateur : {{items}}. Si cela appartient à une autre personne qui l'utilise, elle le perdra aussi.",
+      "removeTitle": "Supprimer ces éléments enregistrés ?",
+      "teams_many": "{{count}} équipes épinglées",
+      "teams_one": "{{count}} équipe épinglée",
+      "teams_other": "{{count}} équipes épinglées",
+      "templates_many": "{{count}} modèles",
+      "templates_one": "{{count}} modèle",
+      "templates_other": "{{count}} modèles"
+    },
     "thread": {
       "fileTypeNotAllowed": "Ce type de fichier n'est pas pris en charge",
       "attachmentLimit": "Maximum {{max}} pièces jointes par message",

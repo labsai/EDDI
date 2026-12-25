@@ -5,9 +5,13 @@ import { getAuthConfig } from "@eddi/app-kit/lib/auth-config";
 import {
   clearPersonalActivity,
   personalKey,
+  PINNED_TEAMS_KEY,
   readPersonal,
+  readUnowned,
   RECENT_AGENTS_KEY,
   RECENT_PAGES_KEY,
+  removeUnowned,
+  SAVED_TEMPLATES_KEY,
   setSessionPrincipal,
   writePersonal,
 } from "@eddi/app-kit/lib/personal-storage";
@@ -48,11 +52,27 @@ describe("personal entries", () => {
     expect(readPersonal(BASE)).toBeNull();
   });
 
-  it("an entry without an owner is removed, not given to whoever signs in first", () => {
-    localStorage.setItem(BASE, "somebody's");
+  it.each([RECENT_PAGES_KEY, RECENT_AGENTS_KEY, "eddi.workspace.space"])("%s without an owner is removed, not given to whoever signs in first", (base) => {
+    localStorage.setItem(base, "somebody's");
     setSessionPrincipal("alice");
-    expect(readPersonal(BASE)).toBeNull();
-    expect(localStorage.getItem(BASE)).toBeNull();
+    expect(readPersonal(base)).toBeNull();
+    expect(readUnowned(base)).toBeNull();
+    expect(localStorage.getItem(base)).toBeNull();
+  });
+
+  it.each([SAVED_TEMPLATES_KEY, PINNED_TEAMS_KEY])("%s without an owner stays, unread, until it is claimed or refused", (base) => {
+    localStorage.setItem(base, "somebody's");
+    expect(readUnowned(base)).toBeNull(); // nobody is known yet
+    setSessionPrincipal("alice");
+    expect(readPersonal(base)).toBeNull();
+    expect(readUnowned(base)).toBe("somebody's");
+    writePersonal(base, "alice's");
+    expect(readPersonal(base)).toBe("alice's");
+    clearPersonalActivity();
+    expect(localStorage.getItem(base)).toBe("somebody's");
+    removeUnowned(base);
+    expect(localStorage.getItem(base)).toBeNull();
+    expect(readPersonal(base)).toBe("alice's");
   });
 
   it("an entry without an owner is kept where authentication is off", () => {

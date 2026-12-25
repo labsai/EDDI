@@ -1,39 +1,22 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { clientId } from "@eddi/app-kit/lib/client-id";
-import { readPersonal, writePersonal } from "@eddi/app-kit/lib/personal-storage";
-import type { DiscussionStyle } from '@eddi/app-kit/lib/api/groups';
+import { onOlderWorkAdded, readTemplates, writeTemplates, type DiscussionTemplate } from "@/lib/saved-work";
 
-export interface DiscussionTemplate {
-  id: string;
-  name: string;
-  description: string;
-  style: DiscussionStyle;
-  members: Array<{ displayName: string; role: string; agentId?: string }>;
-  maxRounds: number;
-  createdAt: string;
-}
+export type { DiscussionTemplate };
 
-/** Kept per person and across sign-out: a saved template is the person's own work. */
-const STORAGE_KEY = 'workforce-templates';
-
-function readTemplates(): DiscussionTemplate[] {
+function store(templates: DiscussionTemplate[]) {
   try {
-    return JSON.parse(readPersonal(STORAGE_KEY) || '[]');
-  } catch {
-    return [];
-  }
-}
-
-function writeTemplates(templates: DiscussionTemplate[]) {
-  try {
-    writePersonal(STORAGE_KEY, JSON.stringify(templates));
+    writeTemplates(templates);
   } catch {
     // localStorage may be full or unavailable (private browsing)
   }
 }
 
+/** Kept per person and across sign-out: a saved template is the person's own work. */
 export function useTemplates() {
   const [templates, setTemplates] = useState<DiscussionTemplate[]>(readTemplates);
+
+  useEffect(() => onOlderWorkAdded(() => setTemplates(readTemplates())), []);
 
   const saveTemplate = useCallback((template: Omit<DiscussionTemplate, 'id' | 'createdAt'>) => {
     const newTemplate: DiscussionTemplate = {
@@ -43,7 +26,7 @@ export function useTemplates() {
     };
     setTemplates(prev => {
       const next = [newTemplate, ...prev];
-      writeTemplates(next);
+      store(next);
       return next;
     });
     return newTemplate;
@@ -52,7 +35,7 @@ export function useTemplates() {
   const deleteTemplate = useCallback((id: string) => {
     setTemplates(prev => {
       const next = prev.filter(t => t.id !== id);
-      writeTemplates(next);
+      store(next);
       return next;
     });
   }, []);
