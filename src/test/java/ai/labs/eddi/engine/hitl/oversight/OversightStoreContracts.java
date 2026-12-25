@@ -523,7 +523,7 @@ public final class OversightStoreContracts {
         @Test
         default void suspensionsAreListedAndCounted() {
             states().save(AutonomyState.initial(AGENT, CATEGORY)
-                    .withSuspension(new Suspension(true, "p", NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "n")), 0L);
+                    .withSuspension(new Suspension(true, "p", NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "n", null)), 0L);
             states().save(AutonomyState.initial(AGENT, "tool:other"), 0L);
             states().save(AutonomyState.initial("agent-2", CATEGORY), 0L);
 

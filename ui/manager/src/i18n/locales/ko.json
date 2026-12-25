@@ -2221,6 +2221,8 @@
     "actionFailed": "실패했습니다. 새로 고침 후 다시 시도하세요.",
     "applied": "에이전트 버전 {{version}}(으)로 저장했습니다. 적용하려면 배포하세요.",
     "suspendedSince": "'{{pattern}}' 호출은 다시 승인이 필요합니다 ({{trigger}}).",
+    "suspensionPermanent": "'{{pattern}}' 호출에 대한 승인은 에이전트 버전 {{version}}부터 영구적입니다. 이전 버전에서 실행 중인 대화는 계속 보호됩니다. 남은 대화가 없으면 일시 중지를 해제하세요.",
+    "revertApplied": "에이전트 버전 {{version}}(으)로 저장했습니다. 승인은 이 버전부터 영구적입니다. 새 대화에 적용하려면 배포하세요. 실행 중인 대화는 계속 보호됩니다.",
     "evidence": "사람의 결정 {{n}}건: 승인 {{approved}}, 수정 {{edited}}, 거부 {{rejected}} — 수정 없음 {{rate}}.",
     "promoteTitle": "권장: 묻지 말고 샘플링으로 전환",
     "revertTitle": "권장: 일시 중지를 영구화",

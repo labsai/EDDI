@@ -45,13 +45,13 @@ class AutonomyOverlayServiceTest {
 
     private static AutonomyState suspended(String category, String pattern) {
         return AutonomyState.initial(AGENT, category).withSuspension(
-                new AutonomyState.Suspension(true, pattern, NOW, AutonomyState.Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x"));
+                new AutonomyState.Suspension(true, pattern, NOW, AutonomyState.Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x", null));
     }
 
     @Test
     @DisplayName("an unknown agent id has no suspensions and never reads the store")
     void nullAgent() {
-        assertTrue(overlay.suspendedPatterns(null).isEmpty());
+        assertTrue(overlay.suspendedPatterns(null, null).isEmpty());
         verify(store, never()).listSuspended(null);
     }
 
@@ -60,13 +60,13 @@ class AutonomyOverlayServiceTest {
     void cachesPerAgent() {
         when(store.listSuspended(AGENT)).thenReturn(List.of(suspended(CATEGORY, PATTERN)));
 
-        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT));
-        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT));
+        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT, null));
+        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT, null));
         verify(store, times(1)).listSuspended(AGENT);
 
         overlay.invalidate(null);
         overlay.invalidate(AGENT);
-        overlay.suspendedPatterns(AGENT);
+        overlay.suspendedPatterns(AGENT, null);
         verify(store, times(2)).listSuspended(AGENT);
     }
 
@@ -79,15 +79,29 @@ class AutonomyOverlayServiceTest {
                 List.of(lifted, suspended("nopattern", null), suspended("first", "dup"), suspended("second", "dup"),
                         AutonomyState.initial(AGENT, "plain")));
 
-        assertEquals(Map.of("dup", "first"), overlay.suspendedPatterns(AGENT));
+        assertEquals(Map.of("dup", "first"), overlay.suspendedPatterns(AGENT, null));
+    }
+
+    @Test
+    @DisplayName("a suspension made permanent in version 2 still covers version 1 (and an unknown one), not version 2 or later")
+    void permanentSuspensionCoversOlderVersionsOnly() {
+        AutonomyState state = suspended(CATEGORY, PATTERN);
+        state = state.withSuspension(state.suspension().permanentFrom(2));
+        when(store.listSuspended(AGENT)).thenReturn(List.of(state));
+
+        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT, 1));
+        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT, null));
+        assertTrue(overlay.suspendedPatterns(AGENT, 2).isEmpty());
+        assertTrue(overlay.suspendedPatterns(AGENT, 3).isEmpty());
+        verify(store, times(1)).listSuspended(AGENT);
     }
 
     @Test
     @DisplayName("an agent with no suspensions gets an empty map that is cached too")
     void emptyIsCached() {
         when(store.listSuspended(AGENT)).thenReturn(List.of());
-        assertTrue(overlay.suspendedPatterns(AGENT).isEmpty());
-        assertTrue(overlay.suspendedPatterns(AGENT).isEmpty());
+        assertTrue(overlay.suspendedPatterns(AGENT, null).isEmpty());
+        assertTrue(overlay.suspendedPatterns(AGENT, null).isEmpty());
         verify(store, times(1)).listSuspended(AGENT);
     }
 
@@ -95,12 +109,12 @@ class AutonomyOverlayServiceTest {
     @DisplayName("a store failure falls back to the last known list, or to none when there never was one")
     void storeFailure() {
         when(store.listSuspended("fresh")).thenThrow(new IllegalStateException("db down"));
-        assertTrue(overlay.suspendedPatterns("fresh").isEmpty(), "no last known list: nothing extra is gated");
+        assertTrue(overlay.suspendedPatterns("fresh", null).isEmpty(), "no last known list: nothing extra is gated");
 
         when(store.listSuspended(AGENT)).thenReturn(List.of(suspended(CATEGORY, PATTERN))).thenThrow(new IllegalStateException("db down"));
-        overlay.suspendedPatterns(AGENT);
+        overlay.suspendedPatterns(AGENT, null);
         overlay.invalidate(AGENT);
-        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT), "the last known list is used");
+        assertEquals(Map.of(PATTERN, CATEGORY), overlay.suspendedPatterns(AGENT, null), "the last known list is used");
     }
 
     @Test
@@ -108,8 +122,8 @@ class AutonomyOverlayServiceTest {
     void settingsDefaults() {
         var noTtl = new OversightSettings(Duration.ofDays(1), Duration.ofDays(1), true, Duration.ofDays(1), Duration.ofHours(1), null, 10);
         when(store.listSuspended(AGENT)).thenReturn(List.of());
-        new AutonomyOverlayService(store, noTtl).suspendedPatterns(AGENT);
-        new AutonomyOverlayService(store, null).suspendedPatterns(AGENT);
+        new AutonomyOverlayService(store, noTtl).suspendedPatterns(AGENT, null);
+        new AutonomyOverlayService(store, null).suspendedPatterns(AGENT, null);
         // The PostConstruct hook is idempotent once the caches exist.
         overlay.init();
         verify(store, times(2)).listSuspended(AGENT);
@@ -122,11 +136,11 @@ class AutonomyOverlayServiceTest {
         var cfg = new ToolApprovalsConfig();
         cfg.setRequireApproval(List.of("http.post:*"));
 
-        ToolApprovalsConfig overlaid = overlay.apply(AGENT, cfg);
+        ToolApprovalsConfig overlaid = overlay.apply(AGENT, 1, cfg);
 
         assertNotSame(cfg, overlaid);
         assertEquals(List.of(PATTERN), overlaid.getSuspendedPatterns());
-        assertSame(overlaid, overlay.apply(AGENT, overlaid));
+        assertSame(overlaid, overlay.apply(AGENT, 1, overlaid));
     }
 
     @Test

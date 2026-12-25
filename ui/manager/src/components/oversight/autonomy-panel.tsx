@@ -30,7 +30,7 @@ export function AutonomyPanel({ states }: { states: UseQueryResult<CategoryView[
     return <ErrorState message={t("common.error", "Something went wrong")} onRetry={() => void states.refetch()} retryLabel={t("common.retry", "Retry")} />;
   }
   const actionable = (states.data ?? []).filter(
-    (v) => v.tier === "SUSPENDED" || v.state.recommendation?.status === "OPEN",
+    (v) => v.tier === "SUSPENDED" || v.state.suspension?.active || v.state.recommendation?.status === "OPEN",
   );
   if (actionable.length === 0) {
     return (
@@ -87,11 +87,18 @@ function CategoryCard({ view }: { view: CategoryView }) {
         recommendationId: recommendation.id,
         expectedAgentVersion: recommendation.basedOnAgentVersion ?? 0,
       });
+      const version = result?.state?.recommendation?.resultingAgentVersion ?? "";
       toast.success(
-        t("oversight.applied", {
-          version: result?.state?.recommendation?.resultingAgentVersion ?? "",
-          defaultValue: "Saved as agent version {{version}}. Deploy it to take effect.",
-        }),
+        recommendation.kind === "REVERT"
+          ? t("oversight.revertApplied", {
+              version,
+              defaultValue:
+                "Saved as agent version {{version}}; the approval is permanent from there. Deploy it for new conversations. Running conversations stay protected.",
+            })
+          : t("oversight.applied", {
+              version,
+              defaultValue: "Saved as agent version {{version}}. Deploy it to take effect.",
+            }),
       );
     } catch (err) {
       failed(err);
@@ -120,11 +127,18 @@ function CategoryCard({ view }: { view: CategoryView }) {
       </div>
       {suspension && (
         <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning" data-testid={`${testId}-suspension`}>
-          {t("oversight.suspendedSince", {
-            pattern: suspension.pattern,
-            trigger: suspension.trigger,
-            defaultValue: "'{{pattern}}' calls need approval again ({{trigger}}).",
-          })}
+          {suspension.permanentFromVersion != null
+            ? t("oversight.suspensionPermanent", {
+                pattern: suspension.pattern,
+                version: suspension.permanentFromVersion,
+                defaultValue:
+                  "The approval for '{{pattern}}' calls is permanent from agent version {{version}}. Conversations still running on an older version stay protected; lift the suspension when none are left.",
+              })
+            : t("oversight.suspendedSince", {
+                pattern: suspension.pattern,
+                trigger: suspension.trigger,
+                defaultValue: "'{{pattern}}' calls need approval again ({{trigger}}).",
+              })}
           {suspension.triggerRef && <span className="ms-1 font-mono text-xs">{suspension.triggerRef}</span>}
         </p>
       )}

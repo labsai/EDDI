@@ -47,6 +47,14 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
         return suspension != null && suspension.active();
     }
 
+    /**
+     * Whether an active suspension covers the newest agent version too — false once
+     * it was made permanent, when it only still protects older versions.
+     */
+    public boolean suspendedInEveryVersion() {
+        return suspended() && suspension.permanentFromVersion() == null;
+    }
+
     /** Whether an OPEN recommendation exists. */
     public boolean hasOpenRecommendation() {
         return recommendation != null && recommendation.status() == Recommendation.Status.OPEN;
@@ -136,9 +144,15 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
      *
      * @param triggerRef
      *            the sample or decision that caused it, or null for a manual one
+     * @param permanentFromVersion
+     *            the agent version that carries the gate in its own configuration,
+     *            once somebody made the suspension permanent: from it on the
+     *            suspension adds nothing, while conversations still running on an
+     *            older version stay gated. Null while the suspension covers every
+     *            version (and on rows stored before the field existed)
      */
     public record Suspension(boolean active, String pattern, Instant since, Trigger trigger, String triggerRef, String reasonCode,
-            String suspendedBy, String liftedBy, Instant liftedAt, String liftNote) {
+            String suspendedBy, String liftedBy, Instant liftedAt, String liftNote, Integer permanentFromVersion) {
 
         /** What caused a suspension. */
         public enum Trigger {
@@ -151,7 +165,20 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
         }
 
         public Suspension lifted(String by, Instant at, String note) {
-            return new Suspension(false, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, by, at, note);
+            return new Suspension(false, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, by, at, note, permanentFromVersion);
+        }
+
+        /** Still active, but only for agent versions before {@code version}. */
+        public Suspension permanentFrom(int version) {
+            return new Suspension(active, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, liftedBy, liftedAt, liftNote, version);
+        }
+
+        /**
+         * Whether the suspension gates a conversation on {@code agentVersion}; an
+         * unknown version is gated.
+         */
+        public boolean covers(Integer agentVersion) {
+            return active && (permanentFromVersion == null || agentVersion == null || agentVersion < permanentFromVersion);
         }
     }
 }
