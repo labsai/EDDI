@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -166,6 +167,64 @@ class RestAuditStoreTest {
                 "a pre-v4 INVALID is usually unrecoverable legacy payload, not tampering");
         assertEquals("v4", report.problems().get(1).hmacVersion(),
                 "a v4 INVALID is the alarm — something touched a row this release wrote");
+    }
+
+    private static AuditEntry unsignedAt(String id, long sequence, Instant timestamp) {
+        return new AuditEntry(id, "conv-1", "agent-1", 1, "user-1", "production", 0, "task-1", "test-type", 0, 42L, null, null, null, null,
+                List.of("greet"), 0.0, timestamp, null, null, sequence);
+    }
+
+    /** The service's verdict on a row by whether it carries a signature. */
+    private void verifyBySignature() {
+        when(auditLedgerService.verifyEntry(any(), any())).thenAnswer(call -> call.<AuditEntry>getArgument(0).hmac() == null
+                ? AuditVerificationStatus.UNSIGNED
+                : AuditVerificationStatus.VALID);
+    }
+
+    @Test
+    @DisplayName("an entry without a signature after a signed one of its conversation is reported as tampering")
+    void unsignedAfterSigned() {
+        verifyBySignature();
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(entryAt("id-0", 0), unsignedAt("id-1", 1, Instant.EPOCH), entryAt("id-2", 2)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertTrue(report.tamperingSuspected());
+        assertEquals(1, report.invalid());
+        assertEquals(0, report.unsigned());
+        assertEquals("SIGNATURE_REMOVED", report.problems().getFirst().status().name());
+    }
+
+    @Test
+    @DisplayName("an entry without a signature written after signing began is reported, an older one is not")
+    void unsignedAfterSigningBegan() {
+        verifyBySignature();
+        Instant began = Instant.parse("2026-01-01T00:00:00Z");
+        when(auditLedgerService.signingSince()).thenReturn(Optional.of(began));
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(unsignedAt("id-0", 0, began.minusSeconds(1)), unsignedAt("id-1", 1, began.plusSeconds(1))));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.unsigned());
+        assertEquals(1, report.invalid());
+        assertTrue(report.tamperingSuspected());
+    }
+
+    @Test
+    @DisplayName("entries written before the first signed one stay unsigned, a redacted one included")
+    void unsignedBeforeSigned() {
+        verifyBySignature();
+        var redacted = unsignedAt("id-1", 1, Instant.EPOCH)
+                .withPayload(Map.of(AuditLedgerService.REDACTION_MARKER_KEY, Map.of("integrityBeforeRedaction", "UNSIGNED")), null, null, null);
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(unsignedAt("id-0", 0, Instant.EPOCH), redacted, entryAt("id-2", 2)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertFalse(report.tamperingSuspected());
+        assertEquals(2, report.unsigned());
     }
 
     /**

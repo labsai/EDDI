@@ -2640,6 +2640,7 @@
     "automated": "automatisé",
     "verify": {
       "entryInvalid": "La signature ne correspond pas",
+      "entrySignatureRemoved": "Signature manquante",
       "entryAgentSignatureInvalid": "La signature de l'agent ne correspond pas",
       "entryLegacyKey": "Ancienne clé d'agent",
       "legacyAgentKeys": "Certaines signatures d'agent ont été faites avec une ancienne clé : une clé que l'agent a remplacée, ou une clé inférieure à l'algorithme minimal désormais en vigueur. Elles sont valides ; les entrées sont marquées.",
@@ -2655,6 +2656,7 @@
       "verifiedBadge": "VÉRIFIÉ",
       "tamperedTitle": "Échec du contrôle d'intégrité",
       "tamperedInvalid": "{{count}} signature(s) d'entrée ne correspondent pas à leur contenu — les entrées ont été modifiées après leur écriture.",
+      "tamperedSignatureRemoved": "{{count}} entrée(s) n’ont pas de signature alors que la signature était déjà active lors de leur écriture. Soit la signature a été retirée dans la base de données, soit un serveur fonctionnait alors sans la clé de signature. Vérifiez que tous les serveurs ont la même clé ; si c’était le cas, considérez ces entrées comme modifiées.",
       "tamperedAgentSignature": "{{count}} signature(s) d'agent ne se vérifient pas — le contenu est intact, mais la signature a été modifiée ou falsifiée.",
       "tamperedChain": "Des entrées manquent dans la séquence ({{sequences}}) — l'historique a été raccourci.",
       "disabledTitle": "Les signatures ne peuvent pas être vérifiées",

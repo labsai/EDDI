@@ -2612,6 +2612,7 @@
     "automated": "자동화됨",
     "verify": {
       "entryInvalid": "서명이 일치하지 않음",
+      "entrySignatureRemoved": "서명 없음",
       "entryAgentSignatureInvalid": "에이전트 서명이 일치하지 않음",
       "entryLegacyKey": "이전 에이전트 키",
       "legacyAgentKeys": "일부 에이전트 서명은 이전 키로 만들어졌습니다. 에이전트가 대체한 키이거나, 현재 적용되는 최소 알고리즘보다 낮은 키입니다. 서명은 검증되었으며 해당 항목에 표시되어 있습니다.",
@@ -2627,6 +2628,7 @@
       "verifiedBadge": "검증됨",
       "tamperedTitle": "무결성 검사 실패",
       "tamperedInvalid": "{{count}}개 항목의 서명이 내용과 일치하지 않습니다. 기록된 후 항목이 변경되었습니다.",
+      "tamperedSignatureRemoved": "{{count}}개 항목은 작성 당시 서명이 이미 켜져 있었는데도 서명이 없습니다. 누군가 데이터베이스에서 서명을 제거했거나, 당시 서버 하나가 서명 키 없이 실행된 것입니다. 모든 서버에 같은 키가 있는지 확인하고, 있었다면 이 항목들을 변경된 것으로 간주하세요.",
       "tamperedAgentSignature": "에이전트 서명 {{count}}개를 검증할 수 없습니다 — 내용은 그대로이지만 서명이 변경되었거나 위조되었습니다.",
       "tamperedChain": "순서에서 항목이 누락되었습니다({{sequences}}). 기록이 줄어들었습니다.",
       "disabledTitle": "서명을 검증할 수 없음",

@@ -2640,6 +2640,7 @@
     "automated": "automatizado",
     "verify": {
       "entryInvalid": "La firma no coincide",
+      "entrySignatureRemoved": "Falta la firma",
       "entryAgentSignatureInvalid": "La firma del agente no coincide",
       "entryLegacyKey": "Clave de agente antigua",
       "legacyAgentKeys": "Algunas firmas de agente se hicieron con una clave antigua: una que el agente ha sustituido, o una por debajo del algoritmo mínimo ahora vigente. Son válidas; las entradas están marcadas.",
@@ -2655,6 +2656,7 @@
       "verifiedBadge": "VERIFICADO",
       "tamperedTitle": "Falló la comprobación de integridad",
       "tamperedInvalid": "{{count}} firma(s) de entrada no coinciden con su contenido: las entradas se modificaron después de escribirse.",
+      "tamperedSignatureRemoved": "{{count}} entrada(s) no tienen firma aunque la firma ya estaba activa cuando se escribieron. O alguien quitó la firma en la base de datos, o un servidor funcionó entonces sin la clave de firma. Compruebe que todos los servidores tienen la misma clave; si la tenían, considere alteradas estas entradas.",
       "tamperedAgentSignature": "{{count}} firma(s) de agente no se verifican — el contenido está intacto, pero la firma fue alterada o falsificada.",
       "tamperedChain": "Faltan entradas en la secuencia ({{sequences}}): el registro se ha acortado.",
       "disabledTitle": "No se pueden verificar las firmas",

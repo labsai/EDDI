@@ -2612,6 +2612,7 @@
     "automated": "automatisiert",
     "verify": {
       "entryInvalid": "Signatur stimmt nicht überein",
+      "entrySignatureRemoved": "Signatur fehlt",
       "entryAgentSignatureInvalid": "Agentensignatur stimmt nicht überein",
       "entryLegacyKey": "Alter Agent-Schlüssel",
       "legacyAgentKeys": "Einige Agent-Signaturen stammen von einem Altschlüssel: einem, den der Agent abgelöst hat, oder einem unterhalb des jetzt geltenden Mindestalgorithmus. Sie sind gültig; die Einträge sind markiert.",
@@ -2627,6 +2628,7 @@
       "verifiedBadge": "VERIFIZIERT",
       "tamperedTitle": "Integritätsprüfung fehlgeschlagen",
       "tamperedInvalid": "{{count}} Eintragssignatur(en) passen nicht zum Inhalt — die Einträge wurden nach dem Schreiben verändert.",
+      "tamperedSignatureRemoved": "{{count}} Eintrag/Einträge haben keine Signatur, obwohl die Signierung beim Schreiben bereits aktiv war. Entweder wurde die Signatur in der Datenbank entfernt, oder ein Server lief zu dieser Zeit ohne den Signaturschlüssel. Prüfen Sie, ob alle Server denselben Schlüssel haben; war das der Fall, gelten diese Einträge als verändert.",
       "tamperedAgentSignature": "{{count}} Agentensignatur(en) lassen sich nicht verifizieren — der Inhalt ist unverändert, aber die Signatur wurde verändert oder gefälscht.",
       "tamperedChain": "In der Sequenz fehlen Einträge ({{sequences}}) — der Datensatz wurde gekürzt.",
       "disabledTitle": "Signaturen können nicht geprüft werden",

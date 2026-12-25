@@ -304,7 +304,8 @@ key. Symptoms to recognise, each with its usual cause:
   anyone verifies, a writer (often the moderator or synthesizer) does not sign.
 - A standing team's backlog task stays PENDING: its agent stopped signing; the
   schedule's fire history names it.
-- Audit verify reports AGENT_SIGNATURE_INVALID: tampering. AGENT_SIGNATURE_MISSING,
+- Audit verify reports AGENT_SIGNATURE_INVALID: tampering. SIGNATURE_REMOVED:
+  tampering too, unless a server ran without the signing key at that time. AGENT_SIGNATURE_MISSING,
   AGENT_KEY_REVOKED and AGENT_KEY_UNAVAILABLE are not: the content is intact.
 When asked to turn signing on, or why a vote or task failed this way, say this,
 read the docs page "agent-signing" for the details, and send the administrator

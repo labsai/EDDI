@@ -2612,6 +2612,7 @@
     "automated": "自动",
     "verify": {
       "entryInvalid": "签名不匹配",
+      "entrySignatureRemoved": "缺少签名",
       "entryAgentSignatureInvalid": "代理签名不匹配",
       "entryLegacyKey": "旧智能体密钥",
       "legacyAgentKeys": "部分智能体签名由旧密钥生成：智能体已替换的密钥，或低于当前最低算法的密钥。这些签名验证通过，相关条目已标记。",
@@ -2627,6 +2628,7 @@
       "verifiedBadge": "已验证",
       "tamperedTitle": "完整性检查失败",
       "tamperedInvalid": "{{count}} 个条目的签名与其内容不匹配 — 这些条目在写入后被修改过。",
+      "tamperedSignatureRemoved": "{{count}} 个条目没有签名，但写入时签名功能已经启用。要么有人在数据库中删除了签名，要么当时有服务器在没有签名密钥的情况下运行。请检查所有服务器是否都有相同的密钥；如果有，请将这些条目视为已被更改。",
       "tamperedAgentSignature": "{{count}} 个代理签名无法验证 — 内容完好，但签名已被更改或伪造。",
       "tamperedChain": "序列中缺少条目（{{sequences}}）— 记录已被截短。",
       "disabledTitle": "无法验证签名",
