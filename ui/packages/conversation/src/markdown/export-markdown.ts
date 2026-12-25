@@ -40,8 +40,8 @@ const escaped = (text: string, at: number): boolean => {
 const asMarkdown = (text: string): string =>
   text.replace(/\s+/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/[\\`*_~[\]|]/g, "\\$&");
 
-/** Markdown that may hold a link or a picture of its own, which a link's text cannot. */
-const MAY_LINK = /\[|<[^\s>]+[:@]/;
+/** Markdown that may hold a link, a picture or HTML of its own, which a link's text cannot or must not. */
+const MAY_NEST = /\[|<\S/;
 
 /** One pass; `null` when there is nothing to change. */
 function rewrite(text: string): string | null {
@@ -73,9 +73,12 @@ function rewrite(text: string): string | null {
   const picture = (node: Node, from: number, to: number): { label: string; target: string } => {
     const end = labelEnds.get(from + 2) ?? to - 1;
     const written = text.slice(from + 2, end);
-    const label = MAY_LINK.test(written) ? asMarkdown(node.alt ?? "") : written;
     // Without a description the link would have no text.
-    return { label: node.alt?.trim() ? label : "image", target: text.slice(end + 1, to) };
+    const label = !node.alt?.trim() ? "image" : MAY_NEST.test(written) ? asMarkdown(node.alt) : written;
+    const target = text.slice(end + 1, to);
+    // `![name]` and `![name][]` find their address by the description: once that changes, the name is written out.
+    const implicit = node.type === "imageReference" && (target === "" || target === "[]");
+    return { label, target: implicit && label !== written ? `[${written}]` : target };
   };
 
   /** `linked` collects the pictures inside a link: a link cannot hold another, so theirs follow it. */
