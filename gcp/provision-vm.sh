@@ -627,7 +627,10 @@ fi
 
 # install.sh runs as root and installs everything else, so it is downloaded to a
 # file and, when the ref is a release tag, compared with that release's SHA256SUMS
-# before it runs (the release job lists install.sh there). A moved tag or a
+# before it runs (the release job lists install.sh there). The list itself must
+# carry the signature of the EDDI release workflow at that tag, checked with a
+# pinned cosign, which stays installed so that install.sh and "eddi update" check
+# it too. A moved tag or a
 # replaced file is refused, and so is a release whose SHA256SUMS cannot be fetched
 # or does not list install.sh, unless EDDI_ALLOW_UNVERIFIED_INSTALLER=true was set
 # when the VM was provisioned. A branch is verified by TLS only, with a warning.
@@ -645,9 +648,46 @@ _unverified_installer() {
     exit 1
   fi
 }
+# From https://github.com/sigstore/cosign/releases; move version and both hashes together.
+COSIGN_VERSION="3.1.7"
+_install_cosign() {
+  local arch sha
+  command -v cosign &>/dev/null && return 0
+  case "\$(uname -m)" in
+    x86_64) arch=amd64 sha=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+    aarch64) arch=arm64 sha=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
+    *) return 1 ;;
+  esac
+  curl -fsSL --max-time 300 "https://github.com/sigstore/cosign/releases/download/v\${COSIGN_VERSION}/cosign-linux-\${arch}" \\
+    -o "\${INSTALL_DIR}/cosign" || return 1
+  echo "\${sha}  \${INSTALL_DIR}/cosign" | sha256sum -c --status - || return 1
+  install -m 0755 "\${INSTALL_DIR}/cosign" /usr/local/bin/cosign
+}
+# Stops, or warns when the operator opted in, unless the list is signed. A list
+# whose signature is there but wrong is never used.
+_check_sums_signature() {
+  local bundle="\${INSTALL_DIR}/SHA256SUMS.sigstore.json"
+  if ! curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS.sigstore.json" -o "\${bundle}" || [[ ! -s "\${bundle}" ]]; then
+    if [[ "\$(printf '%s\n' 6.6.0 "\${EDDI_BRANCH%%-*}" | sort -V | head -n 1)" == "6.6.0" ]]; then
+      _unverified_installer "the signature of the SHA256SUMS of release \${EDDI_BRANCH} could not be downloaded"
+    else
+      echo "WARNING: release \${EDDI_BRANCH} predates signed checksums; its SHA256SUMS is used unsigned." >&2
+    fi
+  elif ! _install_cosign; then
+    _unverified_installer "cosign \${COSIGN_VERSION}, which checks the signature of the SHA256SUMS, could not be installed"
+  elif cosign verify-blob --bundle "\${bundle}" \\
+      --certificate-identity "https://github.com/labsai/EDDI/.github/workflows/ci.yml@refs/tags/\${EDDI_BRANCH}" \\
+      --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "\${SUMS_FILE}" >/dev/null; then
+    echo "The SHA256SUMS signature of release \${EDDI_BRANCH} is valid."
+  else
+    echo "ERROR: the SHA256SUMS of release \${EDDI_BRANCH} is not signed by the EDDI release workflow at that tag. Not running install.sh." >&2
+    exit 1
+  fi
+}
 if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; then
   SUMS_FILE="\${INSTALL_DIR}/SHA256SUMS"
   if curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS" -o "\${SUMS_FILE}" && [[ -s "\${SUMS_FILE}" ]]; then
+    _check_sums_signature
     EXPECTED_SHA=\$(awk '\$2 == "install.sh" || \$2 == "*install.sh" { print \$1; exit }' "\${SUMS_FILE}")
     if [[ -z "\${EXPECTED_SHA}" ]]; then
       _unverified_installer "install.sh is not listed in the SHA256SUMS of release \${EDDI_BRANCH}"

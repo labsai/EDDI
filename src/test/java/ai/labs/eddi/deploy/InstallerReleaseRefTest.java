@@ -52,7 +52,7 @@ class InstallerReleaseRefTest {
 
     private static final Path INSTALL_SH = Path.of("install.sh");
     private static final Path INSTALL_PS1 = Path.of("install.ps1");
-    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     /** A tag no real release has, so a pass proves the API answer was used. */
     private static final String STUB_TAG = "9.8.7";
 
@@ -275,9 +275,8 @@ class InstallerReleaseRefTest {
         Path dir = sandbox("sensitive-file-whatif");
         Files.writeString(dir.resolve("driver.ps1"), "$ErrorActionPreference = 'Stop'\n"
                 + "function Write-Fail($msg) { throw $msg }\n"
-                // Protect-SensitiveFile (ACLs / chmod) is stood in for: Set-Acl needs a
-                // privilege a developer account may lack, and this test is about whether
-                // the file is touched at all.
+                // Protect-SensitiveFile (ACLs / chmod) is stood in for: this test is about
+                // whether the file is touched at all.
                 + "function Protect-SensitiveFile([string]$SecurePath) { \"PROTECT_CALLED_WHATIF=$WhatIfPreference\" }\n"
                 + psFunction(ps1, "function Initialize-SensitiveFile(")
                 + """
@@ -487,7 +486,7 @@ class InstallerReleaseRefTest {
      * The text of the PowerShell function declared by the line starting with
      * {@code header}, through its closing brace at column 0.
      */
-    private static String psFunction(String ps1, String header) {
+    static String psFunction(String ps1, String header) {
         int start = ps1.indexOf("\n" + header);
         assertTrue(start >= 0, "install.ps1 no longer declares " + header);
         int end = ps1.indexOf("\n}\n", start + 1);
@@ -649,9 +648,14 @@ class InstallerReleaseRefTest {
                   case "$url" in
                     */install.sh) printf '%s\\n' 'echo INSTALLER_RAN "$@"' > "$out" ;;
                     */SHA256SUMS) printf '%s  install.sh\\n' "$STUB_SHA" > "$out" ;;
+                    */SHA256SUMS.sigstore.json) [[ "${STUB_BUNDLE:-ok}" == ok ]] || return 22; echo bundle > "$out" ;;
+                    */cosign-linux-*) echo "not the pinned program" > "$out" ;;
                     *) return 22 ;;
                   esac
                 }
+                if [[ "${STUB_COSIGN:-ok}" != absent ]]; then
+                  cosign() { echo "COSIGN $*"; [[ "${STUB_COSIGN:-ok}" == ok ]]; }
+                fi
                 """, StandardCharsets.US_ASCII);
         Files.writeString(dir.resolve("gen.sh"), "cat stubs.sh\np_allow_unverified=false\np_flags=--from-provisioner\n"
                 + "cat <<STARTUP_SCRIPT\n" + block + "STARTUP_SCRIPT\n", StandardCharsets.US_ASCII);
@@ -665,6 +669,19 @@ class InstallerReleaseRefTest {
         Run match = execute(bash, base + "STUB_SHA=" + sha256(installer) + " bash startup.sh", dir, null);
         assertEquals(0, match.exit(), match.output());
         assertTrue(match.output().contains("INSTALLER_RAN --from-provisioner"), "a matching install.sh must run: " + match.output());
+        assertTrue(match.output().contains("signature of release 9.8.7 is valid"), match.output());
+
+        // The list itself has to be signed by the release workflow at this tag.
+        String signed = base + "STUB_SHA=" + sha256(installer) + " ";
+        for (String broken : List.of("STUB_COSIGN=refuse", "STUB_COSIGN=absent", "STUB_BUNDLE=missing")) {
+            Run refused = execute(bash, signed + broken + " bash startup.sh", dir, null);
+            assertNotEquals(0, refused.exit(), broken + " must stop the startup script: " + refused.output());
+            assertFalse(refused.output().contains("INSTALLER_RAN"), broken + ": " + refused.output());
+        }
+        // Releases before 6.6.0 were published without a signature.
+        Run unsigned = execute(bash, signed.replace("EDDI_BRANCH=9.8.7", "EDDI_BRANCH=6.5.0") + "STUB_BUNDLE=missing bash startup.sh", dir, null);
+        assertEquals(0, unsigned.exit(), unsigned.output());
+        assertTrue(unsigned.output().contains("WARNING: release 6.5.0 predates signed checksums"), unsigned.output());
     }
 
     private static String sha256(String text) throws Exception {
@@ -855,7 +872,7 @@ class InstallerReleaseRefTest {
                 "eddi.cmd must validate the ref and look `latest` up again on update");
     }
 
-    private record Run(int exit, String output, String config, String env) {
+    record Run(int exit, String output, String config, String env) {
         @Override
         public String toString() {
             return "exit " + exit + "; output:\n" + output + (config.isEmpty() ? "" : "\n.eddi-config:\n" + config + "\n.env:\n" + env);
@@ -1207,7 +1224,7 @@ class InstallerReleaseRefTest {
         curl.toFile().setExecutable(true, false);
     }
 
-    private static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
+    static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(bash.toString(), "-c", command);
         builder.redirectErrorStream(true);
         Process process = builder.start();
@@ -1217,7 +1234,7 @@ class InstallerReleaseRefTest {
         return new Run(run.exit(), run.output() + "\n[curl log]\n" + fetched, run.config(), run.env());
     }
 
-    private static Run finish(Process process, Path eddiDir) throws Exception {
+    static Run finish(Process process, Path eddiDir) throws Exception {
         String output;
         try (var stream = process.getInputStream()) {
             output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
@@ -1231,7 +1248,7 @@ class InstallerReleaseRefTest {
         return new Run(process.exitValue(), output, config, env);
     }
 
-    private static Path sandbox(String name) throws IOException {
+    static Path sandbox(String name) throws IOException {
         Path dir = Path.of("target", "installer-ref", name).toAbsolutePath();
         if (Files.exists(dir)) {
             try (var walk = Files.walk(dir)) {
@@ -1241,7 +1258,7 @@ class InstallerReleaseRefTest {
         return Files.createDirectories(dir);
     }
 
-    private static String slashed(Path path) {
+    static String slashed(Path path) {
         return path.toAbsolutePath().toString().replace('\\', '/');
     }
 
@@ -1249,7 +1266,7 @@ class InstallerReleaseRefTest {
      * Git for Windows' bash; System32\bash.exe is the WSL launcher and cannot see
      * these files.
      */
-    private static Path locateBash() {
+    static Path locateBash() {
         if (!WINDOWS) {
             return locateOnPath("bash");
         }
@@ -1267,7 +1284,7 @@ class InstallerReleaseRefTest {
         return onPath != null && !onPath.toString().toLowerCase(Locale.ROOT).contains("system32") ? onPath : null;
     }
 
-    private static Path locateOnPath(String executable) {
+    static Path locateOnPath(String executable) {
         String path = System.getenv("PATH");
         if (path == null) {
             return null;

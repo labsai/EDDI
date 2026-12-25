@@ -100,6 +100,15 @@ PowerShell equivalents (`install.ps1`):
 .\install.ps1 -DryRun                      # Show what would be done
 ```
 
+The install folder is `~/.eddi`; `EDDI_DIR` (bash) or `-EddiDir` (PowerShell) chooses another
+one. The installer makes sure that only you can change it, repairs an earlier install that is
+open to other accounts, and tells you what to do where it cannot
+([Install Folder Permissions](security.md#install-folder-permissions)).
+
+The installer downloads the released compose files and checks them, also when files of the same
+name lie beside it. For an offline install, or to use your own copies with a published image, set
+`EDDI_LOCAL_FILES=true`; `--local` does so by itself.
+
 With the default `latest` image, the compose files are downloaded from the newest
 release's tag (looked up through the GitHub API), not from `main`. The wizard
 generates a unique vault encryption key for secret management.

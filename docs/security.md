@@ -730,7 +730,7 @@ Keycloak decodes Base64 before any login too. Code running in the EDDI process c
 | --- | --- | --- |
 | `labsai/eddi` | OpenJDK 25.0.5.1 (UBI 10 `openjdk-25-runtime:1.24-21`, confirmed with `java -version`), fixed | `-XX:-UseBASE64Intrinsics` on `JDK_JAVA_OPTIONS` |
 | Demo image | Temurin 25.0.5.1+2, fixed | The same flag on the `java` ENTRYPOINT |
-| Keycloak 26.8.2, pinned by digest (compose `auth` overlay, Helm, kustomize `auth` overlay) | OpenJDK 21.0.13.1 (confirmed with `java -version`), fixed | `JAVA_OPTS_APPEND=-XX:-UseBASE64Intrinsics` |
+| Keycloak 26.8.4, pinned by digest (compose `auth` overlay, Helm, kustomize `auth` overlay) | OpenJDK 21.0.13.1 (confirmed with `java -version`), fixed | `JAVA_OPTS_APPEND=-XX:-UseBASE64Intrinsics` |
 
 Images built before these pins (every EDDI image up to and including 6.7.0, Keycloak 26.8.0, and any `26.8.2` pulled before 2026-11-19, when that tag was rebuilt) carry a vulnerable JDK.
 
@@ -1664,6 +1664,35 @@ it when the code path it depends on changes.
   artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
   ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
 
+### Install Folder Permissions
+
+The install folder (`EDDI_DIR` / `-EddiDir`, by default `~/.eddi`) holds the `eddi` command and
+the compose files, and it is on your `PATH`. Whoever can write there can run programs as you, so
+both installers check it before they read or run anything from it:
+
+- **Windows** — only you, SYSTEM and Administrators may open the folder. A missing folder is
+  created that way. An existing install that is open to other accounts (every folder created
+  directly on a drive, such as `C:\eddi`, inherits change rights for all users) is repaired, with a
+  list of the files to look through. Your home folder is private already and stays as it is.
+- **Linux and macOS** — the folder must be yours and only you may write to it. It stays readable,
+  because the containers read the mounted files as other users.
+
+The installer stops, with nothing changed, where repairing could be wrong: the folder or a file in
+it belongs to another account, the folder is a link, it is open to others and holds links or files
+that are not from EDDI, or a folder above it can be renamed by other accounts. The message names the
+command to run or another folder to use.
+
+`eddi update` does not do this check. **An install made with an earlier installer is repaired by
+running the current `install.ps1` or `install.sh` once more** with the same `-EddiDir` /
+`EDDI_DIR`; it keeps the settings in `.env`. By hand, on Windows (`whoami /user` prints your SID):
+
+```powershell
+icacls C:\eddi /inheritance:r /grant:r "*<your SID>:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls C:\eddi\* /reset /T
+```
+
+On Linux and macOS: `chmod -R go-w <folder>`.
+
 ### Installer Downloads
 
 `install.sh` and `install.ps1` fetch the compose files, the Keycloak realm and login
@@ -1673,7 +1702,9 @@ theme, and the monitoring configuration from `raw.githubusercontent.com` at a gi
 the ref is a release tag the installers check every downloaded file against it and refuse
 one whose hash differs. A ref without the asset (`main`, a branch, a release published
 before it existed) still installs, with a warning that only TLS vouches for the files; an
-unlisted file is warned about, not refused. The installers do not verify themselves —
+unlisted file is warned about, not refused. Files of the same name lying beside the installer
+are not used, and the installer says so; `--local` / `-Local`, or `EDDI_LOCAL_FILES=true` for
+an offline install, takes them instead, unchecked. The installers do not verify themselves —
 fetch `install.sh` from a release tag rather than `main` for a pinned install; the release
 job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` can be compared
 with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
@@ -1729,7 +1760,9 @@ newest stable release instead of `main`, and stops before creating anything when
 lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
 it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
 release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
-(fail closed; reboot the VM to retry a failed download). For an old release that never
+(fail closed; reboot the VM to retry a failed download). The VM also installs a pinned
+`cosign` and checks that the list carries the signature of the EDDI release workflow at that
+tag (releases from 6.6.0 on are signed; an older one is used with a warning). For an old release that never
 listed `install.sh`, opt in explicitly when provisioning:
 `EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
 warning and runs the installer with TLS as the only check, as it always does for a ref that

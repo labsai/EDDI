@@ -145,6 +145,41 @@ class AutoApproveCopilotPolicyTest {
         assertTrue(runPolicy("copilot-body", "copilotBodyIsClean", List.of()).isEmpty());
     }
 
+    /**
+     * An approval says something about the commit it was given for. The bot's own
+     * approvals of earlier commits are withdrawn; nobody else's review is touched.
+     */
+    @Test
+    @DisplayName("only the bot's own approvals of earlier commits are withdrawn, before any other decision")
+    void staleApprovalPolicy() throws Exception {
+        Map<String, Boolean> expected = new LinkedHashMap<>();
+        expected.put(review("eddi-bot", "APPROVED", "old"), true);
+        expected.put(review("eddi-bot", "APPROVED", "head"), false);
+        expected.put(review("eddi-bot", "DISMISSED", "old"), false);
+        expected.put(review("eddi-bot", "COMMENTED", "old"), false);
+        expected.put(review("a-human", "APPROVED", "old"), false);
+        expected.put("{\"user\":null,\"state\":\"APPROVED\",\"commit_id\":\"old\"}", false);
+        List<String> inputs = new ArrayList<>(expected.keySet());
+        JsonNode results = runPolicy("stale-approval", "(v => isStaleBotApproval(JSON.parse(v), 'eddi-bot', 'head'))", inputs);
+        for (int i = 0; i < inputs.size(); i++) {
+            assertEquals(expected.get(inputs.get(i)), results.get(i).asBoolean(), inputs.get(i));
+        }
+
+        int dismissal = workflow.indexOf("github.rest.pulls.dismissReview(");
+        assertTrue(dismissal > 0, WORKFLOW + " never withdraws an approval");
+        for (String gate : List.of("if (pr.draft)", "if (pr.base.ref !== BASE_BRANCH)", "TRUSTED_ASSOCIATION.has(", "already approved by",
+                "github.rest.pulls.createReview(")) {
+            assertTrue(dismissal < workflow.indexOf(gate), "the withdrawal must come before `" + gate + "`");
+        }
+        String failure = workflow.substring(dismissal, workflow.indexOf("if (pr.draft)"));
+        assertTrue(failure.contains("core.setFailed(") && failure.contains("continue;"),
+                "a failed withdrawal must be visible and must not lead to an approval");
+    }
+
+    private static String review(String login, String state, String commit) {
+        return "{\"user\":{\"login\":\"" + login + "\"},\"state\":\"" + state + "\",\"commit_id\":\"" + commit + "\"}";
+    }
+
     @Test
     @DisplayName("every CI, build and deploy path is protected, and ordinary source is not")
     void protectedPathPolicy() throws Exception {
@@ -156,7 +191,7 @@ class AutoApproveCopilotPolicyTest {
                 "src/main/docker/Dockerfile", "mcp-sidecar/Dockerfile", ".clusterfuzzlite/build.sh",
                 "helm/eddi/values.yaml", "helm/eddi/templates/deployment.yaml", "k8s/base/eddi-deployment.yaml",
                 "gcp/provision-vm.sh", "keycloak/eddi-realm.json",
-                "docker-compose.yml", "docker-compose.auth.yml", "ui/manager/docker-compose.integration-keycloak.yml",
+                "vercel.json", "docker-compose.yml", "docker-compose.auth.yml", "ui/manager/docker-compose.integration-keycloak.yml",
                 "install.sh", "install.ps1", "mise.toml", "ui/manager/mise.toml", ".gitleaksignore", ".trivyignore",
                 "ui/manager/package.json", "ui/manager/package-lock.json", "ui/chat/package.json",
                 "ui/chat/package-lock.json", "ui/scripts/check-i18n.mjs",

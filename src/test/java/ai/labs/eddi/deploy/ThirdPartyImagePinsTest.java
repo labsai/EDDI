@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -25,6 +26,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * The third-party images EDDI ships next to itself — MongoDB and Keycloak — are
@@ -61,6 +63,12 @@ class ThirdPartyImagePinsTest {
      */
     private static final Pattern NATS_IMAGE = Pattern.compile("(?<![\\w./-])nats:(\\w[^\\s\"'#]*)");
     private static final Pattern NATS_PINNED = Pattern.compile("(\\d+\\.\\d+\\.\\d+)(?:-[a-z0-9]+)?@sha256:[0-9a-f]{64}");
+    /** The first Keycloak release with the fix for CVE-2026-127227. */
+    private static final List<Integer> KEYCLOAK_FLOOR = List.of(26, 8, 3);
+    private static final Pattern GRAFANA_IMAGE = Pattern.compile("grafana/grafana:(\\w[^\\s\"'#]*)");
+    /** The default behind {@code ${OPEN_WEBUI_VERSION:-…}}, up to the brace. */
+    private static final Pattern OPEN_WEBUI_IMAGE = Pattern.compile("open-webui/open-webui:(?:\\$\\{OPEN_WEBUI_VERSION:-)?([^\\s\"'#}]+)");
+    private static final Pattern COMPANION_PINNED = Pattern.compile("v?\\d+\\.\\d+\\.\\d+@sha256:[0-9a-f]{64}");
     private static final YAMLMapper YAML = new YAMLMapper();
 
     @Test
@@ -75,9 +83,9 @@ class ThirdPartyImagePinsTest {
 
     /**
      * Keycloak decodes attacker-controlled Base64 before any login, and its image
-     * tags are rebuilt in place (26.8.2 was, on 2026-11-19, for the Java4Shell JDK
-     * fix), so a tag alone can resolve to a different build on each node. It is
-     * pinned like NATS: one full patch version and its digest, on every path.
+     * tags are rebuilt in place (26.8.2 was, for the Java4Shell JDK fix), so a tag
+     * alone can resolve to a different build on each node. It is pinned like NATS:
+     * one full patch version and its digest, on every path.
      */
     @Test
     @DisplayName("Keycloak is one full patch version, pinned by digest, on every delivery path")
@@ -93,6 +101,67 @@ class ThirdPartyImagePinsTest {
         String reference = references.firstKey();
         assertTrue(KEYCLOAK_PINNED.matcher(reference).matches(), "Keycloak is referenced as `" + reference + "` in "
                 + references.get(reference) + " — pin a full MAJOR.MINOR.PATCH tag AND its @sha256 digest");
+        assertAtLeast("Keycloak", reference, KEYCLOAK_FLOOR);
+    }
+
+    /**
+     * Grafana and Open WebUI are started next to EDDI by the shipped compose files
+     * and the Kustomize overlay. They had drifted (two Grafana versions) and stood
+     * still while their own fixes moved on, so they are held like the others: one
+     * full patch version with its digest.
+     */
+    @Test
+    @DisplayName("Grafana and Open WebUI are one full patch version each, pinned by digest")
+    void companionImagesArePinnedOnceByDigest() throws IOException {
+        for (Pattern image : List.of(GRAFANA_IMAGE, OPEN_WEBUI_IMAGE)) {
+            TreeMap<String, TreeSet<String>> references = collect(image, false);
+            assertEquals(1, references.size(), image + " must be pinned to exactly one reference: " + references);
+            assertTrue(COMPANION_PINNED.matcher(references.firstKey()).matches(),
+                    "`" + references.firstKey() + "` in " + references.firstEntry().getValue()
+                            + " — pin a full MAJOR.MINOR.PATCH tag AND its @sha256 digest");
+        }
+    }
+
+    @Test
+    @DisplayName("a weekly workflow reports newer Keycloak releases, with the least rights and no secret")
+    void keycloakReleasesAreWatched() throws IOException {
+        Path file = Path.of(".github", "workflows", "keycloak-release-check.yml");
+        String text = read(file);
+        JsonNode workflow = YAML.readTree(text);
+        assertEquals("{\"contents\":\"read\"}", workflow.path("permissions").toString(), "workflow permissions");
+        JsonNode job = workflow.path("jobs").path("check-keycloak-release");
+        assertEquals("{\"contents\":\"read\",\"issues\":\"write\"}", job.path("permissions").toString(), "job permissions");
+        assertFalse(text.contains("secrets."), "the check needs no secret");
+        Matcher uses = Pattern.compile("uses: *(\\S+)").matcher(text);
+        while (uses.find()) {
+            assertTrue(uses.group(1).matches("[\\w./-]+@[0-9a-f]{40}"), uses.group(1) + " must be pinned to a commit");
+        }
+        assertTrue(text.contains("cron:"), "the check must run on a schedule");
+        assertTrue(withoutComments(read(Path.of("docker-compose.auth.yml"))).lines()
+                .anyMatch(line -> line.matches(".*image: *quay\\.io/keycloak/keycloak:[0-9.]*@sha256:.*")),
+                "the workflow reads the pinned version from docker-compose.auth.yml in this form");
+    }
+
+    private static int versionPart(String what, String reference, String part) {
+        try {
+            return Integer.parseInt(part);
+        } catch (NumberFormatException e) {
+            return fail(what + " has a version part that is not a usable number, `" + part + "`, in " + reference
+                    + " — pin a MAJOR.MINOR.PATCH release tag", e);
+        }
+    }
+
+    private static void assertAtLeast(String what, String reference, List<Integer> floor) {
+        Matcher version = PATCH_VERSION.matcher(reference);
+        assertTrue(version.lookingAt(), what + " has no version: " + reference);
+        List<Integer> actual = Arrays.stream(version.group().split("\\.")).map(part -> versionPart(what, reference, part)).toList();
+        for (int i = 0; i < floor.size(); i++) {
+            int order = Integer.compare(actual.get(i), floor.get(i));
+            assertTrue(order >= 0, what + " " + version.group() + " is older than the required " + floor);
+            if (order > 0) {
+                return;
+            }
+        }
     }
 
     /**

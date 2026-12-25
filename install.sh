@@ -482,7 +482,8 @@ for arg in "$@"; do
       echo "  --defaults              Accept all defaults (non-interactive)"
       echo "  --db=mongodb            Use MongoDB (default)"
       echo "  --db=postgres           Use PostgreSQL"
-      echo "  --vault-key=<key>       Set vault master key (min 16 chars)"
+      echo "  --vault-key=<key>       Set vault master key (min 16 chars); visible in the process"
+      echo "                          list, so prefer the EDDI_VAULT_KEY environment variable"
       echo "  --with-auth             Include Keycloak authentication"
       echo "  --with-monitoring       Include Grafana + Prometheus"
       echo "  --demo-users            With --with-auth: also give the realm's unprivileged"
@@ -495,6 +496,8 @@ for arg in "$@"; do
       echo "                          files would come from, then exit (changes nothing)"
       echo ""
       echo "Environment variables:"
+      echo "  EDDI_VAULT_KEY      Vault master key for a new installation (min 16 chars; default:"
+      echo "                      generated). An existing installation keeps its key"
       echo "  EDDI_PORT           HTTP port (default: 7070)"
       echo "  EDDI_HTTPS_PORT     HTTPS port (default: 7443)"
       echo "  MONGO_PORT          Host port for MongoDB (default: 27017)"
@@ -512,6 +515,8 @@ for arg in "$@"; do
       echo "  EDDI_VERSION        Image tag to pull (default: latest)"
       echo "  EDDI_BRANCH         Git ref to fetch compose files from (default: the"
       echo "                      EDDI_VERSION tag; for latest, the newest release)"
+      echo "  EDDI_LOCAL_FILES    true: use the compose and support files beside this script"
+      echo "                      instead of downloading them (implied by --local)"
       echo ""
       echo "  Every port is resolved before the containers start. A port left"
       echo "  at its default is kept when free and moved to the next free port"
@@ -738,7 +743,10 @@ check_prerequisites() {
 # ── Wizard steps ───────────────────────────────────────────
 
 TOTAL_STEPS=5
+# Not exported, even when the caller did: Compose lets the environment win over .env,
+# so the first start would use another form of the key than every later one.
 EDDI_VAULT_MASTER_KEY=""
+export -n EDDI_VAULT_MASTER_KEY
 # Set instead of EDDI_VAULT_MASTER_KEY when the key comes from an existing .env.
 EDDI_VAULT_KEY_STORED=""
 
@@ -887,13 +895,48 @@ vault_key_env_value() {
   fi
 }
 
+# Why a NEW passphrase cannot be used, or nothing. Docker Compose changes $ and \
+# inside the double quotes the key is stored in, so the key would not be the text
+# that was typed.
+vault_passphrase_problem() {
+  if [[ ${#1} -lt 16 ]]; then
+    echo "The passphrase must have at least 16 characters."
+  elif [[ "$1" == *[\$\\]* ]]; then
+    echo 'The passphrase must not contain $ or \ (Docker Compose changes them).'
+  fi
+}
+
+# compose_rewrites_vault_value <text after EDDI_VAULT_MASTER_KEY= in .env>: whether
+# Compose reads it as something else than it looks like. Text in single quotes is
+# taken as it is, and \" in double quotes is just how a double quote is written.
+compose_rewrites_vault_value() {
+  local value="$1"
+  [[ "$value" == "'"*"'" ]] && return 1
+  value="${value//\\\"/}"
+  [[ "$value" == *[\$\\]* ]]
+}
+
+# The key keeps working and is not touched: changing how it is written would
+# change the key, and with it everything in the vault would be unreadable.
+warn_rewritten_vault_key() {
+  if compose_rewrites_vault_value "$(vault_key_env_value)"; then
+    warn "Docker Compose changes \$ and \\\\ in the vault key, so the key EDDI uses is not exactly the text\n     you chose and can be weaker. EDDI keeps working with it. To move to a stronger key, see\n     'Vault passphrase characters' in docs/secrets-vault.md."
+  fi
+}
+
 wizard_security() {
+  # Read once and removed from the environment, so no program started later gets it.
+  local env_key="${EDDI_VAULT_KEY:-}"
+  unset EDDI_VAULT_KEY
+
   # If a key was provided via CLI arg, use it
   if [[ -n "$VAULT_KEY_ARG" ]]; then
     if [[ ${#VAULT_KEY_ARG} -lt 16 ]]; then
       fail "Vault key must be at least 16 characters (got ${#VAULT_KEY_ARG})"
     fi
     EDDI_VAULT_MASTER_KEY="$VAULT_KEY_ARG"
+    warn_rewritten_vault_key
+    echo -e "  ${DIM}Tip: other users can see --vault-key in the process list. EDDI_VAULT_KEY in the environment does the same unseen.${RESET}"
     return
   fi
 
@@ -907,8 +950,22 @@ wizard_security() {
       # the environment, and Compose lets the shell win over --env-file: it would
       # disable the vault. Un-export it so .env is the only source of the key.
       export -n EDDI_VAULT_MASTER_KEY
+      if [[ -n "$env_key" ]]; then
+        warn "EDDI_VAULT_KEY is ignored: this installation already has a vault key, and another one could not read\n     the secrets stored with it. To replace the key anyway, pass it with --vault-key."
+      fi
+      warn_rewritten_vault_key
       return
     fi
+  fi
+
+  if [[ -n "$env_key" ]]; then
+    if [[ ${#env_key} -lt 16 ]]; then
+      fail "EDDI_VAULT_KEY must have at least 16 characters (got ${#env_key})"
+    fi
+    EDDI_VAULT_MASTER_KEY="$env_key"
+    info "Vault key taken from EDDI_VAULT_KEY"
+    warn_rewritten_vault_key
+    return
   fi
 
   step 2 "Security"
@@ -933,13 +990,16 @@ wizard_security() {
     EDDI_VAULT_MASTER_KEY=$(generate_vault_key)
     info "Vault master key generated"
   else
+    echo '  At least 16 characters; every character is fine except $ and \ .' >&2
+    echo "  Moving an existing vault here? Stop with Ctrl+C and pass its key in EDDI_VAULT_KEY." >&2
     while true; do
       echo -ne "  Enter passphrase: " >&2
-      local passphrase
+      local passphrase problem
       read -rs passphrase </dev/tty 2>/dev/null || passphrase=""
       echo "" >&2
-      if [[ ${#passphrase} -lt 16 ]]; then
-        echo -e "  ${YELLOW}Passphrase must be at least 16 characters${RESET}" >&2
+      problem=$(vault_passphrase_problem "$passphrase")
+      if [[ -n "$problem" ]]; then
+        printf '  %b%s%b\n' "$YELLOW" "$problem" "$RESET" >&2
       else
         EDDI_VAULT_MASTER_KEY="$passphrase"
         info "Custom passphrase set"
@@ -1022,6 +1082,76 @@ if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
 else
   SCRIPT_DIR=""
 fi
+
+# local_file_source <repository path>: sets LOCAL_FILE_SOURCE to the file beside
+# this script when the caller asked for such files (--local, or
+# EDDI_LOCAL_FILES=true for an offline install or a modified checkout), and to
+# nothing otherwise. A file that merely lies there, in a downloads folder or an
+# old checkout, would skip the checksum every download is compared with.
+LOCAL_FILES_NOTED=false
+local_file_source() {
+  LOCAL_FILE_SOURCE=""
+  [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$1" ]] || return 0
+  if [[ "$LOCAL_IMAGE" == "true" || "${EDDI_LOCAL_FILES:-}" == "true" ]]; then
+    LOCAL_FILE_SOURCE="$SCRIPT_DIR/$1"
+  elif [[ "$LOCAL_FILES_NOTED" != "true" ]]; then
+    LOCAL_FILES_NOTED=true
+    echo -e "  ${DIM}Not using $1 from ${SCRIPT_DIR}: the installer downloads the released files.${RESET}"
+    echo -e "  ${DIM}To install from your own copies instead, set EDDI_LOCAL_FILES=true.${RESET}"
+  fi
+}
+
+# ── Install folder permissions ─────────────────────────────
+#
+# The install folder holds the `eddi` command and the compose files, which the
+# installing user runs later. Whoever can write there can run programs as that
+# user, so the folder must be the user's own and writable by nobody else. It
+# stays readable: containers read the mounted files as other users.
+protect_install_dir() {
+  local me owner foreign open="" group=""
+  me=$(id -u)
+  # A run through sudo may use a folder of the user who called it.
+  owner="$me"
+  [[ "$me" == "0" && -n "${SUDO_UID:-}" ]] && owner="$SUDO_UID"
+
+  if [[ ! -d "$EDDI_DIR" ]]; then
+    mkdir -p "$EDDI_DIR" || fail "Could not create the install folder ${EDDI_DIR}.\n     Choose a folder you can write to:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+    chmod go-w "$EDDI_DIR"
+    return 0
+  fi
+  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 ! -user "$me" ! -user "$owner")" ]]; then
+    fail "The install folder ${EDDI_DIR} belongs to another account, which could change what EDDI runs. Nothing was changed.\n     If the content is yours, take it over and re-run:  sudo chown -R \"\$(id -un)\" \"${EDDI_DIR}\"\n     Or choose another folder:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  fi
+  # The installer's content: what lies directly in the folder, and all of docs and
+  # keycloak. Anything deeper is not EDDI's (EDDI_DIR=$HOME, say).
+  _own_content() {
+    local dir
+    find -H "$EDDI_DIR" -maxdepth 1 "$@" 2>/dev/null || true
+    for dir in docs keycloak; do
+      if [[ -d "$EDDI_DIR/$dir" && ! -L "$EDDI_DIR/$dir" ]]; then find "$EDDI_DIR/$dir" "$@" 2>/dev/null || true; fi
+    done
+  }
+  foreign=$(_own_content ! -user "$me" ! -user "$owner" ! -user 0 | head -n 3 || true)
+  if [[ -n "$foreign" ]]; then
+    fail "Files in the install folder belong to another account, so EDDI cannot rely on them. Nothing was changed.\n${foreign}\n     If the content is yours, take it over and re-run:  sudo chown -R \"\$(id -un)\" \"${EDDI_DIR}\"\n     Or choose another folder:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  fi
+
+  open=$(_own_content ! -type l -perm -0002 | head -n 1 || true)
+  group=$(_own_content ! -type l -perm -0020 | head -n 1 || true)
+  chmod go-w "$EDDI_DIR"
+  # Files only where the installer has put its own before.
+  if [[ -f "$EDDI_DIR/.eddi-config" ]]; then
+    _own_content ! -type l \( -perm -0002 -o -perm -0020 \) -exec chmod go-w {} +
+  fi
+  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 -perm -0002)" ]]; then
+    # A Windows drive under WSL or a network share: chmod succeeds and does nothing.
+    warn "${EDDI_DIR} is on a file system without Unix permissions, so other accounts may be able to change it.\n     On a shared machine use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  elif [[ -n "$open" ]]; then
+    warn "Until now every account could change files in ${EDDI_DIR}; now only yours can.\n     Please look through .env, docker-compose.override.yml, docs and keycloak there for anything you did not put in."
+  elif [[ -n "$group" && -f "$EDDI_DIR/.eddi-config" ]]; then
+    info "Only your account can change files in ${EDDI_DIR} now; its group no longer can"
+  fi
+}
 
 # ── Release checksums ─────────────────────────────────────
 #
@@ -1220,16 +1350,15 @@ resolve_compose_files() {
     needed_files+=("docker-compose.monitoring.yml")
   fi
 
-  # Resolve each file: prefer local copy, fall back to download
+  # Resolve each file: download it, or copy it when local files were asked for
   for f in "${needed_files[@]}"; do
     local target="$EDDI_DIR/$f"
 
-    if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$f" ]]; then
-      # File exists next to the script — copy to install dir
-      cp "$SCRIPT_DIR/$f" "$target"
+    local_file_source "$f"
+    if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+      cp "$LOCAL_FILE_SOURCE" "$target"
       echo -e "  Using local ${f} ${GREEN}✅${RESET}"
     else
-      # Not available locally — download from GitHub
       local download_url="${COMPOSE_BASE_URL}/${f}"
       echo -ne "  Downloading ${f}... "
       if curl -fsSL "${download_url}" -o "$target"; then
@@ -1277,8 +1406,9 @@ resolve_compose_files() {
       mf_dir=$(dirname "$mf_target")
       mkdir -p "$mf_dir"
 
-      if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$mf" ]]; then
-        cp "$SCRIPT_DIR/$mf" "$mf_target"
+      local_file_source "$mf"
+      if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+        cp "$LOCAL_FILE_SOURCE" "$mf_target"
       else
         local mf_url="${COMPOSE_BASE_URL}/${mf}" mf_tmp="${mf_target}.tmp" mf_code
         echo -ne "  Downloading ${mf}... "
@@ -1358,8 +1488,9 @@ resolve_compose_files() {
       kf_dir=$(dirname "$kf_target")
       mkdir -p "$kf_dir"
 
-      if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/$kf" ]]; then
-        cp "$SCRIPT_DIR/$kf" "$kf_target"
+      local_file_source "$kf"
+      if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+        cp "$LOCAL_FILE_SOURCE" "$kf_target"
         echo -e "  Using local ${kf} ${GREEN}✅${RESET}"
       else
         local kf_url="${COMPOSE_BASE_URL}/${kf}"
@@ -1827,8 +1958,8 @@ close_spa_password_grant() {
     [[ "$(printf '%s' "$client_config" | jq -r '.directAccessGrantsEnabled // false' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
     updated=$(printf '%s' "$client_config" | jq -c '.directAccessGrantsEnabled = false' 2>/dev/null) || updated=""
   else
-    [[ "$(printf '%s' "$client_config" | python3 -c 'import sys, json; print(str(json.load(sys.stdin).get("directAccessGrantsEnabled", False)).lower())' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
-    updated=$(printf '%s' "$client_config" | python3 -c 'import sys, json; d = json.load(sys.stdin); d["directAccessGrantsEnabled"] = False; print(json.dumps(d))' 2>/dev/null) || updated=""
+    [[ "$(printf '%s' "$client_config" | python3 -I -c 'import sys, json; print(str(json.load(sys.stdin).get("directAccessGrantsEnabled", False)).lower())' 2>/dev/null)" == "true" ]] || { printf 'skip'; return 0; }
+    updated=$(printf '%s' "$client_config" | python3 -I -c 'import sys, json; d = json.load(sys.stdin); d["directAccessGrantsEnabled"] = False; print(json.dumps(d))' 2>/dev/null) || updated=""
   fi
   [[ -n "$updated" ]] || { printf '000'; return 0; }
   status=$(printf '%s' "$updated" | kc_authed_curl "$KC_ADMIN_TOKEN" -s -o /dev/null -w "%{http_code}" -X PUT \
@@ -1897,7 +2028,7 @@ ensure_stack_passwords_for_running_install() {
       if [[ "$json_tool" == "jq" ]]; then
         body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | jq -Rsc '{oldPassword: "admin", newPassword: ., confirmNew: .}' 2>/dev/null) || body=""
       else
-        body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
+        body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -I -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
       fi
       # Built into a header rather than a curl -u literal (see confirm_grafana_login).
       legacy_auth=$(printf '%s:%s' "$g_user" admin | base64 | tr -d '\n')
@@ -1942,7 +2073,7 @@ kc_json() {
       password-body) jq -Rsc --argjson t "$name" '{type: "password", value: ., temporary: $t}' ;;
     esac 2>/dev/null
   else
-    python3 -c '
+    python3 -I -c '
 import sys, json
 mode, name = sys.argv[1], sys.argv[2]
 if mode == "password-body":
@@ -2087,8 +2218,9 @@ repair_running_keycloak() {
     echo -e "  Checking Keycloak identity scopes  ${YELLOW}⚠️${RESET}  ${DIM}(could not create a temporary file — see docs/security.md, Identity claims)${RESET}"
     return 0
   fi
-  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/keycloak/eddi-realm.json" ]]; then
-    cp "$SCRIPT_DIR/keycloak/eddi-realm.json" "$realm_defs" 2>/dev/null || : > "$realm_defs"
+  local_file_source keycloak/eddi-realm.json
+  if [[ -n "$LOCAL_FILE_SOURCE" ]]; then
+    cp "$LOCAL_FILE_SOURCE" "$realm_defs" 2>/dev/null || : > "$realm_defs"
   else
     if curl -fsSL "${COMPOSE_BASE_URL}/keycloak/eddi-realm.json" -o "$realm_defs" 2>/dev/null; then
       # These definitions are POSTed to Keycloak with admin authority, so they get
@@ -2191,7 +2323,7 @@ configure_keycloak_client() {
   if [[ "$json_tool" == "jq" ]]; then
     client_uuid=$(echo "$clients_json" | jq -r '.[0].id // empty' 2>/dev/null) || client_uuid=""
   else
-    client_uuid=$(echo "$clients_json" | python3 -c "import sys,json; c=json.load(sys.stdin); print(c[0]['id'] if c else '')" 2>/dev/null) || client_uuid=""
+    client_uuid=$(echo "$clients_json" | python3 -I -c "import sys,json; c=json.load(sys.stdin); print(c[0]['id'] if c else '')" 2>/dev/null) || client_uuid=""
   fi
 
   if [[ -z "$client_uuid" ]]; then
@@ -2227,7 +2359,7 @@ configure_keycloak_client() {
   else
     updated_config=$(echo "$client_config" | \
       HTTP_ORIGIN="$http_origin" HTTPS_ORIGIN="$https_origin" \
-      python3 -c "
+      python3 -I -c "
 import sys, json, os
 d = json.load(sys.stdin)
 h = os.environ['HTTP_ORIGIN']
@@ -2290,7 +2422,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_config=""
               | .defaultLocale = "en" end' \
       2>/dev/null) || updated_realm=""
   else
-    updated_realm=$(echo "$realm_config" | python3 -c "
+    updated_realm=$(echo "$realm_config" | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 d['loginTheme'] = 'eddi'
@@ -2346,7 +2478,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_realm=""
   if [[ "$json_tool" == "jq" ]]; then
     master_theme=$(echo "$master_config" | jq -r '.loginTheme // ""' 2>/dev/null)
   else
-    master_theme=$(echo "$master_config" | python3 -c "
+    master_theme=$(echo "$master_config" | python3 -I -c "
 import sys, json
 print(json.load(sys.stdin).get('loginTheme') or '')" 2>/dev/null)
   fi
@@ -2369,7 +2501,7 @@ print(json.load(sys.stdin).get('loginTheme') or '')" 2>/dev/null)
               | .supportedLocales = ["ar","ca","cs","da","de","el","en","es","fa","fi","fr","hu","it","ja","ko","lt","lv","nl","no","pl","pt","pt-BR","ru","sk","sv","th","tr","uk","zh-CN","zh-TW"]
               | .defaultLocale = "en" end' 2>/dev/null) || updated_master=""
   else
-    updated_master=$(echo "$master_config" | python3 -c "
+    updated_master=$(echo "$master_config" | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 d['loginTheme'] = 'eddi'
@@ -2425,7 +2557,7 @@ print(json.dumps(d))" 2>/dev/null) || updated_master=""
       elevated=$(echo "$default_composites" \
         | jq -r '[.[].name] | map(select(. == "eddi-admin" or . == "eddi-editor")) | join(", ")' 2>/dev/null)
     else
-      elevated=$(echo "$default_composites" | python3 -c "
+      elevated=$(echo "$default_composites" | python3 -I -c "
 import sys, json
 names = [r.get('name') for r in json.load(sys.stdin)]
 print(', '.join(n for n in names if n in ('eddi-admin', 'eddi-editor')))" 2>/dev/null)
@@ -2523,7 +2655,7 @@ confirm_grafana_login() {
     if [[ "$json_tool" == "jq" ]]; then
       body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | jq -Rsc '{oldPassword: "admin", newPassword: ., confirmNew: .}' 2>/dev/null) || body=""
     elif [[ "$json_tool" == "python3" ]]; then
-      body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
+      body=$(printf '%s' "$GRAFANA_ADMIN_PASSWORD" | python3 -I -c 'import sys, json; p = sys.stdin.read(); print(json.dumps({"oldPassword": "admin", "newPassword": p, "confirmNew": p}))' 2>/dev/null) || body=""
     elif [[ "$GRAFANA_ADMIN_PASSWORD" =~ ^[A-Za-z0-9]+$ ]]; then
       # A generated password is always alphanumeric, which needs no JSON
       # escaping — so a host without jq or python3 can still be rotated.
@@ -3362,6 +3494,8 @@ main() {
 
   banner
   check_prerequisites
+  # Before anything in the folder is read, written or run — a running EDDI included.
+  protect_install_dir
 
   if [[ "$EDDI_ALREADY_RUNNING" == "true" ]]; then
     # EDDI is already running — skip infra, check agents
