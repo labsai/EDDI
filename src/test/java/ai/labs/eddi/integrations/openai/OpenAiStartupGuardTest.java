@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.openai;
 
+import io.quarkus.runtime.LaunchMode;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class OpenAiStartupGuardTest {
 
+    /** Long and varied enough to be nobody's example. */
+    private static final String STRONG_KEY = String.join("-", "shared", "key", "long", "enough", "for", "this", "test");
+
     private static void start(OpenAiCompatConfig config, boolean authorizationEnabled) {
         guard(config, authorizationEnabled, authorizationEnabled, mechanism(config, "permit", false))
                 .onStart(new StartupEvent());
@@ -43,7 +47,7 @@ class OpenAiStartupGuardTest {
     private static OpenAiCompatConfig sharedKeyConfig() {
         return OpenAiTestFixtures.config(b -> {
             b.enabled = true;
-            b.apiKey = "sk-eddi-secret";
+            b.apiKey = STRONG_KEY;
             b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
         });
     }
@@ -113,7 +117,7 @@ class OpenAiStartupGuardTest {
     void passes_whenApiKeyIsSet() {
         var config = OpenAiTestFixtures.config(b -> {
             b.enabled = true;
-            b.apiKey = "sk-eddi-secret";
+            b.apiKey = STRONG_KEY;
             b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
         });
 
@@ -158,10 +162,98 @@ class OpenAiStartupGuardTest {
     void passes_whenAnonymityAllowed_butStillWarns() {
         var config = OpenAiTestFixtures.config(b -> {
             b.enabled = true;
-            b.apiKey = "sk-eddi-secret";
+            b.apiKey = STRONG_KEY;
             b.allowAnonymous = true;
         });
 
         assertDoesNotThrow(() -> start(config, true));
+    }
+
+    @Test
+    void fails_onThePublishedDemoKey_whenAuthorizationIsOn() {
+        var config = OpenAiTestFixtures.config(b -> {
+            b.enabled = true;
+            b.apiKey = "sk-eddi-demo";
+            b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
+        });
+
+        var exception = assertThrows(IllegalStateException.class, () -> start(config, true));
+
+        assertTrue(exception.getMessage().contains("eddi.openai-compat.allow-weak-api-key"), exception.getMessage());
+        assertTrue(exception.getMessage().contains("openssl rand"), "the failure must say how to make a good key");
+    }
+
+    @Test
+    void fails_onAShortKey_whenAuthorizationIsOn() {
+        var config = OpenAiTestFixtures.config(b -> {
+            b.enabled = true;
+            b.apiKey = "k3y-Sh0rt";
+            b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
+        });
+
+        assertThrows(IllegalStateException.class, () -> start(config, true));
+    }
+
+    @Test
+    void weakKey_onlyWarns_whenAuthorizationIsOff() {
+        // The demo stack: everything is open there by choice, so the key decides
+        // nothing.
+        var config = OpenAiTestFixtures.config(b -> {
+            b.enabled = true;
+            b.apiKey = "sk-eddi-demo";
+            b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
+        });
+
+        assertDoesNotThrow(() -> start(config, false));
+    }
+
+    @Test
+    void weakKey_isNotJudged_whenOidcAuthenticatesV1() {
+        var config = OpenAiTestFixtures.config(b -> {
+            b.enabled = true;
+            b.apiKey = "sk-eddi-demo";
+            b.httpPolicy = OpenAiCompatConfig.POLICY_AUTHENTICATED;
+        });
+
+        assertDoesNotThrow(() -> start(config, true));
+    }
+
+    private static OpenAiCompatConfig demoKeyConfig() {
+        return OpenAiTestFixtures.config(b -> {
+            b.enabled = true;
+            b.apiKey = "sk-eddi-demo";
+            b.httpPolicy = OpenAiCompatConfig.POLICY_PERMIT;
+        });
+    }
+
+    @Test
+    void weakKey_startsWithAWarning_whenTheOperatorAllowsIt() {
+        var config = demoKeyConfig();
+        var guard = new OpenAiStartupGuard(config, true, true, mechanism(config, "permit", false), true);
+
+        assertDoesNotThrow(() -> guard.onStart(new StartupEvent()));
+    }
+
+    @Test
+    void weakKey_onlyWarns_outsideProductionMode() {
+        var config = demoKeyConfig();
+        var guard = new OpenAiStartupGuard(config, true, true, mechanism(config, "permit", false), false) {
+            @Override
+            LaunchMode launchMode() {
+                return LaunchMode.DEVELOPMENT;
+            }
+        };
+
+        assertDoesNotThrow(() -> guard.onStart(new StartupEvent()));
+    }
+
+    @Test
+    void keyStrength_namesEachWeakness_andPassesARandomKey() {
+        assertTrue(OpenAiApiKeyStrength.weakness("sk-eddi-demo").orElseThrow().contains("published example"));
+        assertTrue(OpenAiApiKeyStrength.weakness(" SK-EDDI-CHANGE-ME ").isPresent(), "compared trimmed and case-insensitively");
+        assertTrue(OpenAiApiKeyStrength.weakness("k3y-Sh0rt").orElseThrow().contains("at least 16"));
+        assertTrue(OpenAiApiKeyStrength.weakness("aaaaaaaaaaaaaaaaaaaaaaaa").orElseThrow().contains("distinct"));
+        assertTrue(OpenAiApiKeyStrength.weakness(STRONG_KEY).isEmpty());
+        assertTrue(OpenAiApiKeyStrength.weakness(null).isEmpty(), "no key at all is the guard's other check");
     }
 }
