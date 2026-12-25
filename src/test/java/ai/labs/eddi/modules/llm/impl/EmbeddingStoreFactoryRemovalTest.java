@@ -37,7 +37,9 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -144,6 +146,44 @@ class EmbeddingStoreFactoryRemovalTest {
         var e = assertThrows(UnsupportedOperationException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
 
         assertTrue(e.getMessage().contains("collectionName"), e.getMessage());
+    }
+
+    private static RagConfiguration pgVector() {
+        var config = inMemory();
+        config.setStoreType("pgvector");
+        config.setStoreParameters(Map.of("host", "db.example", "password", "${vault:store-key}"));
+        return config;
+    }
+
+    @Test
+    @DisplayName("a removal the vault grant refuses is refused before the pgvector catalogue is read: nothing connects")
+    void refusedGrantOpensNothing() {
+        doThrow(new SecretResolver.SecretNotGrantedException("store-key is granted to one agent")).when(secrets).requireGranted(anyMap(),
+                eq(EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE), any());
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        RagConfiguration config = pgVector();
+
+        assertThrows(SecretResolver.SecretNotGrantedException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
+
+        verify(factory, never()).inspectPgVectorColumn(any(), any());
+        verify(factory, never()).inspectPgVectorColumn(any(), any(), anyMap());
+        verify(secrets, never()).resolveSecrets(any(), any());
+        assertEquals(0, factory.pgVectorPoolCount(), "no connection pool was opened");
+    }
+
+    @Test
+    @DisplayName("with the grant in place the catalogue is read, after the grant was asked")
+    void grantedRemovalReadsTheCatalogue() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        RagConfiguration config = pgVector();
+        doReturn(new PgVectorTableInfo(true, false, null, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
+
+        // Stops at "not an EDDI table": far enough to see the order.
+        assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
+
+        var order = inOrder(secrets, factory);
+        order.verify(secrets).requireGranted(anyMap(), eq(EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE), any());
+        order.verify(factory).inspectPgVectorColumn(KB_ID, config);
     }
 
     @Test

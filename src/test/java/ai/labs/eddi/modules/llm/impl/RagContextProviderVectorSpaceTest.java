@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -39,6 +41,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -148,5 +151,27 @@ class RagContextProviderVectorSpaceTest {
 
         assertTrue(context != null && context.contains("a fact about apples"), context);
         verify(guard).requireCompatible(eq(KB_ID), any(RagConfiguration.class));
+    }
+
+    @Test
+    @DisplayName("the store's grant is asked for the conversation's agent before the vector space is checked")
+    void grantIsCheckedBeforeTheVectorSpace() {
+        retrieve();
+
+        var order = inOrder(embeddingStoreFactory, guard);
+        order.verify(embeddingStoreFactory).requireGranted(any(RagConfiguration.class), eq(SecretAccess.agent("agent-vs")));
+        order.verify(guard).requireCompatible(eq(KB_ID), any(RagConfiguration.class));
+    }
+
+    @Test
+    @DisplayName("a store secret the agent is not granted yields no context, and the vector space is never read")
+    void refusedGrantNeverReadsTheVectorSpace() {
+        doThrow(new SecretResolver.SecretNotGrantedException("not granted to agent-vs")).when(embeddingStoreFactory)
+                .requireGranted(any(RagConfiguration.class), any(SecretAccess.class));
+
+        assertNull(retrieve());
+
+        verify(guard, never()).requireCompatible(anyString(), any());
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
     }
 }

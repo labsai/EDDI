@@ -32,6 +32,12 @@ import java.util.Set;
  * stays, because a workflow that names a missing knowledge base no longer
  * deploys. The person stays recorded until the last removal succeeded, so a
  * failed erasure can be repeated.
+ * <p>
+ * One thing does not fail the erasure: a vector store whose vault secret is
+ * granted to particular agents only. Knowledge-base work may not use that
+ * secret, so nothing connects; the removal is put on record (without the
+ * person) and made as soon as the grant allows it, and the knowledge base is
+ * listed in {@link #reviewItems} until then.
  */
 @ApplicationScoped
 public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
@@ -111,6 +117,21 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             descriptor.setDescription("");
             descriptorStore.setDescriptor(id, version, descriptor, ChangeKind.NONE);
         }
+    }
+
+    /**
+     * The knowledge bases whose vectors are still in their store because the vault
+     * grant refused the removal. Read from the removals on record, which name no
+     * person: every such knowledge base of the deployment is listed, whoever it
+     * belonged to.
+     */
+    @Override
+    public List<String> reviewItems(String userId) {
+        return sources.knowledgeBasesOwedARemoval().stream()
+                .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because the store secret's "
+                        + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
+                        + "removes them by itself)")
+                .toList();
     }
 
     @Override

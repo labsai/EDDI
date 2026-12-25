@@ -130,6 +130,8 @@ class OutboundTargetPolicyTest {
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("localhost"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("::1"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::1]"));
+            assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::1]:5432"));
+            assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::ffff:7f00:1]:5432"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("172.16.0.9:5432"));
             assertTrue(on().isPrivateHost("nowhere.example"), "an unresolvable host is 'cannot tell', which is a refusal");
         }

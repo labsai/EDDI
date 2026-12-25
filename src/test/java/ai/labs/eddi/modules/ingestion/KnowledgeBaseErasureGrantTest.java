@@ -1,0 +1,178 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.modules.ingestion;
+
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
+import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
+import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
+import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
+import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+
+/**
+ * An erasure whose vector store the vault grant withholds from knowledge-base
+ * work opens nothing, still finishes, and leaves the removal on record — for
+ * the knowledge base as a whole, so that what was ingested directly is covered
+ * too — until the grant allows it.
+ */
+@DisplayName("erasing a knowledge base whose store secret the grant withholds")
+class KnowledgeBaseErasureGrantTest {
+
+    private static final String KB = "5a8b1c2d3e4f5a6b7c8d9e0f";
+    private static final IJsonSerialization JSON = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
+
+    private final EmbeddingStoreFactory stores = mock(EmbeddingStoreFactory.class);
+    private final InMemoryIngestionStateStore stateStore = new InMemoryIngestionStateStore();
+    private final IIngestedFileStore files = mock(IIngestedFileStore.class);
+    private RagSourceIngestionService service;
+
+    @BeforeEach
+    void setUp() {
+        var pipeline = new IngestionPipeline(SourceConnectors.of(), new HtmlToMarkdownConverter(), stateStore,
+                new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class), stores,
+                new SimpleMeterRegistry());
+        service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), mock(IRagStore.class), files, JSON);
+    }
+
+    private void grantRefuses() {
+        var refusal = new SecretResolver.SecretNotGrantedException("store-key is granted to one agent only");
+        doThrow(refusal).when(stores).requireGranted(any(RagConfiguration.class), any());
+        doThrow(refusal).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+        doThrow(refusal).when(stores).removeKnowledgeBaseVectors(anyString(), any());
+    }
+
+    private void grantAllows() {
+        doNothing().when(stores).requireGranted(any(RagConfiguration.class), any());
+        doNothing().when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+        doReturn(EmbeddingStoreFactory.RemovalOutcome.CHUNKS_DELETED).when(stores).removeKnowledgeBaseVectors(anyString(),
+                any());
+    }
+
+    private static RagConfiguration personal(IngestionSource... sources) {
+        var config = new RagConfiguration();
+        config.setName("mine");
+        config.setAudience(KnowledgeBaseAudience.OWNER);
+        config.setOwner("alice");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setStoreParameters(Map.of("host", "db.example", "password", "${vault:store-key}"));
+        config.setSources(new ArrayList<>(List.of(sources)));
+        return config;
+    }
+
+    private static IngestionSource crawl() {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://example.com/");
+        var source = new IngestionSource();
+        source.setId("src-1");
+        source.setName("site");
+        source.setWeb(web);
+        return source;
+    }
+
+    @Test
+    @DisplayName("nothing is opened, the erasure finishes, and one record covers the whole knowledge base without naming a person")
+    void refusedErasureFinishesAndIsOnRecord() {
+        grantRefuses();
+
+        Erasure erasure = service.eraseContent(KB, personal());
+
+        assertEquals(Erasure.VECTORS_OWED_UNTIL_GRANTED, erasure);
+        verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any());
+        verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any(), any());
+        List<PendingCleanup> owed = stateStore.pendingCleanups(KB);
+        assertEquals(1, owed.size());
+        PendingCleanup whole = owed.get(0);
+        assertTrue(RagSourceIngestionService.isWholeKnowledgeBase(whole), whole.cleanupKey());
+        assertNull(whole.source());
+        assertFalse(whole.knowledgeBase().contains("alice"), "the record outlives the knowledge base and names nobody");
+        assertFalse(whole.knowledgeBase().contains("mine"), "nor does it keep the name the owner gave the knowledge base");
+        assertEquals(List.of(KB), service.knowledgeBasesOwedARemoval());
+    }
+
+    @Test
+    @DisplayName("a source's content is on record too, and the whole still counts as waiting for the grant only")
+    void sourcesAreOwedAsWell() {
+        grantRefuses();
+
+        assertEquals(Erasure.VECTORS_OWED_UNTIL_GRANTED, service.eraseContent(KB, personal(crawl())));
+
+        assertEquals(2, stateStore.pendingCleanups(KB).size());
+        assertEquals(1, stateStore.pendingCleanups(KB).stream().filter(RagSourceIngestionService::isWholeKnowledgeBase).count());
+    }
+
+    @Test
+    @DisplayName("once the grant allows it, the next retry removes the vectors and the record is gone")
+    void retryRemovesOnceGranted() {
+        grantRefuses();
+        RagConfiguration knowledgeBase = personal();
+        service.eraseContent(KB, knowledgeBase);
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB).size(), "still refused: still owed");
+
+        grantAllows();
+        service.retryAllPendingCleanups();
+
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+        // Refused once by the erasure itself; made once by the retry.
+        verify(stores, times(2)).removeKnowledgeBaseVectors(anyString(), any());
+        assertEquals(List.of(), service.knowledgeBasesOwedARemoval());
+    }
+
+    @Test
+    @DisplayName("a store that fails for another reason still fails the erasure")
+    void anotherFailureStillThrows() {
+        doThrow(new IllegalStateException("connection refused")).when(stores).removeKnowledgeBaseVectors(anyString(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.eraseContent(KB, personal()));
+
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+    }
+
+    @Test
+    @DisplayName("an erasure that may not open the store removes schedules, state and files, and never asks the store or records a retry")
+    void erasureWithoutTheStore() {
+        Erasure erasure = service.eraseContentWithoutStore(KB, personal(crawl()));
+
+        assertEquals(Erasure.VECTORS_LEFT_IN_STORE, erasure);
+        verifyNoInteractions(stores);
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+    }
+}

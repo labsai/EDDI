@@ -972,6 +972,9 @@ public class IngestionPipeline {
             // store the run writes to. A later lookup could return a newer, empty store
             // if the knowledge base were dropped or remodelled meanwhile, and every
             // document would then pass as "unchanged" against the old store's state.
+            // The store's grant first: the vector-space check may read the store's
+            // catalogue, with the store's credential and no grant check of its own.
+            embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             if (vectorSpaceGuard != null) {
                 // Before the store is built (which may create its table) and before
                 // anything is embedded: the run fails with the reason, instead of
@@ -1824,6 +1827,21 @@ public class IngestionPipeline {
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         return forgetSourceChecked(ragConfigId, knowledgeBase, source);
+    }
+
+    /**
+     * Forgets what is known about one source's documents, and nothing at the vector
+     * store: its content hashes and its state rows, a run's own row included, so a
+     * run in flight stops before its next embedding. For a caller that may not open
+     * the store.
+     */
+    public void forgetSourceState(String ragConfigId, IngestionSource source) {
+        String sourceKey = stateKey(ragConfigId, source);
+        stateStore.invalidateContent(sourceKey);
+        stateStore.purgeSource(sourceKey);
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            stateStore.purgeSource(accountKey(sourceKey));
+        }
     }
 
     /**

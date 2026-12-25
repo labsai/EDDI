@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,7 +51,14 @@ class EmbeddingFactoriesTargetPolicyTest {
     private static final UrlValidationUtils.HostResolver RESOLVER = host -> switch (host) {
         case PRIVATE_HOST -> new InetAddress[]{InetAddress.getByAddress(host, new byte[]{10, 0, 0, 7})};
         case PUBLIC_HOST -> new InetAddress[]{InetAddress.getByAddress(host, new byte[]{93, (byte) 184, (byte) 216, 34})};
-        default -> throw new UnknownHostException(host);
+        default -> {
+            // An IP literal is its own address (no lookup is made for one); any other
+            // name is unknown here.
+            if (!host.matches("[0-9A-Fa-f:.]+")) {
+                throw new UnknownHostException(host);
+            }
+            yield new InetAddress[]{InetAddress.getByName(host)};
+        }
     };
 
     private static final OutboundTargetPolicy ON = new OutboundTargetPolicy(true, new SelfUrlResolver(Optional.of("http://127.0.0.1:7070"), 7070),
@@ -198,6 +206,73 @@ class EmbeddingFactoriesTargetPolicyTest {
             var factory = new EmbeddingStoreFactory(gvr, sr, ON);
             assertNotNull(factory.getOrCreate("kb-es-pub", store("elasticsearch", Map.of("serverUrl", "https://" + PUBLIC_HOST + ":9200")),
                     SecretAccess.outsideAgentGrants("test")));
+        }
+
+        @Test
+        @DisplayName("protection on: an IPv6 host is judged as the address that is dialled, IPv4-mapped forms included")
+        void onJudgesIpv6HostsAsDialled() {
+            var factory = new EmbeddingStoreFactory(gvr, sr, ON);
+            for (String host : new String[]{"::ffff:7f00:1", "::ffff:a9fe:a9fe", "::1", "[::1]", "fd00::5", "127.0.0.1"}) {
+                var pg = assertThrows(IllegalArgumentException.class,
+                        () -> factory.getOrCreate("kb-pg-v6", store("pgvector", Map.of("host", host, "password", "pw")),
+                                SecretAccess.outsideAgentGrants("test")),
+                        host);
+                assertTrue(pg.getMessage().startsWith("pgvector storeParameters.host refused"), host + ": " + pg.getMessage());
+                var qdrant = assertThrows(IllegalArgumentException.class,
+                        () -> factory.getOrCreate("kb-q-v6", store("qdrant", Map.of("host", host)), SecretAccess.outsideAgentGrants("test")),
+                        host);
+                assertTrue(qdrant.getMessage().startsWith("qdrant storeParameters.host refused"), host + ": " + qdrant.getMessage());
+            }
+            // Controls: public literals pass, so the refusals above are about the address.
+            assertNotNull(factory.getOrCreate("kb-q-public6", store("qdrant", Map.of("host", "2001:4860:4860::8888")),
+                    SecretAccess.outsideAgentGrants("test")));
+            assertNotNull(factory.getOrCreate("kb-q-public4", store("qdrant", Map.of("host", "93.184.216.34")),
+                    SecretAccess.outsideAgentGrants("test")));
+            var proxy = assertThrows(IllegalArgumentException.class, () -> factory.getOrCreate("kb-mongo-v6", store("mongodb-atlas",
+                    Map.of("connectionString", "mongodb://" + PUBLIC_HOST + ":27017/eddi?proxyHost=::ffff:7f00:1&proxyPort=1080")),
+                    SecretAccess.outsideAgentGrants("test")));
+            assertTrue(proxy.getMessage().startsWith("mongodb-atlas storeParameters.host refused"), proxy.getMessage());
+        }
+
+        @Test
+        @DisplayName("protection off: the metadata service is refused in its IPv6 and IPv4-mapped forms too")
+        void offRefusesIpv6MetadataForms() {
+            var factory = new EmbeddingStoreFactory(gvr, sr, OFF);
+            for (String host : new String[]{"::ffff:a9fe:a9fe", "fd00:ec2::254"}) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> factory.getOrCreate("kb-q-meta6", store("qdrant", Map.of("host", host)), SecretAccess.outsideAgentGrants("test")),
+                        host);
+                assertTrue(e.getMessage().startsWith("qdrant storeParameters.host refused"), host + ": " + e.getMessage());
+                assertTrue(e.getMessage().contains("instance-metadata"), host + ": " + e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("a host the MongoDB driver finds by itself (an SRV target, a replica-set member) is checked as it is resolved")
+        void mongoHostsFoundByTheDriverAreChecked() throws Exception {
+            var on = new EmbeddingStoreFactory(gvr, sr, ON);
+            for (String host : new String[]{"10.0.0.5", PRIVATE_HOST, "127.0.0.1", "::1", "169.254.169.254"}) {
+                var refused = assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost(host), host);
+                assertTrue(refused.getMessage().startsWith("mongodb-atlas host refused"), refused.getMessage());
+            }
+
+            assertEquals("93.184.216.34", on.resolveCheckedMongoHost("93.184.216.34").get(0).getHostAddress());
+
+            var off = new EmbeddingStoreFactory(gvr, sr, OFF);
+            assertEquals("10.0.0.5", off.resolveCheckedMongoHost("10.0.0.5").get(0).getHostAddress());
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("169.254.169.254"));
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("::ffff:a9fe:a9fe"));
+        }
+
+        @Test
+        @DisplayName("a host and a port are joined so that an IPv6 literal keeps its brackets")
+        void hostAndPortBracketsIpv6() {
+            assertEquals("[::1]:5432", EmbeddingStoreFactory.hostAndPort("::1", 5432));
+            assertEquals("[::1]:5432", EmbeddingStoreFactory.hostAndPort("[::1]", "5432"));
+            assertEquals("[fd00::5]", EmbeddingStoreFactory.hostAndPort("fd00::5", null));
+            assertEquals("db.example:5432", EmbeddingStoreFactory.hostAndPort("db.example", 5432));
+            assertEquals("10.0.0.5:6334", EmbeddingStoreFactory.hostAndPort("10.0.0.5", "6334"));
+            assertEquals("db.example", EmbeddingStoreFactory.hostAndPort("db.example", null));
         }
 
         @Test

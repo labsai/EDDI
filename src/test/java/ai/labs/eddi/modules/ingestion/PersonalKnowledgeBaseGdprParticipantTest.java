@@ -19,8 +19,10 @@ import java.net.URI;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -78,6 +80,21 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         assertEquals("Erased personal knowledge base", listed.getName());
         verify(store, never()).blankForErasure(BOBS);
         verify(sources, never()).eraseContent(eq(BOBS), any());
+    }
+
+    @Test
+    @DisplayName("vectors the vault grant withholds do not fail the erasure: it finishes, and the knowledge base is listed for review")
+    void refusedGrantFinishesAndIsListed() throws Exception {
+        when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
+        when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
+
+        assertEquals(1, participant.erase("alice"));
+
+        verify(store).blankForErasure(ALICES);
+        List<String> review = participant.reviewItems("alice");
+        assertEquals(1, review.size());
+        assertTrue(review.get(0).contains(ALICES) && review.get(0).contains("allowedAgents"), review.get(0));
+        assertFalse(review.get(0).contains("alice"), "no person in a review item");
     }
 
     @Test

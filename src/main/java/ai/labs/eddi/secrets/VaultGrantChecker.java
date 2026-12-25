@@ -33,6 +33,7 @@ import org.jboss.logging.Logger;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.net.URI;
+import java.util.function.Consumer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -307,31 +308,93 @@ public class VaultGrantChecker {
      *         the deployment itself then fails on
      */
     public Set<String> referencedTenants(String agentId, Integer agentVersion) {
+        Set<String> tenants = new LinkedHashSet<>();
+        Set<String> visitedConnections = new LinkedHashSet<>();
+        forEachConfigurationOf(agentId, agentVersion, "space-reference",
+                config -> collectTenants(config, tenants, ConnectionReference.DEFAULT_TENANT, visitedConnections));
+        return tenants;
+    }
+
+    /**
+     * Every connection the agent's configuration names in a {@code ${connection:…}}
+     * reference — in the agent document, in a step's inline configuration and in
+     * every extension configuration a step points at (API calls, MCP servers, A2A
+     * agents, LLM tasks), including those that only appear once variables are
+     * expanded. The same walk as {@link #referencedTenants(String, Integer)}, and
+     * it fails closed the same way.
+     * <p>
+     * Only what the agent names itself: a connection named from inside another
+     * connection's document is that connection's own business.
+     * <p>
+     * Feeds the check that whoever deploys an agent may use the connections it
+     * sends credentials with.
+     *
+     * @return the references, in the order found; empty when the agent does not
+     *         exist, which the deployment itself answers
+     * @throws UnverifiableReferencesException
+     *             when a configuration or a variable cannot be read
+     */
+    public Set<ConnectionReference> referencedConnections(String agentId, Integer agentVersion) {
+        Set<ConnectionReference> connections = new LinkedHashSet<>();
+        forEachConfigurationOf(agentId, agentVersion, "connection-use", config -> collectConnections(config, connections));
+        return connections;
+    }
+
+    private void collectConnections(Object config, Set<ConnectionReference> sink) {
+        List<String> unresolved = new ArrayList<>();
+        List<String> scanned = new ArrayList<>();
+        for (String value : stringValues(config)) {
+            // Twice over, as for tenants: a variable may hold a reference to another.
+            for (String expanded : withVariablesExpanded(value, ConnectionReference.DEFAULT_TENANT, unresolved)) {
+                scanned.addAll(withVariablesExpanded(expanded, ConnectionReference.DEFAULT_TENANT, unresolved));
+            }
+        }
+        if (!unresolved.isEmpty()) {
+            // A variable that could not be read may hold a reference to any connection.
+            throw new UnverifiableReferencesException("variable " + unresolved.get(0));
+        }
+        for (String text : scanned) {
+            for (ReferenceScanner.Match match : ConnectionReference.findAll(text)) {
+                sink.add(ConnectionReference.of(match));
+            }
+        }
+    }
+
+    /**
+     * Hands {@code visit} every configuration document of one agent version: the
+     * agent itself, each workflow step's inline configuration, and each extension
+     * configuration a step points at. An agent that does not exist visits nothing.
+     *
+     * @param purpose
+     *            which check is asking, for the debug line
+     * @throws UnverifiableReferencesException
+     *             when the agent, a workflow or an extension configuration cannot
+     *             be read: "could not read it" is never "it names nothing"
+     */
+    private void forEachConfigurationOf(String agentId, Integer agentVersion, String purpose, Consumer<Object> visit) {
         AgentConfiguration agentConfiguration;
         try {
             agentConfiguration = agentStore.read(agentId, agentVersion);
         } catch (ResourceNotFoundException e) {
             // Not there: nothing to deploy, and the deployment's own existence check
             // answers 404 — refusing here would turn that into a 403.
-            return Set.of();
+            return;
         } catch (Exception e) {
-            // A store failure is not "names no tenant": fail closed.
-            LOGGER.debugf("Could not read agent '%s' v%s for the space-reference check: %s", sanitize(agentId), agentVersion,
+            // A store failure is not "names nothing": fail closed.
+            LOGGER.debugf("Could not read agent '%s' v%s for the %s check: %s", sanitize(agentId), agentVersion, purpose,
                     sanitize(e.getMessage()));
             throw new UnverifiableReferencesException("agent configuration");
         }
-        Set<String> tenants = new LinkedHashSet<>();
         if (agentConfiguration == null) {
-            return tenants;
+            return;
         }
-        Set<String> visitedConnections = new LinkedHashSet<>();
-        collectTenants(agentConfiguration, tenants, ConnectionReference.DEFAULT_TENANT, visitedConnections);
+        visit.accept(agentConfiguration);
         if (agentConfiguration.getWorkflows() != null) {
             for (URI workflowUri : agentConfiguration.getWorkflows()) {
                 List<String> unreadable = new ArrayList<>();
                 WorkflowConfiguration workflow = readWorkflow(workflowUri, unreadable);
                 if (!unreadable.isEmpty()) {
-                    // Fail closed: "could not read it" is not "it names no tenant", and a
+                    // Fail closed: "could not read it" is not "it names nothing", and a
                     // workflow cached from an earlier build can still resolve whatever it
                     // names at runtime.
                     throw new UnverifiableReferencesException("workflow " + workflowUri);
@@ -342,7 +405,7 @@ public class VaultGrantChecker {
                 for (WorkflowConfiguration.WorkflowStep step : workflow.getWorkflowSteps()) {
                     Map<String, Object> inline = inlineConfiguration(step);
                     if (!inline.isEmpty()) {
-                        collectTenants(inline, tenants, ConnectionReference.DEFAULT_TENANT, visitedConnections);
+                        visit.accept(inline);
                     }
                     Object configuredUri = step.getConfig() != null ? step.getConfig().get("uri") : null;
                     if (step.getType() == null || configuredUri == null) {
@@ -355,12 +418,11 @@ public class VaultGrantChecker {
                         throw new UnverifiableReferencesException("extension configuration " + configuredUri);
                     }
                     if (extensionConfig != null) {
-                        collectTenants(extensionConfig, tenants, ConnectionReference.DEFAULT_TENANT, visitedConnections);
+                        visit.accept(extensionConfig);
                     }
                 }
             }
         }
-        return tenants;
     }
 
     /**
