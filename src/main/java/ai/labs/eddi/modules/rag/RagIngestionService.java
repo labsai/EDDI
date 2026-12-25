@@ -608,7 +608,7 @@ public class RagIngestionService {
      */
     private static void requireHeld(LeaseHandle lease, String documentName, String step) {
         if (lease != null && lease.isLost()) {
-            throw new OperatorFailureException("This instance lost the lease on document '" + sanitize(documentName) + "' before " + step
+            throw new LeaseLostException("This instance lost the lease on document '" + sanitize(documentName) + "' before " + step
                     + ", so it stopped rather than overwrite what another instance may have done meanwhile. Retry the ingestion.");
         }
     }
@@ -723,6 +723,26 @@ public class RagIngestionService {
             case SHUTTING_DOWN -> "This instance is shutting down";
             case DRAINING -> "This instance is drained and takes no new work";
         };
+    }
+
+    /**
+     * A write stopped because its document's lease could not be renewed: NATS went
+     * away, or another instance took it over. Nothing was written after that; the
+     * same write may succeed later.
+     */
+    public static final class LeaseLostException extends OperatorFailureException {
+
+        LeaseLostException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Whether this instance takes no new document lease now, because it is drained
+     * or shutting down: every write to an index would be refused here.
+     */
+    public boolean refusesNewWrites() {
+        return leases.refusesNewLeases();
     }
 
     /** What {@link #delete} did. */
@@ -943,7 +963,8 @@ public class RagIngestionService {
         requireIngestionId(ingestionId);
         String kbId = KnowledgeBaseStorage.docLibKbId(ragConfigId);
         return underDocumentLease(kbId, documentId, replaceLeaseWait, lease -> {
-            EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, KNOWLEDGE_BASE_INGESTION);
+            EmbeddingStore<TextSegment> store = VectorStoreUnreachableException
+                    .during(() -> embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, KNOWLEDGE_BASE_INGESTION));
             try {
                 removeOtherIngestions(ragConfigId, ragConfig, store, storeBinding(ragConfig, store), kbId, documentId, ingestionId, lease);
                 return DeleteOutcome.DELETED;
@@ -1226,8 +1247,8 @@ public class RagIngestionService {
         // configuration) would be replaced, discarding the index's other
         // documents, which nothing re-embeds. The write is refused instead and the
         // store keeps them. Saving such a change is refused by the RAG store.
-        EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreateKeepingDocuments(write.ragConfigId, ragConfig,
-                KNOWLEDGE_BASE_INGESTION);
+        EmbeddingStore<TextSegment> store = VectorStoreUnreachableException
+                .during(() -> embeddingStoreFactory.getOrCreateKeepingDocuments(write.ragConfigId, ragConfig, KNOWLEDGE_BASE_INGESTION));
         write.storeBinding = storeBinding(ragConfig, store);
         // Split, embed and store as separate steps, as storeAndReplace does, so the
         // lease is checked after the slow part and before the write: a lease known
@@ -1236,7 +1257,7 @@ public class RagIngestionService {
         List<TextSegment> textSegments = write.splitter.splitAll(write.documents);
         if (!textSegments.isEmpty()) {
             embeddingModelFactory.requireGranted(ragConfig, write.modelBinding, KNOWLEDGE_BASE_INGESTION);
-            Response<List<Embedding>> embedded = write.model.embedAll(textSegments);
+            Response<List<Embedding>> embedded = EmbeddingProviderUnreachableException.during(() -> write.model.embedAll(textSegments));
             write.tokenUsage = embedded.tokenUsage();
             // The store's grant again, against the binding it was built with: the
             // embedding call can take long enough for the grant to be narrowed (#1179).
@@ -1245,7 +1266,10 @@ public class RagIngestionService {
             // the write, not be discovered after it.
             embeddingStoreFactory.requireGranted(ragConfig, write.storeBinding, KNOWLEDGE_BASE_INGESTION);
             requireHeld(lease, write.documentId, "storing its chunks");
-            store.addAll(embedded.content(), textSegments);
+            VectorStoreUnreachableException.during(() -> {
+                store.addAll(embedded.content(), textSegments);
+                return null;
+            });
         }
         return store;
     }
@@ -1265,7 +1289,10 @@ public class RagIngestionService {
         embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
         requireHeld(lease, documentId, "removing its previous chunks");
         try {
-            store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
+            VectorStoreUnreachableException.during(() -> {
+                store.removeAll(documentChunks(kbId, documentId).and(metadataKey(METADATA_INGESTION_ID).isNotEqualTo(ingestionId)));
+                return null;
+            });
         } catch (UnsupportedOperationException | UnsupportedFeatureException e) {
             throw new IllegalStateException("The vector store of document index " + sanitize(ragConfigId)
                     + " cannot delete by metadata, so the document's previous chunks are still stored", e);

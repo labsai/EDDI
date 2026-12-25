@@ -6,6 +6,12 @@ package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentBusyException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
@@ -41,20 +47,29 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.time.Clock;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import com.mongodb.MongoSocketReadException;
+import com.mongodb.ServerAddress;
+import dev.langchain4j.exception.AuthenticationException;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,6 +80,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -116,38 +132,14 @@ class DocumentJobRunnerTest {
     OutlineStage outlineStage;
     StructureStage structureStage;
 
-    static final class MutableClock extends Clock {
-        Instant now;
-
-        MutableClock(Instant now) {
-            this.now = now;
-        }
-
-        void advance(Duration by) {
-            now = now.plus(by);
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
-    }
+    static final Duration SWEEP = Duration.ofSeconds(DocumentJobSchedules.SWEEP_INTERVAL_SECONDS);
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         clock = new MutableClock(NOW);
         jobs = new InMemoryDocumentJobStore();
+        jobs.written = clock::instant;
         attachments = new InMemoryAttachmentStore().put(ROOT, "big.pdf", "application/pdf", PDF, CONVERSATION);
         store = spy(attachments);
         extractor = spy(new PdfStructureExtractor());
@@ -322,6 +314,7 @@ class DocumentJobRunnerTest {
             }
         };
         jobs = dying;
+        jobs.written = clock::instant;
         Instance<IAttachmentStore> instance = mockInstance();
         service = new DocumentJobService(jobs, instance, mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
         runner = newRunner(2);
@@ -515,7 +508,7 @@ class DocumentJobRunnerTest {
     }
 
     @Test
-    @DisplayName("max-job-minutes: a run that takes too long ends FAILED with the limit named; its windows stay")
+    @DisplayName("max-job-minutes: a run that takes too long ends FAILED with the limit named; its windows stay, and a later request goes on")
     void maxJobMinutes() throws Exception {
         doAnswer(call -> {
             clock.advance(Duration.ofHours(3));
@@ -529,6 +522,105 @@ class DocumentJobRunnerTest {
         assertEquals(State.FAILED, failed.state());
         assertTrue(failed.reason().contains("eddi.documents.processing.max-job-minutes"), failed.reason());
         assertEquals(1, attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size(), "the first window is kept for a resume");
+        assertTrue(failed.reason().contains("what it read is kept"), failed.reason());
+        assertFalse(service.mayRunAgain(failed), "not at once");
+
+        // Each later run reads one more window; the last one has only the rest to do.
+        for (int stored = 2; stored <= 4; stored++) {
+            clock.advance(DocumentJobService.FIRST_COOL_DOWN);
+            assertTrue(service.mayRunAgain(read(job)), read(job).reason());
+            request(USER);
+            clock.advance(SWEEP);
+            sweeper.sweep();
+            assertEquals(stored, attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size());
+        }
+        assertEquals(4, windowReads(), "no window was read twice");
+    }
+
+    @Test
+    @DisplayName("an index stage whose provider refuses the credentials says so, without the provider's text")
+    void refusedCredentials() throws Exception {
+        DocumentJobStage refused = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.INDEX;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                throw new IllegalStateException(new AuthenticationException("401 at embed.internal, key sk-live-abc"));
+            }
+        };
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage, refused), runner,
+                clock);
+        DocumentJob job = service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT,
+                List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX), "cfg-index", new ActingAs(USER, List.of(), null), USER)).job();
+        sweeper.sweep();
+        assertEquals(State.FAILED, read(job).state());
+        assertEquals("The index stage failed: the embedding provider refused the configured credentials; an administrator has to correct them.",
+                read(job).reason());
+        assertFalse(service.mayRunAgain(read(job)));
+    }
+
+    @Test
+    @DisplayName("max-job-minutes: a run that read the document and ran out of time while indexing says so, and may go on")
+    void maxJobMinutesWhileIndexing() throws Exception {
+        DocumentJobStage slow = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.INDEX;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                clock.advance(Duration.ofHours(3));
+                context.checkTime();
+                return context.progress();
+            }
+        };
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage, slow), runner,
+                clock);
+        DocumentJob job = service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT,
+                List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX), "cfg-index", new ActingAs(USER, List.of(), null), USER)).job();
+        sweeper.sweep();
+
+        String reason = read(job).reason();
+        assertTrue(reason.startsWith("It read the document, but its time was up in the index stage ("), reason);
+        assertTrue(reason.contains("eddi.documents.processing.max-job-minutes"), reason);
+        clock.advance(DocumentJobService.FIRST_COOL_DOWN);
+        assertTrue(service.mayRunAgain(read(job)));
+    }
+
+    @Test
+    @DisplayName("max-job-minutes: a run that stored no new window is final, and does not say it goes on")
+    void maxJobMinutesWithoutProgress() throws Exception {
+        request(USER);
+        sweeper.sweep(); // every window is stored
+        DocumentJobStage slow = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.INDEX;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                clock.advance(Duration.ofHours(3));
+                context.checkTime();
+                return context.progress();
+            }
+        };
+        sweeper = new DocumentJobSweeper(jobs, service, () -> limits, metrics, () -> ME, () -> List.of(outlineStage, structureStage, slow), runner,
+                clock);
+        DocumentJob job = service.request(new Request(OwnerScope.CONVERSATION, CONVERSATION, ROOT,
+                List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX), "cfg-index", new ActingAs(USER, List.of(), null), USER)).job();
+        sweeper.sweep();
+
+        DocumentJob failed = read(job);
+        assertEquals(State.FAILED, failed.state());
+        assertTrue(failed.reason().contains("eddi.documents.processing.max-job-minutes"), failed.reason());
+        assertTrue(failed.reason().contains("before it had stored anything new"), failed.reason());
+        clock.advance(Duration.ofDays(30));
+        assertFalse(service.mayRunAgain(failed));
     }
 
     @Test
@@ -651,20 +743,276 @@ class DocumentJobRunnerTest {
     @Test
     @DisplayName("a store that cannot be written postpones the job, counting the attempt, until max-attempts ends it FAILED")
     void unwritableStoreEndsAfterMaxAttempts() throws Exception {
-        doThrow(new IAttachmentStore.AttachmentStoreException("backend unreachable")).when(store)
+        doThrow(new AttachmentStoreException("Failed to store", new SQLException("refused", "08001"))).when(store)
                 .storeDerived(any(byte[].class), anyString(), anyString(), any(Derivation.class), anyString());
         DocumentJob job = request(USER);
 
         sweeper.sweep();
         assertEquals(State.QUEUED, read(job).state());
         assertEquals(1, read(job).attempts(), "the attempt is not given back");
+        clock.advance(SWEEP);
         sweeper.sweep();
         assertEquals(State.QUEUED, read(job).state());
+        clock.advance(SWEEP);
         sweeper.sweep();
 
         DocumentJob failed = read(job);
         assertEquals(State.FAILED, failed.state());
         assertTrue(failed.reason().contains("eddi.documents.processing.max-attempts"), failed.reason());
+    }
+
+    static Stream<Arguments> storeOutages() {
+        List<Exception> failures = List.of(new AttachmentStoreException("Failed to read", new SQLException("connection lost", "08006")),
+                new MongoSocketReadException("Prematurely reached end of stream", new ServerAddress("db.internal")));
+        return failures.stream().flatMap(failure -> Stream.of("getMetadata", "findDerived").map(at -> Arguments.of(at, failure)));
+    }
+
+    /** Lets reads of the attachment store fail at {@code method}. */
+    private void breakStore(String method, Exception failure) throws Exception {
+        if ("getMetadata".equals(method)) {
+            doAnswer(call -> {
+                throw failure;
+            }).when(store).getMetadata(anyString(), anyString());
+        } else {
+            doAnswer(call -> {
+                throw failure;
+            }).when(store).findDerived(anyString(), any(), startsWith("w"), anyString());
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("storeOutages")
+    @DisplayName("a store that cannot be read postpones the job, counting the attempt; it goes on when the store is back, or fails naming it")
+    void unreadableStore(String method, Exception failure) throws Exception {
+        breakStore(method, failure);
+        DocumentJob job = request(USER);
+        sweeper.sweep();
+        assertEquals(State.QUEUED, read(job).state(), String.valueOf(read(job).reason()));
+        assertEquals(1, read(job).attempts());
+
+        store = spy(attachments); // back
+        clock.advance(SWEEP);
+        sweeper.sweep();
+        assertEquals(State.READY, read(job).state(), String.valueOf(read(job).reason()));
+    }
+
+    @Test
+    @DisplayName("a store that stays unreadable ends the job after max-attempts, and the reason names it")
+    void unreadableStoreEnds() throws Exception {
+        breakStore("findDerived", new AttachmentStoreException("Failed to read", new SQLException("refused", "08001")));
+        DocumentJob job = request(USER);
+        for (int i = 0; i < 3; i++) {
+            sweeper.sweep();
+            clock.advance(SWEEP);
+        }
+        assertEquals(State.FAILED, read(job).state());
+        assertEquals("It could not continue after 3 attempts (eddi.documents.processing.max-attempts): the document store could not be reached.",
+                read(job).reason());
+    }
+
+    static Stream<Arguments> storeAnswers() {
+        return Stream.of(Arguments.of(new AttachmentNotFoundException("gone"), ": a stored file of this document no longer exists."),
+                Arguments.of(new AttachmentAccessDeniedException("no"),
+                        ": the document may no longer be read by the conversation it was uploaded to."),
+                Arguments.of(new AttachmentTooLargeForMemoryException(2, 1),
+                        ": a stored file of this document is too large to be read at once (eddi.attachments.max-size-bytes)."),
+                Arguments.of(new AttachmentStoreException("The file records no owner."), ": the document store refused a file of this document."),
+                Arguments.of(new AttachmentDamagedException("no bytes"),
+                        ": a stored file of this document is damaged: its bytes, or a part of them, are missing or unreadable."),
+                Arguments.of(new IllegalStateException("bug"), "."));
+    }
+
+    @ParameterizedTest
+    @MethodSource("storeAnswers")
+    @DisplayName("what the store answers is no outage: a file gone, refused or too large fails the job at once")
+    void anAnswerIsNoOutage(Exception failure, String sentence) throws Exception {
+        breakStore("findDerived", failure);
+        DocumentJob job = request(USER);
+        sweeper.sweep();
+        assertEquals(State.FAILED, read(job).state());
+        assertEquals("The structure stage failed" + sentence, read(job).reason());
+        assertFalse(runner.isHeldBack(read(job)), "the queue goes on");
+    }
+
+    static Stream<Arguments> thisJobsTrouble() {
+        return Stream.of(Arguments.of(new AttachmentBusyException("Too many concurrent uploads for this source. Please retry."),
+                "another upload held the document store for too long"),
+                Arguments.of(new AttachmentStoreException("Failed to load", new NoSuchFileException("/data/blobs/x")),
+                        "a stored file of this document could not be found in the file storage"),
+                Arguments.of(new AttachmentStoreException("Failed to load", new SQLException("deadlock detected", "40P01")),
+                        "the document store could not read or write a file of this document"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("thisJobsTrouble")
+    @DisplayName("trouble with one document's file: only its job waits, a limited number of times, says why, and is not run again by later requests")
+    void onlyThisJobWaits(Exception failure, String why) throws Exception {
+        breakStore("findDerived", failure);
+        DocumentJob job = request(USER);
+        for (int i = 0; i < 3; i++) {
+            sweeper.sweep();
+            assertFalse(runner.isHeldBack(read(job)), "other jobs go on");
+            if (i < 2) {
+                assertEquals(State.QUEUED, read(job).state());
+                assertEquals(why, read(job).waitsFor());
+                clock.advance(SWEEP);
+            }
+        }
+        DocumentJob failed = read(job);
+        assertEquals("It was stopped after 3 attempts (eddi.documents.processing.max-attempts): " + why + ".", failed.reason());
+        clock.advance(Duration.ofDays(30));
+        assertFalse(service.mayRunAgain(failed));
+    }
+
+    // ------------------------------------------------------------ a check that
+    // cannot be made
+
+    /** Lets the look at the document's owner fail, as a store that went away. */
+    private void breakTheCheck(int afterCalls) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        doAnswer(call -> {
+            if (calls.incrementAndGet() > afterCalls) {
+                throw new AttachmentStoreException("Failed to read", new SQLException("connection lost", "08006"));
+            }
+            return call.callRealMethod();
+        }).when(store).rootOf(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("the store goes away while a job runs: no part is stored unchecked, the job waits with its true reason, and runs when it is back")
+    void checkCannotBeMade() throws Exception {
+        DocumentJob job = request(USER);
+        breakTheCheck(2);
+        sweeper.sweep();
+
+        DocumentJob waiting = read(job);
+        assertEquals(State.QUEUED, waiting.state(), "not RUNNING until it is stale");
+        assertEquals("the document store could not be reached", waiting.waitsFor());
+        assertEquals(1, waiting.attempts());
+        assertTrue(runner.isHeldBack(waiting));
+        assertTrue(attachments.derivedRefs(ROOT, Derivation.Kind.TEXT_PART).size() <= 1, "it stopped at the first check it could not make");
+
+        store = spy(attachments);
+        clock.advance(SWEEP);
+        sweeper.sweep();
+        assertEquals(State.READY, read(job).state());
+    }
+
+    @Test
+    @DisplayName("the store goes away on the last attempt: the job ends with the outage as its reason, and a later request runs it again")
+    void checkCannotBeMadeOnTheLastAttempt() throws Exception {
+        limits = new DocumentJobLimits(2, 1, 2, 3, 50, 1, Duration.ofMinutes(5));
+        DocumentJob job = request(USER);
+        breakTheCheck(2);
+        sweeper.sweep();
+
+        assertEquals(State.FAILED, read(job).state());
+        assertTrue(read(job).endedByOutage(), read(job).reason());
+        clock.advance(DocumentJobService.FIRST_COOL_DOWN);
+        assertTrue(service.mayRunAgain(read(job)));
+    }
+
+    @Test
+    @DisplayName("a document erased meanwhile still cancels the job, whatever state it was to get")
+    void erasedDocumentCancels() throws Exception {
+        DocumentJob job = request(USER);
+        DocumentJob claimed = jobs.claim(job.id(), ME, clock.instant()).orElseThrow();
+        doThrow(new AttachmentNotFoundException("gone")).when(store).rootOf(anyString(), anyString());
+        assertFalse(service.finish(claimed, ME, State.READY, claimed.progress(), null));
+        assertEquals(State.CANCELLED, read(job).state());
+    }
+
+    /** A job store that cannot be written while {@code down}. */
+    private static final class Unwritable extends InMemoryDocumentJobStore {
+        private boolean down;
+
+        private void check() {
+            if (down) {
+                throw new DocumentJobStoreException("Failed to write", new SQLException("refused", "08001"));
+            }
+        }
+
+        @Override
+        public synchronized boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
+            check();
+            return super.heartbeat(jobId, instanceId, claim, progress, now);
+        }
+
+        @Override
+        public synchronized boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
+            check();
+            return super.finish(jobId, instanceId, claim, terminal, progress, reason);
+        }
+
+        @Override
+        public synchronized boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
+                                             String reason) {
+            check();
+            return super.postpone(jobId, instanceId, claim, progress, countsAsAttempt, reason);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3})
+    @DisplayName("the job store itself goes away: the state is owed and written once it is back, also over the end the staleness rule wrote")
+    void stateIsOwed(int maxAttempts) throws Exception {
+        limits = new DocumentJobLimits(2, 1, 2, 3, 50, maxAttempts, Duration.ofMinutes(5));
+        var unwritable = new Unwritable();
+        jobs = unwritable;
+        jobs.written = clock::instant;
+        service = new DocumentJobService(jobs, mockInstance(), mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
+        runner = newRunner(2);
+        List<Runnable> owed = new ArrayList<>();
+        runner.later = (delay, task) -> owed.add(task);
+        DocumentJob job = request(USER);
+        DocumentJobStage meetsOutage = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.OUTLINE;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                unwritable.down = true;
+                context.heartbeat(new Progress(0, List.of(), 0, null, 0.5));
+                return context.progress();
+            }
+        };
+        DocumentJob claimed = jobs.claim(job.id(), ME, clock.instant()).orElseThrow();
+        runner.run(claimed, ME, Map.of(Stage.OUTLINE, meetsOutage, Stage.STRUCTURE, meetsOutage));
+        assertEquals(State.RUNNING, read(job).state());
+        assertEquals(1, owed.size());
+        owed.removeFirst().run();
+        assertEquals(1, owed.size(), "still down: tried again");
+
+        unwritable.down = false;
+        if (maxAttempts == 1) {
+            clock.advance(Duration.ofMinutes(10));
+            assertEquals(1, jobs.failStale(clock.instant().minus(Duration.ofMinutes(5)), 1));
+            assertEquals(DocumentJob.REASON_ATTEMPTS_EXHAUSTED, read(job).reason());
+        }
+        owed.removeFirst().run();
+        assertTrue(owed.isEmpty());
+        assertEquals(0.5, read(job).progress().costUsd(), "what was spent is not lost with the heartbeat");
+        if (maxAttempts == 1) {
+            assertEquals(State.FAILED, read(job).state());
+            assertTrue(read(job).endedByOutage(), read(job).reason());
+        } else {
+            assertEquals(State.QUEUED, read(job).state());
+            assertEquals("the document store could not be reached", read(job).waitsFor());
+        }
+    }
+
+    @Test
+    @DisplayName("a file cut off in the middle is not a store outage: the job ends at once")
+    void truncatedFileIsNoOutage() {
+        attachments = new InMemoryAttachmentStore().put(ROOT, "big.pdf", "application/pdf", Arrays.copyOf(PDF, PDF.length / 2), CONVERSATION);
+        store = spy(attachments);
+        DocumentJob job = request(USER);
+        sweeper.sweep();
+        assertEquals(1, read(job).attempts());
+        assertTrue(Set.of(State.FAILED, State.PARTIAL, State.READY).contains(read(job).state()), read(job).toString());
+        assertFalse(String.valueOf(read(job).reason()).contains("attachment store"), read(job).reason());
     }
 
     @Test

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService.Assembled;
 import ai.labs.eddi.engine.documents.summary.DocumentSummaryService.Estimate;
@@ -23,6 +24,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentManifest;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -170,7 +172,7 @@ public class DocumentSummaryTools {
         try {
             model = summaries.model(asked);
         } catch (SummaryModel.Unusable e) {
-            return "Summaries are not available: " + e.getMessage() + ".";
+            return "Summaries are not available: " + StringUtilities.endSentence(e.getMessage());
         }
         // Pinned to the version read now: a new version of the configuration is a new
         // request, never a finished job whose cache entries no longer match.
@@ -190,7 +192,7 @@ public class DocumentSummaryTools {
             try {
                 plan = DocumentSummaryService.plan(manifest.get(), request);
             } catch (PlanException e) {
-                return "Not summarized: " + e.getMessage() + ".";
+                return "Not summarized: " + StringUtilities.endSentence(e.getMessage());
             }
             sofar = DocumentSummaryService.assemble(store, root.rootRef(), conversationId, request, model, plan);
             if (sofar.complete()) {
@@ -224,7 +226,7 @@ public class DocumentSummaryTools {
             return withPartial(
                     "Not started: the summary of '" + name + "' is estimated at " + estimate.formatted() + (estimate.rough() ? " (rough)" : "")
                             + (prior > 0 ? " on top of " + DocumentSummaryService.formatUsd(prior) + " already spent on it" : "")
-                            + " for " + estimate.calls() + " model calls, above the per-document ceiling of "
+                            + forCalls(estimate) + ", above the per-document ceiling of "
                             + DocumentSummaryService.formatUsd(request.maxCostPerDocument())
                             + ". Summarize fewer units (describeDocument lists them), or ask for the ceiling "
                             + "(documents.large.summary.maxCostPerDocument) to be raised.",
@@ -246,11 +248,20 @@ public class DocumentSummaryTools {
                     name, sofar);
         }
         String cost = estimate.priced()
-                ? "estimated at " + estimate.formatted() + (estimate.rough() ? " (rough, before the document is read)" : "") + " for "
-                        + estimate.calls() + " model calls"
+                ? "estimated at " + estimate.formatted() + (estimate.rough() ? " (rough, before the document is read)" : "")
+                        + forCalls(estimate)
                 : "its cost is not known (the summary model has no price)";
         return withPartial("The summary of '" + name + "' was started in the background (" + state(requested.job()) + "), " + cost
                 + "; ask again in a later turn to get it." + previous, name, sofar);
+    }
+
+    /**
+     * {@code " for 47 model calls"}; nothing for a rough estimate. Before the
+     * document is read its units are not known, and the fewest it could have (what
+     * a rough estimate is priced with) is not how many calls the run will make.
+     */
+    private static String forCalls(Estimate estimate) {
+        return estimate.rough() ? "" : " for " + DocumentSummaryService.modelCalls(estimate.calls());
     }
 
     private Integer pageCount(ConversationListing.Entry root) {
@@ -270,7 +281,7 @@ public class DocumentSummaryTools {
 
     private static String state(DocumentJob job) {
         return switch (job.state()) {
-            case QUEUED -> "queued";
+            case QUEUED -> job.delayed() ? "delayed: " + DocumentProcessing.delay(job) : "queued";
             case RUNNING -> "running";
             default -> job.state().name().toLowerCase(Locale.ROOT);
         };

@@ -56,6 +56,8 @@ class OrgEntryPointBindingTest {
             .compile(
                     "@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*StartupEvent\\s+\\w+(\\s*,(?:[^()]|\\([^()]*\\))*)?\\)"
                             + "(\\s*throws[^{]*)?\\s*\\{");
+    private static final Pattern SHUTDOWN_OBSERVER = Pattern
+            .compile("@Observes(\\([^)]*\\))?\\s*(@Priority\\((?:[^()]|\\([^()]*\\))*\\)\\s*)?(final\\s+)?(\\w+\\.)*ShutdownEvent\\s");
     /**
      * The brace that opens a method body ends its line; one in "${config}" does
      * not.
@@ -222,6 +224,30 @@ class OrgEntryPointBindingTest {
         assertTrue(startup >= 37, "the scan found only " + startup + " StartupEvent observers; the pattern is probably broken");
         assertTrue(unbound.isEmpty(), "Start each @Scheduled method and StartupEvent observer with OrgJobs.run(\"job:…\" or "
                 + "\"startup:…\", …): a background thread has no request to bind an org from (plan §7.4): " + unbound);
+    }
+
+    /**
+     * The {@code ShutdownEvent} observers, which run on a thread without an org as
+     * well. They cannot bind through {@link OrgJobs}: what they finish belongs to
+     * the org that started it. A class listed here that has no observer is allowed,
+     * since it may get one in another change; an observer that is not listed fails.
+     */
+    private static final Map<String, String> SHUTDOWN_OBSERVERS = Map.of(
+            "AuditLedgerService", "writes one ledger for the deployment, not split by org yet",
+            "DocumentJobSweeper", "sets a flag",
+            "DocumentModalityBridge", "settles each call under the org captured when it started",
+            "GracefulShutdownService", "waits for running turns",
+            "RagSourceIngestionService", "closes its runs by id in one collection, not split by org yet",
+            "SseStreams", "closes streams");
+
+    @Test
+    void theShutdownObserversArePinnedAndEachSaysHowItTreatsTheOrg() throws IOException {
+        List<String> found = sources().stream().filter(s -> SHUTDOWN_OBSERVER.matcher(s.text()).find()).map(Source::name).sorted().toList();
+        assertTrue(found.contains("GracefulShutdownService"), "the scan misses a known observer; the pattern is probably broken: " + found);
+        List<String> unlisted = found.stream().filter(name -> !SHUTDOWN_OBSERVERS.containsKey(name)).toList();
+        assertEquals(List.of(), unlisted, "The ShutdownEvent observers changed. The shutdown "
+                + "thread has no org: work on org data must be restored to the org that started it (OrgPropagation.capture()). Add the "
+                + "class here with how it does that.");
     }
 
     /**
