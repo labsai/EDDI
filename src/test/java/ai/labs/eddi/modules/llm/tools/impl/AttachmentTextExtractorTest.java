@@ -567,7 +567,8 @@ class AttachmentTextExtractorTest {
     @DisplayName("a read that must end by a time already past does not read")
     void aPageReadEndsByTheGivenTime() throws Exception {
         var extractor = new AttachmentTextExtractor(50_000);
-        byte[] pdf = PdfFixtures.plain(2);
+        // Enough content operators for the deadline to be looked at within a page
+        byte[] pdf = PdfFixtures.linesPerPage(400, 400);
         Instant past = Instant.now().minusSeconds(1);
 
         assertThrows(AttachmentTextExtractor.AttachmentExtractionException.class, () -> extractor.extractPdfText(pdf, 1, 2, 1_000, past));
