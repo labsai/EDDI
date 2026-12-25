@@ -383,6 +383,14 @@ public class PendingToolCallBatch {
      */
     private String interimText;
     /**
+     * What the model said in the gating message of a task with output guardrails,
+     * before they screened it: in memory only, on its way from the tool loop to
+     * {@code LlmTask}, which screens it into {@link #interimText}. Never stored or
+     * served, so a path that does not screen shows no narration at all.
+     */
+    @JsonIgnore
+    private transient String unscreenedNarration;
+    /**
      * The gating assistant message on its own — the single message whose tool calls
      * this pause is about — serialized with the same {@code ChatTranscriptCodec} as
      * {@link #chatTranscriptJson}, capped at {@link #GATING_MESSAGE_MAX_BYTES}.
@@ -587,6 +595,16 @@ public class PendingToolCallBatch {
 
     public void setInterimText(String interimText) {
         this.interimText = interimText;
+    }
+
+    @JsonIgnore
+    public String getUnscreenedNarration() {
+        return unscreenedNarration;
+    }
+
+    @JsonIgnore
+    public void setUnscreenedNarration(String unscreenedNarration) {
+        this.unscreenedNarration = unscreenedNarration;
     }
 
     public ToolApprovalsConfig getEffectiveToolApprovals() {
