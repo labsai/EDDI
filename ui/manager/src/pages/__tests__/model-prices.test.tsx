@@ -159,7 +159,7 @@ describe("ModelPricesPage", () => {
 
     it("measures the file against the policy in force when it has been read", async () => {
       fireEvent.change(screen.getByTestId("model-prices-policy-select"), { target: { value: "ALLOW" } });
-      let finishReading = (_: string) => {};
+      let finishReading: (text: string) => void = () => {};
       const slow = new File([], "prices.json");
       slow.text = () => new Promise((resolve) => (finishReading = resolve));
       fireEvent.change(screen.getByTestId("model-prices-import-file"), { target: { files: [slow] } });
