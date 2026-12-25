@@ -1664,6 +1664,35 @@ it when the code path it depends on changes.
   artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
   ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
 
+### Install Folder Permissions
+
+The install folder (`EDDI_DIR` / `-EddiDir`, by default `~/.eddi`) holds the `eddi` command and
+the compose files, and it is on your `PATH`. Whoever can write there can run programs as you, so
+both installers check it before they read or run anything from it:
+
+- **Windows** — only you, SYSTEM and Administrators may open the folder. A missing folder is
+  created that way. An existing install that is open to other accounts (every folder created
+  directly on a drive, such as `C:\eddi`, inherits change rights for all users) is repaired, with a
+  list of the files to look through. Your home folder is private already and stays as it is.
+- **Linux and macOS** — the folder must be yours and only you may write to it. It stays readable,
+  because the containers read the mounted files as other users.
+
+The installer stops, with nothing changed, where repairing could be wrong: the folder or a file in
+it belongs to another account, the folder is a link, it is open to others and holds links or files
+that are not from EDDI, or a folder above it can be renamed by other accounts. The message names the
+command to run or another folder to use.
+
+`eddi update` does not do this check. **An install made with an earlier installer is repaired by
+running the current `install.ps1` or `install.sh` once more** with the same `-EddiDir` /
+`EDDI_DIR`; it keeps the settings in `.env`. By hand, on Windows (`whoami /user` prints your SID):
+
+```powershell
+icacls C:\eddi /inheritance:r /grant:r "*<your SID>:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls C:\eddi\* /reset /T
+```
+
+On Linux and macOS: `chmod -R go-w <folder>`.
+
 ### Installer Downloads
 
 `install.sh` and `install.ps1` fetch the compose files, the Keycloak realm and login

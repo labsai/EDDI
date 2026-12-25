@@ -1023,6 +1023,55 @@ else
   SCRIPT_DIR=""
 fi
 
+# ── Install folder permissions ─────────────────────────────
+#
+# The install folder holds the `eddi` command and the compose files, which the
+# installing user runs later. Whoever can write there can run programs as that
+# user, so the folder must be the user's own and writable by nobody else. It
+# stays readable: containers read the mounted files as other users.
+protect_install_dir() {
+  local me owner foreign open=""
+  me=$(id -u)
+  # A run through sudo may use a folder of the user who called it.
+  owner="$me"
+  [[ "$me" == "0" && -n "${SUDO_UID:-}" ]] && owner="$SUDO_UID"
+
+  if [[ ! -d "$EDDI_DIR" ]]; then
+    mkdir -p "$EDDI_DIR" || fail "Could not create the install folder ${EDDI_DIR}.\n     Choose a folder you can write to:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+    chmod go-w "$EDDI_DIR"
+    return 0
+  fi
+  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 ! -user "$me" ! -user "$owner")" ]]; then
+    fail "The install folder ${EDDI_DIR} belongs to another account, which could change what EDDI runs. Nothing was changed.\n     If the content is yours, take it over and re-run:  sudo chown -R \"\$(id -un)\" \"${EDDI_DIR}\"\n     Or choose another folder:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  fi
+  # The installer's content: what lies directly in the folder, and all of docs and
+  # keycloak. Anything deeper is not EDDI's (EDDI_DIR=$HOME, say).
+  _own_content() {
+    local dir
+    find -H "$EDDI_DIR" -maxdepth 1 "$@" 2>/dev/null || true
+    for dir in docs keycloak; do
+      if [[ -d "$EDDI_DIR/$dir" && ! -L "$EDDI_DIR/$dir" ]]; then find "$EDDI_DIR/$dir" "$@" 2>/dev/null || true; fi
+    done
+  }
+  foreign=$(_own_content ! -user "$me" ! -user "$owner" ! -user 0 | head -n 3 || true)
+  if [[ -n "$foreign" ]]; then
+    fail "Files in the install folder belong to another account, so EDDI cannot rely on them. Nothing was changed.\n${foreign}\n     If the content is yours, take it over and re-run:  sudo chown -R \"\$(id -un)\" \"${EDDI_DIR}\"\n     Or choose another folder:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  fi
+
+  open=$(_own_content ! -type l -perm -0002 | head -n 1 || true)
+  chmod go-w "$EDDI_DIR"
+  # Files only where the installer has put its own before.
+  if [[ -f "$EDDI_DIR/.eddi-config" ]]; then
+    _own_content ! -type l \( -perm -0002 -o -perm -0020 \) -exec chmod go-w {} +
+  fi
+  if [[ -n "$(find -H "$EDDI_DIR" -maxdepth 0 -perm -0002)" ]]; then
+    # A Windows drive under WSL or a network share: chmod succeeds and does nothing.
+    warn "${EDDI_DIR} is on a file system without Unix permissions, so other accounts may be able to change it.\n     On a shared machine use a folder in your home:  EDDI_DIR=\"\$HOME/.eddi\" bash install.sh"
+  elif [[ -n "$open" ]]; then
+    warn "Until now every account could change files in ${EDDI_DIR}; now only yours can.\n     Please look through .env, docker-compose.override.yml, docs and keycloak there for anything you did not put in."
+  fi
+}
+
 # ── Release checksums ─────────────────────────────────────
 #
 # Every file this script downloads (compose files, the Keycloak realm and theme,
@@ -3362,6 +3411,8 @@ main() {
 
   banner
   check_prerequisites
+  # Before anything in the folder is read, written or run — a running EDDI included.
+  protect_install_dir
 
   if [[ "$EDDI_ALREADY_RUNNING" == "true" ]]; then
     # EDDI is already running — skip infra, check agents

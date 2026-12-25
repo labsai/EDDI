@@ -52,7 +52,7 @@ class InstallerReleaseRefTest {
 
     private static final Path INSTALL_SH = Path.of("install.sh");
     private static final Path INSTALL_PS1 = Path.of("install.ps1");
-    private static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     /** A tag no real release has, so a pass proves the API answer was used. */
     private static final String STUB_TAG = "9.8.7";
 
@@ -487,7 +487,7 @@ class InstallerReleaseRefTest {
      * The text of the PowerShell function declared by the line starting with
      * {@code header}, through its closing brace at column 0.
      */
-    private static String psFunction(String ps1, String header) {
+    static String psFunction(String ps1, String header) {
         int start = ps1.indexOf("\n" + header);
         assertTrue(start >= 0, "install.ps1 no longer declares " + header);
         int end = ps1.indexOf("\n}\n", start + 1);
@@ -855,7 +855,7 @@ class InstallerReleaseRefTest {
                 "eddi.cmd must validate the ref and look `latest` up again on update");
     }
 
-    private record Run(int exit, String output, String config, String env) {
+    record Run(int exit, String output, String config, String env) {
         @Override
         public String toString() {
             return "exit " + exit + "; output:\n" + output + (config.isEmpty() ? "" : "\n.eddi-config:\n" + config + "\n.env:\n" + env);
@@ -1207,7 +1207,7 @@ class InstallerReleaseRefTest {
         curl.toFile().setExecutable(true, false);
     }
 
-    private static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
+    static Run execute(Path bash, String command, Path dir, Path eddiDir) throws Exception {
         ProcessBuilder builder = new ProcessBuilder(bash.toString(), "-c", command);
         builder.redirectErrorStream(true);
         Process process = builder.start();
@@ -1217,7 +1217,7 @@ class InstallerReleaseRefTest {
         return new Run(run.exit(), run.output() + "\n[curl log]\n" + fetched, run.config(), run.env());
     }
 
-    private static Run finish(Process process, Path eddiDir) throws Exception {
+    static Run finish(Process process, Path eddiDir) throws Exception {
         String output;
         try (var stream = process.getInputStream()) {
             output = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
@@ -1231,7 +1231,7 @@ class InstallerReleaseRefTest {
         return new Run(process.exitValue(), output, config, env);
     }
 
-    private static Path sandbox(String name) throws IOException {
+    static Path sandbox(String name) throws IOException {
         Path dir = Path.of("target", "installer-ref", name).toAbsolutePath();
         if (Files.exists(dir)) {
             try (var walk = Files.walk(dir)) {
@@ -1241,7 +1241,7 @@ class InstallerReleaseRefTest {
         return Files.createDirectories(dir);
     }
 
-    private static String slashed(Path path) {
+    static String slashed(Path path) {
         return path.toAbsolutePath().toString().replace('\\', '/');
     }
 
@@ -1249,7 +1249,7 @@ class InstallerReleaseRefTest {
      * Git for Windows' bash; System32\bash.exe is the WSL launcher and cannot see
      * these files.
      */
-    private static Path locateBash() {
+    static Path locateBash() {
         if (!WINDOWS) {
             return locateOnPath("bash");
         }
@@ -1267,7 +1267,7 @@ class InstallerReleaseRefTest {
         return onPath != null && !onPath.toString().toLowerCase(Locale.ROOT).contains("system32") ? onPath : null;
     }
 
-    private static Path locateOnPath(String executable) {
+    static Path locateOnPath(String executable) {
         String path = System.getenv("PATH");
         if (path == null) {
             return null;

@@ -1359,6 +1359,285 @@ EDDI_VERSION=$EddiVersion
     }
 }
 
+# -- Install folder permissions ---------------------------
+#
+# The install folder holds eddi.cmd, eddi-fetch.ps1 and the compose files, which
+# the installing user runs later, and it goes on that user's PATH. Whoever can
+# write there can run programs as that user. Inside the profile it is private
+# anyway; a folder such as C:\eddi inherits change rights for every account.
+#
+# Accounts are compared by SID, never by name: Windows translates group names.
+
+# The accounts that may hold rights in the install folder: the current user,
+# SYSTEM and Administrators.
+function Get-TrustedSid {
+    return @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+}
+
+# Accounts that administer the machine anyway: the trusted ones, TrustedInstaller,
+# the built-in Administrator and Domain Admins.
+function Test-AdministrativeSid([string]$Sid) {
+    return ((Get-TrustedSid) -contains $Sid) -or
+        $Sid -eq 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' -or
+        $Sid -match '^S-1-5-21-[\d-]+-(500|512)\z'
+}
+
+# Owner and access rules of a file or folder.
+function Get-PathSecurity([string]$Path) {
+    $sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner'
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        return New-Object System.Security.AccessControl.DirectorySecurity($Path, $sections)
+    }
+    return New-Object System.Security.AccessControl.FileSecurity($Path, $sections)
+}
+
+# The rules that let anybody else in. Not counted: CREATOR OWNER and OWNER RIGHTS
+# (they mean the owner, who is checked separately) and S-1-15 application
+# containers (they never add rights the running user does not have).
+function Get-UntrustedRule($Security) {
+    $trusted = Get-TrustedSid
+    return @($Security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and
+            $_.IdentityReference.Value -notmatch '^S-1-(3-0|3-4|15-.*)\z'
+        })
+}
+
+# Where a junction or symbolic link points to; empty for anything else, cloud
+# storage placeholders (OneDrive) included.
+function Get-LinkTarget([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.LinkType -notin @('Junction', 'SymbolicLink')) { return "" }
+    $target = [string](@($item.Target)[0])
+    if (-not [System.IO.Path]::IsPathRooted($target)) {
+        $target = Join-Path -Path (Split-Path -Path $Path -Parent) -ChildPath $target
+    }
+    return [System.IO.Path]::GetFullPath($target)
+}
+
+# Why a folder above the install folder makes it unsafe, or nothing. Whoever can
+# delete or take over a parent can replace the whole install folder, whatever its
+# own permissions are.
+function Get-ParentFolderProblem([string]$Folder) {
+    $me = (Get-TrustedSid)[0]
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue((Split-Path -Path $Folder -Parent))
+    $steps = 0
+    while ($queue.Count -gt 0 -and $steps -lt 100) {
+        $steps++
+        $path = [string]$queue.Dequeue()
+        if (-not $path) { continue }
+        $parent = Split-Path -Path $path -Parent
+        if ($parent) { $queue.Enqueue($parent) }
+        # A folder that does not exist yet is created private further down.
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $linkTarget = Get-LinkTarget $path
+        if ($linkTarget) { $queue.Enqueue($linkTarget) }
+
+        $security = Get-PathSecurity $path
+        $owner = $security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if (-not (Test-AdministrativeSid $owner)) {
+            return ("The folder $path belongs to another account ($(Get-AccountName $owner)), which could replace the install folder inside it.`n" +
+                "     An administrator can take it over, in PowerShell opened with 'Run as administrator':`n" +
+                "       icacls `"$path`" /setowner `"*S-1-5-32-544`"")
+        }
+        # ChangePermissions, TakeOwnership, DeleteSubdirectoriesAndFiles, generic all.
+        # Delete counts too, except on a drive or share, which nobody can delete or rename.
+        $dangerous = 0x40000 -bor 0x80000 -bor 0x40 -bor 0x10000000
+        if ($parent) { $dangerous = $dangerous -bor 0x10000 }
+        $sids = @(Get-UntrustedRule $security | Where-Object {
+                # Inherit-only rules apply to what is below, not to this folder.
+                -not ($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -and
+                ([int]$_.FileSystemRights -band $dangerous) -and -not (Test-AdministrativeSid $_.IdentityReference.Value)
+            } | ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique)
+        if ($sids.Count -gt 0) {
+            $names = ($sids | ForEach-Object { Get-AccountName $_ }) -join ", "
+            $remove = ($sids | ForEach-Object { "`"*$_`"" }) -join " "
+            return ("Other accounts on this machine ($names) can rename or delete the folder $path, and with it the install folder inside it.`n" +
+                "     To keep this location, take that right away from them (this affects everything in $path):`n" +
+                "       icacls `"$path`" /inheritance:d`n" +
+                "       icacls `"$path`" /grant `"*${me}:(OI)(CI)F`"`n" +
+                "       icacls `"$path`" /remove:g $remove")
+        }
+    }
+    return ""
+}
+
+# A readable name for a message; the SID itself when it has none.
+function Get-AccountName([string]$Sid) {
+    try { return (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value }
+    catch { return $Sid }
+}
+
+# What the folder and the installer's content in it look like (what lies directly in
+# it, and everything in docs and keycloak), without changing anything and without
+# following links. Anything deeper is not EDDI's: -EddiDir may be a home folder.
+function Get-InstallFolderState([string]$Folder) {
+    $state = @{ Items = @(); Links = @(); Foreign = @(); Exposed = $false; Writable = $false }
+    # WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions,
+    # TakeOwnership and the generic write rights.
+    $write = 0x2 -bor 0x4 -bor 0x10000 -bor 0x40 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($Folder)
+    while ($queue.Count -gt 0) {
+        $path = [string]$queue.Dequeue()
+        if ($path -ne $Folder) { $state.Items += $path }
+        if (Get-LinkTarget $path) { $state.Links += $path; continue }
+        $security = Get-PathSecurity $path
+        $owner = $security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if (-not (Test-AdministrativeSid $owner)) { $state.Foreign += $path; $state.ForeignOwner = $owner }
+        foreach ($rule in (Get-UntrustedRule $security)) {
+            $state.Exposed = $true
+            if ([int]$rule.FileSystemRights -band $write) { $state.Writable = $true }
+        }
+        $relative = $path.Substring($Folder.Length)
+        if ((-not $relative -or $relative -match '^\\(docs|keycloak)(\\|\z)') -and (Test-Path -LiteralPath $path -PathType Container)) {
+            Get-ChildItem -LiteralPath $path -Force | ForEach-Object { $queue.Enqueue($_.FullName) }
+        }
+    }
+    return $state
+}
+
+# A security descriptor that lets the trusted accounts in and nobody else, and
+# takes nothing from the parent folder. Built from scratch, so it writes only the
+# access rules: that needs no more than the owner of the file has.
+function New-OwnerOnlySecurity([bool]$Folder) {
+    if ($Folder) {
+        $security = New-Object System.Security.AccessControl.DirectorySecurity
+        $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    }
+    else {
+        $security = New-Object System.Security.AccessControl.FileSecurity
+        $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+    }
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($sid in (Get-TrustedSid | Select-Object -Unique)) {
+        $security.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    (New-Object System.Security.Principal.SecurityIdentifier($sid)), 'FullControl', $inherit, 'None', 'Allow')))
+    }
+    return $security
+}
+
+# Writes access rules to a file or folder; Windows PowerShell 5.1 and PowerShell 7
+# offer the call in different places.
+function Set-PathSecurity([string]$Path, $Security) {
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSObject.Methods['SetAccessControl']) { $item.SetAccessControl($Security) }
+    else { [System.IO.FileSystemAclExtensions]::SetAccessControl($item, $Security) }
+}
+
+# Creates a folder, and any missing folder above it, private from the start.
+function New-PrivateFolder([string]$Folder) {
+    $parent = Split-Path -Path $Folder -Parent
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-PrivateFolder $parent }
+    $security = New-OwnerOnlySecurity $true
+    $directory = New-Object System.IO.DirectoryInfo($Folder)
+    if ($directory.PSObject.Methods['SetAccessControl']) { [System.IO.Directory]::CreateDirectory($Folder, $security) | Out-Null }
+    else { [System.IO.FileSystemAclExtensions]::Create($directory, $security) }
+}
+
+# Makes sure only this user and the machine's administrators can change the
+# install folder. It creates a missing folder private and repairs an existing one
+# that is open to others; it stops, before changing anything, where it cannot be
+# sure that repairing is right. A private folder is left exactly as it is.
+function Protect-InstallDirectory {
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    if (-not $IsWindows -and $null -ne $IsWindows) {
+        # pwsh on Linux and macOS: as install.sh does.
+        if (-not $PSCmdlet.ShouldProcess($EddiDir, "Create the folder and allow only its owner to change it")) { return }
+        New-Item -ItemType Directory -Force -Path $EddiDir | Out-Null
+        & test -O $EddiDir
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "The install folder $EddiDir belongs to another account. Take it over (sudo chown -R `"`$(id -un)`" `"$EddiDir`"), or choose another folder with -EddiDir."
+        }
+        & chmod go-w $EddiDir
+        return
+    }
+
+    # "C:" alone would mean the current folder on that drive.
+    $wanted = if ($EddiDir -match '^[A-Za-z]:\z') { "$EddiDir\" } else { $EddiDir }
+    $folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($wanted).TrimEnd('\')
+    $elsewhere = "     Or install somewhere else, for example:  .\install.ps1 -EddiDir `"`$HOME\.eddi`""
+    if ($folder -eq [System.IO.Path]::GetPathRoot("$folder\").TrimEnd('\')) {
+        Write-Fail "The install folder cannot be a whole drive ($folder). Choose a folder on it, for example:  .\install.ps1 -EddiDir `"$folder\eddi`""
+    }
+    $me = (Get-TrustedSid)[0]
+    $private = "icacls `"$folder`" /inheritance:r /grant:r `"*${me}:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`""
+
+    # Every check comes first; nothing is changed until all of them passed.
+    $exists = Test-Path -LiteralPath $folder
+    $state = $null
+    if ($exists) {
+        if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+            Write-Fail "$folder is a file, not a folder. Choose another install folder with -EddiDir."
+        }
+        $target = Get-LinkTarget $folder
+        if ($target) {
+            Write-Fail "The install folder $folder is a link. Nothing was changed. Name the folder it points to:  .\install.ps1 -EddiDir `"$target`""
+        }
+        $state = Get-InstallFolderState $folder
+        # In a private folder a link is the user's own.
+        if ($state.Exposed -and $state.Links.Count -gt 0) {
+            Write-Fail ("The install folder is open to other accounts and contains links to other places ($(($state.Links | Select-Object -First 3) -join ', ')). Nothing was changed.`n" +
+                "     Remove the link (this keeps what it points to) and re-run the installer:`n" +
+                "       cmd /c rmdir `"$($state.Links[0])`"`n$elsewhere")
+        }
+        if ($state.Foreign.Count -gt 0) {
+            Write-Fail ("Another account ($(Get-AccountName $state.ForeignOwner)) owns $(($state.Foreign | Select-Object -First 3) -join ', '), so EDDI cannot rely on what is in the install folder. Nothing was changed.`n" +
+                "     If the content is yours, take it over in PowerShell opened with 'Run as administrator', then re-run the installer:`n" +
+                "       icacls `"$folder`" /setowner `"*S-1-5-32-544`" /T /C`n$elsewhere")
+        }
+        # Only a folder that is EDDI's own is changed: somebody's tools folder may be shared on purpose.
+        $installed = (Test-Path -LiteralPath (Join-Path $folder ".eddi-config")) -or (Test-Path -LiteralPath (Join-Path $folder "eddi.cmd"))
+        if ($state.Exposed -and $state.Items.Count -gt 0 -and -not $installed) {
+            Write-Fail ("The folder $folder is open to other accounts on this machine and holds files that are not from EDDI. Nothing was changed.`n" +
+                "     Install into a folder of its own, for example:  .\install.ps1 -EddiDir `"`$HOME\.eddi`"`n" +
+                "     Or make this folder private (this affects everything in it) and re-run the installer:`n" +
+                "       $private")
+        }
+    }
+    $problem = Get-ParentFolderProblem $folder
+    if ($problem) { Write-Fail "$problem`n     Then re-run the installer. Nothing was changed.`n$elsewhere" }
+    if ($exists -and -not $state.Exposed) { return }
+    if (-not $PSCmdlet.ShouldProcess($folder, "Allow only this user, SYSTEM and Administrators")) { return }
+
+    try {
+        if ($exists) {
+            Set-PathSecurity $folder (New-OwnerOnlySecurity $true)
+            foreach ($item in $state.Items) {
+                # Empty and unprotected: the item takes the folder's rules, and only those.
+                $inherited = if (Test-Path -LiteralPath $item -PathType Container) { New-Object System.Security.AccessControl.DirectorySecurity }
+                else { New-Object System.Security.AccessControl.FileSecurity }
+                $inherited.SetAccessRuleProtection($false, $false)
+                Set-PathSecurity $item $inherited
+            }
+        }
+        else { New-PrivateFolder $folder }
+        # Looked at again: something may have been added before the folder was closed.
+        $after = Get-InstallFolderState $folder
+        if ($after.Exposed -or $after.Links.Count -gt 0 -or $after.Foreign.Count -gt 0) {
+            throw "the folder changed while it was being protected"
+        }
+    }
+    catch {
+        Write-Fail ("Could not make the install folder $folder private ($($_.Exception.Message)).`n" +
+            "     Run this in PowerShell opened with 'Run as administrator', then re-run the installer:`n" +
+            "       $private`n$elsewhere")
+    }
+    foreach ($name in @(".env", ".eddi-config", "first-login.txt")) {
+        $file = Join-Path -Path $folder -ChildPath $name
+        if (Test-Path -LiteralPath $file -PathType Leaf) { Protect-SensitiveFile $file }
+    }
+    if ($exists) { Write-Ok "Install folder made private: only you and the administrators of this machine can open $folder" }
+    if ($exists -and $state.Writable) {
+        $review = @(Get-ChildItem -LiteralPath $folder -Force | Where-Object { $_.Name -match '^(\.env|docker-compose\..*|docs|keycloak)$' } | ForEach-Object { $_.Name })
+        if ($review.Count -gt 0) {
+            Write-Warn ("Until now other accounts could change files in $folder. The installer writes its own scripts again;`n" +
+                "     please look through these yourself for anything you did not put there: $($review -join ', ')")
+        }
+    }
+}
+
 # Creates (or empties) a file that is owner-only from the start, so a secret
 # written to it afterwards is never readable by anyone else, not even briefly.
 # pwsh on Linux/macOS: `install -m 600`, falling back to create + chmod 600 while
@@ -1395,9 +1674,8 @@ function Initialize-SensitiveFile([string]$SecurePath) {
     Protect-SensitiveFile $SecurePath
 }
 
-# Owner-only access to a file holding secrets. On Windows: drop the broad
-# Users/Everyone/Authenticated Users entries, keep SYSTEM and Administrators,
-# give the current user full control. Elsewhere (pwsh on Linux/macOS): chmod 600.
+# Owner-only access to a file holding secrets. On Windows: full control for the
+# current user, SYSTEM and Administrators, and nothing for anybody else. Elsewhere (pwsh on Linux/macOS): chmod 600.
 function Protect-SensitiveFile([string]$SecurePath) {
     # -WhatIf writes no secret (see Initialize-SensitiveFile), and on a fresh install
     # the file does not even exist yet: nothing to restrict.
@@ -1413,26 +1691,10 @@ function Protect-SensitiveFile([string]$SecurePath) {
         return
     }
     try {
-        $acl = Get-Acl $SecurePath
-        # Protect from inheritance but copy existing inherited ACEs as explicit rules
-        $acl.SetAccessRuleProtection($true, $true)
-        # Persist and re-read: until then the copied ACEs are still inherited in
-        # this object, RemoveAccessRule cannot match them, and Users /
-        # Authenticated Users would survive on first-login.txt.
-        Set-Acl -Path $SecurePath -AclObject $acl
-        $acl = Get-Acl $SecurePath
-        # Remove 'Users' and 'Everyone' groups (keep SYSTEM, Administrators, current user)
-        $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-        foreach ($rule in $acl.Access) {
-            $identity = $rule.IdentityReference.Value
-            if ($identity -match '\\(Users|Everyone|Authenticated Users)$') {
-                $acl.RemoveAccessRule($rule) | Out-Null
-            }
-        }
-        # Ensure current user has full control
-        $userRule = New-Object System.Security.AccessControl.FileSystemAccessRule($currentUser, "FullControl", "Allow")
-        $acl.AddAccessRule($userRule)
-        Set-Acl $SecurePath $acl
+        # Fresh rules rather than edited ones: whatever the file allowed before, by any
+        # name or language, is gone, and nothing is inherited.
+        Set-PathSecurity $SecurePath (New-OwnerOnlySecurity $false)
+        if ((Get-UntrustedRule (Get-PathSecurity $SecurePath)).Count -gt 0) { throw "other accounts still have access" }
     }
     catch {
         # A hard stop, not a warning. The file holds the vault master key and the
@@ -1443,11 +1705,11 @@ function Protect-SensitiveFile([string]$SecurePath) {
             "     This file holds the vault master key and admin passwords, so the installer`n" +
             "     will not continue while other accounts on this machine can read it.`n" +
             "     Fix it, then re-run the installer:`n" +
-            "       icacls `"$SecurePath`" /inheritance:r /grant:r `"$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name):F`" /grant:r `"SYSTEM:F`" /grant:r `"Administrators:F`"`n" +
+            "       icacls `"$SecurePath`" /inheritance:r /grant:r `"*$((Get-TrustedSid)[0]):F`" `"*S-1-5-18:F`" `"*S-1-5-32-544:F`"`n" +
             "     (or, in Explorer: Properties > Security > Advanced > Disable inheritance,`n" +
-            "     then remove Users / Everyone / Authenticated Users). If the file lives on`n" +
-            "     a filesystem without ACLs (FAT, exFAT, some network shares), move the`n" +
-            "     install directory to an NTFS volume (-InstallDir).")
+            "     then remove every entry but yours, SYSTEM and Administrators). If the file`n" +
+            "     lives on a filesystem without ACLs (FAT, exFAT, some network shares), move`n" +
+            "     the install directory to an NTFS volume (-EddiDir).")
     }
 }
 
@@ -2001,6 +2263,8 @@ function Install-CliWrapper {
     $cliContent = @"
 @echo off
 setlocal EnableDelayedExpansion
+rem Start docker and powershell from PATH only, never from the folder this runs in
+set "NoDefaultCurrentDirectoryInExePath=1"
 set "EDDI_DIR=$EddiDir"
 set "ENV_FILE=%EDDI_DIR%\.env"
 set "CONFIG_FILE=%EDDI_DIR%\.eddi-config"
@@ -2537,6 +2801,8 @@ $startTime = Get-Date
 try {
     Write-Banner
     Test-Prerequisites
+    # Before anything in the folder is read, written or run -- a running EDDI included.
+    Protect-InstallDirectory
 
     if ($EddiAlreadyRunning) {
         Write-Section "EDDI Already Running"
