@@ -140,6 +140,13 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
             + "cost_usd, reason, created_at, updated_at, claims, reopens";
 
+    /**
+     * Part of every write that takes a job out of RUNNING. An older instance, in a
+     * rolling upgrade or a rollback, moves a job to RUNNING without writing places,
+     * so one left on the row would collide with the job that holds it since.
+     */
+    private static final String NO_PLACES = "user_place = NULL, team_place = NULL, ";
+
     private static final String ACTIVE = "state IN ('QUEUED', 'RUNNING')";
     private static final String OF_USER = "(acting_user_id = ? OR requested_by = ?)";
     private static final String CLAIM_HELD = "id = ? AND state = 'RUNNING' AND claimed_by = ? AND claims = ?";
@@ -258,7 +265,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
                 + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
                 + (judged == null ? "" : "AND state = ? AND claims = ? AND reopens = ? AND reason IS NOT DISTINCT FROM ? ") + "RETURNING " + COLUMNS;
@@ -373,7 +381,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         }
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = ?, windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = ?, windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
                 + "reason = ?, updated_at = ? WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, terminal.name());
@@ -390,21 +399,23 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public boolean cancel(String jobId, String reason) {
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND " + ACTIVE, reason, now(),
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND " + ACTIVE, reason,
+                now(),
                 jobId) > 0;
     }
 
     @Override
     public boolean cancelQueued(String jobId, Instant updatedAt, String reason) {
         return update(
-                "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED' AND date_trunc('milliseconds', updated_at) = ?",
+                "UPDATE document_jobs SET " + NO_PLACES
+                        + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE id = ? AND state = 'QUEUED' AND date_trunc('milliseconds', updated_at) = ?",
                 reason, now(), jobId, timestamp(updatedAt)) > 0;
     }
 
     @Override
     public boolean cancelClaimed(String jobId, String instanceId, int claim, String reason) {
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+        String sql = "UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, reason);
             ps.setObject(2, now());
@@ -417,7 +428,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(),
                 timestamp(staleBefore),
                 maxAttempts);
@@ -425,7 +436,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'FAILED', reason = ?, updated_at = ? "
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'FAILED', reason = ?, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED,
                 now(),
                 timestamp(staleBefore), maxAttempts);
@@ -444,7 +455,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int cancelByRoot(String rootRef) {
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE root_ref = ? AND " + ACTIVE,
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE root_ref = ? AND " + ACTIVE,
                 DocumentJob.REASON_ROOT_DELETED, now(), rootRef);
     }
 
@@ -463,7 +474,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (userId == null) {
             return 0;
         }
-        return update("UPDATE document_jobs SET state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + OF_USER + " AND " + ACTIVE,
+        return update("UPDATE document_jobs SET " + NO_PLACES + "state = 'CANCELLED', reason = ?, updated_at = ? WHERE " + OF_USER + " AND " + ACTIVE,
                 DocumentJob.REASON_USER_ERASED, now(), userId, userId);
     }
 
@@ -643,7 +654,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                             String reason) {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
+        String sql = "UPDATE document_jobs SET " + NO_PLACES
+                + "state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
                 + "pages_total = ?, cost_usd = ?, reason = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
                 + " WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {

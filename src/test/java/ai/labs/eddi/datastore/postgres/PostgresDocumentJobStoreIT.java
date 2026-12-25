@@ -80,6 +80,12 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
         DocumentJobStoreContract.deletesOnlyReadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
     }
 
+    @Test
+    @DisplayName("a job that leaves RUNNING gives up its places, so an older instance can run it again")
+    void leavingRunningGivesUpThePlaces() throws Exception {
+        DocumentJobStoreContract.leavingRunningGivesUpThePlaces(store, PostgresDocumentJobStoreIT::writeRaw);
+    }
+
     private static void writeRaw(String id, String column, String value) throws SQLException {
         try (Connection conn = DATA_SOURCE.getConnection();
                 PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {

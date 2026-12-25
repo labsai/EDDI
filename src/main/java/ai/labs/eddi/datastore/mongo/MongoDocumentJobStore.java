@@ -117,7 +117,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_ATTEMPTS = "attempts";
     static final String F_CLAIMS = "claims";
     static final String F_REOPENS = "reopens";
-    /** {@link ClaimPlaces}; meant only while the job is RUNNING. */
+    /** {@link ClaimPlaces}; held only while the job is RUNNING. */
     static final String F_USER_PLACE = "userPlace";
     static final String F_TEAM_PLACE = "teamPlace";
     static final String F_WINDOWS_DONE = "windowsDone";
@@ -128,6 +128,13 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_REASON = "reason";
     static final String F_CREATED = "createdAt";
     static final String F_UPDATED = "updatedAt";
+
+    /**
+     * Part of every write that takes a job out of RUNNING. An older instance, in a
+     * rolling upgrade or a rollback, moves a job to RUNNING without writing places,
+     * so one left on the record would collide with the job that holds it since.
+     */
+    private static final Bson NO_PLACES = Updates.combine(Updates.set(F_USER_PLACE, null), Updates.set(F_TEAM_PLACE, null));
 
     private static final List<String> ACTIVE = DocumentJob.names(State.QUEUED, State.RUNNING);
 
@@ -270,20 +277,20 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
                 // Progress starts over; what was spent stays spent.
                 Updates.set(F_WINDOWS_DONE, 0), Updates.set(F_FAILED_WINDOWS, List.of()), Updates.set(F_PAGES_DONE, 0),
-                Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)), Updates.inc(F_REOPENS, 1));
+                Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)), Updates.inc(F_REOPENS, 1), NO_PLACES);
         Bson ended = and(eq(F_ID, jobId), in(F_STATE, REOPENABLE));
         if (judged != null) {
-            ended = and(ended, eq(F_STATE, judged.state().name()), counter(F_CLAIMS, judged.claims()), counter(F_REOPENS, judged.reopens()),
+            ended = and(ended, eq(F_STATE, judged.state().name()), readAs(F_CLAIMS, judged.claims()), readAs(F_REOPENS, judged.reopens()),
                     eq(F_REASON, judged.reason()));
         }
         return findAndUpdate(ended, update);
     }
 
     /**
-     * A counter as it was read: a job written before the count existed has none,
+     * A count as it was read: a job written before the count existed has none,
      * which reads as 0.
      */
-    private static Bson counter(String field, int value) {
+    private static Bson readAs(String field, int value) {
         return value == 0 ? in(field, 0, null) : eq(field, value);
     }
 
@@ -349,7 +356,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     public boolean finish(String jobId, String instanceId, int claim, State terminal, Progress progress, String reason) {
         requireFinishState(terminal);
         Bson update = Updates.combine(Updates.set(F_STATE, terminal.name()), progressUpdate(progress), Updates.set(F_REASON, reason),
-                Updates.set(F_UPDATED, date(Instant.now())));
+                Updates.set(F_UPDATED, date(Instant.now())), NO_PLACES);
         return updateOne(claimHeldOrFailedStale(jobId, instanceId, claim), update);
     }
 
@@ -383,7 +390,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
-                Updates.set(F_REASON, DocumentJob.REASON_INTERRUPTED), Updates.set(F_UPDATED, date(Instant.now())));
+                Updates.set(F_REASON, DocumentJob.REASON_INTERRUPTED), Updates.set(F_UPDATED, date(Instant.now())), NO_PLACES);
         return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)),
                 update);
     }
@@ -391,7 +398,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.FAILED.name()), Updates.set(F_REASON, DocumentJob.REASON_ATTEMPTS_EXHAUSTED),
-                Updates.set(F_UPDATED, date(Instant.now())));
+                Updates.set(F_UPDATED, date(Instant.now())), NO_PLACES);
         return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), gte(F_ATTEMPTS, maxAttempts)),
                 update);
     }
@@ -581,7 +588,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
                             String reason) {
         List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
-                progressUpdate(progress), Updates.set(F_REASON, reason), Updates.set(F_UPDATED, date(Instant.now()))));
+                progressUpdate(progress), Updates.set(F_REASON, reason), Updates.set(F_UPDATED, date(Instant.now())), NO_PLACES));
         if (!countsAsAttempt) {
             updates.add(Updates.inc(F_ATTEMPTS, -1));
         }
@@ -684,7 +691,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     private static Bson cancelled(String reason) {
         return Updates.combine(Updates.set(F_STATE, State.CANCELLED.name()), Updates.set(F_REASON, reason),
-                Updates.set(F_UPDATED, date(Instant.now())));
+                Updates.set(F_UPDATED, date(Instant.now())), NO_PLACES);
     }
 
     private static Bson progressUpdate(Progress progress) {

@@ -879,7 +879,11 @@ Each fire, on whichever node holds the schedule's claim:
    moves into a team library does not stop for that team's limit; and while MongoDB cannot build the unique
    indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace`, a claim takes no place and the
    running jobs are only counted. The log warns about it, at most once a minute, whenever a node has tried
-   again to build them. Jobs are accepted and started meanwhile.
+   again to build them. Jobs are accepted and started meanwhile. A job gives its places up whenever it stops
+   running. An instance of an earlier release does not do that: a job it takes out of `RUNNING`, during a
+   rolling upgrade, keeps them on its record. If such an instance starts it again while another job holds one
+   of those places, the index refuses the write, the job stays queued and that instance's queue pass ends
+   early. An instance of this release can claim it as usual.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same
@@ -896,7 +900,11 @@ Each fire, on whichever node holds the schedule's claim:
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first
    re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
-   and the runner stops.
+   and the runner stops. An index job asks once more before it removes the document's previous chunks,
+   after it got the lock on them: waiting for that lock can take so long that the job was recovered and run
+   again meanwhile, and the later run's chunks must stay. What the check cannot cover is a process that
+   stalls between it and the removal for longer than the lock lasts (without
+   `eddi.messaging.type=nats` the lock holds on one instance only).
 4. **Reconciles.** The next 100 job records and the next 25 document memory cards are compared with their
    documents, and the walk starts over after the last (each node keeps its own position, in memory). A
    job whose document is gone is cancelled, the document's chunks are deleted from every document index,

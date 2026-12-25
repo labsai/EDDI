@@ -85,6 +85,12 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
     }
 
     @Test
+    @DisplayName("a job that leaves RUNNING gives up its places, so an older instance can run it again")
+    void leavingRunningGivesUpThePlaces() throws Exception {
+        DocumentJobStoreContract.leavingRunningGivesUpThePlaces(store, MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
     @DisplayName("without the place indexes jobs are created and claimed, and only counted; the indexes are built by a later try")
     void placeIndexesMissing() {
         MongoDatabase own = mongoClient.getDatabase("eddi_test_no_places");

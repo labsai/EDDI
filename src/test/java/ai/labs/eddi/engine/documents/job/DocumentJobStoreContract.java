@@ -28,12 +28,14 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -449,6 +452,41 @@ public interface DocumentJobStoreContract {
             assertEquals(ids.get(3), mixed.next());
         } finally {
             store.deleteByRoot(root);
+        }
+    }
+
+    /**
+     * A job that leaves {@code RUNNING} gives up its places. An older instance, in
+     * a rolling upgrade or a rollback, moves a job back to {@code RUNNING} without
+     * writing places: one left on the record would collide with the job that holds
+     * it since.
+     */
+    static void leavingRunningGivesUpThePlaces(IDocumentJobStore store, RawWrite raw) throws Exception {
+        Map<String, Consumer<DocumentJob>> exits = new LinkedHashMap<>();
+        exits.put("postpone", a -> store.postpone(a.id(), a.claimedBy(), a.claims(), Progress.NONE, true, "x"));
+        exits.put("requeueStale", a -> store.requeueStale(LONG_AGO.plusSeconds(60), 3));
+        exits.put("failStale", a -> store.failStale(LONG_AGO.plusSeconds(60), 1));
+        exits.put("finish", a -> store.finish(a.id(), a.claimedBy(), a.claims(), State.READY, Progress.NONE, null));
+        exits.put("cancel", a -> store.cancel(a.id(), "no"));
+        exits.put("cancelClaimed", a -> store.cancelClaimed(a.id(), a.claimedBy(), a.claims(), "no"));
+        exits.put("cancelByRoot", a -> store.cancelByRoot(a.rootRef()));
+        exits.put("cancelByUser", a -> store.cancelByUser(a.actingAs().userId()));
+        for (var exit : exits.entrySet()) {
+            String user = fresh("user-");
+            String team = fresh("team-");
+            DocumentJob first = store.create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                    new ActingAs(user, List.of(), null), null, Instant.now()));
+            DocumentJob claimed = store.claim(first.id(), "node-a", LONG_AGO, 2, 2).orElseThrow();
+            exit.getValue().accept(claimed);
+            // cancelByUser ends every job of its user, so the next one is made afterwards.
+            DocumentJob second = store.create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                    new ActingAs(user, List.of(), null), null, Instant.now()));
+            assertTrue(store.claim(second.id(), "node-a", Instant.now(), 2, 2).isPresent(), exit.getKey());
+
+            assertDoesNotThrow(() -> raw.set(first.id(), "state", State.RUNNING.name()), exit.getKey());
+
+            store.cancel(first.id(), "done");
+            store.cancel(second.id(), "done");
         }
     }
 
