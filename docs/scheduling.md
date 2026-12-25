@@ -875,10 +875,11 @@ Each fire, on whichever node holds the schedule's claim:
    The per-user and per-team limits are part of the claim: a claimed job takes one of its user's and one of
    its team's numbered places, and a unique index gives each place to one running job. So nodes that claim
    at the same moment do not pass a limit together, and the one that finds no place leaves the job queued
-   without using an attempt. A limit can be passed for a while in three cases: a running job whose document
-   moves into a team library does not stop for that team's limit; a node still on an earlier release during a
-   rolling upgrade only counts the running jobs; and so does every node when MongoDB cannot build the unique
-   indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace` (the log warns about it, and new jobs are refused until they exist).
+   without using an attempt. A limit can be passed for a while in two cases: a running job whose document
+   moves into a team library does not stop for that team's limit; and while MongoDB cannot build the unique
+   indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace`, a claim takes no place and the
+   running jobs are only counted. The log warns about it, at most once a minute, whenever a node has tried
+   again to build them. Jobs are accepted and started meanwhile.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same

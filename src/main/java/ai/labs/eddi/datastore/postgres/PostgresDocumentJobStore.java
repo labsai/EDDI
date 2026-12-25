@@ -126,12 +126,6 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             """;
 
     /**
-     * A queued job has no place: a claim sets its own, but a node of an earlier
-     * release does not, and would run the job with one that is another's by now.
-     */
-    private static final String NO_PLACES = "user_place = NULL, team_place = NULL, ";
-
-    /**
      * The jobs of an owner scope this release knows: the sweep neither starts nor
      * fails the others, which a later release wrote.
      */
@@ -264,8 +258,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES
-                + "attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
+        String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
                 + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
                 + (judged == null ? "" : "AND state = ? AND claims = ? AND reopens = ? AND reason IS NOT DISTINCT FROM ? ") + "RETURNING " + COLUMNS;
@@ -424,7 +417,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES + "claimed_by = NULL, reason = ?, updated_at = ? "
+        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(),
                 timestamp(staleBefore),
                 maxAttempts);
@@ -650,8 +643,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                             String reason) {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES
-                + "claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
+        String sql = "UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
                 + "pages_total = ?, cost_usd = ?, reason = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
                 + " WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {

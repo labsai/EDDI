@@ -80,12 +80,6 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
         DocumentJobStoreContract.deletesOnlyReadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
     }
 
-    @Test
-    @DisplayName("a job back in the queue has no place among the running ones")
-    void queuedJobsHoldNoPlace() throws Exception {
-        DocumentJobStoreContract.queuedJobsHoldNoPlace(store, PostgresDocumentJobStoreIT::writeRaw);
-    }
-
     private static void writeRaw(String id, String column, String value) throws SQLException {
         try (Connection conn = DATA_SOURCE.getConnection();
                 PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {

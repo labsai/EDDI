@@ -34,6 +34,9 @@ import java.util.stream.Collectors;
  */
 public record ClaimPlaces(String user, String team) {
 
+    /** For a claim made while the unique indexes are missing. */
+    public static final ClaimPlaces NONE = new ClaimPlaces(null, null);
+
     /**
      * How often one claim looks for a free place. A claim that finds none keeps the
      * job queued, for the next look.
@@ -51,8 +54,8 @@ public record ClaimPlaces(String user, String team) {
      * @param ownerKey
      *            the owner
      * @param places
-     *            the places it took; both null for a job claimed by an earlier
-     *            release, which counts all the same
+     *            the places it took; {@link #NONE} for a job claimed without the
+     *            indexes, which counts all the same
      */
     public record Running(String userId, String ownerScope, String ownerKey, ClaimPlaces places) {
     }

@@ -48,6 +48,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -73,9 +74,9 @@ import static com.mongodb.client.model.Projections.include;
  * {@code (ownerKey, rootRef, stages, configHash)}: a second insert with the
  * same key fails with a duplicate-key error on whichever node runs it and is
  * answered with the stored job. Because that index is what makes
- * {@link #create} idempotent, {@code create} refuses to insert while the
- * indexes could not be created; every other method works without them. The
- * index pass is bounded by {@link #INDEX_TIMEOUT_SECONDS} and retried after
+ * {@link #create} idempotent, {@code create} refuses to insert while it could
+ * not be created; every other method works without it. The index pass is
+ * bounded by {@link #INDEX_TIMEOUT_SECONDS} and retried after
  * {@link #INDEX_RETRY_MILLIS}.
  * <p>
  * Every state change is one {@code findOneAndUpdate}/{@code updateOne}/
@@ -129,11 +130,6 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_UPDATED = "updatedAt";
 
     private static final List<String> ACTIVE = DocumentJob.names(State.QUEUED, State.RUNNING);
-    /**
-     * A queued job has no place: a claim sets its own, but a node of an earlier
-     * release does not, and would run the job with one that is another's by now.
-     */
-    private static final Bson NO_PLACES = Updates.combine(Updates.set(F_USER_PLACE, null), Updates.set(F_TEAM_PLACE, null));
 
     /**
      * The jobs of an owner scope this release knows (absent means the default): the
@@ -147,50 +143,71 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     private final MongoCollection<Document> jobs;
     private final MongoCollection<Document> pageCounts;
+    private final LongSupplier nowMillis;
     private volatile boolean indexesReady;
+    private volatile boolean keyIndexed;
+    private volatile boolean placesIndexed;
     private volatile long nextIndexAttemptAtMillis;
 
     @Inject
     public MongoDocumentJobStore(MongoDatabase database) {
+        this(database, System::currentTimeMillis);
+    }
+
+    /** With a clock (tests). */
+    MongoDocumentJobStore(MongoDatabase database, LongSupplier nowMillis) {
         this.jobs = database.getCollection(COLLECTION);
         this.pageCounts = database.getCollection(PAGES_COLLECTION);
+        this.nowMillis = nowMillis;
     }
 
     /**
-     * Creates the indexes, bounded in time; never throws.
-     *
-     * @return whether they exist
+     * Creates the indexes that are missing, bounded in time; never throws. Each
+     * group stands for itself: {@link #keyIndexed} is what {@link #create} needs,
+     * {@link #placesIndexed} what the numbered places of a claim need.
      */
-    boolean ensureIndexes() {
-        if (indexesReady || System.currentTimeMillis() < nextIndexAttemptAtMillis) {
-            return indexesReady;
+    private void ensureIndexes() {
+        if (indexesReady || nowMillis.getAsLong() < nextIndexAttemptAtMillis) {
+            return;
         }
         synchronized (this) {
-            if (indexesReady || System.currentTimeMillis() < nextIndexAttemptAtMillis) {
-                return indexesReady;
+            if (indexesReady || nowMillis.getAsLong() < nextIndexAttemptAtMillis) {
+                return;
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(INDEX_TIMEOUT_SECONDS);
-            try {
-                index(deadline, Indexes.ascending(F_OWNER_KEY, F_ROOT, F_STAGES, F_CONFIG_HASH),
-                        new IndexOptions().name("idx_document_jobs_key").unique(true));
+            keyIndexed = keyIndexed || built("new document jobs are refused",
+                    () -> index(deadline, Indexes.ascending(F_OWNER_KEY, F_ROOT, F_STAGES, F_CONFIG_HASH),
+                            new IndexOptions().name("idx_document_jobs_key").unique(true)));
+            placesIndexed = placesIndexed || built("nodes that start jobs at the same moment can pass the per-user and per-team limits", () -> {
+                place(deadline, F_USER_PLACE);
+                place(deadline, F_TEAM_PLACE);
+            });
+            boolean lookups = built("the queries of document jobs are slower", () -> {
                 index(deadline, Indexes.ascending(F_STATE, F_CREATED), new IndexOptions().name("idx_document_jobs_state_created"));
                 index(deadline, Indexes.ascending(F_STATE, F_HEARTBEAT), new IndexOptions().name("idx_document_jobs_state_heartbeat"));
                 index(deadline, Indexes.ascending(F_STATE, F_CLAIMED_BY), new IndexOptions().name("idx_document_jobs_state_claimed"));
                 index(deadline, Indexes.ascending(F_ROOT), new IndexOptions().name("idx_document_jobs_root"));
                 index(deadline, Indexes.ascending(F_USER, F_STATE), new IndexOptions().name("idx_document_jobs_user"));
                 index(deadline, Indexes.ascending(F_REQUESTED_BY), new IndexOptions().name("idx_document_jobs_requester"));
-                place(deadline, F_USER_PLACE);
-                place(deadline, F_TEAM_PLACE);
                 long remaining = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
                 pageCounts.withTimeout(remaining, TimeUnit.MILLISECONDS).createIndex(Indexes.ascending(F_PAGES_USER),
                         new IndexOptions().name("idx_document_job_pages_user"));
-                indexesReady = true;
-            } catch (RuntimeException e) {
-                nextIndexAttemptAtMillis = System.currentTimeMillis() + INDEX_RETRY_MILLIS;
-                LOGGER.warnf("Could not create the %s indexes; new document jobs are refused until a retry succeeds: %s", COLLECTION,
-                        sanitize(e.getMessage()));
+            });
+            indexesReady = keyIndexed && placesIndexed && lookups;
+            if (!indexesReady) {
+                nextIndexAttemptAtMillis = nowMillis.getAsLong() + INDEX_RETRY_MILLIS;
             }
-            return indexesReady;
+        }
+    }
+
+    /** Whether {@code build} went through; else says what follows from it. */
+    private static boolean built(String otherwise, Runnable build) {
+        try {
+            build.run();
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not create an index of %s; until a retry succeeds, %s: %s", COLLECTION, otherwise, sanitize(e.getMessage()));
+            return false;
         }
     }
 
@@ -207,8 +224,9 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public DocumentJob create(DocumentJob job) {
-        if (!ensureIndexes()) {
-            throw new DocumentJobStoreException("The " + COLLECTION + " indexes do not exist, so a new job's key cannot be kept unique");
+        ensureIndexes();
+        if (!keyIndexed) {
+            throw new DocumentJobStoreException("The key index of " + COLLECTION + " does not exist, so a new job's key cannot be kept unique");
         }
         try {
             for (int attempt = 0; attempt < 3; attempt++) {
@@ -247,8 +265,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
-        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_ATTEMPTS, 0),
-                Updates.set(F_CLAIMED_BY, null),
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
                 Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
                 // Progress starts over; what was spent stays spent.
@@ -272,8 +289,10 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
-        // Without the indexes the limits are only counted, as well as that can be done.
         ensureIndexes();
+        // Without their indexes places would not be unique, and two equal ones would
+        // keep the index from being built: such a claim takes none and only counts.
+        boolean numbered = placesIndexed;
         try {
             for (int i = 0; i < ClaimPlaces.TRIES; i++) {
                 Optional<DocumentJob> job = read(jobId).filter(found -> found.state() == State.QUEUED);
@@ -282,7 +301,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                     return Optional.empty();
                 }
                 try {
-                    Document claimed = claim(job.get(), instanceId, now, places.get());
+                    Document claimed = claim(job.get(), instanceId, now, numbered ? places.get() : ClaimPlaces.NONE);
                     if (claimed != null) {
                         return Optional.of(fromDocument(claimed));
                     }
@@ -363,7 +382,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_CLAIMED_BY, null),
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_REASON, DocumentJob.REASON_INTERRUPTED), Updates.set(F_UPDATED, date(Instant.now())));
         return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)),
                 update);
@@ -561,7 +580,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
                             String reason) {
-        List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_CLAIMED_BY, null),
+        List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
                 progressUpdate(progress), Updates.set(F_REASON, reason), Updates.set(F_UPDATED, date(Instant.now()))));
         if (!countsAsAttempt) {
             updates.add(Updates.inc(F_ATTEMPTS, -1));

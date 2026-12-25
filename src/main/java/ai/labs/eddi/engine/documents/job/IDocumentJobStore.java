@@ -102,9 +102,8 @@ public interface IDocumentJobStore {
      * no more jobs of one user, or of one team library, are {@code RUNNING} than
      * its limit says, and while there is room one of them gets it
      * ({@link ClaimPlaces}). Two things may pass a limit: a running job whose
-     * document moves to a team, which does not stop for it, and a node of an
-     * earlier release, which only counts. A store whose unique indexes could not be
-     * created only counts too.
+     * document moves to a team, which does not stop for it, and claims made while
+     * the store could not create its unique indexes, which are only counted.
      *
      * @param maxPerUser
      *            the most running jobs of the user the job acts as

@@ -453,33 +453,6 @@ public interface DocumentJobStoreContract {
     }
 
     /**
-     * For a test with raw access to the store: a job back in the queue has no
-     * place, so a node of an earlier release, which sets none, can still claim it.
-     */
-    static void queuedJobsHoldNoPlace(IDocumentJobStore store, RawWrite raw) throws Exception {
-        for (int way = 0; way < 3; way++) {
-            String user = fresh("user-");
-            DocumentJob job = store.create(queued(fresh("conv-"), fresh("root-"), user));
-            Instant started = Instant.now().minusSeconds(600);
-            DocumentJob claimed = store.claim(job.id(), "node-a", started, 1, 1).orElseThrow();
-            switch (way) {
-                case 0 -> assertTrue(store.postpone(job.id(), "node-a", claimed.claims(), Progress.NONE, true, "x"));
-                case 1 -> assertTrue(store.requeueStale(started.plusSeconds(300), 3) >= 1);
-                default -> {
-                    assertTrue(store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "x"));
-                    store.reopen(job.id(), new ActingAs(user, List.of(), null), user, Instant.now()).orElseThrow();
-                }
-            }
-            DocumentJob next = store.create(queued(fresh("conv-"), fresh("root-"), user));
-            assertTrue(store.claim(next.id(), "node-a", Instant.now(), 1, 1).isPresent());
-
-            raw.set(job.id(), "state", State.RUNNING.name());
-
-            assertEquals(2, store.countForUser(user, State.RUNNING));
-        }
-    }
-
-    /**
      * The sweep's cleanup of a deleted root that has a job of a later release too;
      * on a real store.
      */
@@ -605,6 +578,37 @@ public interface DocumentJobStoreContract {
                 }
             }
         }
+    }
+
+    @Test
+    @DisplayName("a job with a place above a limit that was lowered since counts for it, and does not take a place away")
+    default void loweredLimit() {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            List<DocumentJob> jobs = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                jobs.add(ofTeam ? teamJob(team) : created(fresh("conv-"), fresh("root-"), user));
+            }
+            List<DocumentJob> running = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                running.add(claimWithin(jobs.get(i), 3).orElseThrow());
+            }
+            // The one left has the highest place.
+            for (int i = 0; i < 2; i++) {
+                assertTrue(store().finish(jobs.get(i).id(), "node-a", running.get(i).claims(), State.READY, Progress.NONE, null));
+            }
+
+            assertTrue(claimWithin(jobs.get(3), 1).isEmpty(), "one runs");
+            assertTrue(claimWithin(jobs.get(3), 2).isPresent(), "a place is free");
+            assertTrue(claimWithin(jobs.get(4), 2).isEmpty(), "two run");
+            assertTrue(store().finish(jobs.get(2).id(), "node-a", running.get(2).claims(), State.READY, Progress.NONE, null));
+            assertTrue(claimWithin(jobs.get(4), 2).isPresent());
+        }
+    }
+
+    private Optional<DocumentJob> claimWithin(DocumentJob job, int limit) {
+        return store().claim(job.id(), "node-a", Instant.now(), limit, limit);
     }
 
     @Test
