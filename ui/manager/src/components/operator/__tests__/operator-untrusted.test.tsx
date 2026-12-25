@@ -116,7 +116,7 @@ describe.each([
     expect(screen.queryByTestId("operator-tab-history")).not.toBeInTheDocument();
     // The status panel stays so the admin can replace or unregister it, but it
     // offers nothing that would probe, deploy, undeploy or delete the agent:
-    // the id came from an editor-writable variable, so this may be anyone's agent.
+    // the registered id failed the checks, so this may be anyone's agent.
     expect(screen.getByRole("button", { name: /reconfigure/i })).toBeInTheDocument();
     expect(screen.getByTestId("operator-unverified-actions")).toBeInTheDocument();
     expect(screen.getByTestId("operator-unregister")).toBeInTheDocument();
@@ -187,7 +187,7 @@ describe.each([
 });
 
 /**
- * `config.version` is in the same editor-writable variable as the agent id, so
+ * `config.version` is in the same variable as the agent id, so
  * whoever chose the id also chose which version's descriptor would be checked.
  * The marker therefore has to hold at the version the store reports as current —
  * the one a new conversation is served by — not at the recorded one.
