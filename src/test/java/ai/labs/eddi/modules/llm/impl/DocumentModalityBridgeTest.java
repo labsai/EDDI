@@ -1203,6 +1203,25 @@ class DocumentModalityBridgeTest {
                 () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg", null));
     }
 
+    @Test
+    @DisplayName("a transcription's destination is checked again as the request is sent")
+    void transcriptionDestinationIsCheckedPerRequest() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        String baseUrl = "http://127.0.0.1:9/v1";
+        Bridge.Model model = new Bridge.Model("openai", Map.of("modelName", "whisper-1", "baseUrl", baseUrl), null, null, 0, 0.006);
+        when(registry.resolveForSideModel(eq("openai"), any(), any())).thenReturn(Map.of("baseUrl", baseUrl, "apiKey", "k"));
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        var call = DocumentModalityBridge.transcribeWith(registry, policy, model, new byte[]{1}, "audio/mpeg", null);
+        doThrow(new IllegalArgumentException("destination no longer allowed")).when(policy).validateUrl(any());
+
+        Throwable failure = assertThrows(Exception.class, call::call);
+
+        while (failure.getCause() != null) {
+            failure = failure.getCause();
+        }
+        assertEquals("destination no longer allowed", failure.getMessage());
+    }
+
     @ParameterizedTest
     @CsvSource({"true", "false"})
     @DisplayName("a reader whose access ended, or cannot be checked, while it waited for another's call gets no text")
