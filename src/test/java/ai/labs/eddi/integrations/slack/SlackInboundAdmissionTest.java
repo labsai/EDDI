@@ -343,16 +343,21 @@ class SlackInboundAdmissionTest {
         }).when(userConversationStore).readUserConversation(anyString(), anyString());
 
         var handler = handler(1, 0);
-        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-observed-1", observableMessage("1.0"), null));
+        assertEquals(Admission.ACCEPTED, handler.handleEventAsync("evt-observed-1", observableMessage("1.0"), null, IN_A_WORKSPACE));
         awaitValue(inside, 1);
         Thread.sleep(200); // the admitted handler would have returned by now if the turn ran elsewhere
 
-        assertEquals(Admission.OVERLOADED, handler.handleEventAsync("evt-observed-2", observableMessage("2.0"), null),
+        assertEquals(Admission.OVERLOADED, handler.handleEventAsync("evt-observed-2", observableMessage("2.0"), null, IN_A_WORKSPACE),
                 "the only slot is still taken by the first observer turn");
         release.countDown();
         awaitValue(processed, 1);
         assertEquals(1, peak.get(), "observer turns never run beyond max-concurrent-events");
     }
+
+    /**
+     * An observer turn names its user, and no user id is built without a workspace.
+     */
+    private static final SlackEventHandler.EventOrigin IN_A_WORKSPACE = new SlackEventHandler.EventOrigin("T1", null, null);
 
     private static HashMap<String, Object> observableMessage(String ts) {
         var event = new HashMap<String, Object>();

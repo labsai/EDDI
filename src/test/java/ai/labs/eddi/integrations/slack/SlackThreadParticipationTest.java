@@ -31,7 +31,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
@@ -382,9 +381,8 @@ class SlackThreadParticipationTest {
     }
 
     @ParameterizedTest(name = "team id {0}")
-    @NullSource
-    @ValueSource(strings = "T1")
-    @DisplayName("the id a discussion is started under is the id its starter's reply carries, with and without a team id")
+    @ValueSource(strings = {"T1", "T024BE7LD"})
+    @DisplayName("the id a discussion is started under is the id its starter's reply carries")
     void starterIsRecognised_withAndWithoutATeamId(String teamId) throws Exception {
         var origin = new SlackEventHandler.EventOrigin(teamId, null, SECRET);
         var storedOwner = new AtomicReference<String>();
@@ -635,12 +633,29 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a mapping written under the id without a workspace still counts in an owned channel, and its conversation continues")
+    void threadWithOnlyATeamlessMapping_isAnswered() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE"))
+                .thenReturn(new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-teamless"));
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("100.1"), anyString());
+        verify(conversationService).say(eq("conv-teamless"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("a mapping written before namespacing (raw Slack id) still counts, and is re-keyed rather than ignored")
     void threadWithOnlyALegacyMapping_isAnswered() throws Exception {
         String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
         when(userConversationStore.readUserConversation(intent, "U0ALICE"))
                 .thenReturn(new UserConversation(intent, "U0ALICE", Deployment.Environment.production, AGENT, "conv-1"));
         when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
 
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
 

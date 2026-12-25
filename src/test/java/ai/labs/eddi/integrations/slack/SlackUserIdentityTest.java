@@ -84,7 +84,7 @@ class SlackUserIdentityTest {
     private SlackEventHandler newHandler(ISlackApprovalRecordStore records) {
         var cacheFactory = mock(ICacheFactory.class);
         doReturn(mock(ICache.class)).when(cacheFactory).getCache(anyString(), any(Duration.class));
-        return new SlackEventHandler(mock(ChannelTargetRouter.class), mock(ObserveGate.class),
+        return new SlackEventHandler(channelTargetRouter, mock(ObserveGate.class),
                 mock(ToolCostTracker.class), slackApi, conversationService, mock(IGroupConversationService.class),
                 userConversationStore, cacheFactory,
                 new SlackConfig(SlackConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -98,8 +98,17 @@ class SlackUserIdentityTest {
     @Test
     void eddiUserId_isPrefixedAndWorkspaceQualified() {
         assertEquals("slack:T1:U0ALICE", SlackUserIdentity.eddiUserId("T1", "U0ALICE"));
-        assertEquals("slack:U0ALICE", SlackUserIdentity.eddiUserId(null, "U0ALICE"));
-        assertEquals("slack:U0ALICE", SlackUserIdentity.eddiUserId(" ", "U0ALICE"));
+    }
+
+    @Test
+    void anIdIsNeverBuiltWithoutItsWorkspace() {
+        assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId(null, "U0ALICE"));
+        assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId(" ", "U0ALICE"));
+        assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId("T1:T2", "U0ALICE"));
+        // The form an integration without a declared workspace wrote before: only for
+        // finding what was stored under it.
+        assertEquals("slack:U0ALICE", SlackUserIdentity.teamlessUserId("U0ALICE"));
+        assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.teamlessUserId("T1:U2"));
     }
 
     @Test
@@ -137,8 +146,58 @@ class SlackUserIdentityTest {
         verify(conversationService, never()).startConversation(any(), any(), any(), any());
     }
 
+    private final ChannelTargetRouter channelTargetRouter = mock(ChannelTargetRouter.class);
+
+    /**
+     * The channel of {@link #INTENT} belongs to an integration, so its threads'
+     * older mappings may be adopted.
+     */
+    private void channelIsOwned() {
+        when(channelTargetRouter.isChannelOwned("slack", "C1")).thenReturn(true);
+    }
+
+    @Test
+    void olderMapping_isNotAdoptedWhereNobodyOwnsTheChannel() throws Exception {
+        // A direct message: the sender chooses every part of the thread's key.
+        when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(
+                new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy"));
+        when(userConversationStore.readUserConversation(INTENT, "slack:" + RAW)).thenReturn(
+                new UserConversation(INTENT, "slack:" + RAW, Deployment.Environment.production, "agent-1", "conv-teamless"));
+        when(conversationService.startConversation(any(), any(), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-new", null));
+
+        assertEquals("conv-new", handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT));
+
+        verify(userConversationStore, never()).deleteUserConversation(any(), any());
+    }
+
+    @Test
+    void teamlessMapping_keepsItsConversationInAnOwnedChannel() throws Exception {
+        channelIsOwned();
+        when(userConversationStore.readUserConversation(INTENT, "slack:" + RAW)).thenReturn(
+                new UserConversation(INTENT, "slack:" + RAW, Deployment.Environment.production, "agent-1", "conv-teamless"));
+
+        assertEquals("conv-teamless", handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT));
+
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(userConversationStore).deleteUserConversation(INTENT, "slack:" + RAW);
+    }
+
+    @Test
+    void olderMapping_startedByAnotherAppIsNotAdopted() throws Exception {
+        channelIsOwned();
+        var older = new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy");
+        older.setChannelSigner("integration:someone-else");
+        when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(older);
+        when(conversationService.startConversation(any(), any(), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-new", null));
+
+        assertEquals("conv-new", handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT));
+    }
+
     @Test
     void legacyMapping_keepsItsConversationAndIsRekeyed() throws Exception {
+        channelIsOwned();
         when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(
                 new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy"));
 
@@ -155,6 +214,7 @@ class SlackUserIdentityTest {
 
     @Test
     void legacyMapping_rekeyFailureStillReturnsTheConversation() throws Exception {
+        channelIsOwned();
         when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(
                 new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy"));
         doThrow(new IResourceStore.ResourceStoreException("db down"))
@@ -294,7 +354,7 @@ class SlackUserIdentityTest {
         assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId(null, "T1:U2"));
         assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId("T1", "u123"));
         assertThrows(IllegalArgumentException.class, () -> SlackUserIdentity.eddiUserId("T1", null));
-        assertEquals("slack:U123ABC", SlackUserIdentity.eddiUserId(null, "U123ABC"));
+        assertEquals("slack:T1:U123ABC", SlackUserIdentity.eddiUserId("T1", "U123ABC"));
     }
 
     @Test

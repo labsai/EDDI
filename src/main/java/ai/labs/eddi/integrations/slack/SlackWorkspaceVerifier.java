@@ -95,6 +95,40 @@ public class SlackWorkspaceVerifier {
         if (declaredTeam == null || !TEAM_ID.matcher(declaredTeam).matches() || botToken == null || botToken.isBlank()) {
             return Outcome.REFUSED;
         }
+        Workspace workspace = workspaceOf(botToken);
+        if (workspace.outcome() == Outcome.UNAVAILABLE) {
+            return Outcome.UNAVAILABLE;
+        }
+        return declaredTeam.equals(workspace.team()) ? Outcome.VERIFIED : Outcome.REFUSED;
+    }
+
+    /**
+     * The workspace a bot token belongs to, as Slack answers it.
+     *
+     * @param outcome
+     *            {@link Outcome#VERIFIED} with the workspace in {@code team};
+     *            {@link Outcome#REFUSED} when there is no token, Slack refused it,
+     *            or its answer names no workspace; {@link Outcome#UNAVAILABLE} when
+     *            Slack could not be asked
+     * @param team
+     *            the workspace id, only with {@code VERIFIED}
+     */
+    public record Workspace(Outcome outcome, String team) {
+    }
+
+    /**
+     * Which workspace {@code botToken} was issued for — for an integration that
+     * declares no {@code teamId}: the workspace of the user ids its events create
+     * is then the one Slack names for its token, never one the event's body claims.
+     * Same cache as {@link #verify}.
+     *
+     * @param botToken
+     *            the integration's resolved bot token (without {@code Bearer })
+     */
+    public Workspace workspaceOf(String botToken) {
+        if (botToken == null || botToken.isBlank()) {
+            return new Workspace(Outcome.REFUSED, null);
+        }
         String key = digest(botToken);
         Instant now = clock.instant();
         Answer answer = answers.get(key);
@@ -104,15 +138,17 @@ public class SlackWorkspaceVerifier {
                 team = slack.workspaceOf("Bearer " + botToken);
             } catch (SlackDeliveryException e) {
                 LOGGER.warnf("Could not ask Slack which workspace an integration's bot token belongs to: %s", e.getMessage());
-                return Outcome.UNAVAILABLE;
+                return new Workspace(Outcome.UNAVAILABLE, null);
             }
+            // Only a well-formed workspace id is believed: it becomes part of a user id.
+            team = team.filter(id -> TEAM_ID.matcher(id).matches());
             if (answers.size() >= MAX_ENTRIES) {
                 answers.clear();
             }
             answer = new Answer(team, now.plus(team.isPresent() ? MATCH_TTL : REFUSAL_TTL));
             answers.put(key, answer);
         }
-        return answer.team().filter(declaredTeam::equals).isPresent() ? Outcome.VERIFIED : Outcome.REFUSED;
+        return answer.team().map(team -> new Workspace(Outcome.VERIFIED, team)).orElseGet(() -> new Workspace(Outcome.REFUSED, null));
     }
 
     private static String digest(String token) {

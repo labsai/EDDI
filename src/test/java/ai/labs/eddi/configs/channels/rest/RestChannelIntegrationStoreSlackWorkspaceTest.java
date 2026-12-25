@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +35,9 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -114,6 +117,64 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         cfg.setTargets(List.of(target));
         cfg.setDefaultTargetName("default");
         return cfg;
+    }
+
+    private SlackWorkspaceVerifier slackSays(Map<String, String> workspaceOfToken) {
+        var verifier = mock(SlackWorkspaceVerifier.class);
+        when(verifier.workspaceOf(any())).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+        workspaceOfToken.forEach((token, team) -> when(verifier.workspaceOf(token)).thenReturn(team == null
+                ? new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null)
+                : new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, team)));
+        sut.slackWorkspaceVerifier = verifier;
+        return verifier;
+    }
+
+    @Test
+    @DisplayName("an integration that declares no workspace is covered by the workspace of its token, on either side: 400")
+    void workspaceOfTheTokenCounts() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        // The stored integration declares nothing; its token belongs to TVICTIM01.
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "xoxb-victim"));
+        slackSays(Map.of("xoxb-victim", "TVICTIM01", "xoxb-mallory", "TVICTIM01", "xoxb-elsewhere", "TOTHER01"));
+
+        assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-mallory")));
+        assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", "TVICTIM01", "xoxb-mallory")));
+        verify(channelStore, never()).create(any());
+
+        // Another workspace is nobody else's business.
+        assertEquals(201, sut.createChannel(slack("elsewhere", "CELSE01", null, "xoxb-elsewhere")).getStatus());
+    }
+
+    @Test
+    @DisplayName("when Slack cannot be asked and the answer is needed, the save is refused for now: 503, nothing stored")
+    void slackUnavailableRefusesForNow() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "xoxb-victim"));
+        Map<String, String> answers = new HashMap<>();
+        answers.put("xoxb-mallory", null);
+        slackSays(answers);
+
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-mallory")));
+
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("an integration without a workspace whose token Slack does not accept is saved, and the answer says what is missing")
+    void unconfirmedWorkspaceIsSavedWithAWarning() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        slackSays(Map.of());
+
+        var response = sut.createChannel(slack("fresh", "CFRESH01", null, "xoxb-not-yet-valid"));
+
+        assertEquals(201, response.getStatus());
+        assertEquals(RestChannelIntegrationStore.WARNING_SLACK_WORKSPACE_UNCONFIRMED,
+                response.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+        assertTrue(String.valueOf(response.getEntity()).contains("platformConfig.botToken"), String.valueOf(response.getEntity()));
+
+        // Declared, or confirmed by Slack: nothing to say.
+        slackSays(Map.of("xoxb-good", "TFRESH01"));
+        assertNull(sut.createChannel(slack("fresh2", "CFRESH02", null, "xoxb-good")).getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
     }
 
     @Test

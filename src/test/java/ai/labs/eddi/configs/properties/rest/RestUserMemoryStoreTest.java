@@ -50,6 +50,47 @@ class RestUserMemoryStoreTest {
         rest = new RestUserMemoryStore(store, identity, ownershipValidator, groupMemoryAccessGuard);
     }
 
+    // === copying a Slack user's memories from the team-less id ===
+
+    private static UserMemoryEntry memory(String userId, String key) {
+        return new UserMemoryEntry("id-" + key, userId, key, "v", "fact", Visibility.global, "agent-1", List.of(), "conv-1", false, 3,
+                Instant.EPOCH, Instant.EPOCH, UserMemoryEntry.Assessment.ACCEPTED, null, List.of(), "agent-1", null);
+    }
+
+    @Test
+    @DisplayName("an administrator copies the team-less id's memories to the workspace id; existing and engine-owned entries are left")
+    void copyTeamlessSlackMemories_copiesWithoutOverwriting() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        when(store.getAllEntries("slack:U0ALICE"))
+                .thenReturn(List.of(memory("slack:U0ALICE", "likes"), memory("slack:U0ALICE", "city"), memory("slack:U0ALICE", "_gdpr_x")));
+        when(store.insertIfAbsent(argThat(e -> e != null && "likes".equals(e.key())))).thenReturn("new-id");
+        when(store.insertIfAbsent(argThat(e -> e != null && "city".equals(e.key())))).thenReturn(null);
+
+        Response response = rest.copyTeamlessSlackMemories("U0ALICE", "T024BE7LD");
+
+        assertEquals(200, response.getStatus());
+        Map<?, ?> body = (Map<?, ?>) response.getEntity();
+        assertEquals("slack:T024BE7LD:U0ALICE", body.get("to"));
+        assertEquals(1, body.get("copied"));
+        assertEquals(1, body.get("alreadyThere"));
+        assertEquals(1, body.get("notCopied"));
+        verify(store).insertIfAbsent(argThat(e -> "slack:T024BE7LD:U0ALICE".equals(e.userId()) && e.id() == null && "likes".equals(e.key())));
+        verify(store, never()).upsert(any());
+        verify(store, never()).deleteAllForUser(any());
+    }
+
+    @Test
+    @DisplayName("only an administrator copies, and only between a Slack user's own two ids")
+    void copyTeamlessSlackMemories_isForAdministratorsAndSlackIdsOnly() throws Exception {
+        assertThrows(ForbiddenException.class, () -> rest.copyTeamlessSlackMemories("U0ALICE", "T024BE7LD"));
+
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        assertEquals(400, rest.copyTeamlessSlackMemories("T1:U2", "T024BE7LD").getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", null).getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "T1:T2").getStatus());
+        verifyNoInteractions(store);
+    }
+
     // === group scoping of a recall (H3) ===
 
     @Test

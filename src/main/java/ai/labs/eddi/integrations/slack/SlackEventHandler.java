@@ -672,6 +672,9 @@ public class SlackEventHandler {
             LOGGER.warnf("Slack event with a malformed user id %s — ignoring", sanitize(slackUserId));
             return;
         }
+        if (hasNoWorkspace(origin)) {
+            return;
+        }
         SlackUser user = slackUser(origin, slackUserId);
 
         // Whether the raw text names this bot, read before the mention is stripped: a
@@ -880,7 +883,7 @@ public class SlackEventHandler {
 
         String text = (String) event.get("text");
         String slackUserId = (String) event.get("user");
-        if (!SlackUserIdentity.isValidSlackUserId(slackUserId)) {
+        if (!SlackUserIdentity.isValidSlackUserId(slackUserId) || hasNoWorkspace(origin)) {
             return false;
         }
         SlackUser user = slackUser(origin, slackUserId);
@@ -2115,13 +2118,25 @@ public class SlackEventHandler {
     record SlackUser(String slackUserId, String eddiUserId) {
     }
 
+    /**
+     * Whether an event arrived without the workspace its users are named in. The
+     * webhook refuses such an event; this is the backstop for any other way in,
+     * since no user id is built without a workspace.
+     */
+    private static boolean hasNoWorkspace(EventOrigin origin) {
+        if (origin != null && origin.teamId() != null && !origin.teamId().isBlank()) {
+            return false;
+        }
+        LOGGER.warnf("A Slack event without a confirmed workspace was ignored: no user id is built without one");
+        return true;
+    }
+
     private static SlackUser slackUser(EventOrigin origin, String slackUserId) {
-        // The workspace comes ONLY from the webhook-pinned origin.teamId() (the
-        // signing/owning integration's declared teamId, or null when unbindable).
-        // The event's own `team` field is attacker-supplied in a validly-signed
-        // event and is deliberately NOT trusted here (review residual #1) — trusting
-        // it let a forged team map a caller onto a victim's slack:<team>:<user>
-        // memories. A null teamId yields a team-less identity that reaches no victim.
+        // The workspace comes ONLY from the webhook-pinned origin.teamId(): the
+        // signing/owning integration's declared teamId, or the workspace Slack names
+        // for its bot token when it declares none. The event's own `team` field is
+        // the sender's claim and is deliberately NOT used here. Without a workspace
+        // there is no id: the webhook refuses such an event before it gets here.
         return new SlackUser(slackUserId, SlackUserIdentity.eddiUserId(origin.teamId(), slackUserId));
     }
 
@@ -2203,20 +2218,18 @@ public class SlackEventHandler {
                     route, addressed);
         }
 
-        String legacyUserId = user.slackUserId();
-        if (SlackUserIdentity.isLegacySlackUserId(legacyUserId)) {
-            UserConversation legacy = userConversationStore.readUserConversation(intent, legacyUserId);
-            if (legacy != null && legacy.getConversationId() != null) {
-                // Adopt the pre-namespacing mapping for THIS intent: the conversation
-                // keeps its raw-id owner, so its long-term memories load without any
-                // move. We deliberately do NOT move memories out of the bare Slack-id
-                // namespace here (Finding B): the raw id carries no workspace, the
-                // bare-id namespace is shared across every source, and team_id is
-                // attacker-supplied in a validly-signed event — so a standalone move
-                // would let a second integration's operator relocate a victim's
-                // legacy memories into their own namespace. Adoption is safe because
-                // it is scoped to a conversation MAPPING under this exact intent.
-                return ThreadConversation.existing(rekeyLegacyMapping(legacy, eddiUserId));
+        // Adopt the mapping this thread was stored under before ids carried their
+        // workspace: the raw Slack id, or the team-less slack:<user> an integration
+        // without a declared workspace produced. The conversation keeps the owner it
+        // was started with, so its long-term memories load without any move. Memories
+        // are deliberately never moved here: an event must not relocate anyone's
+        // data. Adoption is scoped to a conversation MAPPING under
+        // this exact intent, and only where the intent cannot be chosen by the sender
+        // (mayAdoptOlderMapping).
+        for (String olderUserId : olderUserIds(user.slackUserId())) {
+            UserConversation older = userConversationStore.readUserConversation(intent, olderUserId);
+            if (older != null && older.getConversationId() != null && mayAdoptOlderMapping(older, intent, route)) {
+                return ThreadConversation.existing(rekeyLegacyMapping(older, eddiUserId));
             }
         }
 
@@ -2353,6 +2366,55 @@ public class SlackEventHandler {
             LOGGER.debugf("Could not read the end reason of conversation %s: %s", sanitize(conversationId), e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Whether a mapping stored under an older form of the user's id — the raw id,
+     * or the id without a workspace — shows that the bot takes part in the thread.
+     * Asked for a channel that has an owner only (its caller walks that owner's
+     * targets), which is also where such a mapping may be adopted.
+     */
+    private boolean olderMappingParticipates(String intent, String slackUserId) throws IResourceStore.ResourceStoreException {
+        for (String olderUserId : olderUserIds(slackUserId)) {
+            if (countsAsLegacyParticipation(userConversationStore.readUserConversation(intent, olderUserId))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The ids a thread mapping of this Slack user may have been stored under
+     * before.
+     */
+    private static List<String> olderUserIds(String slackUserId) {
+        List<String> older = new ArrayList<>(2);
+        if (SlackUserIdentity.isLegacySlackUserId(slackUserId)) {
+            older.add(slackUserId);
+        }
+        if (SlackUserIdentity.isValidSlackUserId(slackUserId)) {
+            older.add(SlackUserIdentity.teamlessUserId(slackUserId));
+        }
+        return older;
+    }
+
+    /**
+     * Whether a thread mapping stored under an older form of the user's id may be
+     * taken over by the id the event has now.
+     * <p>
+     * Only in a channel an integration (or legacy connector) owns: the intent names
+     * the channel, the agent and the thread, and in a direct message all three are
+     * the sender's to choose, so whoever can sign events for their own app could
+     * name another person's old thread. And only a mapping the same app started —
+     * or one stored before the app was recorded, in a channel that has an owner.
+     */
+    private boolean mayAdoptOlderMapping(UserConversation older, String intent, ResolvedTarget route) {
+        String[] parts = intent == null ? new String[0] : intent.split(":");
+        if (parts.length < 3 || !channelTargetRouter.isChannelOwned("slack", parts[2])) {
+            return false;
+        }
+        String startedBy = older.getChannelSigner();
+        return startedBy == null || (route != null && startedBy.equals(channelTargetRouter.signerKeyOf(route)));
     }
 
     /**
@@ -2877,7 +2939,8 @@ public class SlackEventHandler {
         if (followUp != null && channelId.equals(followUp.channelId())) {
             return Participation.WITHOUT_LOCK;
         }
-        if (!(event.get("user") instanceof String slackUserId) || !SlackUserIdentity.isValidSlackUserId(slackUserId)) {
+        if (!(event.get("user") instanceof String slackUserId) || !SlackUserIdentity.isValidSlackUserId(slackUserId)
+                || hasNoWorkspace(origin)) {
             return null;
         }
         String eddiUserId = slackUser(origin, slackUserId).eddiUserId();
@@ -2917,8 +2980,7 @@ public class SlackEventHandler {
                     // creates it before its turn runs, so it proves nothing until
                     // Slack accepted an answer or somebody mentioned the bot.
                     if (countsAsParticipation(userConversationStore.readUserConversation(intent, eddiUserId))
-                            || (SlackUserIdentity.isLegacySlackUserId(slackUserId)
-                                    && countsAsLegacyParticipation(userConversationStore.readUserConversation(intent, slackUserId)))) {
+                            || olderMappingParticipates(intent, slackUserId)) {
                         channelTargetRouter.lockThreadTarget("slack", channelId, parentTs, target);
                         return Participation.WITHOUT_LOCK;
                     }

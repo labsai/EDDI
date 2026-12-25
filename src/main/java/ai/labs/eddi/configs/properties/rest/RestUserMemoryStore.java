@@ -13,15 +13,18 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.integrations.slack.SlackUserIdentity;
 import ai.labs.eddi.utils.PageBounds;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.jboss.logging.Logger;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import io.quarkus.security.ForbiddenException;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -118,6 +121,68 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
             LOGGER.error("Failed to get memory by key for user: " + userId, e);
             throw new InternalServerErrorException(e.getLocalizedMessage());
         }
+    }
+
+    /**
+     * Copies what an integration without a declared workspace stored under the
+     * team-less {@code slack:<user>} to {@code slack:<team>:<user>}.
+     * <p>
+     * An administrator's decision, made here and nowhere else: which workspace a
+     * team-less id belonged to is not recorded anywhere, and an event is signed by
+     * whoever configured the app that sent it, so no inbound message may ever move
+     * or copy anyone's memories. A copy, not a move: the old entries stay until the
+     * administrator deletes them, and an entry the workspace id already has wins.
+     */
+    @Override
+    public Response copyTeamlessSlackMemories(String slackUserId, String teamId) {
+        if (!ownershipValidator.isAdmin(identity)) {
+            throw new ForbiddenException("Only an administrator may copy a Slack user's memories to another id.");
+        }
+        String from;
+        String to;
+        try {
+            from = SlackUserIdentity.teamlessUserId(slackUserId);
+            to = SlackUserIdentity.eddiUserId(teamId, slackUserId);
+        } catch (IllegalArgumentException e) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "slackUserId must be a Slack user id (U… or W…) and teamId the id of its workspace (T…)."))
+                    .build();
+        }
+        int copied = 0;
+        int alreadyThere = 0;
+        int notCopied = 0;
+        try {
+            for (UserMemoryEntry entry : userMemoryStore.getAllEntries(from)) {
+                if (IUserMemoryStore.isRefusedWriteKey(entry.key())) {
+                    // Engine bookkeeping and engine-owned keys are never written as memories.
+                    notCopied++;
+                    continue;
+                }
+                var copy = new UserMemoryEntry(null, to, entry.key(), entry.value(), entry.category(), entry.visibility(),
+                        entry.sourceAgentId(), entry.groupIds(), entry.sourceConversationId(), entry.conflicted(), entry.accessCount(),
+                        entry.createdAt(), entry.updatedAt(), entry.assessment(), null, entry.sourceEntryIds(), entry.lastWriterAgentId(),
+                        entry.origin());
+                if (userMemoryStore.insertIfAbsent(copy) != null) {
+                    copied++;
+                } else {
+                    alreadyThere++;
+                }
+            }
+        } catch (IResourceStore.ResourceStoreException e) {
+            LOGGER.error("Failed to copy team-less Slack memories", e);
+            throw new InternalServerErrorException(e.getLocalizedMessage());
+        }
+        LOGGER.infof("An administrator copied %d memory entries of a Slack user from the team-less id to the workspace id "
+                + "(%d were there already, %d engine-owned entries were left out).", copied, alreadyThere, notCopied);
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("from", from);
+        answer.put("to", to);
+        answer.put("copied", copied);
+        answer.put("alreadyThere", alreadyThere);
+        answer.put("notCopied", notCopied);
+        answer.put("next", "The old entries are still stored under " + from + ". Once the person's conversations look right, remove them "
+                + "with DELETE /usermemorystore/memories/" + from + ".");
+        return Response.ok(answer).build();
     }
 
     @Override
