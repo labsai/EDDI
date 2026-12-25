@@ -18,6 +18,11 @@ describe("assertNoCssAddress", () => {
     expect(() => assertNoCssAddress(source)).toThrow(DiagramRefusedError);
   });
 
+  // A label cannot be told from a style reliably across the diagram kinds, so the text is refused as a whole; the note says "may".
+  it("refuses an address function in a label too", () => {
+    expect(() => assertNoCssAddress('flowchart LR\nA["url(resource)"] --> B')).toThrow(DiagramRefusedError);
+  });
+
   it.each([
     ["plain styles", "flowchart LR\nA-->B\nstyle A fill:#f9f,stroke:#333\nclassDef c fill:red"],
     ["a label with a web address", `flowchart LR\nA["see ${HOST}"]-->B`],

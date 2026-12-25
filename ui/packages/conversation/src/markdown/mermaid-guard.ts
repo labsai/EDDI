@@ -8,7 +8,9 @@
 
    - assertNoCssAddress: the source, before anything is parsed, and again as
      Mermaid reads it (its comments and configuration taken out). Style
-     statements and configuration reach the page as CSS.
+     statements and configuration reach the page as CSS. The whole text is read,
+     labels included: which part of it becomes a style differs between Mermaid's
+     diagram kinds, so a label that only mentions `url(…)` is refused as well.
    - assertNoPictures: the diagram as Mermaid's own parser understood it. The
      parsed model is judged, not the text, since YAML and JSON offer many
      spellings of one key.

@@ -157,7 +157,7 @@
   "conversation.stop.unreachable": "Das Anhalten hat den Server nicht erreicht. Der Zug läuft dort vielleicht weiter; öffne die Unterhaltung erneut, um zu sehen, wie er endete.",
   "conversation.diagram.label": "Diagramm",
   "conversation.diagram.source": "Quelltext des Diagramms",
-  "conversation.diagram.refused": "Dieses Diagramm wird als Quelltext angezeigt, weil es Inhalte von einer anderen Website anfordert, die nicht automatisch geladen werden.",
+  "conversation.diagram.refused": "Dieses Diagramm wird als Quelltext angezeigt, weil es möglicherweise Inhalte von einer anderen Website anfordert, zum Beispiel durch url(…) in seinem Text. Solche Inhalte werden nicht automatisch geladen.",
   "conversation.send.unknownOutcome": "⚠️ Bisher ist keine Antwort eingetroffen. Der Agent arbeitet möglicherweise noch an Ihrer Nachricht, sie bleibt deshalb oben stehen. Prüfen Sie es gleich noch einmal. Wenn Sie sie innerhalb weniger Minuten erneut senden, beantwortet der Agent sie normalerweise nicht doppelt; ist mehr Zeit vergangen, sehen Sie zuerst in der Unterhaltung nach.",
   "conversation.send.turnFailed": "⚠️ Der Agent konnte diesen Durchgang nicht abschließen. Ihre Nachricht steht oben – wiederholen Sie den Versuch, um sie erneut zu senden.",
   "conversation.send.empty": "Der Agent ist fertig geworden, ohne diese Nachricht zu beantworten. Formulieren Sie sie um oder versuchen Sie es erneut.",
