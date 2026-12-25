@@ -348,9 +348,14 @@ public class UserDirectory {
      * Turns what a person typed into the subject a grant is stored under.
      * <p>
      * Accepts {@code team:<group>}, {@code user:<name>}, or a bare name or email. A
-     * user is found by exact principal, then by username, then by verified email —
-     * in that order, so a principal that happens to look like somebody else's email
-     * still means that principal.
+     * user is found by exact principal, then by username, then by verified email.
+     * <p>
+     * <b>An address is never guessed between two people.</b> A sign-in name is
+     * chosen by its owner and can be spelled like somebody else's email address, so
+     * a bare address that is one account's principal or sign-in name and another
+     * account's <em>verified</em> email is refused, naming both. The explicit
+     * {@code user:<principal>} form is the way to say which: it means exactly that
+     * principal whenever one exists.
      *
      * @param input
      *            what was typed
@@ -379,7 +384,7 @@ public class UserDirectory {
         if (name.isEmpty()) {
             throw new BadRequestException("'user:' needs a name or email address after it.");
         }
-        return Subjects.user(resolvePrincipal(name));
+        return Subjects.user(resolve(name, trimmed.startsWith(Subjects.USER_PREFIX)));
     }
 
     /**
@@ -392,39 +397,78 @@ public class UserDirectory {
         // "user:bob" and "bob" name the same person; a caller that passes the
         // subject form must not end up with an owner literally called "user:bob".
         String trimmed = name.trim();
-        if (trimmed.startsWith(Subjects.USER_PREFIX)) {
+        boolean explicit = trimmed.startsWith(Subjects.USER_PREFIX);
+        if (explicit) {
             trimmed = Subjects.decode(trimmed.substring(Subjects.USER_PREFIX.length()).trim());
         }
+        return resolve(trimmed, explicit);
+    }
+
+    /**
+     * @param explicit
+     *            the input was written {@code user:<name>}: an exact principal then
+     *            needs no second opinion
+     */
+    private String resolve(String name, boolean explicit) {
+        String trimmed = name.trim();
         if (!isActive()) {
             // Nothing is recorded, so nothing can be checked. The caller gets exactly
             // what it asked for, which is the behaviour before the directory existed.
             return trimmed;
         }
         Optional<DirectoryUser> exact = store.find(trimmed);
-        if (exact.isPresent()) {
+        boolean address = trimmed.contains("@");
+        if (exact.isPresent() && (explicit || !address)) {
             return exact.get().principal();
         }
         List<DirectoryUser> byUsername = store.findByUsername(trimmed);
+        if (address) {
+            return resolveAddress(trimmed, exact, byUsername, store.findByVerifiedEmail(trimmed));
+        }
         if (byUsername.size() == 1) {
             return byUsername.get(0).principal();
         }
         if (byUsername.size() > 1) {
             throw ambiguous(trimmed, byUsername);
         }
-        if (trimmed.contains("@")) {
-            List<DirectoryUser> byEmail = store.findByVerifiedEmail(trimmed);
-            if (byEmail.size() == 1) {
-                return byEmail.get(0).principal();
-            }
-            if (byEmail.size() > 1) {
-                throw ambiguous(trimmed, byEmail);
-            }
-            throw new BadRequestException("Nobody with the verified email address '" + trimmed + "' has signed in to EDDI yet. A person "
+        throw new BadRequestException("Nobody called '" + trimmed + "' has signed in to EDDI yet. A person has to sign in once before "
+                + "anything can be shared with them — ask them to open EDDI, then try again. Check the spelling, too.");
+    }
+
+    /**
+     * The one person an address means, looked at from all three sides at once: the
+     * account whose principal it is, the accounts whose sign-in name it is, and the
+     * accounts whose verified email it is.
+     */
+    private String resolveAddress(String address, Optional<DirectoryUser> exact, List<DirectoryUser> byUsername,
+                                  List<DirectoryUser> byVerifiedEmail) {
+        Map<String, DirectoryUser> named = new LinkedHashMap<>();
+        exact.ifPresent(user -> named.put(user.principal(), user));
+        byUsername.forEach(user -> named.putIfAbsent(user.principal(), user));
+        Map<String, DirectoryUser> verified = new LinkedHashMap<>();
+        byVerifiedEmail.forEach(user -> verified.putIfAbsent(user.principal(), user));
+
+        Map<String, DirectoryUser> everyone = new LinkedHashMap<>(named);
+        verified.forEach(everyone::putIfAbsent);
+        if (everyone.size() == 1) {
+            return everyone.keySet().iterator().next();
+        }
+        if (everyone.isEmpty()) {
+            throw new BadRequestException("Nobody with the verified email address '" + address + "' has signed in to EDDI yet. A person "
                     + "has to sign in once before anything can be shared with them — and only an address their identity provider has "
                     + "verified can be used to find them. Ask them to open EDDI, or share using their username.");
         }
-        throw new BadRequestException("Nobody called '" + trimmed + "' has signed in to EDDI yet. A person has to sign in once before "
-                + "anything can be shared with them — ask them to open EDDI, then try again. Check the spelling, too.");
+        if (verified.isEmpty() || named.keySet().equals(verified.keySet())) {
+            throw ambiguous(address, List.copyOf(everyone.values()));
+        }
+        // Different people on the two sides. Guessing would hand the share to
+        // whoever picked the address as a name.
+        List<String> choices = new ArrayList<>();
+        verified.keySet().stream().limit(3).forEach(principal -> choices.add("user:" + principal + " (verified email address)"));
+        named.keySet().stream().filter(principal -> !verified.containsKey(principal)).limit(3)
+                .forEach(principal -> choices.add("user:" + principal + " (uses it as a sign-in name)"));
+        throw new BadRequestException("'" + address + "' is the verified email address of one person and the sign-in name of another, so "
+                + "nothing was shared. Say which one you mean: " + String.join(" or ", choices) + ".");
     }
 
     private String resolveTeam(String group, CallerSpaces caller, boolean callerIsAdmin) {
