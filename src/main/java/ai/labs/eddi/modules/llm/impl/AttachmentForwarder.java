@@ -839,6 +839,7 @@ public class AttachmentForwarder {
             return processPart(att, selector, name, conversationId, capabilities, aggregate, extracts, errors, withheld,
                     documents, blocks);
         }
+        Instant until = null;
         if (isPdf && blocks != null && expands(att, documents)) {
             // Decided before the bytes are charged: a file that expands is never sent
             // whole, so only what goes into the message counts against the budget.
@@ -849,6 +850,12 @@ public class AttachmentForwarder {
             if (expanded != null) {
                 return expanded;
             }
+            // Reading its units failed: as for a part, its text is not read once the turn's
+            // time is used, and else in what is left of it.
+            if (!capabilities.documents() && blocks.time().turnTimeUsed()) {
+                return List.of(note(errors, name, mime, att.getSizeBytes(), "this turn has no time left to read it"));
+            }
+            until = blocks.time().turnEnds();
         }
 
         if (isWithheld(att, withheld, conversationId)) {
@@ -884,11 +891,11 @@ public class AttachmentForwarder {
                 return List.of(PdfFileContent.from(Base64.getEncoder().encodeToString(bytes), att.getMimeType()));
             }
             return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors,
-                    "PDF text-extracted (model has no native document support)"));
+                    "PDF text-extracted (model has no native document support)", until));
         }
 
         if (textExtractor.canExtractText(att.getMimeType())) {
-            return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors, "inlined as text"));
+            return List.of(extractInline(bytes, att.getMimeType(), name, extracts, errors, "inlined as text", null));
         }
 
         if (isAudio) {
@@ -1633,9 +1640,11 @@ public class AttachmentForwarder {
     }
 
     private Content extractInline(byte[] bytes, String mime, String name,
-                                  List<String> extracts, List<String> errors, String outcome) {
+                                  List<String> extracts, List<String> errors, String outcome, Instant until) {
         try {
-            String text = textExtractor.extractText(bytes, mime);
+            String text = until == null
+                    ? textExtractor.extractText(bytes, mime)
+                    : textExtractor.extractPdfText(bytes, textExtractor.getDefaultMaxChars(), until);
             if (text == null || text.isBlank()) {
                 return note(errors, name, mime, bytes.length, "no extractable text");
             }

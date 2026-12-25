@@ -294,13 +294,22 @@ public class AttachmentTextExtractor {
      * Extract all text from a PDF, capped to {@code maxChars}.
      */
     public String extractPdfText(byte[] pdfBytes, int maxChars) throws AttachmentExtractionException {
-        int cap = maxChars > 0 ? maxChars : defaultMaxChars;
-        return withDecodeBudget(pdfBytes, "Failed to extract text from PDF", () -> extractAllPages(pdfBytes, cap));
+        return extractPdfText(pdfBytes, maxChars, null);
     }
 
-    private String extractAllPages(byte[] pdfBytes, int cap) throws IOException {
+    /**
+     * {@link #extractPdfText(byte[], int)} for a read that must end by
+     * {@code until}.
+     */
+    public String extractPdfText(byte[] pdfBytes, int maxChars, Instant until) throws AttachmentExtractionException {
+        int cap = maxChars > 0 ? maxChars : defaultMaxChars;
+        return withDecodeBudget(pdfBytes, "Failed to extract text from PDF", until,
+                () -> extractAllPages(pdfBytes, cap, atMost(EXTRACTION_DEADLINE, until)));
+    }
+
+    private String extractAllPages(byte[] pdfBytes, int cap, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
-            PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, EXTRACTION_DEADLINE, (long) cap + GLYPH_SLACK);
+            PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, deadline, (long) cap + GLYPH_SLACK);
             // Stop at the page cap: a document with tens of thousands of pages would
             // otherwise have every page extracted into memory before the character
             // cap trims the result. Extracting only up to the cap bounds both.

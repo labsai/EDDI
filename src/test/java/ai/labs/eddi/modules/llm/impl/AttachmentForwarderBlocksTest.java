@@ -569,6 +569,29 @@ class AttachmentForwarderBlocksTest {
         }
 
         @Test
+        @DisplayName("a whole file whose read ran out of the turn's time is not read again for its text; with time left it is, until the turn ends")
+        void flatTextAfterAFailedRead() throws Exception {
+            structure = spy(structure);
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "reading it took too long")).when(structure).blocks(any(),
+                    any(), any(), any(), any(), any(), any(), any());
+            attach(whole());
+            var extractor = spy(new AttachmentTextExtractor(50_000));
+            var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), extractor, mock(OutboundHttp.class),
+                    new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
+
+            memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() - 1_000);
+            String sent = unfenced(send(forwarder, false, false, config(EXPAND)).getFirst());
+            assertTrue(sent.contains("not forwarded: this turn has no time left to read it."), sent);
+
+            long end = System.currentTimeMillis() + 300_000;
+            memory.setTurnAbandonedAtEpochMs(end);
+            assertTrue(unfenced(send(forwarder, false, false, config(EXPAND)).getFirst()).contains("Text on page 5"));
+            var until = ArgumentCaptor.forClass(Instant.class);
+            verify(extractor).extractPdfText(any(), anyInt(), until.capture());
+            assertTrue(Math.abs(until.getValue().toEpochMilli() - end) < 5_000, until.getValue().toString());
+        }
+
+        @Test
         @DisplayName("without AUTO_EXPAND a whole file for a text model is its flat text, as before")
         void flatTextStays() {
             attach(whole());

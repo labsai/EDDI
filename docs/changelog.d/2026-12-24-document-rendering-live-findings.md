@@ -45,7 +45,7 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 
 ### After the second review
 
-- **A read that ran out of the turn's time starts no other one.** A PDF part whose blocks could not be read was read again for its text, and a part of a file without a recorded page count was read twice more to resolve it, without the turn's bound. Once the turn has no time left neither starts, and the part keeps its reason; with time left the second read ends with the turn. Reads no turn waits for are unchanged.
+- **A read that ran out of the turn's time starts no other one.** A PDF part, or a whole file sent in its units, whose blocks could not be read was read again for its text, and a part of a file without a recorded page count was read twice more to resolve it, without the turn's bound. Once the turn has no time left neither starts, and the part keeps its reason; with time left the second read ends with the turn. Reads no turn waits for are unchanged.
 - **A description two readers share reaches only a reader who may still see the file.** A reader that joined a running call got its text although its grant ended while it waited. It now asks the store again, and gets nothing when access is refused or the store does not answer.
 - A reader that gave up no longer keeps another turn's cancelled call running, and a pass with no text budget left does not wait for a call whose text it could not use.
 - A render abandoned between two pages no longer records the next page as too slow, a read allowed no rendering does not open the file in the renderer, and how a background job ended is taken from one read of the job.
