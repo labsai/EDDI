@@ -48,7 +48,8 @@ public interface IRestModelPriceCatalog {
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed("eddi-admin")
-    @Operation(summary = "Replace the price catalog", description = "Replaces the whole catalog. Send the revision you read, as "
+    @Operation(summary = "Replace the price catalog", description = "Replaces the whole catalog, so unpricedPolicy and entries "
+            + "are both required; a body that leaves one out is refused. Send the revision you read, as "
             + "If-Match or as the document's revision: a different stored revision answers 409. At most 500 entries; model "
             + "patterns allow '*' only as a leading or trailing wildcard; prices are 0..10000 USD per 1M tokens.")
     @APIResponse(responseCode = "200", description = "The stored catalog.")
@@ -56,7 +57,7 @@ public interface IRestModelPriceCatalog {
     @APIResponse(responseCode = "409", description = "The catalog changed since the given revision; currentRevision is returned.")
     Response replaceCatalog(@Parameter(description = "The revision the edit was based on")
     @HeaderParam("If-Match") String ifMatch,
-                            ModelPriceCatalog catalog);
+                            ModelPriceCatalogUpdate catalog);
 
     @GET
     @Path("/resolve")

@@ -16,7 +16,15 @@ import {
   type ModelPriceEntry,
   type UnpricedPolicy,
 } from "@eddi/app-kit/lib/api/model-prices";
-import { entryProblems, isStale, mergeReference, parseCatalogImport, type ReferenceMerge } from "@/lib/model-prices";
+import {
+  entryProblems,
+  isStale,
+  loosensPolicy,
+  mergeReference,
+  parseCatalogImport,
+  UnknownUnpricedPolicyError,
+  type ReferenceMerge,
+} from "@/lib/model-prices";
 
 const EMPTY_ENTRY: ModelPriceEntry = { provider: "", model: "" };
 
@@ -44,6 +52,8 @@ export function ModelPricesPage() {
   const [editing, setEditing] = useState<{ index: number | null; entry: ModelPriceEntry } | null>(null);
   const [wantReference, setWantReference] = useState(false);
   const [preview, setPreview] = useState<ReferenceMerge | null>(null);
+  // The policy an import replaced with a looser one, until it is saved, kept or changed again.
+  const [loosenedFrom, setLoosenedFrom] = useState<UnpricedPolicy | null>(null);
   const reference = useReferencePrices(wantReference);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -98,6 +108,7 @@ export function ModelPricesPage() {
         if (formRef.current === submitted) {
           setForm(stored);
           setPreview(null);
+          setLoosenedFrom(null);
           setDirty(false);
         } else {
           // edited while the save was in flight: keep those edits, on top of the stored revision
@@ -120,6 +131,7 @@ export function ModelPricesPage() {
     setDirty(false);
     setConflict(false);
     setPreview(null);
+    setLoosenedFrom(null);
     void refetch();
   }, [refetch]);
 
@@ -154,10 +166,23 @@ export function ModelPricesPage() {
     if (!file || !form) return;
     try {
       const parsed = parseCatalogImport(await file.text());
-      update({ entries: parsed.entries, unpricedPolicy: parsed.unpricedPolicy });
+      update(parsed);
+      if (parsed.unpricedPolicy) {
+        // Measured against the strictest policy this edit started from, so a second import cannot hide the first.
+        const before = loosenedFrom ?? form.unpricedPolicy;
+        setLoosenedFrom(loosensPolicy(before, parsed.unpricedPolicy) ? before : null);
+      }
       toast.success(t("modelPrices.imported", "Imported — review and save"));
-    } catch {
-      toast.error(t("modelPrices.importFailed", "That file is not a price catalog"));
+    } catch (e) {
+      toast.error(
+        e instanceof UnknownUnpricedPolicyError
+          ? t(
+              "modelPrices.importUnknownPolicy",
+              "Nothing was imported: the file sets unpricedPolicy to \"{{policy}}\". Change it to ALLOW, REFUSE_WHEN_BUDGETED or REFUSE, or remove it to keep the current policy.",
+              { policy: e.policy },
+            )
+          : t("modelPrices.importFailed", "That file is not a price catalog"),
+      );
     }
   };
 
@@ -278,7 +303,10 @@ data-testid="model-prices-import"
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <select
             value={form.unpricedPolicy}
-            onChange={(e) => update({ unpricedPolicy: e.target.value as UnpricedPolicy })}
+            onChange={(e) => {
+              update({ unpricedPolicy: e.target.value as UnpricedPolicy });
+              setLoosenedFrom(null);
+            }}
             className="h-9 rounded-md border border-input bg-background px-2 text-sm"
             aria-label={t("modelPrices.policyTitle", "Unpriced calls")}
             disabled={!isAdmin}
@@ -299,6 +327,33 @@ data-testid="model-prices-policy-select"
             </span>
           )}
         </div>
+        {loosenedFrom && (
+          <div
+            role="alert"
+            className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-warn-500/40 bg-warn-500/10 px-3 py-2 text-xs text-foreground"
+            data-testid="model-prices-policy-loosened"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warn-500" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              {t(
+                "modelPrices.policyLoosened",
+                "The imported file changes this from {{from}} to {{to}}, so more calls without a price may run. It takes effect when you save.",
+                { from: loosenedFrom, to: form.unpricedPolicy },
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                update({ unpricedPolicy: loosenedFrom });
+                setLoosenedFrom(null);
+              }}
+              className="rounded-md border border-border bg-background px-3 py-1.5 font-medium hover:bg-secondary"
+              data-testid="model-prices-policy-keep"
+            >
+              {t("modelPrices.policyKeep", "Keep {{policy}}", { policy: loosenedFrom })}
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Reference preview */}

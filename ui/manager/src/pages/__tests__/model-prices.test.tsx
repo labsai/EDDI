@@ -125,4 +125,44 @@ describe("ModelPricesPage", () => {
     expect(screen.getByTestId("model-prices-floor")).toBeInTheDocument();
     expect(screen.getByTestId("model-prices-empty")).toBeInTheDocument();
   });
+
+  describe("importing a file", () => {
+    const importFile = (content: unknown) =>
+      fireEvent.change(screen.getByTestId("model-prices-import-file"), {
+        target: { files: [new File([JSON.stringify(content)], "prices.json", { type: "application/json" })] },
+      });
+    const entry = { provider: "mistral", model: "m", inputPricePer1M: 1 };
+
+    beforeEach(async () => {
+      resetModelPriceMock({ unpricedPolicy: "REFUSE" });
+      renderPage("/manage/model-prices", <ModelPricesPage />);
+      await screen.findByTestId("model-prices-page");
+    });
+
+    it("keeps the policy when the file holds only prices", async () => {
+      importFile({ entries: [entry] });
+      await waitFor(() => expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull();
+    });
+
+    it("shows a looser policy before it is saved, and puts the old one back in one click", async () => {
+      importFile({ unpricedPolicy: "ALLOW", entries: [entry] });
+      const notice = await screen.findByTestId("model-prices-policy-loosened");
+      expect(notice).toHaveTextContent(/REFUSE.*ALLOW/);
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("ALLOW");
+      fireEvent.click(screen.getByTestId("model-prices-policy-keep"));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull();
+      expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
+    });
+
+    it("changes nothing when the file names an unknown policy", async () => {
+      importFile({ unpricedPolicy: "FOO", entries: [entry] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.getAllByTestId("model-prices-row")).toHaveLength(2);
+      expect(screen.queryByTestId("model-prices-dirty")).toBeNull();
+    });
+  });
 });
