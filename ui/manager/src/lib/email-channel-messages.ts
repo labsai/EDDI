@@ -135,6 +135,14 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxTurnsPerSenderPerDay":
       return t("emailChannel.problem.maxTurnsPerSenderPerDay", "The daily turn limit must be a whole number from 0 to 100000.");
+    case "maxTurnsPerDay":
+      return t("emailChannel.problem.maxTurnsPerDay", "The daily limit must be a whole number from 0 to 1000000.");
+    case "acceptedRecipientsInvalid":
+      return t("emailChannel.problem.acceptedRecipientsInvalid", "At most 50 entries, each a plain email address.");
+    case "trustedBounceDomainsInvalid":
+      return t("emailChannel.problem.trustedBounceDomainsInvalid", "At most 20 entries, each a domain name such as relay.example.com.");
+    case "signedRecipientNeedsAuthentication":
+      return t("emailChannel.problem.signedRecipientNeedsAuthentication", "Only mail written to this mailbox needs sender authentication: switch that on first.");
     case "dailyCostBudgetUsd":
       return t("emailChannel.problem.dailyCostBudgetUsd", "The daily budget must be a number above 0, or empty for no budget.");
     case "ownerNotifyTooMany":
@@ -296,6 +304,8 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.allowlistEmptied",
         "Saved, but the allowlist is now empty: every sender can make the agent run, limited only by sender authentication, and only when it is enabled.",
       );
+    case "email.open-without-daily-limit":
+      return t("emailChannel.warning.openWithoutDailyLimit", "Saved, but any sender can start conversations and nothing limits what that costs in a day. Set turns per day or a daily cost budget, or name the allowed senders.");
     case "email.allowlist-broad":
       return t(
         "emailChannel.warning.allowlistBroad",

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
-import { getEmailLog, lookupEmailLog, type EmailLogFilters } from "@/lib/api/email-log";
+import { getEmailLog, lookupEmailLog, stopEmailToReportedAddress, type EmailLogFilters } from "@/lib/api/email-log";
 
 /** Every cached page of one integration's mail log, under any filter. */
 export function emailLogKey(id: string) {
@@ -98,6 +98,20 @@ export function useEmailLogLookup(id: string) {
   return useMutation({
     mutationFn: (messageId: string) => lookupEmailLog(id, messageId),
     meta: { silent: true },
+    onError: (error) => {
+      if (isApiError(error) && error.status === 403) markEmailLogDenied(queryClient, id, error);
+    },
+  });
+}
+
+/** Confirms an unproven delivery report: the address it named gets no more mail. */
+export function useStopEmailToReportedAddress(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (logRowId: string) => stopEmailToReportedAddress(id, logRowId),
+    meta: { silent: true },
+    // Also after a failure: a 404 means somebody else decided it, and the row is stale.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: emailLogKey(id) }),
     onError: (error) => {
       if (isApiError(error) && error.status === 403) markEmailLogDenied(queryClient, id, error);
     },

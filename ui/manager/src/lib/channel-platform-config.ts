@@ -33,7 +33,7 @@ const EMAIL_KEYS = [
   "mode", "transport", "connection", "host", "port", "address", "folder", "processedAction",
   "pollSeconds", "requireAuthentication", "senderAllowlist", "senderBlocklist", "identityMode",
   "correlateThreads", "attachments", "attachmentMimeTypes", "maxMessageBytes", "stripQuotedHistory",
-  "inputTemplate", "maxTurnsPerSenderPerDay", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
+  "inputTemplate", "maxTurnsPerSenderPerDay", "maxTurnsPerDay", "requireSignedRecipient", "acceptedRecipients", "trustedBounceDomains", "dailyCostBudgetUsd", "ownerNotifyAddresses", "ownerDigest",
   "smtpHost", "smtpPort", "fromName",
   ...EMAIL_CONVERSATION_KEYS,
 ];

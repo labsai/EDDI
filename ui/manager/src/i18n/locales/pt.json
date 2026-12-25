@@ -6674,6 +6674,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "Turnos por dia, todos os remetentes",
+    "maxTurnsPerDayHint": "O e-mail além disso espera na caixa até o próximo dia UTC e os responsáveis são avisados. 0 significa sem limite. Vazio: 1000 no modo conversa sem lista de permitidos; caso contrário, sem limite.",
+    "requireSignedRecipient": "Somente e-mail escrito para esta caixa",
+    "requireSignedRecipientHint": "Ativado: um e-mail só é executado se o Para ou Cc assinado pelo remetente citar esta caixa, um de seus aliases ou um endereço abaixo. Deixe desativado se o e-mail chega por Cco ou por uma lista não informada. Desativado: esse e-mail é executado, mas sem os direitos extras de um papel de remetente.",
+    "acceptedRecipients": "Outros endereços que entregam aqui",
+    "acceptedRecipientsHint": "Separados por vírgula: listas de e-mail ou endereços de encaminhamento cujo e-mail chega a esta caixa. Eles contam como esta caixa em Para e Cc.",
+    "trustedBounceDomains": "Domínios confiáveis para relatórios de entrega",
+    "trustedBounceDomainsHint": "Separados por vírgula, por exemplo o domínio de um relay de e-mail. Relatórios do domínio do destinatário, do domínio desta caixa e do provedor SMTP dela são sempre aceitos.",
     "modeNote": "Modo gatilho: o e-mail inicia turnos do agente; nenhuma resposta é enviada, nunca.",
     "openTriggerWarning": "Qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail que falha no alinhamento DKIM/DMARC é processado. Adicione remetentes permitidos ou exija autenticação.",
     "connection": "Conexão",
@@ -6722,6 +6730,10 @@
     "noteExchange": "Exchange Online: use uma conexão OAUTH2_CLIENT_CREDENTIALS com o escopo https://outlook.office365.com/.default e a lista permitida imaps://outlook.office365.com, e conceda à entidade de serviço do aplicativo acesso somente a esta caixa postal (Add-MailboxPermission). A permissão IMAP.AccessAsApp sozinha não limita quais caixas postais o aplicativo pode abrir; a permissão por caixa postal é a restrição. Outros hosts: uma conexão BASIC com senha de aplicativo.",
     "noteToolApprovals": "O conteúdo do e-mail é entrada não confiável. Se o agente de destino tiver ferramentas que alteram coisas, exija aprovação para elas (hitlConfig.toolApprovals).",
     "problem": {
+      "maxTurnsPerDay": "O limite diário deve ser um número inteiro de 0 a 1000000.",
+      "acceptedRecipientsInvalid": "No máximo 50 entradas, cada uma um endereço de e-mail simples.",
+      "trustedBounceDomainsInvalid": "No máximo 20 entradas, cada uma um nome de domínio como relay.example.com.",
+      "signedRecipientNeedsAuthentication": "\"Somente e-mail escrito para esta caixa\" precisa da autenticação do remetente: ative-a primeiro.",
       "connectionRequired": "Informe a conexão que guarda a credencial da caixa postal.",
       "connectionReference": "Digite apenas o nome da conexão, não uma referência ${…}.",
       "hostRequired": "Digite o nome do host do servidor IMAP.",
@@ -6781,6 +6793,7 @@
       "canarySameMailbox": "O canário deve ser outra caixa de correio: uma que o aplicativo não deve conseguir ler."
     },
     "warning": {
+      "openWithoutDailyLimit": "Salvo, mas qualquer remetente pode iniciar conversas e nada limita o custo por dia. Defina turnos por dia ou um orçamento diário, ou informe os remetentes permitidos.",
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
       "toolsWithoutApprovals": "Salvo, mas um agente que esta integração atende tem ferramentas sem aprovações. O conteúdo do e-mail é entrada não confiável: adicione hitlConfig.toolApprovals para as ferramentas que alteram coisas.",
       "aiDisclosureDisabled": "Salvo, mas as respostas não dizem mais que uma IA as escreveu. Regras de transparência como o AI Act da UE esperam que as pessoas saibam que estão falando com uma IA.",
@@ -7533,6 +7546,18 @@
     "registerPartial": "O registo falhou em {{failed}} de {{total}} servidores"
   },
   "emailLog": {
+    "stopMail": "Interromper e-mail para este endereço",
+    "stopMailDone": "O e-mail para este endereço foi interrompido. Um administrador pode permiti-lo de novo removendo a supressão.",
+    "stopMailFailed": "Não foi possível interromper o e-mail para este endereço.",
+    "why": {
+      "tooComplex": "A formatação do e-mail é complexa demais para distinguir texto oculto de texto visível, por isso ele não foi lido. Peça ao remetente que o envie novamente como texto simples.",
+      "bounceUnverifiedReport": "Um relatório de entrega diz que uma resposta não pôde ser entregue, mas nada comprova quem o escreveu. O e-mail para esse endereço continua. Para interrompê-lo, encontre a resposta neste registro e escolha \"Interromper e-mail para este endereço\".",
+      "bounceUnverifiedReply": "Um relatório de entrega diz que este e-mail não pôde ser entregue, mas nada comprova quem o escreveu. O e-mail para esse endereço continua até você interrompê-lo.",
+      "notARecipient": "O Para e o Cc assinados pelo remetente não citam esta caixa. Se chegou por uma lista ou endereço de encaminhamento, adicione-o em \"Outros endereços que entregam aqui\".",
+      "dailyLimit": "O limite diário de todos os remetentes juntos foi atingido. O e-mail espera e é executado no próximo dia UTC, ou antes se você aumentar o limite.",
+      "throttled": "Este remetente atingiu o limite diário. O e-mail espera e é executado no próximo dia UTC.",
+      "roleWithheld": "Executado sem os direitos extras do papel {{role}}: o Para e o Cc assinados pelo remetente não citam esta caixa. Se chegou por uma lista ou endereço de encaminhamento, adicione-o em \"Outros endereços que entregam aqui\"."
+    },
     "title": "Registro de e-mail",
     "description": "Cada e-mail que esta integração recebeu ou enviou dentro do período de retenção do registo (30 dias, salvo se a implantação o alterou), e por que um e-mail não foi tratado. O registo de e-mail não armazena assuntos nem corpos.",
     "lookupLabel": "Procurar Message-ID",

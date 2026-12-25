@@ -855,6 +855,38 @@ export function EmailPlatformFields({
               <p className={hintClass}>{t("emailChannel.dailyCostBudgetHint", "Empty means no budget. Mail over budget stays in the mailbox for the next day.")}</p>
               {problemFor("dailyCostBudgetUsd")}
             </div>
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-turns-all`} className={labelClass}>{t("emailChannel.maxTurnsPerDay", "Turns per day, all senders")}</label>
+              <Input id={`${uid}-turns-all`} data-testid="email-max-turns-per-day" inputMode="numeric" value={pc.maxTurnsPerDay ?? ""} onChange={(e) => set("maxTurnsPerDay", e.target.value)} placeholder="1000" />
+              <p className={hintClass}>{t("emailChannel.maxTurnsPerDayHint", "Mail beyond it waits in the mailbox for the next UTC day and the owners are told. 0 means no limit. Empty: 1000 in conversation mode without an allowlist, otherwise no limit.")}</p>
+              {problemFor("maxTurnsPerDay")}
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-bounce-domains`} className={labelClass}>{t("emailChannel.trustedBounceDomains", "Domains trusted for delivery reports")}</label>
+              <Input id={`${uid}-bounce-domains`} data-testid="email-trusted-bounce-domains" value={pc.trustedBounceDomains ?? ""} onChange={(e) => set("trustedBounceDomains", e.target.value)} placeholder="relay.example.com" />
+              <p className={hintClass}>{t("emailChannel.trustedBounceDomainsHint", "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider are always believed.")}</p>
+              {problemFor("trustedBounceDomainsInvalid")}
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="flex items-start gap-2 text-xs">
+              <input
+                type="checkbox"
+                data-testid="email-require-signed-recipient"
+                className="mt-0.5 h-3.5 w-3.5 rounded border-input accent-primary"
+                checked={(pc.requireSignedRecipient ?? "").trim().toLowerCase() === "true"}
+                onChange={(e) => set("requireSignedRecipient", e.target.checked ? "true" : "")}
+              />
+              <span className="font-medium">{t("emailChannel.requireSignedRecipient", "Only mail written to this mailbox")}</span>
+            </label>
+            <p className={hintClass}>{t("emailChannel.requireSignedRecipientHint", "On: a mail runs only when the To or Cc its sender signed names this mailbox, one of its aliases or an address below. Leave it off if mail reaches this mailbox by Bcc or through a list you have not named. Off: such mail runs, but without the extra rights of a sender role.")}</p>
+            {problemFor("signedRecipientNeedsAuthentication")}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-accepted`} className={labelClass}>{t("emailChannel.acceptedRecipients", "Other addresses that deliver here")}</label>
+            <Input id={`${uid}-accepted`} data-testid="email-accepted-recipients" value={pc.acceptedRecipients ?? ""} onChange={(e) => set("acceptedRecipients", e.target.value)} placeholder="team@example.com" />
+            <p className={hintClass}>{t("emailChannel.acceptedRecipientsHint", "Comma-separated: mailing lists or forwarding addresses whose mail ends up in this mailbox. They count as this mailbox in To and Cc.")}</p>
+            {problemFor("acceptedRecipientsInvalid")}
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-owners`} className={labelClass}>{t("emailChannel.ownerNotifyAddresses", "Owner notification addresses")}</label>

@@ -6618,6 +6618,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "每天的轮次(所有发件人)",
+    "maxTurnsPerDayHint": "超出的邮件会留在邮箱中等到下一个 UTC 日,并通知负责人。0 表示无限制。留空:没有允许列表的对话模式为 1000,否则无限制。",
+    "requireSignedRecipient": "仅处理写给此邮箱的邮件",
+    "requireSignedRecipientHint": "开启:只有当发件人签名的收件人或抄送中包含此邮箱、其别名或下方的地址时,邮件才会运行。如果邮件通过密送或未在此列出的邮件列表到达,请保持关闭。关闭:此类邮件会运行,但没有发件人角色的额外权限。",
+    "acceptedRecipients": "投递到此处的其他地址",
+    "acceptedRecipientsHint": "以逗号分隔:邮件最终到达此邮箱的邮件列表或转发地址。在收件人和抄送中视为此邮箱。",
+    "trustedBounceDomains": "受信任的投递报告域名",
+    "trustedBounceDomainsHint": "以逗号分隔,例如邮件中继的域名。来自收件人自己的域名、此邮箱的域名及其 SMTP 提供商的报告始终受信任。",
     "modeNote": "触发模式：邮件会启动智能体轮次；永远不会发送任何回复。",
     "openTriggerWarning": "互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未通过 DKIM/DMARC 对齐的邮件也会被处理。请添加允许的发件人或要求身份验证。",
     "connection": "连接",
@@ -6666,6 +6674,10 @@
     "noteExchange": "Exchange Online：使用 OAUTH2_CLIENT_CREDENTIALS 连接，作用域为 https://outlook.office365.com/.default，允许列表为 imaps://outlook.office365.com，并仅授予该应用的服务主体访问此邮箱的权限（Add-MailboxPermission）。仅有 IMAP.AccessAsApp 权限并不能限制应用可打开哪些邮箱；按邮箱授予的权限才是限制。其他主机：使用带应用密码的 BASIC 连接。",
     "noteToolApprovals": "邮件内容是不可信的输入。如果目标智能体有会更改内容的工具，请为它们要求审批（hitlConfig.toolApprovals）。",
     "problem": {
+      "maxTurnsPerDay": "每日限制必须是 0 到 1000000 之间的整数。",
+      "acceptedRecipientsInvalid": "最多 50 个条目,每个都是普通电子邮件地址。",
+      "trustedBounceDomainsInvalid": "最多 20 个条目,每个都是域名,例如 relay.example.com。",
+      "signedRecipientNeedsAuthentication": "“仅处理写给此邮箱的邮件”需要发件人身份验证:请先开启。",
       "connectionRequired": "请指定保存邮箱凭据的连接。",
       "connectionReference": "只输入连接名称，不要输入 ${…} 引用。",
       "hostRequired": "请输入 IMAP 服务器的主机名。",
@@ -6725,6 +6737,7 @@
       "canarySameMailbox": "金丝雀必须是另一个邮箱：应用不应能读取的邮箱。"
     },
     "warning": {
+      "openWithoutDailyLimit": "已保存,但任何发件人都可以发起对话,且没有限制每天的费用。请设置每天的轮次或每日预算,或指定允许的发件人。",
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
       "toolsWithoutApprovals": "已保存，但此集成指向的某个智能体有工具却没有工具审批。邮件内容是不可信的输入：请为会更改内容的工具添加 hitlConfig.toolApprovals。",
       "aiDisclosureDisabled": "已保存，但回复不再说明由 AI 撰写。欧盟《人工智能法案》等透明度规则要求人们知道自己在与 AI 交流。",
@@ -7477,6 +7490,18 @@
     "registerPartial": "在 {{total}} 个服务器中有 {{failed}} 个注册失败"
   },
   "emailLog": {
+    "stopMail": "停止向此地址发送邮件",
+    "stopMailDone": "已停止向此地址发送邮件。管理员清除该限制后可重新允许。",
+    "stopMailFailed": "无法停止向此地址发送邮件。",
+    "why": {
+      "tooComplex": "邮件的格式过于复杂,无法区分隐藏文本和可见文本,因此未读取。请让发件人以纯文本重新发送。",
+      "bounceUnverifiedReport": "一份投递报告称某封回复无法送达,但无法证明报告由谁撰写。发往该地址的邮件会继续。要停止,请在此日志中找到该回复并选择“停止向此地址发送邮件”。",
+      "bounceUnverifiedReply": "一份投递报告称此邮件无法送达,但无法证明报告由谁撰写。在您停止之前,发往该地址的邮件会继续。",
+      "notARecipient": "发件人签名的收件人和抄送中没有此邮箱。如果邮件通过列表或转发地址到达,请将该地址添加到“投递到此处的其他地址”。",
+      "dailyLimit": "已达到所有发件人合计的每日限制。邮件会等待并在下一个 UTC 日运行,提高限制则可更早运行。",
+      "throttled": "此发件人已达到每日限制。邮件会等待并在下一个 UTC 日运行。",
+      "roleWithheld": "运行时没有角色 {{role}} 的额外权限:发件人签名的收件人和抄送中没有此邮箱。如果邮件通过列表或转发地址到达,请将该地址添加到“投递到此处的其他地址”。"
+    },
     "title": "邮件日志",
     "description": "此集成在日志保留期内（默认 30 天，除非部署另行配置）收到或发送的每封邮件，以及某封邮件未被处理的原因。邮件日志不保存主题和正文。",
     "lookupLabel": "查找 Message-ID",

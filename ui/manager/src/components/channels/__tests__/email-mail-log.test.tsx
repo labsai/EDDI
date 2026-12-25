@@ -65,6 +65,63 @@ describe("EmailMailLog", () => {
     expect(screen.queryByTestId("email-log-row-reason-only")).not.toBeInTheDocument();
   });
 
+  it("explains the reasons an administrator can act on, and a withheld role", async () => {
+    const row = (id: string, extra: object) => ({ ...MOCK_EMAIL_LOG[0], id, ...extra });
+    server.use(
+      http.get("*/channelstore/channels/:id/email-log", () =>
+        HttpResponse.json({
+          rows: [
+            row("complex", { reason: "parse_error:TOO_COMPLEX", reasonCategory: "parse_error" }),
+            row("limit", { reason: "daily_limit", reasonCategory: "daily_limit" }),
+            row("role", { state: "DONE", reason: null, reasonCategory: null, notice: "role_withheld:owner" }),
+            row("plain", { reason: "blocked:blocklist", reasonCategory: "blocked" }),
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+
+    expect(await screen.findByTestId("email-log-why-complex")).toHaveTextContent("plain text");
+    expect(screen.getByTestId("email-log-why-limit")).toHaveTextContent("next UTC day");
+    expect(screen.getByTestId("email-log-notice-role")).toHaveTextContent("owner");
+    expect(screen.queryByTestId("email-log-why-plain")).not.toBeInTheDocument();
+  });
+
+  it("stops mail to an address an unproven delivery report named, in one click", async () => {
+    let stopped = false;
+    let body: unknown;
+    server.use(
+      http.get("*/channelstore/channels/:id/email-log", () =>
+        HttpResponse.json({
+          rows: [
+            {
+              ...MOCK_EMAIL_LOG[0],
+              id: "reply",
+              direction: "OUT",
+              kind: "REPLY",
+              state: stopped ? "FAILED" : "SENT",
+              reason: stopped ? "BOUNCED: 5.1.1" : "BOUNCE_UNVERIFIED: 5.1.1",
+              reasonCategory: stopped ? "BOUNCED" : "BOUNCE_UNVERIFIED",
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+      http.post("*/channelstore/channels/:id/email-suppressions", async ({ request }) => {
+        body = await request.json();
+        stopped = true;
+        return HttpResponse.json({ addressHash: "sha256:ab", domain: "example.com", reason: "suppressed", createdAt: null });
+      }),
+    );
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+
+    await userEvent.click(await screen.findByTestId("email-log-stop-reply"));
+
+    await waitFor(() => expect(screen.queryByTestId("email-log-stop-reply")).not.toBeInTheDocument());
+    expect(body).toEqual({ logRowId: "reply" });
+  });
+
   // ── Edit access withdrawn: one denial for the whole log ─────────────────────
   // A 403 from any mail-log request (or the lookup) drops every cached page of
   // the integration's log, stops fetching, and only Retry lifts it.

@@ -1,0 +1,4 @@
+# Lines of the default operator instructions that revision note 2026-12-25-fix-mail-and-parser-limits added. Generated; see history.txt.
+8c55bb56
+c761491d
+ce6e426b

@@ -64,6 +64,13 @@ describe("email channel rules", () => {
     expect(emailConfigProblems({ ...VALID, pollSeconds: "60.5" })).toEqual(["pollSeconds"]);
     expect(emailConfigProblems({ ...VALID, maxMessageBytes: "52428801" })).toEqual(["maxMessageBytes"]);
     expect(emailConfigProblems({ ...VALID, maxTurnsPerSenderPerDay: "100001" })).toEqual(["maxTurnsPerSenderPerDay"]);
+    expect(emailConfigProblems({ ...VALID, maxTurnsPerDay: "-1" })).toEqual(["maxTurnsPerDay"]);
+    expect(emailConfigProblems({ ...VALID, acceptedRecipients: "team@lists.example", trustedBounceDomains: "relay.example" })).toEqual([]);
+    expect(emailConfigProblems({ ...VALID, acceptedRecipients: "*@lists.example" })).toEqual(["acceptedRecipientsInvalid"]);
+    expect(emailConfigProblems({ ...VALID, trustedBounceDomains: "a b" })).toEqual(["trustedBounceDomainsInvalid"]);
+    expect(emailConfigProblems({ ...VALID, mode: "trigger", requireSignedRecipient: "true", requireAuthentication: "false" })).toEqual([
+      "signedRecipientNeedsAuthentication",
+    ]);
   });
 
   it("wants a budget above zero, or none", () => {
