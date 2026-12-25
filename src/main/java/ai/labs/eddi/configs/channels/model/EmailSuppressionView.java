@@ -27,4 +27,12 @@ public record EmailSuppressionView(String addressHash, String domain, String rea
      */
     public record ClearRequest(String address) {
     }
+
+    /**
+     * The body of {@code POST …/email-suppressions}: a reply in the mail log whose
+     * unproven delivery report is right, or the address itself. The row wins when
+     * both are given.
+     */
+    public record SuppressRequest(String logRowId, String address) {
+    }
 }

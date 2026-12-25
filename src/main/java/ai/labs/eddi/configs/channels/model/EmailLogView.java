@@ -38,9 +38,12 @@ import java.util.List;
  *            ISO-8601 instant
  * @param updatedAt
  *            ISO-8601 instant, or null
+ * @param notice
+ *            something an administrator should know about a mail that ran, e.g.
+ *            {@code role_withheld:owner}; null when there is nothing
  */
 public record EmailLogView(String id, String kind, String direction, String messageId, String state, String reason, String reasonCategory,
-        String conversationId, String counterpart, int attempts, String createdAt, String updatedAt) {
+        String conversationId, String counterpart, int attempts, String createdAt, String updatedAt, String notice) {
 
     /**
      * One page of the mail log, newest first.

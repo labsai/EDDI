@@ -324,6 +324,14 @@ public interface MailTransport {
         String sourceRef();
 
         /**
+         * The ledger row this message was fetched for, when a row was looked up first
+         * and its mail then searched for (a resubmission); null for a listed message.
+         */
+        default String ledgerRowId() {
+            return null;
+        }
+
+        /**
          * The raw message ({@code BODY.PEEK[]}, so the {@code \Seen} flag is not set).
          *
          * @throws MailboxException

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import java.util.Optional;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -210,6 +211,20 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("mail to an address is stopped by its mail log row or by the address; a row with nothing to confirm is a 404")
+    void suppress() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        when(support.suppress(ID, "row-1", null)).thenReturn(Optional.of("alice@example.com"));
+        when(support.suppress(ID, "row-2", null)).thenReturn(Optional.empty());
+
+        var stopped = sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", null));
+
+        assertEquals("example.com", stopped.domain());
+        assertEquals(IEmailSuppressionStore.hash("alice@example.com"), stopped.addressHash());
+        assertThrows(NotFoundException.class, () -> sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-2", null)));
+    }
+
+    @Test
     @DisplayName("a channel that is not an email integration has no suppression list")
     void suppressionsOnlyForEmail() throws Exception {
         var slack = email(Map.of());
@@ -342,7 +357,7 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
-    @DisplayName("mail log: edit access is checked first; a caller without it reads nothing")
+    @DisplayName("mail log: edit access is checked first; a caller without it reads and stops nothing")
     void mailLogNeedsEditAccess() throws Exception {
         ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
         doThrow(new ForbiddenException("no")).when(guard).requireAccess(eq(ID), eq(AccessLevel.EDIT), any());
@@ -355,6 +370,8 @@ class RestChannelIntegrationStoreEmailTest {
 
         assertThrows(ForbiddenException.class, () -> guarded.readEmailLog(ID, null, null, null, null, null, null, null, null));
         assertThrows(ForbiddenException.class, () -> guarded.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>")));
+        assertThrows(ForbiddenException.class, () -> guarded.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", null)));
+        verify(support, never()).suppress(any(), any(), any());
         verify(support, never()).mailLog(any(), any());
         verify(support, never()).lookup(any(), any());
         verify(support, never()).lookup(any(), any());

@@ -163,7 +163,50 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
                 conversationId != null ? conversationId : r.conversationId(), r.sourceRef(), r.idempotencyKey(), r.recipient(), to,
                 r.attempts() + (countAttempt ? 1 : 0), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now, r.expiresAt(),
                 r.threadKey(), r.signed()).withApprovalOf(r).withRequester(r.requester()));
+        if (to == State.TURN_SUBMITTED && from != State.TURN_SUBMITTED) {
+            LedgerEntry moved = rows.get(id);
+            rows.put(id, copy(moved, moved.messageId(), now, moved.notice()));
+        }
         return true;
+    }
+
+    private static LedgerEntry copy(LedgerEntry r, String messageId, Instant submittedAt, String notice) {
+        return new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), messageId, r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), r.nextAttemptAt(), r.claimToken(), r.providerId(), r.lastError(),
+                r.createdAt(), r.updatedAt(), r.expiresAt(), r.threadKey(), r.approvalState(), r.contentHash(), r.signed(), r.authVerdict(),
+                r.review(), r.heldAt(), r.requester(), submittedAt, r.claimedMessageId(), notice);
+    }
+
+    /**
+     * The inbound row of the mail that carries {@code messageId}, however it is
+     * keyed.
+     */
+    public Optional<LedgerEntry> mail(String integrationId, String messageId) {
+        return findByMessage(integrationId, Direction.IN, messageId)
+                .or(() -> findByClaimedMessageId(integrationId, messageId, 1).stream().findFirst());
+    }
+
+    @Override
+    public synchronized List<LedgerEntry> findByClaimedMessageId(String integrationId, String messageId, int limit) {
+        return rows.values().stream()
+                .filter(r -> r.integrationId().equals(integrationId) && r.direction() == Direction.IN && messageId.equals(r.claimedMessageId()))
+                .sorted(Comparator.comparing(LedgerEntry::createdAt).thenComparing(LedgerEntry::id).reversed()).limit(limit).toList();
+    }
+
+    @Override
+    public synchronized boolean rekeyMessage(String id, String messageId, Instant now) {
+        LedgerEntry r = rows.get(id);
+        if (r == null || r.state() != State.RECEIVED || r.direction() != Direction.IN || r.review() != null || r.approvalState() != null
+                || findByMessage(r.integrationId(), Direction.IN, messageId).filter(other -> !other.id().equals(id)).isPresent()) {
+            return false;
+        }
+        rows.put(id, copy(r, messageId, r.submittedAt(), r.notice()));
+        return true;
+    }
+
+    @Override
+    public synchronized void setNotice(String id, String notice, Instant now) {
+        rows.computeIfPresent(id, (key, r) -> copy(r, r.messageId(), r.submittedAt(), IEmailMessageLedger.cap(notice, MAX_NOTICE)));
     }
 
     @Override
@@ -191,7 +234,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), r.nextAttemptAt(), r.claimToken(), r.providerId(), r.lastError(),
                 r.createdAt(), now, r.expiresAt(), r.threadKey(), to, contentHash != null ? contentHash : r.contentHash(), r.signed(),
-                r.authVerdict(), r.review(), r.heldAt(), r.requester()));
+                r.authVerdict(), r.review(), r.heldAt(), r.requester(), r.submittedAt(), r.claimedMessageId(), r.notice()));
         return true;
     }
 
@@ -204,9 +247,9 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         }
         rows.put(id, new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
                 r.idempotencyKey(), r.recipient(), to, r.attempts(), nextAttemptAt, r.claimToken(), r.providerId(), lastError, r.createdAt(), now,
-                expiresAt != null && expiresAt.isAfter(r.expiresAt()) ? expiresAt : r.expiresAt(), r.approvalState(),
+                expiresAt != null && expiresAt.isAfter(r.expiresAt()) ? expiresAt : r.expiresAt(), r.threadKey(), r.approvalState(),
                 contentHash != null ? contentHash : r.contentHash(), r.signed(), authVerdict != null ? authVerdict : r.authVerdict(), review,
-                to == State.HELD ? now : r.heldAt()).withRequester(r.requester()));
+                to == State.HELD ? now : r.heldAt(), r.requester(), r.submittedAt(), r.claimedMessageId(), r.notice()));
         return true;
     }
 
@@ -237,8 +280,9 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public synchronized long countInboundTurns(String integrationId, String sender, Instant since) {
         return rows.values().stream()
-                .filter(r -> r.integrationId().equals(integrationId) && sender.equals(r.recipient()) && r.kind() == Kind.TRIGGER
-                        && !r.createdAt().isBefore(since) && (r.state() == State.TURN_SUBMITTED || r.state() == State.DONE))
+                .filter(r -> r.integrationId().equals(integrationId) && (sender == null || sender.equals(r.recipient())) && r.kind() == Kind.TRIGGER
+                        && !(r.submittedAt() != null ? r.submittedAt() : r.createdAt()).isBefore(since)
+                        && (r.state() == State.TURN_SUBMITTED || r.state() == State.DONE))
                 .count();
     }
 

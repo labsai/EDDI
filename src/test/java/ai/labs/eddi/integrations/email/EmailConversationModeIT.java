@@ -27,8 +27,8 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SafeSocketTestSupport;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
-import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
@@ -343,7 +343,7 @@ class EmailConversationModeIT {
         deliver(mail);
         poll();
         run(0, "Rebuilt from the conversation."); // the turn ran; its completion callback never did
-        LedgerEntry row = ledger.findByMessage(ID, Direction.IN, mail.messageId()).orElseThrow();
+        LedgerEntry row = ledger.mail(ID, mail.messageId()).orElseThrow();
         assertEquals(State.TURN_SUBMITTED, row.state());
         assertTrue(aliceInbox().isEmpty());
 
@@ -367,7 +367,7 @@ class EmailConversationModeIT {
         poll();
         assertEquals(1, sayConversations.size());
         // The node died after starting conv-1 and before the queued turn ran: no step.
-        LedgerEntry row = ledger.findByMessage(ID, Direction.IN, mail.messageId()).orElseThrow();
+        LedgerEntry row = ledger.mail(ID, mail.messageId()).orElseThrow();
 
         pastDeadline(row);
         sweeper.resolveStranded(Instant.now());

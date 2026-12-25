@@ -92,6 +92,10 @@ public class EmailOwnerNotifier {
                                                                                         + "linked, unlinked, or rejected by the provider), so it "
                                                                                         + "cannot be read; an administrator must link it again under "
                                                                                         + "Connections → Mailbox grants"),
+        /** {@code maxTurnsPerDay} is reached. */
+        DAILY_TURNS("daily_limit", "it started as many turns as its maxTurnsPerDay allows for all senders together; new mail waits in the "
+                + "mailbox until the next UTC day, and none of it is lost. If this is normal use, raise maxTurnsPerDay on the integration; if "
+                + "not, limit who may write with senderAllowlist"),
         /** The S/MIME signing certificate expires within 30 days (v3 phase C2). */
         CERTIFICATE_EXPIRING("certificate_expiring", "its S/MIME signing certificate (emailControl.smime.connection) expires within 30 "
                 + "days; renew it and update the SMIME_SIGNING connection before it does"),
@@ -372,6 +376,11 @@ public class EmailOwnerNotifier {
                 .append(") on ").append(dayStart.atZone(ZoneOffset.UTC).toLocalDate())
                 .append(" (UTC; the day EDDI fetched it, not when it was delivered), by outcome:\n\n");
         new TreeMap<>(counts).forEach((outcome, n) -> text.append("  ").append(outcome).append(": ").append(n).append('\n'));
+        if (counts.containsKey("refused:" + EmailInboundProcessor.REASON_BOUNCE_UNVERIFIED)) {
+            text.append("\nbounce_unverified: a delivery report says that a reply could not be delivered, but nothing proves who wrote it, so "
+                    + "mail to that address goes on. If the report is right, open the reply in the mail log and choose \"Stop mail to this "
+                    + "address\".\n");
+        }
         text.append("\n  total: ").append(total).append("\n\nWhy each mail was or was not acted on: ");
         if (link != null) {
             text.append(link).append(" (sign-in required).");

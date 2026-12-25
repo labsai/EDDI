@@ -52,6 +52,7 @@ import ai.labs.eddi.integrations.email.EmailHeldMailReview;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1026,6 +1027,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     @Override
+    public EmailSuppressionView suppressEmailAddress(String id, EmailSuppressionView.SuppressRequest request) {
+        requireEmailIntegrationForEdit(id);
+        String address = emailSupport().suppress(id, request == null ? null : request.logRowId(), request == null ? null : request.address())
+                .orElseThrow(() -> new NotFoundException("That mail log row has no unproven delivery report to confirm. Reload the mail log: "
+                        + "somebody may have decided it already."));
+        String hash = IEmailSuppressionStore.hash(address);
+        return new EmailSuppressionView(hash, IEmailSuppressionStore.domainOf(address), "suppressed", null);
+    }
+
+    @Override
     public Response clearEmailSuppression(String id, EmailSuppressionView.ClearRequest request) {
         requireEmailIntegrationForEdit(id);
         if (request == null || request.address() == null || request.address().isBlank()) {
@@ -1068,10 +1079,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * touches.
      */
     static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
-        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.wireMessageId(), row.state().name(),
                 SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
                 row.recipient(), row.attempts(),
-                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
+                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString(), row.notice());
     }
 
     /**

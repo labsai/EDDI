@@ -363,7 +363,7 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
         firePoll(conversationId);
         String eddiId = awaitMail(carol, 1).get(0).getMessageID();
 
-        supportUser.deliver(parse(dsn(eddiId, carol)));
+        supportUser.deliver(parse(signed(dsn(eddiId, carol))));
         firePoll(conversationId);
         await(() -> {
             List<?> list = given().get("/channelstore/channels/" + conversationId + "/email-suppressions").jsonPath().getList("$");

@@ -25,6 +25,7 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.reply.EmailReplySender;
 import ai.labs.eddi.integrations.email.transport.GraphMailTransport;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -37,6 +38,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -70,6 +72,10 @@ public class EmailChannelSupport {
      */
     @Inject
     Instance<IEmailSuppressionStore> suppressions;
+
+    /** Confirms what an unproven delivery report said; field-injected too. */
+    @Inject
+    Instance<EmailReplySender> replies;
 
     /** The message ledger, for the mail log. Field-injected like the above. */
     @Inject
@@ -914,6 +920,31 @@ public class EmailChannelSupport {
     }
 
     /**
+     * Stops mail from {@code integrationId} to one address: the one an unproven
+     * delivery report named on the reply {@code logRowId}, or {@code address}.
+     *
+     * @return the suppressed address, or empty when the row waits for no such
+     *         decision
+     */
+    public Optional<String> suppress(String integrationId, String logRowId, String address) {
+        if (logRowId != null && !logRowId.isBlank()) {
+            if (replies == null || !replies.isResolvable()) {
+                throw new ServiceUnavailableException("Replies are not available on this node.");
+            }
+            return replies.get().confirmBounce(integrationId, logRowId.trim(), Instant.now());
+        }
+        String normalized = address == null ? null : AddressNormalizer.tryNormalize(address).orElse(null);
+        if (normalized == null) {
+            throw new BadRequestException("The body must name a mail log row or a plain email address: {\"logRowId\": \"...\"} or "
+                    + "{\"address\": \"...\"}.");
+        }
+        boolean added = requireSuppressions().suppress(integrationId, normalized, "manual", Instant.now());
+        LOGGER.infof("Email integration %s: mail to %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
+                added ? "stopped" : "was already stopped, asked again");
+        return Optional.of(normalized);
+    }
+
+    /**
      * One page of the integration's mail log (its ledger rows, newest first).
      */
     public IEmailMessageLedger.LedgerPage mailLog(String integrationId, IEmailMessageLedger.LedgerQuery query) {
@@ -948,9 +979,15 @@ public class EmailChannelSupport {
         // signature) is not a mail: hidden here as in the list, so its key finds
         // nothing.
         ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.IN, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
+        // Mail that names the id without proof that it is its own, newest first.
+        ledger.findByClaimedMessageId(integrationId, key, MAX_LOOKUP_CLAIMED).stream()
+                .filter(row -> rows.stream().noneMatch(found -> found.id().equals(row.id()))).forEach(rows::add);
         ledger.findByMessage(integrationId, IEmailMessageLedger.Direction.OUT, key).filter(row -> !isMarker(row)).ifPresent(rows::add);
         return rows;
     }
+
+    /** Mails one lookup returns at most that name the id without proof. */
+    private static final int MAX_LOOKUP_CLAIMED = 20;
 
     private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
         // Signature markers and self-test slots: bookkeeping rows, not mail.

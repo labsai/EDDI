@@ -35,8 +35,46 @@ class EmailChannelSettingsTest {
         return pc;
     }
 
+    private static Map<String, String> withAll(Map<String, String> extra) {
+        Map<String, String> pc = minimal();
+        pc.putAll(extra);
+        return pc;
+    }
+
     private static boolean refused(Map<String, String> pc, String fragment) {
         return EmailChannelSettings.validate(pc).stream().anyMatch(e -> e.contains(fragment));
+    }
+
+    @Test
+    @DisplayName("maxTurnsPerDay: 1000 for a conversation mailbox open to any sender, none otherwise, and a written value always wins")
+    void maxTurnsPerDay() {
+        Map<String, String> open = new HashMap<>(minimal());
+        open.putAll(Map.of("mode", "conversation", "smtpHost", "smtp.office365.com"));
+        assertEquals(1000, EmailChannelSettings.from(open).maxTurnsPerDay());
+        assertTrue(EmailChannelSettings.usesDefaultMaxTurnsPerDay(open));
+
+        assertEquals(0, EmailChannelSettings.from(minimal()).maxTurnsPerDay(), "trigger mode");
+        Map<String, String> listed = new HashMap<>(open);
+        listed.put("senderAllowlist", "*@contoso.com");
+        assertEquals(0, EmailChannelSettings.from(listed).maxTurnsPerDay());
+        for (String written : List.of("0", "5000")) {
+            Map<String, String> own = new HashMap<>(open);
+            own.put("maxTurnsPerDay", written);
+            assertEquals(Integer.parseInt(written), EmailChannelSettings.from(own).maxTurnsPerDay());
+            assertFalse(EmailChannelSettings.usesDefaultMaxTurnsPerDay(own));
+        }
+    }
+
+    @Test
+    @DisplayName("the recipient and delivery-report settings are checked at save time")
+    void recipientSettings() {
+        assertEquals(List.of(), EmailChannelSettings.validate(withAll(Map.of("requireSignedRecipient", "true", "acceptedRecipients",
+                "Team@Lists.example", "trustedBounceDomains", "relay.example"))));
+        for (Map<String, String> wrong : List.of(Map.of("requireSignedRecipient", "true", "requireAuthentication", "false"),
+                Map.of("requireSignedRecipient", "maybe"), Map.of("acceptedRecipients", "*@lists.example"),
+                Map.of("trustedBounceDomains", "a b"), Map.of("maxTurnsPerDay", "-1"))) {
+            assertEquals(1, EmailChannelSettings.validate(withAll(wrong)).size(), wrong.toString());
+        }
     }
 
     @Test

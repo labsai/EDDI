@@ -151,7 +151,7 @@ public final class EmailReplyRecipients {
         if (!isAuthenticatedIdentity(conversationUserId, integrationId)) {
             return Decision.refuse("unauthenticated_identity");
         }
-        if (stepMail == null || !inbound.messageId().equals(stepMail.get("messageId"))) {
+        if (!EmailReplyThread.isMail(stepMail, inbound.messageId())) {
             return Decision.refuse("mail_step_missing");
         }
         if (!ALIGNED_PASS.equals(stepMail.get("authentication"))) {

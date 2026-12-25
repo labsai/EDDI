@@ -1200,7 +1200,7 @@ The mail core it serves (`engine/mail`) treats every message as untrusted: size,
 each MIME part's and all parts' together), nesting, part and attachment limits are enforced before the work they
 bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
-transparent text, text the colour of its background, off-screen positioning, comments, and `<style>` hiding
+transparent text (also when a style rule or a zero scale makes it so), text the colour of its background, off-screen positioning, comments, and `<style>` hiding
 rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
@@ -1260,6 +1260,9 @@ authenticated.**
 - **Forwarded and mailing-list mail** usually breaks or replaces the original signature: a list that rewrites the
   subject or adds a footer gives `FAIL`, one that re-signs as itself gives `PASS_UNALIGNED`. **ARC is not
   evaluated**, so such mail is not authenticated.
+- It does not say **whom the mail was written to**: a signed mail stays valid wherever it is delivered. An email
+  integration gives a mail whose signed `To`/`Cc` does not name it no extra rights of a sender role, and
+  `requireSignedRecipient` refuses it ([Mail written to somebody else](email-integration.md#mail-written-to-somebody-else)).
 - `temporary=true` means a DNS failure or the lookup budget prevented a check; trying the same message again later
   may authenticate it.
 

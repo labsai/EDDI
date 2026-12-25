@@ -126,6 +126,19 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("while the daily limit of all senders is reached the mailbox is not opened; its mail waits")
+    void dailyLimitWaits() {
+        initialise(9);
+        transport.add(10, Instant.now());
+        when(processor.dailyTurnsUsedUp(any(), any())).thenReturn(true);
+
+        assertFalse(poller.poll(ID).failed());
+
+        assertTrue(events.isEmpty());
+        assertEquals(9, state.read(ID).orElseThrow().lastUid());
+    }
+
+    @Test
     @DisplayName("flagged mail and mail older than the integration are skipped without the ledger")
     void skips() {
         initialise(9);

@@ -294,6 +294,10 @@ conversation integration, which always keeps a thread in one conversation.
 | `stripQuotedHistory` | `true` | Remove recognised quoted history (`>` blocks, Outlook/Gmail/Apple quote markers). An Outlook plain-text header block counts only with all of From, Sent/Date, To and Subject within a few lines, so a sender's own `From:` / `To:` / `Date:` list is kept. Unrecognised text is kept; forwards are never stripped |
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
+| `maxTurnsPerDay` | `1000` in conversation mode with an empty `senderAllowlist`, else *(none)* | Turns **all senders together** may start per UTC day; over it, mail waits in the mailbox for the next day and the owners are told. `0` = no limit. The default exists because an open mailbox gives every new address its own 50 turns; switching it off without a `dailyCostBudgetUsd` answers the save with the warning `email.open-without-daily-limit` |
+| `requireSignedRecipient` | `false` | `true`: an authenticated mail runs only when the `To` or `Cc` its signature covers names this integration — its address or a plus-address of it, an alias, a target address, or one of `acceptedRecipients`; otherwise it is refused `not_a_recipient` ([Mail written to somebody else](#mail-written-to-somebody-else)). Leave it off when mail reaches the mailbox by BCC or through a list you have not named |
+| `acceptedRecipients` | *(empty)* | Up to 50 plain addresses that stand for this integration in `To`/`Cc`: a distribution list or a forwarding address whose mail ends up here |
+| `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
 | `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
@@ -330,7 +334,7 @@ asked to act on. With `actWhen: addressed` a mail runs a turn only when it **add
 of these holds:
 
 1. **A reply to EDDI**: its `In-Reply-To` (that header only, not `References`) is the Message-ID of a reply this
-   integration sent.
+   integration sent **to this sender**, directly or as a copy. Knowing the id of a reply to somebody else is not enough.
 2. **A mention**: the sender's own text mentions one of the targets' `mentions` ([Mentions](#mentions)).
 3. **EDDI in `To`, newly**: the mailbox address, a plus-address of it, an alias or a target address is in **`To`**
    (not `Cc`), and the mail either starts a thread (no `In-Reply-To`) or answers a mail that never reached this
@@ -590,6 +594,23 @@ unsigned transfer encoding can be changed (the signed bytes are re-decoded, noth
 distribution lists, aliases and BCC deliver mail that does not name it. `actWhen: addressed`
 ([Addressing EDDI](#addressing-eddi)) is a noise filter on top, not a replacement for authentication.
 
+### Mail written to somebody else
+
+A signature stays valid wherever a mail is delivered. So a signed mail that an allowed sender wrote to **another**
+address, and that somebody else then delivers to this mailbox, is authenticated as its author: whoever delivers it
+chooses which mail arrives, not what it says, and only within the signature's age limit. Two rules bound that:
+
+- **No extra rights.** When the signed `To`/`Cc` names neither the integration (address, plus-addresses, aliases,
+  target addresses) nor one of its `acceptedRecipients`, the mail still runs, but without what its
+  [sender role](#sender-roles) adds: the limits of the role and of the `default` role both apply, and it can never send to
+  a third party. The mail log shows `role_withheld:<role>` as the row's `notice`. If that mail reaches you through a
+  list or a forwarding address, name the address in `acceptedRecipients` and the role applies again.
+- **Refusing it altogether** is opt-in: `requireSignedRecipient: true`. It is off by default because BCC and lists
+  are ordinary ways for mail to arrive. Turn it on when your senders always write to the mailbox itself.
+
+Answers to a [send-out](#send-out-to-third-parties) are exempt: they are bound to the mail they answer. A sender
+whose provider does not sign `To` counts as not naming the integration.
+
 ## Threads
 
 With `correlateThreads: true`, the thread of a mail is the first id in its `References`, else its `In-Reply-To`, else
@@ -648,7 +669,8 @@ poll to fetch the mail again.
 | Limit | Over it |
 |---|---|
 | `dailyCostBudgetUsd` | Polling stops until the next UTC day; mail waits in the mailbox |
-| `maxTurnsPerSenderPerDay` | That sender's further mail waits for the next UTC day; other senders continue |
+| `maxTurnsPerDay` | Polling stops until the next UTC day; mail waits in the mailbox (`daily_limit`) |
+| `maxTurnsPerSenderPerDay` | That sender's further mail waits for the next UTC day; other senders continue at once: waiting mail takes no slot of a poll |
 | Tenant quotas ([`TenantQuota`](configuration-reference.md)) | A new conversation counts against `maxConversationsPerDay`, a turn against `maxApiCallsPerMinute`, its cost against `maxMonthlyCostUsd`. A refusal stops the poll; mail waits for the next |
 
 No bounce goes to the sender — a bounce reveals automation and invites retries. Instead the integration's owners hear
@@ -682,6 +704,9 @@ cost); an unpriced model counts as zero.
 - Logs name the integration and the ledger row — never a body, a subject or an address. A mail the parser fails on
   unexpectedly is refused (`parse_error:MALFORMED`), and the failure is logged with its stack trace but without the
   exception's message, which could quote the mail.
+- Hidden text is looked for in bounded time: a mail whose style blocks are so elaborate that hidden and visible text
+  cannot be told apart within a few seconds is refused (`parse_error:TOO_COMPLEX`) rather than passed on with hidden
+  text in it. No mail written for readers comes near the limit. Ask the sender to write again as plain text.
 - **A mail cannot widen who may make EDDI act through its own tools** (one limit: the [known limit](#a-mail-cannot-change-its-own-rules) on EDDI's own API). See [A mail cannot change its own rules](#a-mail-cannot-change-its-own-rules).
 
 ## Managing senders
@@ -1698,15 +1723,23 @@ What the reason means. The category is the part before the first `:`:
 | `blocked:blocklist` | `REFUSED` | The sender matches `senderBlocklist` (or is the integration's own address) |
 | `blocked:not_allowlisted` | `REFUSED` | `senderAllowlist` is set and the sender matches none of its entries |
 | `unauthenticated:<verdict>` | `REFUSED` | No aligned DKIM pass (`fail`, `none`, `pass-unaligned`, …) and `requireAuthentication` is on (always in conversation mode) |
+| `not_a_recipient` | `REFUSED` | `requireSignedRecipient` is on and the signed `To`/`Cc` does not name this integration ([Mail written to somebody else](#mail-written-to-somebody-else)) |
+| `bounce_unverified` | `REFUSED` | A delivery report says a reply failed for good, but nothing proves who wrote it. Nothing was suppressed; the reply's own row carries `BOUNCE_UNVERIFIED` and offers to stop mail to that address ([Bounces and the suppression list](#bounces-and-the-suppression-list)) |
+| `BOUNCE_UNVERIFIED: <status>` | `SENT` | The reply such a report names. `copy <token>` after the status: it names one of the reply's copies |
+| `duplicate:message_id` | `REFUSED` | The same mail is already recorded under this Message-ID |
 | `processing_restricted` | `REFUSED` | The sender has restricted the processing of their data ([GDPR](gdpr-compliance.md)); the mail is not run |
 | `unroutable` | `REFUSED` | No target matched and there is no usable default target |
 | `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, a header block over 256 KB (the mail's own or one MIME part's), those of all MIME parts together over 1 MB, or the rendered input was too long |
-| `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed. `<reason>` is the limit it broke (`TOO_DEEP`, `TOO_MANY_PARTS`, `TOO_MANY_ATTACHMENTS`) or `MALFORMED`: not readable as a mail, a `Content-Type` over 16,000 characters, or a parse that failed halfway |
+| `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed. `<reason>` is the limit it broke (`TOO_DEEP`, `TOO_MANY_PARTS`, `TOO_MANY_ATTACHMENTS`), `TOO_COMPLEX`: style blocks too elaborate to tell hidden from visible text; or `MALFORMED`: not readable as a mail, a `Content-Type` over 16,000 characters, or a parse that failed halfway |
 | `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
-| `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
+| `auth_temporary`, `budget`, `daily_limit`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget`, `daily_limit` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
 | `unauthenticated:unsigned_message_id`, `duplicate:replayed_signature` | `REFUSED` | Signed headers only: a mail whose aligned DKIM signature does not cover its `Message-ID`, or a replay of a signature already seen. Its marker rows (`signature_seen`) are hidden from the log |
+
+A row belongs to a Message-ID only once the mail is proven to carry it (an aligned DKIM pass whose signature covers
+the `Message-ID`). A mail without that proof gets a row of its own, so it cannot stand in for the genuine mail with the
+same id; the log shows both under that id.
 
 When **no row is found**, first rule out the filters and paging (clear the filters, load more). Then: the row may
 have expired (`eddi.email.ledger-retention`, 30 days by default — a mail fetched and processed earlier leaves no
@@ -1716,11 +1749,11 @@ folders are not) or have arrived before the integration existed. Check the mailb
 
 ## Operations
 
-**Upgrading on PostgreSQL.** Six indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
+**Upgrading on PostgreSQL.** Eight indexes are built in the background with `CREATE INDEX CONCURRENTLY` the first time
 the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread` (per-thread reply cap),
 `idx_email_ledger_integration_created` (mail log), `idx_email_ledger_approval`, `idx_email_ledger_held`,
-`idx_email_ledger_held_at` (approval gate and held mail) and `idx_email_ledger_requester` (export and erasure by
-requester). One that an earlier version already built is left as it is. The build itself does not block mail
+`idx_email_ledger_held_at` (approval gate and held mail), `idx_email_ledger_requester` (export and erasure by
+requester), `idx_email_ledger_submitted` (daily limits) and `idx_email_ledger_claimed_id` (mail by its Message-ID). One that an earlier version already built is left as it is. The build itself does not block mail
 processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
 missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
 10 minutes, then logged as a WARN and retried after 30 minutes and ever more slowly, at least every 6 hours, until it
@@ -1733,6 +1766,9 @@ ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS thread_key VARCHAR(64)
 ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS approval_state VARCHAR(64);
 ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS held_at TIMESTAMP;
 ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS requester VARCHAR(320);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMP;
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS claimed_message_id VARCHAR(512);
+ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS notice VARCHAR(128);
 ```
 
 then run each index statement on its own, outside a transaction:
@@ -1744,18 +1780,20 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_approval ON email_messa
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held ON email_message_ledger (integration_id, state, created_at);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_held_at ON email_message_ledger (integration_id, held_at) WHERE held_at IS NOT NULL;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_requester ON email_message_ledger (requester) WHERE requester IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_submitted ON email_message_ledger (integration_id, submitted_at) WHERE submitted_at IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_email_ledger_claimed_id ON email_message_ledger (claimed_message_id, integration_id) WHERE claimed_message_id IS NOT NULL;
 ```
 
 A statement that ran without an error has not necessarily built a usable index: `IF NOT EXISTS` skips any index of
 that name, including one an earlier interrupted `CONCURRENTLY` build left **invalid**, and such an index serves no
-query (a node of this version would drop and rebuild it in the background). So check all six on the ledger table itself
+query (a node of this version would drop and rebuild it in the background). So check all eight on the ledger table itself
 before relying on them:
 
 ```sql
-SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created', 'idx_email_ledger_approval', 'idx_email_ledger_held', 'idx_email_ledger_held_at', 'idx_email_ledger_requester');
+SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'email_message_ledger'::regclass AND c.relname IN ('idx_email_ledger_thread', 'idx_email_ledger_integration_created', 'idx_email_ledger_approval', 'idx_email_ledger_held', 'idx_email_ledger_held_at', 'idx_email_ledger_requester', 'idx_email_ledger_submitted', 'idx_email_ledger_claimed_id');
 ```
 
-It must return all six names with `true`. An index is also `false` while its build is still running, so first make sure
+It must return all eight names with `true`. An index is also `false` while its build is still running, so first make sure
 `SELECT * FROM pg_stat_progress_create_index;` shows no build (yours or a node's) in progress; only then is a `false`
 row a leftover: run `DROP INDEX CONCURRENTLY IF EXISTS <name>;`, then its statement above again, and check once more.
 A name missing from the result was not created on this table.
@@ -1852,8 +1890,8 @@ Integrations row.
 - Mail already in the folder when the integration is created is not processed.
 - Replies are `text/plain` only; there is no quick-reply parsing.
 - A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID.
-- Up to `eddi.email.poll.max-messages-per-poll × 20` envelopes are listed per poll; a backlog of mail deferred
-  beyond that waits until the deferred mail settles.
+- A poll lists up to `eddi.email.poll.max-messages-per-poll × 20` envelopes at a time and goes on past waiting mail for
+  at most ten such listings. Mail behind a longer backlog waits until that backlog settles.
 
 ## S/MIME signing
 
@@ -2179,15 +2217,24 @@ ends `FAILED` (`CONTENT_UNAVAILABLE`).
 
 A delivery status notification (`multipart/report`) that arrives in the mailbox is still refused as input, but first
 read: when it names a Message-ID this integration sent and reports a **permanent** failure (5.x.x) **for that reply's
-recipient**, the reply row ends `FAILED` (`BOUNCED: <status>`) and the address goes on the integration's suppression
-list; a delay (4.x.x) is noted on the row. For one of a thread reply's **copies**, only that address is suppressed (and
+recipient**, and the report is **proven** (below), the reply row ends `FAILED` (`BOUNCED: <status>`) and the address
+goes on the integration's suppression list; a delay (4.x.x) is noted on the row. For one of a thread reply's **copies**, only that address is suppressed (and
 no longer counts as a participant of the thread); the reply stays `SENT`. `<status>` is only the leading RFC 3463 code of the
 report's `Status` field (`5.1.1`), or `?` when it does not start with one. Anything else in a report is ignored — a
 report is untrusted mail, and it counts only for an id EDDI minted and only for a block naming one of that reply's own
-recipients. With copies, the Message-ID is known to everyone the reply went to, so one of them could forge a report
-that suppresses another — the suppression stays within this integration and names only that one address, so at worst
-that colleague stops getting this integration's replies until an admin clears the address; a report never adds a
-recipient. **No mail is sent to a suppressed address** (checked
+recipients. A report never adds a recipient.
+
+**Whose report is believed.** Anyone can write a delivery report, so a permanent failure is acted on only when the
+report is authenticated (an aligned DKIM pass), its sender is a mail system (`mailer-daemon`, `postmaster`, or
+Exchange's own address), and that sender's organisational domain is the failed recipient's, the mailbox's, its SMTP
+provider's, or one of `trustedBounceDomains`. Many genuine reports are not signed. Such a report changes nothing, but is
+not lost: the report's row is refused as `bounce_unverified`, the reply's row stays `SENT` with `BOUNCE_UNVERIFIED: <status>`,
+the owner digest explains it, and mail to the address goes on. If the report is right, choose **Stop mail to this
+address** on the reply in the [mail log](#troubleshooting-why-didnt-eddi-act-on-a-mail) — or `POST …/email-suppressions` with `{"logRowId": "…"}` (or
+`{"address": "…"}` for any address). If a relay you use writes unsigned or foreign reports regularly, sign them or
+name its domain in `trustedBounceDomains`.
+
+**No mail is sent to a suppressed address** (checked
 when the reply is queued and again before every attempt).
 
 The list stores the SHA-256 of each address and its domain, not the address. An administrator (EDIT on the
@@ -2195,6 +2242,8 @@ integration) reads and clears it:
 
 ```bash
 curl http://localhost:7070/channelstore/channels/<id>/email-suppressions
+curl -X POST http://localhost:7070/channelstore/channels/<id>/email-suppressions \
+  -H "Content-Type: application/json" -d '{"address": "alice@example.com"}'   # stop mail to it
 curl -X POST http://localhost:7070/channelstore/channels/<id>/email-suppressions/clear \
   -H "Content-Type: application/json" -d '{"address": "alice@example.com"}'   # 204, or 404 when not suppressed
 ```

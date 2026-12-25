@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.ReplyRecipient;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
@@ -74,6 +76,33 @@ class EmailAddressingTest {
     void replyToEddi() {
         record(Direction.OUT, Kind.REPLY, "<eddi.r1@contoso.com>", INTEGRATION);
         assertEquals(new Addressing(true, Why.REPLY_TO_EDDI), evaluate(mail("<eddi.r1@contoso.com>", List.of("bob@x.com"), List.of()), List.of()));
+    }
+
+    @Test
+    @DisplayName("rule 1 needs a sender the reply went to: its recipient or a copy, not somebody who only knows its id")
+    void replyToEddiFromItsRecipientsOnly() {
+        Instant now = Instant.now();
+        ledger.insertIfAbsent(new LedgerEntry("out-1", INTEGRATION, Kind.REPLY, Direction.OUT, "<eddi.r1@contoso.com>", "conv-1", null, "k1",
+                "alice@supplier.com", State.SENT, 0, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+        InboundMail fromBob = mail("<eddi.r1@contoso.com>", List.of("carol@x.com"), List.of());
+        assertFalse(evaluate(fromBob, List.of()).addressed());
+
+        ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", INTEGRATION, "conv-1", "bob@supplier.com", RecipientRole.CC, now,
+                now.plus(Duration.ofDays(30)))));
+        assertEquals(Why.REPLY_TO_EDDI, evaluate(fromBob, List.of()).why());
+    }
+
+    @Test
+    @DisplayName("a mail names the integration through To or Cc, with any address of its own or an accepted one")
+    void namesIntegration() {
+        for (String address : List.of("invoices@contoso.com", "Invoices+urgent@contoso.com", "ap@contoso.com", "finance-agent@contoso.com",
+                "team@lists.example")) {
+            assertTrue(EmailAddressing.namesIntegration(mail(null, List.of(address), List.of()), own, List.of("team@lists.example")), address);
+            assertTrue(EmailAddressing.namesIntegration(mail(null, List.of("bob@x.com"), List.of(address)), own, List.of("team@lists.example")),
+                    address);
+        }
+        assertFalse(EmailAddressing.namesIntegration(mail(null, List.of("bob@x.com"), List.of("team@lists.example")), own, List.of()));
+        assertFalse(EmailAddressing.namesIntegration(mail(null, List.of(), List.of()), own, List.of()));
     }
 
     @Test

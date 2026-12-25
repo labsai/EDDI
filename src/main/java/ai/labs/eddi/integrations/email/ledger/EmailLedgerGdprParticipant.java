@@ -125,7 +125,7 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
                 row.put("kind", entry.kind().name());
                 row.put("direction", entry.direction().name());
                 row.put("state", entry.state().name());
-                row.put("messageId", entry.messageId());
+                row.put("messageId", entry.wireMessageId());
                 row.put("conversationId", entry.conversationId());
                 row.put("attempts", entry.attempts());
                 row.put("createdAt", text(entry.createdAt()));

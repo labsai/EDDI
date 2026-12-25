@@ -74,6 +74,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -128,11 +129,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * the row {@code FAILED} and suppresses the address; for one of its {@code Cc}
  * recipients it suppresses that address only and the row stays {@code SENT}. A
  * DSN is untrusted mail, so it counts only for a Message-ID EDDI minted and
- * only for a block naming one of that reply's own recipients. With copies the
- * Message-ID is no longer known to one person: any recipient of the reply could
- * forge a report that suppresses another of its recipients — at worst that
- * colleague stops getting replies, which an admin lifts from the suppression
- * list; it never adds a recipient.
+ * only for a block naming one of that reply's own recipients. A permanent
+ * failure is acted on only when {@link DeliveryReportProof} accepts the
+ * report's sender; otherwise it is only noted on the row
+ * ({@code BOUNCE_UNVERIFIED}), and an administrator can act on it with
+ * {@link #confirmBounce}. A report never adds a recipient.
  */
 @ApplicationScoped
 public class EmailReplySender {
@@ -1276,7 +1277,10 @@ public class EmailReplySender {
             return null;
         }
         String sender = request.inbound().recipient();
-        if (!EmailThreads.startsThread(request.stepMail()) && (sender == null || !takesPartIn(request.integrationId(), root, sender))) {
+        // A mail that starts a thread is its root, unless its row is not keyed on the
+        // id it names: then that id may be another mail's.
+        boolean ownRoot = EmailThreads.startsThread(request.stepMail()) && root.equals(request.inbound().messageId());
+        if (!ownRoot && (sender == null || !takesPartIn(request.integrationId(), root, sender))) {
             return null;
         }
         return EmailThreads.threadKey(request.integrationId(), root);
@@ -1289,21 +1293,39 @@ public class EmailReplySender {
      * them a reply. An id the ledger does not hold is nobody's thread here.
      */
     private boolean takesPartIn(String integrationId, String root, String sender) {
+        boolean held = false;
         for (Direction direction : List.of(Direction.IN, Direction.OUT)) {
             Optional<LedgerEntry> known = ledger.findByMessage(integrationId, direction, root);
-            if (known.isEmpty()) {
-                continue;
-            }
-            if (sender.equals(known.get().recipient())) {
+            if (known.isPresent() && takesPartIn(known.get(), sender)) {
                 return true;
             }
-            String conversationId = known.get().conversationId();
-            if (conversationId != null && (ledger.hasSentReply(conversationId, sender)
-                    || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient).filter(sender::equals).isPresent())) {
-                return true;
-            }
+            held |= known.isPresent();
         }
-        return false;
+        if (held) {
+            return false; // the thread is that mail's, whoever else names its id
+        }
+        // A mail that ran without proof that the id is its own is keyed otherwise. When
+        // several senders name the id, or more mails than are looked at, nothing says
+        // whose thread it is.
+        List<LedgerEntry> naming = ledger.findByClaimedMessageId(integrationId, root, MAX_CLAIMED_ROOTS);
+        if (naming.size() >= MAX_CLAIMED_ROOTS) {
+            return false;
+        }
+        List<LedgerEntry> claiming = naming.stream()
+                .filter(row -> row.state() == State.DONE || row.state() == State.TURN_SUBMITTED).toList();
+        return claiming.stream().map(LedgerEntry::recipient).distinct().count() == 1 && claiming.stream().anyMatch(row -> takesPartIn(row, sender));
+    }
+
+    /** How many mails naming one thread root as their own id are looked at. */
+    private static final int MAX_CLAIMED_ROOTS = 20;
+
+    private boolean takesPartIn(LedgerEntry root, String sender) {
+        if (sender.equals(root.recipient())) {
+            return true;
+        }
+        String conversationId = root.conversationId();
+        return conversationId != null && (ledger.hasSentReply(conversationId, sender)
+                || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient).filter(sender::equals).isPresent());
     }
 
     /**
@@ -1366,7 +1388,7 @@ public class EmailReplySender {
         Prepared prepared;
         try {
             String body = composer.body(settings, request.text(), request.stepMail());
-            EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.stepMail(), request.inbound().messageId());
+            EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.stepMail(), request.inbound().wireMessageId());
             prepared = new Prepared(settings, composer.render(settings, recipient, cc, thread, body, messageId), cc, thread, body, capped);
         } catch (IllegalArgumentException | IllegalStateException e) {
             LedgerEntry failed = new LedgerEntry(UUID.randomUUID().toString(), request.integrationId(), Kind.REPLY, Direction.OUT, messageId,
@@ -1876,7 +1898,7 @@ public class EmailReplySender {
             Prepared prepared;
             try {
                 String body = composer.body(settings, request.text(), request.stepMail());
-                EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.stepMail(), request.inbound().messageId());
+                EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.stepMail(), request.inbound().wireMessageId());
                 prepared = new Prepared(settings, composer.render(settings, row.recipient(), cc, thread, body, row.messageId()), cc, thread, body,
                         decision.audience() != null && decision.audience().capped());
             } catch (IllegalArgumentException | IllegalStateException e) {
@@ -1929,7 +1951,7 @@ public class EmailReplySender {
         Prepared prepared;
         try {
             String body = composer.body(settings, request.get().text(), request.get().stepMail());
-            EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.get().stepMail(), inbound.get().messageId());
+            EmailReplyComposer.Thread thread = EmailReplyComposer.threadOf(request.get().stepMail(), inbound.get().wireMessageId());
             prepared = new Prepared(settings, composer.render(settings, row.recipient(), cc, thread, body, row.messageId()), cc, thread, body,
                     decision.audience() != null && decision.audience().capped());
         } catch (IllegalArgumentException | IllegalStateException e) {
@@ -1983,16 +2005,21 @@ public class EmailReplySender {
      * suppressed (and no longer counts as a participant) and the row stays
      * {@code SENT}. A delay is noted on the row. Anything else in the report is
      * ignored: it is untrusted mail.
+     * <p>
+     * A permanent failure is acted on only for an address {@code proven} accepts
+     * ({@link DeliveryReportProof}). For any other the row keeps its state and is
+     * marked {@link #BOUNCE_UNVERIFIED}, so that a person can decide.
      *
-     * @return whether the report applied to a reply
+     * @return what became of the report
      */
-    public boolean applyDeliveryReport(String integrationId, DeliveryReport report, Instant now) {
+    public ReportOutcome applyDeliveryReport(String integrationId, DeliveryReport report, Predicate<String> proven, Instant now) {
         Optional<LedgerEntry> sent = reportedReply(integrationId, report);
         if (sent.isEmpty()) {
-            return false;
+            return ReportOutcome.IGNORED;
         }
         LedgerEntry row = sent.get();
         boolean applied = false;
+        String unproven = null;
         List<String> copies = null;
         for (DeliveryReport.Recipient block : report.recipients()) {
             String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
@@ -2004,12 +2031,18 @@ public class EmailReplySender {
                     copies = storedCopies(row);
                 }
                 if (copies.contains(address) && block.isPermanentFailure()) {
-                    applied |= copyBounced(integrationId, row, address, block, now);
+                    if (proven.test(address)) {
+                        applied |= copyBounced(integrationId, row, address, block, now);
+                    } else if (unproven == null) {
+                        unproven = statusCode(block.status()) + COPY_MARK + copyToken(address);
+                    }
                 }
                 continue;
             }
             String status = statusCode(block.status());
-            if (block.isPermanentFailure()) {
+            if (block.isPermanentFailure() && !proven.test(address)) {
+                unproven = status;
+            } else if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
                     audit(row, "bounced", null, "BOUNCED: " + status);
@@ -2021,11 +2054,91 @@ public class EmailReplySender {
                 }
                 applied = true;
             } else if (block.isTransientFailure()) {
-                ledger.transition(row.id(), State.SENT, State.SENT, null, null, "DELAYED: " + status, false, now);
+                // A delay must not cover up a failure that waits for somebody to look at it.
+                if (!isUnverifiedBounce(row)) {
+                    ledger.transition(row.id(), State.SENT, State.SENT, null, null, "DELAYED: " + status, false, now);
+                }
                 applied = true;
             }
         }
-        return applied;
+        if (unproven != null && ledger.transition(row.id(), State.SENT, State.SENT, null, null, BOUNCE_UNVERIFIED + ": " + unproven, false, now)) {
+            metrics.reply("bounce_unverified");
+            LOGGER.infof("Email integration %s: a report says that a mail of reply %s could not be delivered (%s), but nothing proves who "
+                    + "wrote it; mail to that address goes on. The mail log offers to stop it", sanitize(integrationId), row.id(),
+                    sanitize(unproven));
+            return ReportOutcome.UNVERIFIED;
+        }
+        return applied ? ReportOutcome.APPLIED : ReportOutcome.IGNORED;
+    }
+
+    /** What {@link #applyDeliveryReport} did. */
+    public enum ReportOutcome {
+        /** It is about nothing this integration sent. */
+        IGNORED,
+        /** The reply's row or the suppression list was brought up to date. */
+        APPLIED,
+        /** It says an address failed, without proof; noted for a person. */
+        UNVERIFIED
+    }
+
+    /**
+     * The reason category of a reply that a delivery report calls undeliverable,
+     * when nothing proves who wrote that report.
+     */
+    public static final String BOUNCE_UNVERIFIED = "BOUNCE_UNVERIFIED";
+
+    /** Before the token of a copy's address in that reason. */
+    private static final String COPY_MARK = " copy ";
+
+    private static final int COPY_TOKEN_LENGTH = 16;
+
+    private static boolean isUnverifiedBounce(LedgerEntry row) {
+        return BOUNCE_UNVERIFIED.equals(IEmailMessageLedger.reasonCategory(row.lastError()));
+    }
+
+    /** Names a copy in a reason without showing its address. */
+    private static String copyToken(String address) {
+        String hash = IEmailSuppressionStore.hash(address);
+        return hash.substring(hash.indexOf(':') + 1, hash.indexOf(':') + 1 + COPY_TOKEN_LENGTH);
+    }
+
+    /**
+     * An administrator confirms what an unproven report said about the reply
+     * {@code rowId}: the address it named gets no more mail from this integration,
+     * exactly as after a proven report.
+     *
+     * @return the suppressed address, or empty when that row waits for no such
+     *         decision
+     */
+    public Optional<String> confirmBounce(String integrationId, String rowId, Instant now) {
+        LedgerEntry row = ledger.findById(rowId).filter(r -> integrationId.equals(r.integrationId()) && r.kind() == Kind.REPLY).orElse(null);
+        if (row == null || row.recipient() == null || !isUnverifiedBounce(row)) {
+            return Optional.empty();
+        }
+        String noted = row.lastError().substring(BOUNCE_UNVERIFIED.length() + 1).strip();
+        String status = statusCode(noted);
+        int copyAt = noted.indexOf(COPY_MARK);
+        String address = row.recipient();
+        if (copyAt >= 0) {
+            String token = noted.substring(copyAt + COPY_MARK.length());
+            address = storedCopies(row).stream().filter(copy -> copyToken(copy).equals(token)).findFirst().orElse(null);
+            if (address == null) {
+                return Optional.empty();
+            }
+        }
+        if (suppressions.suppress(integrationId, address, "confirmed:" + status, now)) {
+            metrics.suppressed("confirmed");
+        }
+        if (copyAt >= 0) {
+            ledger.markReplyRecipientBounced(row.id(), address);
+            ledger.transition(row.id(), State.SENT, State.SENT, null, null, "CC_BOUNCED: " + status, false, now);
+        } else {
+            ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now);
+        }
+        audit(row, "bounced", null, "BOUNCED: " + status);
+        LOGGER.infof("Email integration %s: an administrator stopped mail to %s after an unproven delivery report on reply %s",
+                sanitize(integrationId), recipientPseudonym(address), row.id());
+        return Optional.of(address);
     }
 
     /**
@@ -2051,7 +2164,8 @@ public class EmailReplySender {
 
     /**
      * Whether {@link #applyDeliveryReport} would look at this report at all: it
-     * names a reply this integration sent, and that reply's recipient. Reads only.
+     * names a reply this integration sent, and that reply's recipient or one of its
+     * copies. Reads only.
      */
     public boolean namesSentReply(String integrationId, DeliveryReport report) {
         Optional<LedgerEntry> sent = reportedReply(integrationId, report);
@@ -2060,7 +2174,7 @@ public class EmailReplySender {
         }
         for (DeliveryReport.Recipient block : report.recipients()) {
             String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
-            if (address != null && address.equals(sent.get().recipient())) {
+            if (address != null && (address.equals(sent.get().recipient()) || storedCopies(sent.get()).contains(address))) {
                 return true;
             }
         }

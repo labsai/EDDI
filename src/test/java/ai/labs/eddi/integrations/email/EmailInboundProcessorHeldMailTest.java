@@ -26,13 +26,14 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.IntegrationContext;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
-import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
+import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -137,7 +138,7 @@ class EmailInboundProcessorHeldMailTest {
         return polled.computeIfAbsent(mail, m -> m.polled(1));
     }
     private LedgerEntry row(EmailTestMail mail) {
-        return ledger.findByMessage(INTEGRATION, Direction.IN, mail.messageId()).orElseThrow();
+        return ledger.mail(INTEGRATION, mail.messageId()).orElseThrow();
     }
 
     private void release(EmailTestMail mail, String decision) {
@@ -281,6 +282,55 @@ class EmailInboundProcessorHeldMailTest {
         assertEquals(Map.of("policy", "none"), gateOf(startContext()));
         assertEquals(1, inputs.size());
         assertEquals(State.TURN_SUBMITTED, row(mail).state());
+    }
+
+    @Test
+    @DisplayName("an unproven mail held for review is found again by the id it names and runs on its own row, although the real mail with that id ran")
+    void releasedUnprovenMailRunsOnItsOwnRow() throws Exception {
+        IntegrationContext ctx = context(review("review", "review"), Map.of("senderAllowlist", STRANGER));
+        EmailTestMail unproven = EmailTestMail.mail().from(STRANGER).body("held body");
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.HELD, processor.process(ctx, once(unproven), Instant.now()));
+        LedgerEntry held = row(unproven);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "partner.com");
+        EmailTestMail genuine = EmailTestMail.mail().from(STRANGER).messageId(unproven.messageId()).body("genuine body");
+        assertEquals(Disposition.SETTLED, processor.process(ctx, genuine.polled(2), Instant.now()));
+        assertEquals(1, inputs.size());
+
+        Instant at = Instant.now();
+        assertTrue(ledger.transitionReview(held.id(), State.HELD, State.RECEIVED,
+                EmailReviewState.released(EmailReviewState.RUN_ONCE, EmailReviewState.reasons(held.review()), true, at), null, null,
+                at.minusSeconds(1),
+                "review_released", at));
+        var due = processor.pendingResubmissions(INTEGRATION, at);
+        assertEquals(List.of(held.id()), due.stream().map(LedgerEntry::id).toList());
+        assertEquals(unproven.messageId(), due.get(0).wireMessageId(), "what the mailbox is searched by");
+        EmailTestMail.Polled original = once(unproven);
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        assertEquals(Disposition.SETTLED, processor.process(ctx, EmailMailboxPoller.refetched(due.get(0),
+                new MailTransport.FoundMessage(original.raw, original.internalDate, "imap:Held:1:9")), at));
+
+        assertEquals(2, inputs.size());
+        assertTrue(inputs.get(1).getInput().contains("held body"));
+        assertEquals(State.TURN_SUBMITTED, ledger.findById(held.id()).orElseThrow().state());
+    }
+
+    @Test
+    @DisplayName("a released mail that is refused before it is read is refused on its own row, wherever it lies now")
+    void releasedMailIsRefusedOnItsOwnRow() throws Exception {
+        verdict = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        EmailTestMail mail = EmailTestMail.mail().from(STRANGER).body("long text ".repeat(20_000));
+        assertEquals(Disposition.HELD, processor.process(context(review("review", "review"), Map.of()), once(mail), Instant.now()));
+        release(mail, EmailReviewState.RUN_ONCE);
+        LedgerEntry released = row(mail);
+        EmailTestMail.Polled original = once(mail);
+
+        IntegrationContext smaller = context(review("review", "review"), Map.of("maxMessageBytes", "100000"));
+        assertEquals(Disposition.SETTLED, processor.process(smaller, EmailMailboxPoller.refetched(released,
+                new MailTransport.FoundMessage(original.raw, original.internalDate, "imap:Held:1:9")), Instant.now()));
+
+        assertEquals(1, ledger.all().size());
+        assertEquals(State.REFUSED, ledger.findById(released.id()).orElseThrow().state());
     }
 
     @Test
