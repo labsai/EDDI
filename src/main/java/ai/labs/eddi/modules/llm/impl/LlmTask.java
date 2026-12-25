@@ -1683,7 +1683,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (guardrailService == null || isNullOrEmpty(task.getInputGuardrails())) {
             return null;
         }
-        var context = guardrailContext(memory, task, List.of());
+        var context = guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory));
         return text -> guardrailService.screenHistoricInput(task.getInputGuardrails(), text, context);
     }
 
