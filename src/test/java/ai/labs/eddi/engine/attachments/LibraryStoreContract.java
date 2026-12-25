@@ -264,6 +264,9 @@ public interface LibraryStoreContract {
         assertEquals(List.of(promoted), store().listByOwner(LIB_KEY, null, false, 0, 10).stream().map(LibraryEntry::storageRef).toList());
         assertThrows(AttachmentAccessDeniedException.class, () -> store().load(promoted, ORIGIN),
                 "the origin conversation's id is origin information only, not ownership");
+        assertThrows(AttachmentNotFoundException.class, () -> store().ownerOf(promoted, ORIGIN), "as for a file that is gone");
+        assertEquals(LIB_MINE.ownerUserId(), store().getLibraryEntry(LIB_KEY, promoted).orElseThrow().contributedBy(),
+                "while its owner's library still names it, and them");
         store().grantAccess(promoted, LIB_GRANTEE);
         assertArrayEquals(text("its view"), store().load(view, LIB_GRANTEE), "and the document reads as before");
     }

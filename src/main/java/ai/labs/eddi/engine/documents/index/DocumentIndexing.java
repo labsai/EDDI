@@ -46,7 +46,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Callers check access first</b>, as for {@link DocumentProcessing}: the
  * root has been resolved through the attachment store with the conversation.
- * Like a reading job, an index job that ended is never re-run by a request.
+ * Like a reading job, an index job that ended is re-run by a request only as
+ * {@link DocumentJobService#mayRunAgain} allows.
  *
  * @since 6.8.0
  */
@@ -157,10 +158,10 @@ public class DocumentIndexing {
             DocumentJob found = job.get();
             return switch (found.state()) {
                 case READY, PARTIAL -> ready(index, owner.ownerKey(), found);
-                case QUEUED, RUNNING -> new Availability(State.PENDING, index, null, owner.ownerKey(), found,
-                        "its semantic index is being built");
+                case QUEUED, RUNNING -> new Availability(State.PENDING, index, null, owner.ownerKey(), found, pendingSentence(service, found));
                 case FAILED, CANCELLED -> new Availability(State.UNAVAILABLE, index, null, owner.ownerKey(), found,
-                        "its semantic index could not be built" + (found.reason() != null ? ": " + found.reason() : ""));
+                        "its semantic index could not be built" + (found.reason() != null ? ": " + found.reason() : "")
+                                + DocumentJobService.whenRunAgain(found));
             };
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("The semantic index of a document could not be looked up: %s", sanitize(e.getMessage()));
@@ -171,22 +172,29 @@ public class DocumentIndexing {
     /**
      * Asks for the root to be indexed for its current owner, as the user of
      * {@code conversationId}, unless an index job for that owner exists — then its
-     * state is the answer. Never throws.
+     * state is the answer, unless {@link DocumentJobService#mayRunAgain} lets it
+     * run again. Never throws.
      */
     public Availability request(String rootRef, String conversationId, String userId, Reference index) {
         Availability now = availability(rootRef, conversationId, index);
-        if (now.state() != State.NOT_REQUESTED) {
+        boolean again = now.state() == State.UNAVAILABLE && now.job() != null && jobs.get().mayRunAgain(now.job());
+        if (now.state() != State.NOT_REQUESTED && !again) {
             return now;
         }
         DocumentJobService.RequestResult result = requestFor(OwnerScope.CONVERSATION, now.ownerKey(), rootRef, index,
-                new ActingAs(userId, List.of(), null), userId);
+                new ActingAs(userId, List.of(), null), userId, again ? now.job() : null);
         if (result == null || !result.accepted()) {
             return new Availability(State.UNAVAILABLE, index, null, now.ownerKey(), null,
                     result != null && result.message() != null
                             ? "its semantic index was not started: " + result.message()
                             : "its semantic index was not started");
         }
-        return new Availability(State.PENDING, index, null, now.ownerKey(), result.job(), "its semantic index is being built");
+        if (result.job().state().terminal()) {
+            // The end judged is gone: another request's run has ended since.
+            return availability(rootRef, conversationId, index);
+        }
+        return new Availability(State.PENDING, index, null, now.ownerKey(), result.job(),
+                pendingSentence(jobs.get(), result.job()));
     }
 
     /**
@@ -195,12 +203,17 @@ public class DocumentIndexing {
      */
     public DocumentJobService.RequestResult requestFor(OwnerScope scope, String ownerKey, String rootRef, Reference index, ActingAs actingAs,
                                                        String requestedBy) {
+        return requestFor(scope, ownerKey, rootRef, index, actingAs, requestedBy, null);
+    }
+
+    private DocumentJobService.RequestResult requestFor(OwnerScope scope, String ownerKey, String rootRef, Reference index, ActingAs actingAs,
+                                                        String requestedBy, DocumentJob judged) {
         DocumentJobService service = jobs.get();
         if (service == null || ownerKey == null || (scope != null && scope != OwnerScope.CONVERSATION)) {
             return null;
         }
         return service.request(new DocumentJobService.Request(scope == null ? OwnerScope.CONVERSATION : scope, ownerKey, rootRef,
-                DocumentIndexJobs.STAGES, DocumentIndexJobs.configHash(structureHash.get(), index, ownerKey), actingAs, requestedBy));
+                DocumentIndexJobs.STAGES, DocumentIndexJobs.configHash(structureHash.get(), index, ownerKey), actingAs, requestedBy, judged));
     }
 
     private Availability ready(Reference index, String ownerKey, DocumentJob job) {
@@ -214,6 +227,13 @@ public class DocumentIndexing {
             return new Availability(State.UNAVAILABLE, index, null, ownerKey, job, "its document index is no longer available");
         }
         return new Availability(State.READY, index, config, ownerKey, job, null);
+    }
+
+    private static String pendingSentence(DocumentJobService service, DocumentJob job) {
+        if (service != null && service.waitsForDailyPages(job)) {
+            return "its semantic index is waiting: " + DocumentProcessing.WAITS_FOR_DAILY_PAGES;
+        }
+        return job.delayed() ? "its semantic index is delayed: " + DocumentProcessing.delay(job) : "its semantic index is being built";
     }
 
     private static String notIndexedSentence(OwnerScope scope) {

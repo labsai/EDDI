@@ -8,12 +8,14 @@ import ai.labs.eddi.modules.llm.impl.InMemoryStoreFullException;
 import ai.labs.eddi.modules.llm.impl.InMemoryStoreRetiredException;
 import ai.labs.eddi.secrets.SecretResolver;
 import dev.langchain4j.exception.AuthenticationException;
+import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import dev.langchain4j.exception.RateLimitException;
 import dev.langchain4j.exception.UnsupportedFeatureException;
 
 import java.net.URISyntaxException;
 import java.sql.SQLException;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -95,6 +97,24 @@ public final class RagFailures {
             return failure.getMessage();
         }
         return GENERIC;
+    }
+
+    /**
+     * Which side of a knowledge base refused the configured credentials, in words
+     * for a user who cannot correct them; empty when that is not what happened.
+     */
+    public static Optional<String> credentialsRefused(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
+            if (current instanceof AuthenticationException || current instanceof HttpException http && http.statusCode() == 401) {
+                return Optional.of("the embedding provider refused the configured credentials");
+            }
+            // Class 28: invalid authorization
+            if (current instanceof SQLException sql && sql.getSQLState() != null && sql.getSQLState().startsWith("28")) {
+                return Optional.of("the vector store refused the configured credentials");
+            }
+        }
+        return Optional.empty();
     }
 
     /** The answer for an operation the vector store does not support. */

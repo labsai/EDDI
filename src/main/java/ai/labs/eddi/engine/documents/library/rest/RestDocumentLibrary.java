@@ -58,7 +58,9 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -577,10 +579,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         // is checked again by that read; the body closes the stream.
         InputStream opened;
         try {
-            opened = store.openLibraryRange(ownerKey, storageRef, offset, length);
+            opened = startedStream(store.openLibraryRange(ownerKey, storageRef, offset, length));
         } catch (IAttachmentStore.AttachmentNotFoundException e) {
             throw notFound();
-        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+        } catch (IAttachmentStore.AttachmentStoreException | IOException | RuntimeException e) {
             LOGGER.warnf("Opening a library document failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document could not be read right now.");
         }
@@ -600,6 +602,29 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
                         "bytes " + requested.first() + "-" + requested.last() + "/" + size);
         return safe(builder, disposition).type(mediaTypeOf(entry.mimeType())).header("Content-Length", String.valueOf(length))
                 .header("Accept-Ranges", "bytes").build();
+    }
+
+    /**
+     * {@code in} with its first byte read ahead: a store may notice only then that
+     * the bytes are gone, and once the response has started, no error can be
+     * answered any more. Closes {@code in} when that read fails.
+     */
+    private static InputStream startedStream(InputStream in) throws IOException {
+        PushbackInputStream started = new PushbackInputStream(in);
+        try {
+            int first = started.read();
+            if (first >= 0) {
+                started.unread(first);
+            }
+            return started;
+        } catch (IOException | RuntimeException e) {
+            try {
+                started.close();
+            } catch (IOException | RuntimeException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            throw e;
+        }
     }
 
     /** The headers every content response carries, whatever its status. */

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.datastore.mongo;
 
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobStoreContract;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import com.mongodb.client.model.Filters;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,6 +72,18 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
     @DisplayName("the cleanup of a deleted root leaves the jobs this release cannot read")
     void deletesOnlyReadableJobs() throws Exception {
         DocumentJobStoreContract.deletesOnlyReadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("a job written before the re-open count existed matches a re-open bound to no earlier re-open")
+    void reopensAJobWithoutTheCount() {
+        DocumentJob job = store().create(DocumentJob.queued(OwnerScope.CONVERSATION, DocumentJobStoreContract.fresh("conv-"),
+                DocumentJobStoreContract.fresh("root-"), DocumentJobStoreContract.BOTH, "cfg-1", ActingAs.NOBODY, null, Instant.now()));
+        store().cancel(job.id(), "no");
+        assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION)
+                .updateOne(Filters.eq("_id", job.id()), Updates.unset("reopens")).getModifiedCount());
+
+        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, null, Instant.now(), 0).orElseThrow().reopens());
     }
 
     private static void writeRaw(String id, String field, String value) {

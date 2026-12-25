@@ -965,7 +965,7 @@ eddi_document_jobs_running                  # Jobs running, deployment-wide, as 
 eddi_document_jobs_cleanup_owed             # Deleted or moved documents, among the jobs the last sweep on this node looked at, whose index chunks could not all be removed yet (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
-eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
+eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, index, summary)
 ```
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. `eddi_document_jobs_cleanup_owed` staying above zero usually means a document index is unreachable or busy, which the log names; after many deletions it can also be a backlog that a sweep had no time to finish. No tag carries a file name, a reference or a user id.

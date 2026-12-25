@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.mockito.Mockito.mock;
 import java.util.function.UnaryOperator;
@@ -43,14 +44,20 @@ import java.util.function.UnaryOperator;
 public class InMemoryDocumentJobStore implements IDocumentJobStore {
 
     private final Map<String, DocumentJob> jobs = new LinkedHashMap<>();
+    /**
+     * What a write stamps as the job's update time; a test with its own clock sets
+     * it.
+     */
+    Supplier<Instant> written = Instant::now;
     /** Daily page counts by user, then day. */
     private final Map<String, Map<LocalDate, Long>> pages = new LinkedHashMap<>();
 
-    private static DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
-                                    String reason, ActingAs actingAs, String requestedBy) {
+    private DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
+                             String reason, ActingAs actingAs, String requestedBy) {
         return new DocumentJob(j.id(), j.ownerScope(), j.ownerKey(), j.rootRef(), j.stages(), j.configHash(), state, actingAs, requestedBy,
-                claimedBy, heartbeatAt, attempts, state == State.RUNNING && j.state() == State.QUEUED ? j.claims() + 1 : j.claims(), progress, reason,
-                j.createdAt(), Instant.now());
+                claimedBy, heartbeatAt, attempts, state == State.RUNNING && j.state() == State.QUEUED ? j.claims() + 1 : j.claims(), j.reopens(),
+                progress,
+                reason, j.createdAt(), written.get());
     }
 
     @Override
@@ -77,9 +84,11 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public synchronized Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+    public synchronized Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now,
+                                                     Integer expectedReopens) {
         DocumentJob j = jobs.get(jobId);
-        if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)) {
+        if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)
+                || expectedReopens != null && j.reopens() != expectedReopens) {
             return Optional.empty();
         }
         DocumentJob reopened = with(j, State.QUEUED, null, null, 0, new Progress(0, List.of(), 0, null, j.progress().costUsd()), null,
@@ -87,7 +96,7 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
                 requestedBy);
         reopened = new DocumentJob(reopened.id(), reopened.ownerScope(), reopened.ownerKey(), reopened.rootRef(), reopened.stages(),
                 reopened.configHash(), reopened.state(), reopened.actingAs(), reopened.requestedBy(), reopened.claimedBy(), reopened.heartbeatAt(),
-                reopened.attempts(), reopened.claims(), reopened.progress(), reopened.reason(), reopened.createdAt(), now);
+                reopened.attempts(), reopened.claims(), j.reopens() + 1, reopened.progress(), reopened.reason(), reopened.createdAt(), now);
         jobs.put(jobId, reopened);
         return Optional.of(reopened);
     }
@@ -98,7 +107,7 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         if (j == null || j.state() != State.QUEUED) {
             return Optional.empty();
         }
-        DocumentJob claimed = with(j, State.RUNNING, instanceId, now, j.attempts() + 1, j.progress(), j.reason(), j.actingAs(), j.requestedBy());
+        DocumentJob claimed = with(j, State.RUNNING, instanceId, now, j.attempts() + 1, j.progress(), null, j.actingAs(), j.requestedBy());
         jobs.put(jobId, claimed);
         return Optional.of(claimed);
     }
@@ -123,11 +132,16 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
             throw new IllegalArgumentException("A job finishes READY, PARTIAL or FAILED, not " + terminal);
         }
         DocumentJob j = jobs.get(jobId);
-        if (!held(j, instanceId, claim)) {
+        if (!held(j, instanceId, claim) && !failedStale(j, instanceId, claim)) {
             return false;
         }
         jobs.put(jobId, with(j, terminal, instanceId, j.heartbeatAt(), j.attempts(), progress, reason, j.actingAs(), j.requestedBy()));
         return true;
+    }
+
+    private static boolean failedStale(DocumentJob j, String instanceId, int claim) {
+        return j != null && j.state() == State.FAILED && DocumentJob.REASON_ATTEMPTS_EXHAUSTED.equals(j.reason())
+                && Objects.equals(j.claimedBy(), instanceId) && j.claims() == claim;
     }
 
     private int updateWhere(Predicate<DocumentJob> filter, UnaryOperator<DocumentJob> change) {
@@ -145,7 +159,7 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return j.state() == State.QUEUED || j.state() == State.RUNNING;
     }
 
-    private static DocumentJob cancelled(DocumentJob j, String reason) {
+    private DocumentJob cancelled(DocumentJob j, String reason) {
         return with(j, State.CANCELLED, j.claimedBy(), j.heartbeatAt(), j.attempts(), j.progress(), reason, j.actingAs(), j.requestedBy());
     }
 
@@ -171,7 +185,8 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     @Override
     public synchronized int requeueStale(Instant staleBefore, int maxAttempts) {
         return updateWhere(j -> stale(j, staleBefore) && j.attempts() < maxAttempts,
-                j -> with(j, State.QUEUED, null, j.heartbeatAt(), j.attempts(), j.progress(), j.reason(), j.actingAs(), j.requestedBy()));
+                j -> with(j, State.QUEUED, null, j.heartbeatAt(), j.attempts(), j.progress(), DocumentJob.REASON_INTERRUPTED, j.actingAs(),
+                        j.requestedBy()));
     }
 
     @Override
@@ -219,13 +234,14 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public synchronized boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+    public synchronized boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
+                                         String reason) {
         DocumentJob j = jobs.get(jobId);
-        if (!held(j, instanceId, claim)) {
+        if (!held(j, instanceId, claim) && !failedStale(j, instanceId, claim)) {
             return false;
         }
         int attempts = countsAsAttempt ? j.attempts() : Math.max(0, j.attempts() - 1);
-        jobs.put(jobId, with(j, State.QUEUED, null, j.heartbeatAt(), attempts, progress, j.reason(), j.actingAs(), j.requestedBy()));
+        jobs.put(jobId, with(j, State.QUEUED, null, j.heartbeatAt(), attempts, progress, reason, j.actingAs(), j.requestedBy()));
         return true;
     }
 
@@ -303,8 +319,8 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
             return false;
         }
         DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
-                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.progress(), j.reason(), j.createdAt(),
-                Instant.now());
+                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.reopens(), j.progress(), j.reason(), j.createdAt(),
+                written.get());
         if (jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed))) {
             jobs.remove(j.id());
             return false;
@@ -354,6 +370,18 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     @Override
     public synchronized long countForUser(String userId, State state) {
         return userId == null ? 0 : jobs.values().stream().filter(j -> j.state() == state && userId.equals(j.actingAs().userId())).count();
+    }
+
+    @Override
+    public synchronized long countWaitingPlaces(String userId, String exceptRoot) {
+        if (userId == null) {
+            return 0;
+        }
+        List<DocumentJob> waiting = jobs.values().stream().filter(j -> j.state() == State.QUEUED && userId.equals(j.actingAs().userId()))
+                .toList();
+        return waiting.stream().filter(j -> j.stages().contains(Stage.SUMMARY)).count()
+                + waiting.stream().filter(j -> !j.stages().contains(Stage.SUMMARY)).map(DocumentJob::rootRef)
+                        .filter(root -> !root.equals(exceptRoot)).distinct().count();
     }
 
     @Override

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.StoredFileProblem;
@@ -468,7 +469,7 @@ public final class DocumentParts {
             }
             Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
             if (strict && (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1])) {
-                throw new AttachmentStoreException("A stored scan part could not be read.");
+                throw new AttachmentDamagedException("A stored scan part could not be read.");
             }
             if (window.isPresent() && window.get().unread()) {
                 unread.add(range);

@@ -187,7 +187,8 @@ class DocumentSummaryToolsTest {
         String answer = tools(request).summarizeDocument("book.pdf", "the risks", null);
 
         assertTrue(answer.startsWith("The summary of 'book.pdf' was started in the background (queued), estimated at $"), answer);
-        assertTrue(answer.contains("(rough, before the document is read)"), answer);
+        assertTrue(answer.contains("(rough, before the document is read); ask again"), answer);
+        assertFalse(answer.contains("model call"), "how many calls it takes is not known before the document is read: " + answer);
         verify(jobs, times(1)).request(any());
     }
 
@@ -199,7 +200,7 @@ class DocumentSummaryToolsTest {
         String answer = tools(template(LLM, 0.05)).summarizeDocument("book.pdf", null, null);
 
         assertTrue(answer.startsWith("Not started: the summary of 'book.pdf' is estimated at $"), answer);
-        assertTrue(answer.contains("(rough)"), answer);
+        assertTrue(answer.contains("(rough), above the per-document ceiling"), answer);
         assertTrue(answer.contains("$0.05"), answer);
         assertTrue(answer.contains("Summarize fewer units"), answer);
         verify(jobs, never()).request(any());
@@ -352,6 +353,14 @@ class DocumentSummaryToolsTest {
 
         assertTrue(answer.startsWith("Not started:"), answer);
         assertTrue(answer.contains("already spent"), answer);
+        assertTrue(answer.contains(" for 3 model calls, above"), answer);
         verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("one call is one model call")
+    void oneCall() {
+        assertEquals("1 model call", DocumentSummaryService.modelCalls(1));
+        assertEquals("2 model calls", DocumentSummaryService.modelCalls(2));
     }
 }

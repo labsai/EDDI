@@ -883,7 +883,9 @@ class KvLeaseManagerTest {
         LeaseHandle running = get(a.acquire("conv2", Duration.ofSeconds(1)));
         var waiting = a.acquire("conv1", Duration.ofSeconds(30)).toCompletableFuture();
 
+        assertFalse(a.refusesNewLeases());
         a.stopAcquiring();
+        assertTrue(a.refusesNewLeases());
 
         ExecutionException e = assertThrows(ExecutionException.class, () -> waiting.get(3, TimeUnit.SECONDS),
                 "a turn waiting for its lease must be answered now, not after its 30 s acquire timeout");
@@ -1195,8 +1197,11 @@ class KvLeaseManagerTest {
         assertTrue(a.tryAcquireKey("leader.hitl-recovery").isPresent());
         LeaseHandle running = get(a.acquire("conv1", Duration.ofSeconds(1)));
         assertTrue(b.tryAcquireKey("leader.hitl-recovery").isEmpty(), "precondition: a leads");
+        assertFalse(a.refusesNewLeases());
 
         a.setDraining(true);
+        assertTrue(a.refusesNewLeases());
+        assertFalse(b.refusesNewLeases());
 
         assertTrue(kv.get("leader.hitl-recovery").isEmpty(), "the drained node kept its leader lease");
         assertTrue(b.tryAcquireKey("leader.hitl-recovery").isPresent(), "another node must be able to lead now");

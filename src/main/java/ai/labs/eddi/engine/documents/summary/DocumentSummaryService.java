@@ -587,6 +587,11 @@ public class DocumentSummaryService {
         return usage;
     }
 
+    /** {@code "1 model call"}, {@code "5 model calls"}. */
+    public static String modelCalls(int calls) {
+        return calls + (calls == 1 ? " model call" : " model calls");
+    }
+
     /** {@code "$1.23"}; under a cent keeps four places. */
     public static String formatUsd(double usd) {
         return usd > 0 && usd < 0.01 ? String.format(Locale.ROOT, "$%.4f", usd) : String.format(Locale.ROOT, "$%.2f", usd);
