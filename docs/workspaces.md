@@ -309,6 +309,12 @@ what sharing with an email address used to do. An unverified email is never a
 way to find somebody: whoever can set their own address could otherwise collect
 shares meant for someone else.
 
+**An address is never guessed between two people.** A sign-in name is chosen by its
+owner and can be spelled like somebody else's email address. So a bare address that
+is one account's principal or username *and* another account's verified email is
+refused, and the message names both as `user:<principal>`. Writing `user:<principal>`
+means exactly that account, so picking one of the two from the message works.
+
 `GET /workspaces/directory?q=&limit=` (default 10, at most 25) powers the share box's suggestions. The share
 dialog labels each grant with the person's name, and flags grants that match no
 recorded user (typically ones made before the directory existed) so an owner can

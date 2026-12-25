@@ -292,6 +292,48 @@ class UserDirectoryTest {
         }
 
         @Test
+        @DisplayName("an address that is one person's sign-in name and another's verified email is refused, naming both")
+        void addressClaimedAsUsernameIsRefused() {
+            when(store.find(anyString())).thenReturn(Optional.empty());
+            when(store.findByUsername("carol@example.com"))
+                    .thenReturn(List.of(user("9c1d", "carol@example.com", "someone@elsewhere.test", true, "Not Carol")));
+            when(store.findByVerifiedEmail("carol@example.com")).thenReturn(List.of(user("carol", "carol", "carol@example.com", true, "Carol")));
+
+            var refusal = assertThrows(BadRequestException.class, () -> directory.resolveSubject("carol@example.com", ALICE, false));
+            assertTrue(refusal.getMessage().contains("user:9c1d") && refusal.getMessage().contains("user:carol"), refusal.getMessage());
+            assertTrue(refusal.getMessage().contains("verified email"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("an address that is one person's principal and another's verified email is refused as well")
+        void addressClaimedAsPrincipalIsRefused() {
+            when(store.find("carol@example.com")).thenReturn(Optional.of(user("carol@example.com", "x", null, false, "Not Carol")));
+            when(store.findByVerifiedEmail("carol@example.com")).thenReturn(List.of(user("carol", "carol", "carol@example.com", true, "Carol")));
+
+            assertThrows(BadRequestException.class, () -> directory.resolveSubject("carol@example.com", ALICE, false));
+        }
+
+        @Test
+        @DisplayName("the explicit user: form names exactly that principal, so the refusal's own advice works")
+        void explicitFormNamesThePrincipal() {
+            when(store.find("carol@example.com")).thenReturn(Optional.of(user("carol@example.com", "x", null, false, "Not Carol")));
+            when(store.findByVerifiedEmail("carol@example.com")).thenReturn(List.of(user("carol", "carol", "carol@example.com", true, "Carol")));
+
+            assertEquals(Subjects.user("carol@example.com"), directory.resolveSubject("user:carol@example.com", ALICE, false));
+        }
+
+        @Test
+        @DisplayName("an address that is the same person's sign-in name and verified email resolves")
+        void sameAccountOnBothPathsResolves() {
+            DirectoryUser carol = user("f81d", "carol@example.com", "carol@example.com", true, "Carol");
+            when(store.find(anyString())).thenReturn(Optional.empty());
+            when(store.findByUsername("carol@example.com")).thenReturn(List.of(carol));
+            when(store.findByVerifiedEmail("carol@example.com")).thenReturn(List.of(carol));
+
+            assertEquals(Subjects.user("f81d"), directory.resolveSubject("carol@example.com", ALICE, false));
+        }
+
+        @Test
         @DisplayName("an unknown prefix is refused rather than read as a name")
         void unknownPrefixRefused() {
             assertThrows(BadRequestException.class, () -> directory.resolveSubject("group:engineering", ALICE, false));
