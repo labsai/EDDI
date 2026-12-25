@@ -880,10 +880,10 @@ Each fire, on whichever node holds the schedule's claim:
    indexes `idx_document_jobs_userPlace` and `idx_document_jobs_teamPlace`, a claim takes no place and the
    running jobs are only counted. The log warns about it, at most once a minute, whenever a node has tried
    again to build them. Jobs are accepted and started meanwhile. A job gives its places up whenever it stops
-   running. An instance of an earlier release does not do that: a job it takes out of `RUNNING`, during a
-   rolling upgrade, keeps them on its record. If such an instance starts it again while another job holds one
-   of those places, the index refuses the write, the job stays queued and that instance's queue pass ends
-   early. An instance of this release can claim it as usual.
+   running. A node built before that does not do this: a job it takes out of `RUNNING`, during a rolling
+   upgrade, keeps them on its record. If such a node starts it again while another job holds one of those
+   places, the index refuses the write, the job stays queued and that node's queue pass ends early. An
+   updated node claims it as usual.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same

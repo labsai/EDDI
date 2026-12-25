@@ -13,5 +13,5 @@ Follow-up to the background job fixes of 2026-12-24 (#1812).
 
 ### Design decisions
 
-- **Places and a unique index instead of a lock or a counter.** A counter has to be given back by an instance that may be gone; a place belongs to the `RUNNING` record itself and is free as soon as that state ends. Every write that ends that state also clears the places, so that an instance of an earlier release, which writes none, can start the job again during a rolling upgrade or a rollback. What an earlier release itself takes out of `RUNNING` keeps them.
+- **Places and a unique index instead of a lock or a counter.** A counter has to be given back by an instance that may be gone; a place belongs to the `RUNNING` record itself and is free as soon as that state ends. Every write that ends that state also clears the places, so that a node built before this change, which writes none, can start the job again during a rolling upgrade or a rollback. What such a node itself takes out of `RUNNING` keeps them.
 - **The bound on lost jobs uses `reopens`**, which also counts re-runs after an outage. A job that was run again twice after outages and then stops reporting is final. That is on the safe side, and needs no new field.
