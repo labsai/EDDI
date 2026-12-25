@@ -18,6 +18,7 @@ const DEFAULTS = {
   followUpsPerTurn: 2,
   horizonDays: 30,
   maxCostPerFireUsd: 0.5,
+  maxChainLength: 3,
 };
 
 /**
@@ -169,6 +170,7 @@ export function TaskAgentOpsSection({ task, onChange, readOnly }: TaskSectionPro
             {field("followUp", "maxPerTurn", t("llmEditor.agentOpsPerTurn", "Calls per turn"), DEFAULTS.followUpsPerTurn, { integer: true })}
             {field("followUp", "maxHorizonDays", t("llmEditor.agentOpsHorizon", "Horizon (days, max 90)"), DEFAULTS.horizonDays, { integer: true })}
             {field("followUp", "maxCostPerFireUsd", t("llmEditor.agentOpsCostPerFire", "Cost ceiling per fire ($)"), DEFAULTS.maxCostPerFireUsd)}
+            {field("followUp", "maxChainLength", t("llmEditor.agentOpsChainLength", "In a row without the user"), DEFAULTS.maxChainLength, { integer: true })}
           </div>
         )}
       </div>

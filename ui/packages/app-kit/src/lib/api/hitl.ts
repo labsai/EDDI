@@ -162,6 +162,9 @@ export interface PendingApprovalSummary {
   pendingMemberId?: string | null;
   /** What a HUMAN_TURN asks for: `TURN`, `TIE_BREAK` or `TASK`. */
   pendingKind?: "TURN" | "TIE_BREAK" | "TASK" | string | null;
+  /** `true` when the member the turn waits on was taken out of the group since:
+   *  they can no longer answer, so the owner cancels or waits for the timeout. */
+  pendingMemberRemoved?: boolean | null;
 }
 
 /** Group discussion approval request body. */

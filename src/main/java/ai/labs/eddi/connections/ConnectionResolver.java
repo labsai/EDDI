@@ -1910,6 +1910,16 @@ public class ConnectionResolver {
         // userId read from template data, so it agrees with the bound principal on
         // every path that has both; a disagreement means the two disagree about
         // whose call this is, and that is never a question to answer by picking one.
+        // A turn that answers into a group discussion other people take part in is
+        // steered by what they wrote, and its result is read by them: the user's own
+        // account is not spent on it.
+        if (principal.sharedDiscussion()) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses each user's own linked account (PER_USER), and other people take part "
+                            + "in this discussion: the account of the person who started it is not used on what others wrote, nor shown "
+                            + "to them. That person can ask for this in a private chat with the agent; an administrator can bind the "
+                            + "connection to a service account if the whole team should use it.");
+        }
         if (principalOverride != null && !principalOverride.isBlank() && !principalOverride.equals(principal.userId())) {
             throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
                     "Connection '" + connection.getName() + "' is PER_USER and the turn's bound principal does not match the user the "

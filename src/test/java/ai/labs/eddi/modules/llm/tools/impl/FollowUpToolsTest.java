@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import java.util.Set;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -277,6 +279,82 @@ class FollowUpToolsTest {
         FollowUpTools.carryCheckBackMarkers(stored, body);
 
         assertEquals(List.of("kb_search"), body.getMetadata().get(TurnToolCeiling.CONTEXT_KEY));
+    }
+
+    private FollowUpTools toolsAtDepth(int depth, AgentOpsConfig.FollowUp limits) {
+        return new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "conv-1", false, List.of("team-a")).withChainDepth(depth), limits,
+                store, CLOCK);
+    }
+
+    @Test
+    void aTurnNoCheckBackStartedBooksTheFirstOfAChain() throws Exception {
+        assertTrue(parse(toolsAtDepth(0, null).scheduleFollowup(SOON, "look again", null)).get("booked").asBoolean());
+
+        assertEquals(1, stored.get(0).getMetadata().get(FollowUpTools.METADATA_DEPTH));
+        assertEquals(1, FollowUpTools.chainDepthOf(stored.get(0)));
+    }
+
+    @Test
+    void aTurnACheckBackStartedBooksTheNextUntilTheChainIsFull() throws Exception {
+        assertTrue(parse(toolsAtDepth(2, null).scheduleFollowup(SOON, "look again", null)).get("booked").asBoolean());
+        assertEquals(3, stored.get(0).getMetadata().get(FollowUpTools.METADATA_DEPTH));
+
+        JsonNode refused = parse(toolsAtDepth(AgentOpsConfig.DEFAULT_MAX_CHAIN_LENGTH, null).scheduleFollowup(SOON, "look again", null));
+
+        assertFalse(refused.get("booked").asBoolean(), refused.toString());
+        assertEquals(1, stored.size(), "nothing is scheduled past the limit");
+        String message = refused.get("message").asText();
+        assertTrue(message.contains("at most 3"), message);
+        assertTrue(message.contains("once they write again"), message);
+    }
+
+    @Test
+    void theChainLengthIsConfigurableAndZeroStillLetsAPersonsTurnBook() throws Exception {
+        var limits = new AgentOpsConfig.FollowUp();
+        limits.setMaxChainLength(1);
+        assertFalse(parse(toolsAtDepth(1, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertTrue(parse(toolsAtDepth(0, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+
+        limits.setMaxChainLength(0);
+        assertTrue(parse(toolsAtDepth(0, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertFalse(parse(toolsAtDepth(1, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertEquals(3, new AgentOpsConfig.FollowUp().effectiveMaxChainLength(), "a stored config without the field keeps the default");
+    }
+
+    @Test
+    void carryCheckBackMarkers_keepsTheStoredDepthAndIgnoresTheBodys() {
+        ScheduleConfiguration storedRow = new ScheduleConfiguration();
+        storedRow.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE,
+                FollowUpTools.METADATA_DEPTH, 3)));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_DEPTH, 1)));
+
+        FollowUpTools.carryCheckBackMarkers(storedRow, body);
+        assertEquals(3, body.getMetadata().get(FollowUpTools.METADATA_DEPTH));
+
+        ScheduleConfiguration plain = new ScheduleConfiguration();
+        plain.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_DEPTH, 1)));
+        FollowUpTools.stripCheckBackMarkers(plain);
+        assertFalse(plain.getMetadata().containsKey(FollowUpTools.METADATA_DEPTH));
+    }
+
+    @Test
+    void theChainDepthOfATurnIsReadFromItsOwnStepOnly() {
+        var memory = new ConversationMemory("conv-1", "agent-1", 1, "alice");
+        assertEquals(0, FollowUpTools.chainDepthOf(memory));
+
+        memory.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "2")));
+        assertEquals(2, FollowUpTools.chainDepthOf(memory));
+
+        // The next turn, a person's message, carries no depth: it starts afresh.
+        memory.startNextStep();
+        assertEquals(0, FollowUpTools.chainDepthOf(memory));
+
+        // A turn the agent continued by itself counts like the turn it continues.
+        memory.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "2")));
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>("context:selfContinuation", new Context(Context.ContextType.object, Map.of("number", 1))));
+        assertEquals(2, FollowUpTools.chainDepthOf(memory));
     }
 
     @Test

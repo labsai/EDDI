@@ -492,6 +492,14 @@ public class Conversation implements IConversation {
                         ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
                         : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
             }
+            // A conversation that answers into a discussion somebody other than its
+            // starter reads (a member's, or one the work was handed to from there) is
+            // given none of the user's own memories: only those shared with the group.
+            // What it is told ends up in front of the other people.
+            boolean shared = propertiesHandler.isSharedDiscussion(DiscussionAudience.idOf(context));
+            if (shared) {
+                visible = visible.stream().filter(entry -> entry.visibility() == Visibility.group).toList();
+            }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
             Map<String, Object> contested = new LinkedHashMap<>();
@@ -537,7 +545,11 @@ public class Conversation implements IConversation {
             // The library's cards are not among `visible` (the stores leave category
             // document out of a recall, so cards never take the places of memories):
             // they are loaded on their own, capped, into one property.
-            loadDocumentCards(memory, store, userId, agentId, tainted);
+            // ... and none at all in a shared discussion: they describe the user's own
+            // files.
+            if (!shared) {
+                loadDocumentCards(memory, store, userId, agentId, tainted);
+            }
 
             // Everything just loaded came FROM the store — it is by definition already
             // persisted and must not be re-upserted at the end of this turn.
@@ -1394,6 +1406,9 @@ public class Conversation implements IConversation {
         // The groups this conversation belongs to — a group-visible property must
         // carry them, or no reader (the writer included) can ever match it.
         List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
+        // Whether somebody other than the user reads what this turn produced, as the
+        // turn recorded it when it started.
+        boolean sharedDiscussion = Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
         Set<String> written = new LinkedHashSet<>();
         Map<String, Long> owedSince = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
         // Read once, and only when a make-up write needs it (rare): see
@@ -1438,6 +1453,18 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
+                if (sharedDiscussion && vis != Visibility.group) {
+                    // What was said in a discussion other people take part in is not
+                    // written into its starter's own memories: a later private chat would
+                    // read somebody else's words as the user's. Shared with the group, it
+                    // is stored.
+                    LOGGER.debugf("[MEMORY] Not persisting longTerm property '%s' of conversation %s: it answers into a discussion "
+                            + "other people read, and the property is not shared with the group", sanitize(propertyEntry.getKey()),
+                            sanitize(conversationId));
+                    propertiesHandler.countLongTermWrite("skipped_shared_discussion");
+                    pending.remove(propertyEntry.getKey());
+                    continue;
+                }
                 boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
                 if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
@@ -2066,6 +2093,7 @@ public class Conversation implements IConversation {
                 // later turns without one (a self-continuation, a scheduled check-back)
                 // are gated as it was (EmailApprovalGate#of).
                 EmailApprovalGate.record(conversationMemory, data);
+                recordSharedDiscussion();
                 pauseBeforeRunIfEmailGateAsks(data, executableWorkflow.getWorkflowId());
             }
             first = false;
@@ -2087,6 +2115,52 @@ public class Conversation implements IConversation {
             }
         }
         pauseForReplyReviewIfAsked();
+    }
+
+    /**
+     * Records, once the turn's context is on its step, whether somebody other than
+     * the conversation's user reads what this turn produces
+     * ({@link DiscussionAudience#markShared}); nothing for a turn with no
+     * discussion. Everything that decides what the turn is offered reads this mark,
+     * so the discussion is read once per turn.
+     * <p>
+     * A member's conversation that became shared after it loaded its user's
+     * memories (a person joined the discussion later) gives them up here: the
+     * {@code longTerm} properties that are not shared with the group, and the
+     * document library cards. Member conversations only: a conversation of the
+     * user's own that a delegation continues keeps its properties for the turns the
+     * user sends themselves.
+     */
+    private void recordSharedDiscussion() {
+        String discussionId = DiscussionAudience.idOf(conversationMemory);
+        if (discussionId == null) {
+            return;
+        }
+        boolean shared = propertiesHandler.isSharedDiscussion(discussionId);
+        DiscussionAudience.markShared(conversationMemory, shared);
+        if (!shared || !ConversationGroups.hasContext(conversationMemory, "context:groupConversationId")) {
+            return;
+        }
+        var properties = conversationMemory.getConversationProperties();
+        List<String> personal = new ArrayList<>();
+        for (Map.Entry<String, Property> entry : properties.entrySet()) {
+            Property property = entry.getValue();
+            if (property == null) {
+                continue;
+            }
+            boolean ownMemory = property.getScope() == Scope.longTerm && property.getVisibility() != Visibility.group;
+            if (ownMemory || KEY_DOCUMENT_LIBRARY.equals(entry.getKey())) {
+                personal.add(entry.getKey());
+            }
+        }
+        personal.forEach(key -> {
+            properties.remove(key);
+            longTermBaseline.remove(key);
+        });
+        if (!personal.isEmpty()) {
+            LOGGER.debugf("[MEMORY] Conversation %s answers into a discussion other people read: %d of its user's own memories are no "
+                    + "longer available to it", sanitize(conversationMemory.getConversationId()), personal.size());
+        }
     }
 
     /**

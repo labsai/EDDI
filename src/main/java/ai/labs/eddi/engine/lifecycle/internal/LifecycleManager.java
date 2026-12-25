@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.lifecycle.internal;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.shared.LlmFailure;
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -24,6 +26,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.ConversationStopException;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
 import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -143,6 +146,9 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
 public class LifecycleManager implements ILifecycleManager {
 
     private static final Logger LOGGER = Logger.getLogger(LifecycleManager.class);
+
+    /** Stateless over a static thread-local: the context CDI injects elsewhere. */
+    private static final ResolutionPrincipalContext PRINCIPALS = new ResolutionPrincipalContext();
 
     /** Maximum length for error digest message shown to the LLM. */
     private static final int MAX_ERROR_DIGEST_LENGTH = 200;
@@ -571,8 +577,23 @@ public class LifecycleManager implements ILifecycleManager {
                     eventSink.onTaskStart(task.getId(), task.getType(), absoluteIndex);
                 }
 
-                // Execute the task, transforming the conversation memory
-                task.execute(conversationMemory, component);
+                // Execute the task, transforming the conversation memory. A turn that
+                // answers into a discussion other people read runs its tasks under a
+                // principal that says so, so nothing they call is handed the user's own
+                // linked accounts (ConnectionResolver).
+                ResolutionPrincipal turnPrincipal = PRINCIPALS.current();
+                boolean narrowed = turnPrincipal != null && !turnPrincipal.sharedDiscussion()
+                        && Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+                if (narrowed) {
+                    PRINCIPALS.bind(turnPrincipal.inSharedDiscussion());
+                }
+                try {
+                    task.execute(conversationMemory, component);
+                } finally {
+                    if (narrowed) {
+                        PRINCIPALS.bind(turnPrincipal);
+                    }
+                }
                 if (isLlmTask(task)) {
                     stampRevisionCandidate(conversationMemory, absoluteIndex);
                 }

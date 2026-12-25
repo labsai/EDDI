@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.hitl;
 
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
@@ -509,5 +510,87 @@ class HitlAccessGuardTest {
 
         assertEquals(1, result.size());
         assertEquals("gc1", result.get(0).getConversationId());
+    }
+
+    // =================================================================
+    // A person taken out of the group while a turn waited on them
+    // =================================================================
+
+    private GroupConversation pausedOnHannah() throws Exception {
+        var gc = humanPausedGc();
+        gc.setPendingHumanInput(new GroupConversation.PendingHumanInput("hannah", "Hannah", 0, 0, 1,
+                "OPINION", "the prompt", "SKIP_TURN", Instant.now()));
+        return gc;
+    }
+
+    @Test
+    void removedMember_mayNoLongerAnswerTheTurn_andIsToldWhy() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        callerNamed("hannah");
+
+        var refused = assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah"));
+
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE, refused.getMessage());
+    }
+
+    @Test
+    void removedMember_anAdministratorCanStillAnswerForThem() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        callerNamed("some-admin");
+
+        guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
+    }
+
+    @Test
+    void removedMember_mayNoLongerReadTheStatusOrThePrompt() throws Exception {
+        var gc = pausedOnHannah();
+        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        callerNamed("hannah");
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+
+        var refused = assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1"));
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE, refused.getMessage());
+        assertFalse(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void memberStillInTheGroup_readsThePrompt() throws Exception {
+        var gc = pausedOnHannah();
+        callerNamed("hannah");
+
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void removedMember_whoOwnsTheDiscussion_keepsTheOwnersRead() throws Exception {
+        var gc = pausedOnHannah();
+        gc.setUserId("hannah");
+        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        when(ownershipValidator.isOwner(identity, "hannah")).thenReturn(true);
+        callerNamed("hannah");
+
+        guard.requireGroupConversationReadAccess("g1", "gc1");
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void groupInbox_aRemovedMemberNoLongerSeesTheTurn_theOwnerStillDoes() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(false);
+        when(ownershipValidator.isApprover(identity)).thenReturn(false);
+        var turn = new PendingApprovalSummary("gc1", null, "owner1", Instant.now(), "waiting", null);
+        turn.setPendingMemberId("hannah");
+        turn.setPendingMemberRemoved(Boolean.TRUE);
+        when(groupConversationService.listGroupPendingApprovals(null, 50)).thenReturn(List.of(turn));
+
+        callerNamed("hannah");
+        assertTrue(guard.listScopedGroupPendingApprovals(null, 50).isEmpty());
+
+        callerNamed("owner1");
+        assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
     }
 }

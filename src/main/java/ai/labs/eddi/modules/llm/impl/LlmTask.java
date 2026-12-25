@@ -802,6 +802,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Finding F7: last line of defence — the assembled prompt has now absorbed RAG
         // context, counterweight, identity masking and format blocks, none of which
         // maxContextTokens covers. Opt-in (-1 by default).
+        // A turn in a discussion other people read is told what it does not have there
+        // (the user's own library and memories) and what to suggest instead.
+        String sharedDiscussionNotice = agentOrchestrator.sharedDiscussionNotice(task, memory);
+        if (sharedDiscussionNotice != null && !sharedDiscussionNotice.isEmpty()) {
+            systemMessage += sharedDiscussionNotice;
+        }
         systemMessage = capSystemPrompt(systemMessage, task.getMaxSystemPromptChars(), taskId);
 
         // Cross-turn tool context (planning D6): what this task's tools did in earlier

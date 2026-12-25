@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetCeilings;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -1377,14 +1378,17 @@ public class MemberTurnExecutor {
             // A GROUP member shares nothing itself, so every member's share counts.
             GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
-                subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
-                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
-                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
-                                // The files this discussion was handed keep their hop state in its sub-groups.
-                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        hops.depth(), hops.max()))));
+                // ... and this discussion as the one the child is started from: what the
+                // child produces is read here, by this discussion's human members too.
+                subConversation = DiscussionAudience.callStartedFrom(gc.getId(), () -> A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(),
+                        () -> TurnOrigin.callWith(gc.getOrigin(),
+                                () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
+                                        ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
+                                        // The files this discussion was handed keep their hop state in its sub-groups.
+                                        : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
+                                                hops.depth(), hops.max())))));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

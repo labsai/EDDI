@@ -1754,6 +1754,12 @@ function MembersStep({
               "The discussion pauses and waits when it's a human member's turn to speak. Choose what happens if they don't respond in time.",
             )}
           </p>
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="human-shared-discussion-hint">
+            {t(
+              "groupWizard.humanSharedDiscussionHint",
+              "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work.",
+            )}
+          </p>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <span className="mb-1 flex items-center gap-1 text-xs font-medium text-muted-foreground">

@@ -137,7 +137,18 @@ public class GroupConversation {
     // cannot say that: builds from main stamped it on every new discussion. One
     // without a gate claims v11, not v10: v10 means that the hop above is still
     // due.
-    public static final int CURRENT_SCHEMA_VERSION = 12;
+    // v13: originGroupConversationId. Resume-consumed: a pod that drops it re-saves
+    // a nested or delegated discussion without the link to the discussion it came
+    // from, and its members are then judged without that discussion's human
+    // members. Only a discussion that carries the link claims it
+    // (requiredSchemaVersion), so every other document stays readable by a v12
+    // build. Identity hop: an older document was started from none.
+    public static final int CURRENT_SCHEMA_VERSION = 13;
+    /**
+     * The version only a discussion started from another one claims
+     * ({@link #getOriginGroupConversationId()}).
+     */
+    public static final int ORIGIN_DISCUSSION_SCHEMA_VERSION = 13;
     /**
      * The version only a discussion with an email approval gate claims, so a
      * document at it without one has lost its gate ({@link #hasLostEmailGate()}). A
@@ -335,6 +346,16 @@ public class GroupConversation {
      * document library. Resume-consumed (schema 10).
      */
     private boolean a2aPeer;
+    /**
+     * The discussion this one was started from: the parent of a nested sub-group's
+     * discussion, or the discussion a {@code delegate_to_group} call came out of
+     * (made by a member, or by a conversation a member handed work to). What this
+     * discussion produces goes back there, so that discussion's HUMAN members count
+     * among this one's audience ({@code DiscussionAudience}). {@code null}: started
+     * from none — also every document stored before the field existed. Read on
+     * every member turn and resume-consumed (schema 13).
+     */
+    private String originGroupConversationId;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -1543,6 +1564,9 @@ public class GroupConversation {
      * understand to touch it without losing a field a resume reads.
      */
     public int requiredSchemaVersion() {
+        if (originGroupConversationId != null) {
+            return ORIGIN_DISCUSSION_SCHEMA_VERSION;
+        }
         return emailApprovalGate != null ? EMAIL_GATE_SCHEMA_VERSION : UNGATED_SCHEMA_VERSION;
     }
 
@@ -1973,6 +1997,17 @@ public class GroupConversation {
     /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
     public void setA2aPeer(boolean a2aPeer) {
         this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    public String getOriginGroupConversationId() {
+        return originGroupConversationId;
+    }
+
+    /** Blank reads as none. */
+    public void setOriginGroupConversationId(String originGroupConversationId) {
+        this.originGroupConversationId = originGroupConversationId == null || originGroupConversationId.isBlank()
+                ? null
+                : originGroupConversationId;
     }
 
     public int getRound() {

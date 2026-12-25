@@ -45,8 +45,27 @@ import java.util.Set;
  *            the only tool names the turn may call ({@link TurnToolCeiling}),
  *            set by an email sender role; {@code null} for no ceiling.
  *            Inherited like {@code origin}, for the same reason.
+ * @param sharedDiscussion
+ *            whether the turn answers into a group discussion somebody other
+ *            than this user reads ({@code DiscussionAudience}). Set for the
+ *            tasks of such a turn by the lifecycle, from what the turn recorded
+ *            when it started; it rides on the principal for the reason
+ *            {@code origin} does. It only narrows: such a turn is not handed
+ *            the user's own linked accounts.
  */
-public record ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling) {
+public record ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling, boolean sharedDiscussion) {
+
+    /** A principal of a turn only its user reads. */
+    public ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling) {
+        this(userId, provenance, origin, toolCeiling, false);
+    }
+
+    /**
+     * This principal for a turn other people read; see {@link #sharedDiscussion()}.
+     */
+    public ResolutionPrincipal inSharedDiscussion() {
+        return sharedDiscussion ? this : new ResolutionPrincipal(userId, provenance, origin, toolCeiling, true);
+    }
 
     /** A principal without an origin taint. */
     public ResolutionPrincipal(String userId, Provenance provenance) {

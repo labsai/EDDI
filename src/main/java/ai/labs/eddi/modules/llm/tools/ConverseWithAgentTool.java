@@ -175,6 +175,19 @@ public class ConverseWithAgentTool {
      * How this tool learns whether an A2A peer reached the conversation it acts
      * for; asked at each delegation, so a mark stored mid-turn counts.
      */
+    /**
+     * Engine-owned context every conversation this tool starts or continues is
+     * given, on the start and on the message turn: what the callee inherits from
+     * the delegating turn (the discussion whose participants read the answer, the
+     * check-back chain it runs in).
+     */
+    public ConverseWithAgentTool withHandOverContext(Map<String, Context> handOverContext) {
+        this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
     public ConverseWithAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
         this.peerOrigin = peerOrigin;
         return this;
@@ -528,6 +541,9 @@ public class ConverseWithAgentTool {
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
             hold.mark(delegationContext);
+            // What the callee inherits from this turn, on both turns too: who reads the
+            // answer does not change because the work changed hands.
+            handOverContext.forEach(delegationContext::putIfAbsent);
             boolean fromPeer = peerOrigin.getAsBoolean();
             if (fromPeer) {
                 delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));

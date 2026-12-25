@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.documents.library.team;
 
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
@@ -197,5 +199,82 @@ class TeamLibraryEnvironmentTest {
         assertTrue(env.group(GC).isEmpty());
         assertTrue(env.group(null).isEmpty());
         assertFalse(env.enabled(), "no settings service: no team library");
+    }
+
+    private static final String PARENT_GC = "64b7f0c2a1d3e4f5a6b7c8f1";
+    private static final String PARENT_GROUP = "6560a1b2c3d4e5f6a7b8cb02";
+
+    private GroupConversation parentDiscussion(String starter, GroupMember... members) throws Exception {
+        var parent = new GroupConversation();
+        parent.setGroupId(PARENT_GROUP);
+        parent.setUserId(starter);
+        when(discussions.read(PARENT_GC)).thenReturn(parent);
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getId()).thenReturn(PARENT_GROUP);
+        when(current.getVersion()).thenReturn(1);
+        when(groups.getCurrentResourceId(PARENT_GROUP)).thenReturn(current);
+        when(groups.read(PARENT_GROUP, 1)).thenReturn(config(members));
+        return parent;
+    }
+
+    @Test
+    void parentHumansCountInADelegatedDiscussion() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        assertEquals(List.of(), env.group(GC).orElseThrow().humanMemberIds(), "started from no discussion");
+        assertFalse(TeamLibraryEnvironment.sharedWithOtherHumans(env.group(GC).orElseThrow()));
+
+        parentDiscussion("alice", new GroupMember("xavier", "Xavier", 1, null, MemberType.HUMAN));
+        discussion.setOriginGroupConversationId(PARENT_GC);
+
+        var facts = env.group(GC).orElseThrow();
+        assertEquals(List.of("xavier", "alice"), facts.humanMemberIds(), "the humans of the discussion it came from, and its starter");
+        assertFalse(facts.rosterUnreadable());
+        assertTrue(TeamLibraryEnvironment.sharedWithOtherHumans(facts));
+    }
+
+    @Test
+    void aParentWithOnlyTheSameStarter_addsNobodyElse() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        parentDiscussion("alice", new GroupMember("alice", "Alice", 1, null, MemberType.HUMAN));
+        discussion.setOriginGroupConversationId(PARENT_GC);
+
+        assertFalse(TeamLibraryEnvironment.sharedWithOtherHumans(env.group(GC).orElseThrow()));
+    }
+
+    @Test
+    void aParentStartedBySomebodyElse_isShared() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        parentDiscussion("bob", new GroupMember("agent-2", "Agent", 1, null, MemberType.AGENT));
+        discussion.setOriginGroupConversationId(PARENT_GC);
+
+        assertTrue(TeamLibraryEnvironment.sharedWithOtherHumans(env.group(GC).orElseThrow()));
+    }
+
+    @Test
+    void aParentThatCannotBeRead_orAChainThatReturnsToItself_makesTheRosterUnreadable() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        discussion.setOriginGroupConversationId("64b7f0c2a1d3e4f5a6b7c8ff");
+        assertTrue(env.group(GC).orElseThrow().rosterUnreadable(), "the discussion it came from is gone");
+
+        var parent = parentDiscussion("alice");
+        parent.setOriginGroupConversationId(GC);
+        discussion.setOriginGroupConversationId(PARENT_GC);
+        assertTrue(env.group(GC).orElseThrow().rosterUnreadable(), "a chain that returns to itself is not followed");
+    }
+
+    @Test
+    void theAudienceOfATurn_isItsOwnDiscussion_elseTheOneItsWorkCameFrom() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("xavier", "Xavier", 1, null, MemberType.HUMAN)));
+        var oneToOne = new ConversationMemory("conv-9", "agent-1", 1, "alice");
+        assertTrue(env.audience(oneToOne).isEmpty(), "a conversation only its user reads");
+
+        var callee = new ConversationMemory("conv-9", "agent-1", 1, "alice");
+        callee.getCurrentStep().storeData(new Data<>("context:originGroupConversationId", new Context(Context.ContextType.string, GC)));
+        assertTrue(TeamLibraryEnvironment.sharedWithOtherHumans(env.audience(callee).orElseThrow()));
+
+        var unknown = new ConversationMemory("conv-9", "agent-1", 1, "alice");
+        unknown.getCurrentStep()
+                .storeData(new Data<>("context:originGroupConversationId", new Context(Context.ContextType.string, "64b7f0c2a1d3e4f5a6b7c8ff")));
+        assertTrue(env.audience(unknown).orElseThrow().rosterUnreadable(), "a discussion that cannot be read is shared");
     }
 }

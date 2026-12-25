@@ -122,6 +122,8 @@ behalf, and the engine trusts them to decide what a turn may do:
 | `turnOrigin` | The [email channel](email-integration.md#managing-senders), groups and scheduled check-backs | Taints a conversation a mail started (`email`), so its turns cannot change channel integrations or decide approvals |
 | `attachmentShareDepth` | `converse_with_agent` with [files](langchain.md#handing-files-to-a-delegated-agent) | How many hops the files handed to this conversation have travelled, which `documents.sharing.maxDepth` bounds. Its extension `attachmentShareDepthMax` carries the sender's hop limit and is reserved with it |
 | `emailIntegration` | [Email channel](email-integration.md) | The integration a mail's turn came from |
+| `followUpDepth` | [Follow-up scheduling](agent-ops-tools.md#follow-up-scheduling) | Which check-back in a row started this turn; the booking tool counts on from it (`agentOps.followUp.maxChainLength`) |
+| `originGroupConversationId` | `converse_with_agent`, `create_sub_agent` | The group discussion the work was handed over from. Its participants read the answer, so the rules about who is listening ([shared discussions](group-conversations.md#discussions-other-people-take-part-in)) follow the work to the callee |
 | `emailApproval` | The [email channel](email-integration.md#keeping-an-email-agent-in-bounds) | The target's approval gate for a mail turn: its policy, read-only tools, whether the mail waits before the agent runs, the reply to a rejection |
 | `emailReplyReview` | The [email channel](email-integration.md#reply-review) | Present on a mail turn whose reply waits for review before it is sent: the `replyReview` mode that armed it and the approver's pause reason |
 

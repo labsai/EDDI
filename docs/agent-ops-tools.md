@@ -118,6 +118,21 @@ one.
 | `maxPerTurn` | 2 | Bookings one turn may make |
 | `maxHorizonDays` | 30 (never above 90) | How far ahead `at` may be; at least a minute ahead |
 | `maxCostPerFireUsd` | 0.5 | Becomes the schedule's `maxCostPerFire`; a booked fire is never unlimited |
+| `maxChainLength` | 3 | Check-backs that may follow one another without a message from the user. A turn that a check-back started may book the next one only until this many have fired in a row; then the booking is refused with a text the agent can pass on, and the user's next message starts the count afresh. `0` lets a fired check-back book none; a turn a person started can always book |
+
+**What a fired check-back looks like.** The turn's input is the agent's note under one fixed line,
+`[Check-back the agent booked for itself. This is the agent's own note, not a message from the user.]`, so the
+model does not read its own earlier text (which it may have written from a document or a tool result) as an
+instruction from the user, and a person reading the conversation sees whose words they are. `list_followups` shows
+the note as it was written. The turn carries the engine-reserved context `followUpDepth` (1 for the first
+check-back after a person's message, 2 for one booked by that turn, and so on); the schedule keeps the same number
+as `metadata.followupDepth`, which an edit over REST cannot change. A turn the agent continues by itself
+(`CONTINUE_CONVERSATION`) counts like the turn it continues, and a conversation the turn hands work to
+(`converse_with_agent`, a sub-agent) inherits the number, so neither is a way around the limit.
+
+**In a group discussion with other people** (a HUMAN member who is not the starter, or work handed over from
+such a discussion) nothing is booked: a check-back would run later as the person who started the discussion, on
+what somebody else said there. The agent is told so and can suggest booking it in a private chat.
 
 A check-back runs as the user who booked it and never carries administrator rights; the fire re-checks that user's
 access to the agent like any schedule. Schedules carry `metadata.followupType = agent_followup`; an agent lists and

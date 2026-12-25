@@ -4,8 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -31,6 +35,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * {@code schedule_followup}, {@code list_followups} and
@@ -77,6 +82,103 @@ public class FollowUpTools {
     static final String TARGET_CONVERSATION = "conversation";
     static final String TARGET_AGENT = "agent";
     static final String NAME_PREFIX = "agent-followup-";
+    /**
+     * {@code metadata.followupDepth}: which check-back in a row this one is, 1 for
+     * one booked by a turn a person (or anything but a check-back) started. Written
+     * by the booking and carried over by every update, like the other markers.
+     */
+    public static final String METADATA_DEPTH = "followupDepth";
+
+    /**
+     * What the turn a fired check-back starts is given as its input: the note the
+     * agent wrote, under a line that says whose words they are. The note was
+     * written by a model, possibly days ago and from text it had read; it must not
+     * come back looking like something the user typed.
+     */
+    public static final String FIRED_NOTE_HEADING = "[Check-back the agent booked for itself. This is the agent's own note, not a message from the user.]";
+
+    /** Whether {@code schedule} is a check-back an agent booked. */
+    public static boolean isCheckBack(ScheduleConfiguration schedule) {
+        return schedule != null && schedule.getMetadata() != null && METADATA_TYPE_VALUE.equals(schedule.getMetadata().get(METADATA_TYPE_KEY));
+    }
+
+    /** The input of the turn the fired check-back {@code note} starts. */
+    public static String firedInput(String note) {
+        return FIRED_NOTE_HEADING + "\n" + (note == null ? "" : note);
+    }
+
+    /**
+     * Which check-back in a row {@code schedule} is: its stored
+     * {@link #METADATA_DEPTH}, 1 for one booked before the count was kept.
+     */
+    public static int chainDepthOf(ScheduleConfiguration schedule) {
+        Object stored = schedule != null && schedule.getMetadata() != null ? schedule.getMetadata().get(METADATA_DEPTH) : null;
+        Integer depth = asDepth(stored);
+        return depth != null && depth > 0 ? depth : 1;
+    }
+
+    /**
+     * How many check-backs in a row led to the turn running on {@code memory}: the
+     * current step's {@code context:followUpDepth}, which the schedule executor
+     * writes on the turn a fired check-back starts, and a delegation hands to its
+     * callee. A turn the agent continued by itself counts like the turn it
+     * continues. Any other turn, a person's message in particular, starts at 0:
+     * earlier steps are never asked for it.
+     */
+    public static int chainDepthOf(IConversationMemory memory) {
+        if (memory == null || memory.getCurrentStep() == null) {
+            return 0;
+        }
+        Integer current = contextDepth(memory.getCurrentStep().getData(CONTEXT_DEPTH));
+        if (current != null) {
+            return current;
+        }
+        if (memory.getCurrentStep().getData(CONTEXT_SELF_CONTINUATION) == null || memory.getAllSteps() == null) {
+            return 0;
+        }
+        List<IData<Object>> depths = memory.getAllSteps().getExactDataPerStep(CONTEXT_DEPTH);
+        List<IData<Object>> continuations = memory.getAllSteps().getExactDataPerStep(CONTEXT_SELF_CONTINUATION);
+        if (depths == null || continuations == null || depths.size() != continuations.size()) {
+            return 0;
+        }
+        // Newest first, through the turns the agent continued by itself, back to the
+        // turn they continue.
+        for (int i = depths.size() - 1; i >= 0; i--) {
+            Integer depth = contextDepth(depths.get(i));
+            if (depth != null) {
+                return depth;
+            }
+            if (continuations.get(i) == null) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    private static final String CONTEXT_DEPTH = "context:" + ClientContextGuard.KEY_FOLLOW_UP_DEPTH;
+    private static final String CONTEXT_SELF_CONTINUATION = "context:" + ClientContextGuard.KEY_SELF_CONTINUATION;
+
+    private static Integer contextDepth(IData<?> data) {
+        if (data == null || data.getResult() == null) {
+            return null;
+        }
+        Object result = data.getResult();
+        return asDepth(result instanceof Context context ? context.getValue() : result);
+    }
+
+    private static Integer asDepth(Object value) {
+        if (value instanceof Number number) {
+            return Math.max(0, number.intValue());
+        }
+        if (value instanceof String text) {
+            try {
+                return Math.max(0, Integer.parseInt(text.strip()));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
 
     /**
      * Whether {@code schedule} is a check-back booked into the conversation it
@@ -112,7 +214,7 @@ public class FollowUpTools {
      * does not continue a stored check-back, so no API caller can declare a
      * schedule to be one.
      */
-    private static final List<String> BOOKING_MARKERS = List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY);
+    private static final List<String> BOOKING_MARKERS = List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_DEPTH);
 
     /**
      * Removes the check-back markers ({@code followupType}, {@code followupTarget},
@@ -160,8 +262,8 @@ public class FollowUpTools {
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
-        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY,
-                TurnToolCeiling.CONTEXT_KEY)) {
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, METADATA_DEPTH,
+                TurnOrigin.CONTEXT_KEY, TurnToolCeiling.CONTEXT_KEY)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
             } else {
@@ -180,10 +282,25 @@ public class FollowUpTools {
 
     /** What the booking is made for: the identity of the conversation asking. */
     public record Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams,
-            Map<String, Object> emailApprovalGate, boolean closesOnAnswer) {
+            Map<String, Object> emailApprovalGate, boolean closesOnAnswer, int chainDepth) {
         public Booker {
             creatorTeams = creatorTeams == null ? List.of() : List.copyOf(creatorTeams);
             emailApprovalGate = emailApprovalGate == null || emailApprovalGate.isEmpty() ? null : new LinkedHashMap<>(emailApprovalGate);
+            chainDepth = Math.max(0, chainDepth);
+        }
+
+        /** A booker whose turn no check-back started. */
+        public Booker(String agentId, String userId, String conversationId, boolean inGroupDiscussion, List<String> creatorTeams,
+                Map<String, Object> emailApprovalGate, boolean closesOnAnswer) {
+            this(agentId, userId, conversationId, inGroupDiscussion, creatorTeams, emailApprovalGate, closesOnAnswer, 0);
+        }
+
+        /**
+         * This booker on a turn that {@code chainDepth} check-backs in a row led to
+         * ({@link FollowUpTools#chainDepthOf(IConversationMemory)}).
+         */
+        public Booker withChainDepth(int chainDepth) {
+            return new Booker(agentId, userId, conversationId, inGroupDiscussion, creatorTeams, emailApprovalGate, closesOnAnswer, chainDepth);
         }
 
         /** A booker whose turn has no email gate. */
@@ -203,6 +320,17 @@ public class FollowUpTools {
     private final IScheduleStore scheduleStore;
     private final Clock clock;
     private final AtomicInteger booked = new AtomicInteger();
+    private BooleanSupplier sharedDiscussion = () -> false;
+
+    /**
+     * Asked on every booking: whether somebody other than the booking user reads
+     * what this turn produces ({@code DiscussionAudience}); nothing is booked then.
+     * Listing and cancelling stay available.
+     */
+    public FollowUpTools refuseBookingWhen(BooleanSupplier sharedDiscussion) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        return this;
+    }
 
     public FollowUpTools(Booker booker, AgentOpsConfig.FollowUp limits, IScheduleStore scheduleStore, Clock clock) {
         this.booker = booker;
@@ -239,6 +367,18 @@ public class FollowUpTools {
         }
         if (isBlank(booker.agentId()) || isBlank(booker.userId())) {
             return refused("A check-back needs a known agent and user; this conversation has neither.");
+        }
+        // A check-back fires later as the user who booked it, in a conversation of
+        // their own. Booked from a discussion other people take part in, it would
+        // carry what they said into it.
+        if (sharedDiscussion.getAsBoolean()) {
+            return refused("Not booked: other people take part in this discussion, and a check-back would run later as the person who "
+                    + "started it, on what was said here. Tell them so. They can ask you for a check-back in a private chat.");
+        }
+        // A turn a check-back started may book the next one only so many times in a
+        // row: without a person in between, the chain ends.
+        if (booker.chainDepth() >= limits.effectiveMaxChainLength() && booker.chainDepth() > 0) {
+            return refused(chainRefusal());
         }
         Instant when;
         try {
@@ -288,6 +428,7 @@ public class FollowUpTools {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put(METADATA_TYPE_KEY, METADATA_TYPE_VALUE);
             metadata.put(METADATA_BOOKED_BY, booker.agentId());
+            metadata.put(METADATA_DEPTH, booker.chainDepth() + 1);
             // A check-back booked by a mail-started turn stays tainted when it fires,
             // in a new conversation too (email plan v3 §5.3).
             String origin = TurnOrigin.current();
@@ -333,6 +474,16 @@ public class FollowUpTools {
                 booked.decrementAndGet();
             }
         }
+    }
+
+    private String chainRefusal() {
+        int max = limits.effectiveMaxChainLength();
+        return (max == 0
+                ? "This turn was started by a check-back, and a check-back may not book another one here."
+                : "This turn was started by check-back " + booker.chainDepth() + " in a row, and at most " + max
+                        + " may follow one another without a message from the user.")
+                + " Nothing was scheduled. Finish what you can now and tell the user what is still open: once they write again, "
+                + "check-backs can be booked afresh.";
     }
 
     private String perTurnRefusal() {

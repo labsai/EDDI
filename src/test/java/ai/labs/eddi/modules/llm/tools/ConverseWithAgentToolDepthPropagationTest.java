@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+import java.util.HashMap;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.a2a.A2AConversations;
@@ -258,5 +261,41 @@ class ConverseWithAgentToolDepthPropagationTest {
         new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", null);
 
         assertTrue(!A2AConversations.isPeerContext(capturedInputData().getContext()));
+    }
+
+    private static Map<String, Context> handedOverFrom(String discussionId) {
+        Map<String, Context> context = new HashMap<>();
+        DiscussionAudience.mark(context, discussionId);
+        return context;
+    }
+
+    @Test
+    @DisplayName("the discussion a delegation comes out of is passed to the callee on its start and on the message turn")
+    void originGroupIdIsPassedToTheCalleeOnBothTurns() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).withHandOverContext(handedOverFrom("gc-1"))
+                .converseWithAgent("agent-b", "hi", null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> start = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), start.capture());
+        assertEquals("gc-1", DiscussionAudience.idOf(start.getValue()));
+        assertEquals("gc-1", DiscussionAudience.idOf(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("...and on a continued conversation, which is never started here")
+    void originGroupIdRidesOnAContinuedConversation() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).withHandOverContext(handedOverFrom("gc-1"))
+                .converseWithAgent("agent-b", "more", "conv-existing");
+
+        assertEquals("gc-1", DiscussionAudience.idOf(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("a delegation from a conversation only its user reads carries no discussion")
+    void noOriginWithoutADiscussion() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", null);
+
+        assertNull(DiscussionAudience.idOf(capturedInputData().getContext()));
     }
 }

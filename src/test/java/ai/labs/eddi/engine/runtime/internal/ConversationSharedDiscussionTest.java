@@ -1,0 +1,209 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.runtime.internal;
+
+import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.model.Property;
+import ai.labs.eddi.configs.properties.model.Property.Scope;
+import ai.labs.eddi.configs.properties.model.Property.Visibility;
+import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.lifecycle.IConversation;
+import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
+import ai.labs.eddi.engine.memory.IPropertiesHandler;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.runtime.IExecutableWorkflow;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * A conversation that answers into a group discussion other people take part in
+ * loads and stores none of its user's own memories.
+ */
+@DisplayName("Conversation — memories in a discussion other people take part in")
+class ConversationSharedDiscussionTest {
+
+    private static final String DISCUSSION = "64b7f0c2a1d3e4f5a6b7c8f0";
+
+    private ConversationMemory memory;
+    private IUserMemoryStore store;
+    private IPropertiesHandler propertiesHandler;
+    private IExecutableWorkflow workflow;
+    private ILifecycleManager lifecycleManager;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        memory = new ConversationMemory("aabbccddeeff112233445566", "agent-1", 1, "alice");
+        store = mock(IUserMemoryStore.class);
+        propertiesHandler = mock(IPropertiesHandler.class);
+        when(propertiesHandler.getUserMemoryStore()).thenReturn(store);
+        workflow = mock(IExecutableWorkflow.class);
+        when(workflow.getWorkflowId()).thenReturn("wf-1");
+        lifecycleManager = mock(ILifecycleManager.class);
+        when(workflow.getLifecycleManager()).thenReturn(lifecycleManager);
+        when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt())).thenReturn(List.of(
+                entry("private_note", Visibility.global, List.of()), entry("own_note", Visibility.self, List.of()),
+                entry("team_fact", Visibility.group, List.of("group-1"))));
+    }
+
+    private static UserMemoryEntry entry(String key, Visibility visibility, List<String> groups) {
+        return new UserMemoryEntry("id-" + key, "alice", key, "value", "fact", visibility, "agent-1", groups, "conv-0", false, 0, Instant.now(),
+                Instant.now());
+    }
+
+    private Conversation conversation() {
+        return new Conversation(List.of(workflow), memory, propertiesHandler, (IConversation.IConversationOutputRenderer) null);
+    }
+
+    private static Map<String, Context> memberContext() {
+        Map<String, Context> context = new LinkedHashMap<>();
+        context.put("groupId", new Context(Context.ContextType.string, "group-1"));
+        context.put("groupConversationId", new Context(Context.ContextType.string, DISCUSSION));
+        return context;
+    }
+
+    private void commit() throws Exception {
+        var afterCommit = memory.takeAfterCommit();
+        if (afterCommit != null) {
+            afterCommit.run();
+        }
+    }
+
+    @Test
+    @DisplayName("a member's conversation in a shared discussion loads only what is shared with the group")
+    void noPersonalMemoriesLoadedInASharedDiscussion() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        conversation().init(memberContext());
+
+        assertTrue(memory.getConversationProperties().containsKey("team_fact"));
+        assertFalse(memory.getConversationProperties().containsKey("private_note"));
+        assertFalse(memory.getConversationProperties().containsKey("own_note"));
+        assertEquals(Boolean.TRUE, DiscussionAudience.markedShared(memory), "recorded for everything the turn is offered");
+    }
+
+    @Test
+    @DisplayName("with only the starter in the discussion everything is loaded as before")
+    void personalMemoriesLoadedWithOnlyTheStarter() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+
+        conversation().init(memberContext());
+
+        assertTrue(memory.getConversationProperties().containsKey("private_note"));
+        assertTrue(memory.getConversationProperties().containsKey("own_note"));
+        assertEquals(Boolean.FALSE, DiscussionAudience.markedShared(memory));
+    }
+
+    @Test
+    @DisplayName("a 1:1 conversation records nothing and loads everything")
+    void oneToOneIsUnchanged() throws Exception {
+        conversation().init(new LinkedHashMap<>());
+
+        assertTrue(memory.getConversationProperties().containsKey("private_note"));
+        assertNull(DiscussionAudience.markedShared(memory));
+        verify(propertiesHandler, never()).isSharedDiscussion(DISCUSSION);
+    }
+
+    @Test
+    @DisplayName("work handed over from a shared discussion loads none of the user's own memories either")
+    void handedOverWorkLoadsNoPersonalMemories() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        Map<String, Context> context = new LinkedHashMap<>();
+        DiscussionAudience.mark(context, DISCUSSION);
+
+        conversation().init(context);
+
+        assertFalse(memory.getConversationProperties().containsKey("private_note"));
+        assertFalse(memory.getConversationProperties().containsKey("own_note"));
+    }
+
+    @Test
+    @DisplayName("a turn in a shared discussion stores a longTerm property only when it is shared with the group")
+    void onlyGroupPropertiesStoredInASharedDiscussion() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().init(memberContext());
+        commit();
+
+        // What a property setter does while the turn runs.
+        doAnswer(invocation -> {
+            var personal = new Property("drink_note", "planted", Scope.longTerm);
+            personal.setVisibility(Visibility.global);
+            memory.getConversationProperties().put("drink_note", personal);
+            var shared = new Property("agreed_date", "Friday", Scope.longTerm);
+            shared.setVisibility(Visibility.group);
+            memory.getConversationProperties().put("agreed_date", shared);
+            return null;
+        }).when(lifecycleManager).executeLifecycle(any(), any());
+        conversation().say("the other person's words", memberContext());
+        commit();
+
+        ArgumentCaptor<UserMemoryEntry> written = ArgumentCaptor.forClass(UserMemoryEntry.class);
+        verify(store).upsert(written.capture());
+        assertEquals("agreed_date", written.getValue().key());
+        assertEquals(Visibility.group, written.getValue().visibility());
+        verify(propertiesHandler).countLongTermWrite("skipped_shared_discussion");
+    }
+
+    @Test
+    @DisplayName("control: with only the starter the same property is stored")
+    void personalPropertyStoredWithOnlyTheStarter() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+
+        doAnswer(invocation -> {
+            var personal = new Property("drink_note", "tea", Scope.longTerm);
+            personal.setVisibility(Visibility.global);
+            memory.getConversationProperties().put("drink_note", personal);
+            return null;
+        }).when(lifecycleManager).executeLifecycle(any(), any());
+        conversation().say("my own words", memberContext());
+        commit();
+
+        ArgumentCaptor<UserMemoryEntry> written = ArgumentCaptor.forClass(UserMemoryEntry.class);
+        verify(store).upsert(written.capture());
+        assertEquals("drink_note", written.getValue().key());
+    }
+
+    @Test
+    @DisplayName("a member's conversation gives up its user's own memories once somebody else has joined")
+    void personalMemoriesAreDroppedWhenSomebodyJoinsLater() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+        assertTrue(memory.getConversationProperties().containsKey("private_note"));
+
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().say("next round", memberContext());
+
+        assertFalse(memory.getConversationProperties().containsKey("private_note"));
+        assertFalse(memory.getConversationProperties().containsKey("own_note"));
+        assertTrue(memory.getConversationProperties().containsKey("team_fact"));
+        verify(store, never()).upsert(any());
+    }
+}

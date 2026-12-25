@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
@@ -147,6 +148,18 @@ class ContextualToolsProvider implements ToolSourceProvider {
     }
 
     /**
+     * Reads who takes part in the discussion a turn answers into; {@code null}
+     * (none wired) makes every such turn count as read by other people.
+     */
+    private TeamLibraryEnvironment teamEnvironment;
+
+    /** The environment the roster is read through. Returns this provider. */
+    ContextualToolsProvider withTeamEnvironment(TeamLibraryEnvironment teamEnvironment) {
+        this.teamEnvironment = teamEnvironment;
+        return this;
+    }
+
+    /**
      * The documents settings ({@link #documentSettings}). Returns this provider.
      */
     ContextualToolsProvider withDocumentSettings(DocumentSettings settings) {
@@ -282,6 +295,15 @@ class ContextualToolsProvider implements ToolSourceProvider {
             return;
 
         List<String> groupIds = resolveGroupIds(memory, liveDiscussionRegistry);
+        // A turn that answers into a discussion somebody other than its user reads
+        // works on the memories shared with the group only (the tool asks again on
+        // every call, for a person who joins while the turn runs). Without a group
+        // there are none - work handed over from such a discussion to another agent -
+        // so the tool is not offered at all.
+        boolean shared = TeamLibraryEnvironment.sharedAtStart(teamEnvironment, memory);
+        if (shared && groupIds.isEmpty()) {
+            return;
+        }
 
         // The write budget is counted on the step, not on the tool: this method runs
         // once per tool assembly, and a turn assembles once per cascade step and again
@@ -292,7 +314,8 @@ class ContextualToolsProvider implements ToolSourceProvider {
                 // in this conversation, though its conversation property is unchanged.
                 key -> ContestedMemoryMarker.lift(memory.getConversationProperties(), Set.of(key)), memory.isPeerVerificationRequired(),
                 // Captured here, on the turn's thread: the tool may run on another one.
-                TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()));
+                TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()))
+                .onlyGroupMemoriesWhen(() -> TeamLibraryEnvironment.sharedNow(teamEnvironment, memory));
         tools.add(tool);
         // Conversation id, not user id: sanitize() strips control characters, it does
         // not make an identifier non-personal, and this line fires on every turn that

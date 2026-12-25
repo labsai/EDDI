@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -200,17 +201,27 @@ public class ConversationService implements IConversationService, UserErasurePar
     CallerTokenChainPolicy callerTokenChainPolicy;
 
     /**
+     * Reads who takes part in a group discussion, for the turns that answer into
+     * one ({@code DiscussionAudience}). Field-injected; null in services built by
+     * hand in tests, where every discussion then counts as read by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
+
+    /**
      * The caller a turn starting now should run as: whatever
-     * {@link CallerIdentityContext#captureOrCurrent()} finds, without credentials
-     * when this turn is started from inside the pipeline of an agent no author
-     * assembled ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling
-     * an agent passes the chatting user's token on only from an author's chain.
+     * {@link CallerIdentityContext#callerForStartedTurn()} finds — nobody when the
+     * turn is started by a tool call somebody other than the conversation's owner
+     * approved — without credentials when this turn is started from inside the
+     * pipeline of an agent no author assembled
+     * ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling an agent
+     * passes the chatting user's token on only from an author's chain.
      */
     CallerIdentity callerForTurn() {
         if (callerIdentityContext == null) {
             return null;
         }
-        CallerIdentity identity = callerIdentityContext.captureOrCurrent();
+        CallerIdentity identity = callerIdentityContext.callerForStartedTurn();
         return callerTokenChainPolicy == null ? identity : callerTokenChainPolicy.forNestedTurn(identity);
     }
 
@@ -3999,6 +4010,16 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public ConversationGroups.MembershipCheck getGroupMembershipCheck() {
                 return groupMembershipCheck();
+            }
+
+            @Override
+            public boolean isSharedDiscussion(String discussionId) {
+                if (discussionId == null || discussionId.isBlank()) {
+                    return false;
+                }
+                // Without the environment nobody can read the roster: shared.
+                return teamLibraryEnvironment == null || !teamLibraryEnvironment.isResolvable()
+                        || teamLibraryEnvironment.get().isShared(discussionId);
             }
 
             @Override

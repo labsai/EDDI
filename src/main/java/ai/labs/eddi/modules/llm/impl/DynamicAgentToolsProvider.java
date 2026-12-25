@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -37,6 +38,7 @@ import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.integrations.email.EmailConsults;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
@@ -576,6 +578,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                             : null)
                     .withChangeContext(changeContext)
                     .withAuthoringCheck(authoringCheck)
+                    .withHandOverContext(handOverContext(memory))
                     .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId)));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
@@ -617,6 +620,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             AttachmentShareBinding shareBinding = scope != null ? null : shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
                     ceiling, delegations, delegationBudget, shareBinding, scope)
+                    .withHandOverContext(handOverContext(memory))
                     .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId));
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
@@ -852,7 +856,10 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         }
         TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
         AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
-        var tool = new DelegateToGroupTool(launcher, memory.getUserId(), memory.getConversationId(), dynamicConfig, groupDepth,
+        // The discussion this turn answers into: a discussion delegated to from here is
+        // read there too, so it is recorded as started from it.
+        var tool = new DelegateToGroupTool(launcher.startedFrom(DiscussionAudience.idOf(memory)), memory.getUserId(),
+                memory.getConversationId(), dynamicConfig, groupDepth,
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
                 groupWaitMillis(dynamicConfig, toolTimeoutMs))
                 .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId()));
@@ -863,6 +870,24 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         }
         LOGGER.debugf("[DYNAMIC] DelegateToGroupTool enabled for agent='%s' at group depth %d", sanitize(memory.getAgentId()),
                 groupDepth);
+    }
+
+    /**
+     * What a conversation this turn hands work to inherits from it, as engine-owned
+     * context on its start and on the message turn: the discussion whose
+     * participants read this turn's answer ({@link DiscussionAudience}; kept across
+     * further hops, so a rule about who is listening follows the work), and how
+     * many check-backs in a row led to this turn, so a callee's own booking counts
+     * on from it. Empty for a turn with neither.
+     */
+    static Map<String, Context> handOverContext(IConversationMemory memory) {
+        Map<String, Context> context = new HashMap<>();
+        DiscussionAudience.mark(context, DiscussionAudience.idOf(memory));
+        int checkBacks = FollowUpTools.chainDepthOf(memory);
+        if (checkBacks > 0) {
+            context.put(ClientContextGuard.KEY_FOLLOW_UP_DEPTH, new Context(Context.ContextType.string, String.valueOf(checkBacks)));
+        }
+        return context;
     }
 
     /** Whether the policy names at least one non-blank group. */

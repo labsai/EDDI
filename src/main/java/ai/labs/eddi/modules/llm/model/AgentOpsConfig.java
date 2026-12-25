@@ -43,6 +43,8 @@ public class AgentOpsConfig {
     public static final int DEFAULT_MAX_PENDING = 5;
     public static final int MAX_PENDING = 50;
     public static final int DEFAULT_MAX_PER_TURN = 2;
+    /** Check-backs that may follow one another with no person in between. */
+    public static final int DEFAULT_MAX_CHAIN_LENGTH = 3;
     public static final int MAX_PER_TURN = 10;
     public static final int DEFAULT_HORIZON_DAYS = 30;
     /** The longest check-back any configuration may allow. */
@@ -196,6 +198,20 @@ public class AgentOpsConfig {
         private Integer maxPerTurn;
         private Integer maxHorizonDays;
         private Double maxCostPerFireUsd;
+        private Integer maxChainLength;
+
+        /**
+         * How many check-backs may follow one another without a person writing in
+         * between: a turn a check-back started may book the next one only until this
+         * many have fired in a row. Default 3; 0 lets a fired check-back book none.
+         */
+        public Integer getMaxChainLength() {
+            return maxChainLength;
+        }
+
+        public void setMaxChainLength(Integer maxChainLength) {
+            this.maxChainLength = maxChainLength;
+        }
 
         /**
          * Check-backs one agent may have waiting at once for one booking user; default
@@ -256,6 +272,10 @@ public class AgentOpsConfig {
 
         public double effectiveMaxCostPerFireUsd() {
             return maxCostPerFireUsd != null ? maxCostPerFireUsd : DEFAULT_MAX_COST_PER_FIRE_USD;
+        }
+
+        public int effectiveMaxChainLength() {
+            return maxChainLength != null ? Math.max(0, maxChainLength) : DEFAULT_MAX_CHAIN_LENGTH;
         }
     }
 }

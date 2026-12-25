@@ -203,8 +203,7 @@ public final class TeamLibraryTurn {
                 && TeamSpace.parse(group.groupSpaceId()).map(s -> s.ownerKey().equals(team.ownerKey())).orElse(false);
         // A HUMAN member other than the starter cannot be verified (we hold no token of
         // theirs): outside the team, fail closed.
-        boolean outside = group.rosterUnreadable() || (group.humanMemberIds() != null
-                && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId())));
+        boolean outside = TeamLibraryEnvironment.sharedWithOtherHumans(group);
         if (group.cadenceRun()) {
             // A cadence run is started by a schedule, not by a token: only a standing
             // team filed in the space, and only for a creator the server knows to be in

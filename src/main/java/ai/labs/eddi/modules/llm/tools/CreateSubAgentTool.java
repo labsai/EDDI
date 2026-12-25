@@ -89,6 +89,19 @@ public class CreateSubAgentTool {
      * How this tool learns whether an A2A peer reached the conversation it acts
      * for; asked before the sub-agent's conversation is started.
      */
+    /**
+     * Engine-owned context the sub-agent's conversation is given, on its start and
+     * on the initial message: what it inherits from the creating turn (the
+     * discussion whose participants read the answer, the check-back chain it runs
+     * in).
+     */
+    public CreateSubAgentTool withHandOverContext(Map<String, Context> handOverContext) {
+        this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
     public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
         this.peerOrigin = peerOrigin;
         return this;
@@ -739,6 +752,9 @@ public class CreateSubAgentTool {
                     DelegationBudget.addCeiling(ceilingContext, remaining);
                     hold.mark(ceilingContext);
                     ceilingContext.put(CONTEXT_OPENED_BY_AGENT, new Context(Context.ContextType.string, "true"));
+                    // What the sub-agent inherits from this turn; the message turn below
+                    // copies this context, so it rides on both.
+                    handOverContext.forEach(ceilingContext::putIfAbsent);
                     if (peerOrigin.getAsBoolean()) {
                         // As converse_with_agent: a peer's sub-agent gets no document library.
                         ceilingContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));

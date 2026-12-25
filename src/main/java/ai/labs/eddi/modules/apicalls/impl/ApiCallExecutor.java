@@ -1447,6 +1447,19 @@ public class ApiCallExecutor implements IApiCallExecutor {
             request.setHttpHeader(TurnOrigin.HEADER, origin);
             request.setHttpHeader(TurnOrigin.APPROVED_HEADER, String.valueOf(approved));
         }
+        applyStartedTurnsCallerless(request);
+    }
+
+    /**
+     * Sets {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} on
+     * {@code request} while an approver is bound to this thread: an EDDI the
+     * request reaches then starts turns with no caller, whatever token the request
+     * carries.
+     */
+    static void applyStartedTurnsCallerless(IRequest request) {
+        if (request != null && CallerIdentityContext.approverBoundHere()) {
+            request.setHttpHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+        }
     }
 
     /**

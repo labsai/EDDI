@@ -215,7 +215,9 @@ public class CallerIdentityResolver {
         if (identity == null) {
             record("no_caller", REF_UNKNOWN);
             throw new CallerIdentityException("This API call references ${caller:...}, but the conversation turn has no authenticated "
-                    + "caller. Caller identity is only available for turns driven by an authenticated request.");
+                    + "caller. Caller identity is only available for turns driven by an authenticated request: not on a scheduled "
+                    + "run, and not in a conversation started by a tool call that somebody other than the conversation's owner "
+                    + "approved. There the owner can ask this agent directly, or approve the call themselves.");
         }
 
         Matcher matcher = CALLER_PATTERN.matcher(value);

@@ -233,6 +233,16 @@ public interface IGroupConversationService {
             IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
 
     /**
+     * Whether the member turn {@code gc} waits on belongs to somebody who has been
+     * taken out of the group since ({@code GroupHumanMembers}): that person may no
+     * longer read the prompt or answer. Never true for a tie-break or a
+     * facilitator's escalation, whose addressee need not be a member.
+     */
+    default boolean isPendingMemberRemoved(GroupConversation gc) {
+        return false;
+    }
+
+    /**
      * As {@link #submitHumanInput(String, String, String, String)}, with the
      * {@code choice} a tie-break answer carries ({@code tiePolicy: HUMAN_DECIDES}).
      * A tie-break needs {@code choice} — exactly one of the tied options — and

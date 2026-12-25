@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import io.quarkus.security.ForbiddenException;
@@ -284,8 +285,9 @@ public class HitlAccessGuard {
         if (callerId == null || callerId.isBlank()) {
             return List.of();
         }
+        // A person taken out of the group since is no longer waited on.
         return scoped.filter(summary -> callerId.equals(summary.getUserId())
-                || callerId.equals(summary.getPendingMemberId())).toList();
+                || (callerId.equals(summary.getPendingMemberId()) && !Boolean.TRUE.equals(summary.getPendingMemberRemoved()))).toList();
     }
 
     /**
@@ -315,9 +317,16 @@ public class HitlAccessGuard {
             throw new NotFoundException("Group conversation not found.");
         }
         String callerId = identity != null && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
-        if (gc.getPendingHumanInput() != null && callerId != null
-                && callerId.equals(gc.getPendingHumanInput().memberId())) {
-            return;
+        if (isPendingMember(gc, callerId)) {
+            if (!groupConversationService.isPendingMemberRemoved(gc)) {
+                return;
+            }
+            // Taken out of the group since: only what the owner rule gives them, and
+            // told why when that is nothing.
+            if (!ownershipValidator.isAdmin(identity) && !ownershipValidator.isApprover(identity)
+                    && !ownershipValidator.isOwner(identity, gc.getUserId())) {
+                throw new ForbiddenException(GroupHumanMembers.REMOVED_MESSAGE);
+            }
         }
         ownershipValidator.requireOwnerAdminOrApprover(identity, gc.getUserId(), "group conversation");
     }
@@ -337,8 +346,7 @@ public class HitlAccessGuard {
             return true;
         }
         String callerId = OwnershipValidator.principalName(identity);
-        if (gc.getPendingHumanInput() != null && callerId != null
-                && callerId.equals(gc.getPendingHumanInput().memberId())) {
+        if (isPendingMember(gc, callerId) && !groupConversationService.isPendingMemberRemoved(gc)) {
             return true;
         }
         return gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -385,5 +393,16 @@ public class HitlAccessGuard {
                     sanitize(memberId), sanitize(groupConversationId), sanitize(callerId));
             throw new ForbiddenException("Access denied: only the pending member (or an admin) may submit this turn");
         }
+        // The member the turn waits on, taken out of the group since: the turn is no
+        // longer theirs. An administrator (above) can still answer for them.
+        if (isPendingMember(gc, callerId) && groupConversationService.isPendingMemberRemoved(gc)) {
+            LOGGER.infof("Human-input submission for %s denied: the pending member is no longer a member of the group",
+                    sanitize(groupConversationId));
+            throw new ForbiddenException(GroupHumanMembers.REMOVED_MESSAGE);
+        }
+    }
+
+    private static boolean isPendingMember(GroupConversation gc, String callerId) {
+        return gc.getPendingHumanInput() != null && callerId != null && callerId.equals(gc.getPendingHumanInput().memberId());
     }
 }

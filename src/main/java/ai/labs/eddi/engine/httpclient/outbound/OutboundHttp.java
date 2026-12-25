@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundEngine.Received;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.EscalationGuard;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.secrets.SecretAccess;
@@ -417,7 +418,8 @@ public class OutboundHttp {
             // ...and the taint goes with every hop, a cross-origin one included (where
             // redirectHeaders keeps only the safe headers), so whatever EDDI the request
             // reaches starts a tainted conversation, never an untainted one.
-            headers = withTurnOrigin(headers, TurnOrigin.current(), approved);
+            headers = withStartedTurnsCallerless(withTurnOrigin(headers, TurnOrigin.current(), approved),
+                    CallerIdentityContext.approverBoundHere());
             Received received = engine.send(new Hop(request.profile(), method, uri, headers, body, hopTimeout, deadlineNanos, peerCheck));
             recheckAfterExchange(check, uri, received);
             int status = received.status();
@@ -609,6 +611,22 @@ public class OutboundHttp {
         tainted.put(TurnOrigin.HEADER, List.of(origin));
         tainted.put(TurnOrigin.APPROVED_HEADER, List.of(String.valueOf(approved)));
         return tainted;
+    }
+
+    /**
+     * {@code headers} plus
+     * {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} when
+     * {@code approverBound}: an EDDI the request reaches then starts turns with no
+     * caller. {@code headers} itself otherwise.
+     */
+    static Map<String, List<String>> withStartedTurnsCallerless(Map<String, List<String>> headers, boolean approverBound) {
+        if (!approverBound) {
+            return headers;
+        }
+        TreeMap<String, List<String>> marked = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        marked.putAll(headers);
+        marked.put(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, List.of("true"));
+        return marked;
     }
 
     /**

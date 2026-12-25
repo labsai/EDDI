@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import static org.mockito.ArgumentMatchers.any;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -270,5 +272,21 @@ class McpTracePropagationTest {
         assertFalse(manager.traceMetaSupplier().apply(toolCallWithMeta(null)).containsKey(McpToolProviderManager.META_TURN_ORIGIN));
         assertFalse(headerSupplierFor(null).apply(toolCallWithMeta(Map.of(McpToolProviderManager.META_TURN_ORIGIN, "none")))
                 .containsKey(TurnOrigin.HEADER));
+    }
+
+    @Test
+    @DisplayName("while an approver is bound the MCP message and its request say that started turns have no caller")
+    void approverBoundMarksStartedTurnsCallerless() throws Exception {
+        var identities = new CallerIdentityContext(null, null);
+        var approver = new CallerIdentity("approver-token", "approver", "https://eddi.example:443");
+
+        Map<String, Object> meta = identities.withApprover(approver, () -> manager.traceMetaSupplier().apply(toolCallWithMeta(null))).call();
+
+        assertEquals(Boolean.TRUE, meta.get(McpToolProviderManager.META_STARTED_TURNS_CALLERLESS));
+        // The request may be built on another thread: the message carries the fact.
+        assertEquals("true",
+                headerSupplierFor(null).apply(toolCallWithMeta(meta)).get(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER));
+        assertFalse(headerSupplierFor(null).apply(toolCallWithMeta(null)).containsKey(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER));
+        assertFalse(manager.traceMetaSupplier().apply(toolCallWithMeta(null)).containsKey(McpToolProviderManager.META_STARTED_TURNS_CALLERLESS));
     }
 }

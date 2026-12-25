@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.TeamBudgetConfig;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalAnalyticsService;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
@@ -33,6 +34,7 @@ import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -107,6 +109,18 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         this.clock = clock;
     }
 
+    /**
+     * Reads who takes part in the discussion a turn answers into. Field-injected so
+     * the constructors stay as they are; absent (a provider built by hand), a turn
+     * with a discussion counts as read by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamEnvironments;
+
+    private TeamLibraryEnvironment teamEnvironment() {
+        return teamEnvironments != null && teamEnvironments.isResolvable() ? teamEnvironments.get() : null;
+    }
+
     @Override
     public String source() {
         return "builtin";
@@ -141,9 +155,11 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
         }
         if (ctx.isWhitelisted(AgentOpsConfig.SLUG_FOLLOW_UP) && scheduleStore != null) {
             tools.add(new FollowUpTools(new FollowUpTools.Booker(ctx.agentId(), memory.getUserId(), memory.getConversationId(),
-                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory), isConsultation(memory)),
+                    ctx.groupConversationId() != null, creatorTeams(), EmailApprovalGate.carriedBy(memory), isConsultation(memory))
+                    .withChainDepth(FollowUpTools.chainDepthOf(memory)),
                     AgentOpsConfig.followUpOf(config),
-                    scheduleStore, clock));
+                    scheduleStore, clock)
+                    .refuseBookingWhen(() -> TeamLibraryEnvironment.sharedNow(teamEnvironment(), memory)));
         }
         if (tools.isEmpty()) {
             return ToolContribution.empty();

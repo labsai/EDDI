@@ -658,6 +658,23 @@ class ConnectionResolverTest {
         }
 
         @Test
+        @DisplayName("a turn that answers into a discussion other people take part in is not handed the user's own account")
+        void refusesInADiscussionOtherPeopleTakePartIn() {
+            // The verified owner's turn, but what it does is steered by, and shown to,
+            // the other people in the discussion.
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inSharedDiscussion());
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver(true).resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            assertTrue(error.getMessage().contains("private chat"), "says what to do instead");
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
         @DisplayName("a verified conversation owner resolves their own grant")
         void resolvesForVerifiedOwner() {
             register(perUserConnection());

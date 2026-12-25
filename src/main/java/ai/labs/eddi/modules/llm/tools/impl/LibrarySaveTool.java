@@ -26,6 +26,7 @@ import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 
+import java.util.function.BooleanSupplier;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -62,6 +63,16 @@ public class LibrarySaveTool {
     private final boolean memoryCard;
     private final String origin;
     private final Integer retentionDays;
+    private BooleanSupplier sharedDiscussion = () -> false;
+
+    /**
+     * Asked on every call: whether somebody other than the conversation's user
+     * reads what this turn produces; see {@link LibraryTools#refuseWhen}.
+     */
+    public LibrarySaveTool refuseWhen(BooleanSupplier sharedDiscussion) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        return this;
+    }
 
     /**
      * @param offeredScopes
@@ -122,6 +133,9 @@ public class LibrarySaveTool {
                                         + "default",
                                    required = false) String scope,
                                 @P(value = "Title to save it under; empty to use the file name", required = false) String title) {
+        if (sharedDiscussion.getAsBoolean()) {
+            return LibraryTools.SHARED_DISCUSSION_REFUSAL;
+        }
         Scope chosen = defaultScope();
         if (scope != null && !scope.isBlank()) {
             Optional<Scope> parsed = Scope.parse(scope);
