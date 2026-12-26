@@ -272,10 +272,16 @@ final class InMemorySecretPersistence implements ISecretPersistence {
 
     int bindTagCalls;
 
+    /** Thrown by every {@link #bindSecretGrantTag} while set. */
+    RuntimeException bindTagFailure;
+
     @Override
     public boolean bindSecretGrantTag(String tenantId, String keyName, VaultGrantBinding.Field field, List<String> listAsRead, String tagAsRead,
                                       String newTag) {
         bindTagCalls++;
+        if (bindTagFailure != null) {
+            throw bindTagFailure;
+        }
         Runnable hook = beforeNextBindTag;
         beforeNextBindTag = null;
         if (hook != null) {

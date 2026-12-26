@@ -2116,9 +2116,9 @@ public class VaultSecretProvider implements ISecretProvider {
      *            {@code h1:} checksums written under the old one no longer verify,
      *            which costs nothing once the secrets they describe are lost too
      * @param grantsNeedConfirmation
-     *            whether tagging the grant lists anew (done when the checksum key
-     *            was discarded) did not reach every secret. Those it did not reach
-     *            are not handed out until their stored grants are confirmed
+     *            whether a secret is left whose stored grant has to be confirmed
+     *            before it is handed out: tagging the grant lists anew did not
+     *            reach it, now or in an earlier adoption that was interrupted
      * @param grants
      *            the secrets whose grant lists were tagged anew, each with the
      *            lists it was tagged with, and those that were not; empty when the
@@ -2210,6 +2210,9 @@ public class VaultSecretProvider implements ISecretProvider {
                             + "POST /secretstore/secrets/admin/accept-stored-grants.");
                 }
             }
+            // From the rows as they are, not only from what this call did: an earlier
+            // adoption may have replaced the key and stopped before every row was tagged.
+            grantsOpen = grantsOpen || anyGrantRefused();
             LOGGER.warnf("[VAULT] The configured master key was adopted as the vault's master key.%s%s %d tenant(s) hold DEKs it cannot open "
                     + "and need POST /secretstore/secrets/{tenantId}/reset?confirm=true: %s", systemReset ? " System values were reset." : "",
                     checksumReset ? " The checksum key was reset." : "", unreadable.size(), sanitize(String.valueOf(unreadable)));
@@ -2217,6 +2220,16 @@ public class VaultSecretProvider implements ISecretProvider {
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Adopting the master key failed", e);
+        }
+    }
+
+    /** True also when that cannot be told: the caller is asked to confirm. */
+    private boolean anyGrantRefused() {
+        try {
+            return grantGuard.refusesAny();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[VAULT] Could not check whether every grant is confirmed: %s", sanitize(e.getMessage()));
+            return true;
         }
     }
 

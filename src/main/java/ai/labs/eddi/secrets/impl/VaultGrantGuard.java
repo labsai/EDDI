@@ -405,7 +405,7 @@ final class VaultGrantGuard {
             return;
         }
         if (open(current, checker.window())) {
-            tag(checker.key(), row, agents, hosts, false);
+            tagIfPossible(checker.key(), row, agents, hosts);
             return;
         }
         if (current == Mode.AUTO && refreshIfDue()) {
@@ -417,12 +417,32 @@ final class VaultGrantGuard {
                 return;
             }
             if (open(current, refreshed.window())) {
-                tag(refreshed.key(), row, agents, hosts, false);
+                tagIfPossible(refreshed.key(), row, agents, hosts);
                 return;
             }
         }
         throw refused(row, refusal(row, agents, hosts));
     }
+
+    /**
+     * For a read the open window allows already: a tag that cannot be written (the
+     * database is failing over) must not fail it. The row stays untagged, so the
+     * next read or pass tags it; a pass does not count as finished without it.
+     */
+    private void tagIfPossible(byte[] tagKey, EncryptedSecret row, State agents, State hosts) {
+        try {
+            tag(tagKey, row, agents, hosts, false);
+            reported.remove(TAG_WRITE_FAILED);
+        } catch (RuntimeException e) {
+            if (reported.add(TAG_WRITE_FAILED)) {
+                LOGGER.warnf("[VAULT] The grant of secret '%s' could not be tagged just now; it is tagged at a later read or pass: %s",
+                        sanitize(row.getTenantId() + "/" + row.getKeyName()), sanitize(e.getMessage()));
+            }
+        }
+    }
+
+    /** {@link #reported} entry: logged once until a tag is written again. */
+    private static final String TAG_WRITE_FAILED = "tag-write-failed";
 
     /** Counts a refusal and logs it once per row. */
     private GrantIntegrityException refused(EncryptedSecret row, String message) {
@@ -494,6 +514,20 @@ final class VaultGrantGuard {
             return false;
         }
         return !open(current, checker.window());
+    }
+
+    /**
+     * Whether any stored secret would be refused now. Changes nothing.
+     */
+    boolean refusesAny() {
+        for (String tenant : tenants()) {
+            for (EncryptedSecret row : persistence.listSecretsByTenant(tenant)) {
+                if (wouldRefuse(row)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
