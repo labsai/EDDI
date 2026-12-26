@@ -17,6 +17,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutService.Need;
 import ai.labs.eddi.modules.llm.tools.spi.ApprovalBoundToolExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolCallRefusedException;
@@ -156,7 +157,24 @@ class SendMailToolTest {
 
             support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, 5, null, null, null), List.of());
             support.suppressions.suppress(INTEGRATION, JANE, "bounced", Instant.now());
-            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(), "suppressed");
+            var bounced = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            assertEquals(Need.REFUSED, bounced.need(), "suppressed");
+            assertTrue(bounced.refusal().contains("an earlier mail bounced"), bounced.refusal());
+        }
+
+        @Test
+        @DisplayName("an address stopped by hand is refused with who can lift that and where, not as a bounce")
+        void stoppedByHand() {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, 5, null, null, null), List.of());
+            support.suppressions.suppress("another-integration", JANE, "bounce:5.1.1", Instant.now());
+            support.suppressions.suppress(INTEGRATION, JANE, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+
+            var stopped = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+
+            assertEquals(Need.REFUSED, stopped.need());
+            assertTrue(stopped.refusal().contains("stopped by hand"), stopped.refusal());
+            assertTrue(stopped.refusal().contains("/channelstore/channels/" + INTEGRATION + "/email-suppressions/clear"), stopped.refusal());
+            assertFalse(stopped.refusal().contains("bounced"), stopped.refusal());
         }
 
         @Test

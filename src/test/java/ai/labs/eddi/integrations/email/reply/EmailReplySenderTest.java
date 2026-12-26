@@ -968,6 +968,28 @@ class EmailReplySenderTest {
             assertTrue(pendingAddresses(row).isEmpty());
         }
 
+        @Test
+        @DisplayName("an address stopped by hand meanwhile waits for no decision once it is reported again; the others still do")
+        void addressStoppedWhileItWaits() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            sender.applyDeliveryReport(INTEGRATION, failed(row, SENDER, COLLEAGUE), any -> false, NOW);
+
+            suppressions.suppress(INTEGRATION, COLLEAGUE, "manual", NOW);
+            assertEquals(ReportOutcome.APPLIED, sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW));
+            assertEquals(List.of(SENDER), pendingAddresses(row));
+            assertEquals("BOUNCE_UNVERIFIED", ledger.findById(row.id()).orElseThrow().notice());
+
+            suppressions.suppress(INTEGRATION, SENDER, "manual", NOW);
+            assertEquals(ReportOutcome.APPLIED, sender.applyDeliveryReport(INTEGRATION, failed(row, SENDER), any -> false, NOW));
+            assertTrue(pendingAddresses(row).isEmpty());
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.SENT, after.state(), "nothing proves that it bounced");
+            assertNull(after.lastError());
+            assertNull(after.notice());
+        }
+
         private double unverifiedCount() {
             return registry.find("eddi.email.outbound").tag("outcome", "bounce_unverified").counters().stream().mapToDouble(c -> c.count()).sum();
         }

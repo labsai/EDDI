@@ -114,6 +114,27 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("a poll that is full does not ask for another listing, so its progress is kept; with room left it lists on")
+    void noListingWithoutRoom() {
+        poller = new EmailMailboxPoller(directory, processor, state, transport, scheduler, mock(EmailOwnerNotifier.class), new SimpleMeterRegistry(),
+                2, Duration.ofMinutes(2));
+        initialise(0);
+        for (int uid = 1; uid <= 41; uid++) {
+            transport.add(uid, Instant.now()).processed = uid <= 38;
+        }
+        transport.failListingAfter = 40;
+
+        assertFalse(poller.poll(ID).failed());
+
+        assertEquals(List.of("ledger:39", "mark:39", "ledger:40", "mark:40"), events);
+        assertEquals(40, state.read(ID).orElseThrow().lastUid());
+
+        transport.failListingAfter = -1;
+        assertFalse(poller.poll(ID).failed());
+        assertEquals(41, state.read(ID).orElseThrow().lastUid());
+    }
+
+    @Test
     @DisplayName("STOP (a budget) ends the batch")
     void stopEndsBatch() {
         initialise(9);
@@ -294,6 +315,8 @@ class EmailMailboxPollerTest {
         long uidNext = 1;
         int opened;
         MailboxException failure;
+        /** Listing what follows this UID fails; -1 for none. */
+        long failListingAfter = -1;
         final List<EmailTestMail.Polled> messages = new ArrayList<>();
         /**
          * What findByMessageId answers per Message-ID: a FoundMessage or a
@@ -330,7 +353,10 @@ class EmailMailboxPollerTest {
                 }
 
                 @Override
-                public List<MailboxMessage> messagesAfter(long lastUid, int max) {
+                public List<MailboxMessage> messagesAfter(long lastUid, int max) throws MailboxException {
+                    if (lastUid == failListingAfter) {
+                        throw new MailboxException(MailboxException.Category.CONNECTION, "listing failed", null);
+                    }
                     return messages.stream().filter(m -> m.uid() > lastUid).limit(max).map(m -> (MailboxMessage) m).toList();
                 }
 

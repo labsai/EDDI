@@ -941,7 +941,7 @@ public class EmailChannelSupport {
             }
             return replies.get().confirmBounce(integrationId, logRowId.trim(), normalized, Instant.now());
         }
-        boolean added = requireSuppressions().suppress(integrationId, normalized, "manual", Instant.now());
+        boolean added = requireSuppressions().suppress(integrationId, normalized, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
         LOGGER.infof("Email integration %s: mail to %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
                 added ? "stopped" : "was already stopped, asked again");
         return Optional.of(normalized);

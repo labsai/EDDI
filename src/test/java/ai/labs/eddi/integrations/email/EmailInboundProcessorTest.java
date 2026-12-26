@@ -289,6 +289,29 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("copies that arrive first are bounded as well, and the genuine mail behind them still runs")
+        void earlyCopiesAreBounded() {
+            for (int i = 0; i < 40; i++) {
+                EmailTestMail one = EmailTestMail.mail().messageId(genuine.messageId()).body("Copy " + i);
+                if (i % 4 == 0) {
+                    EmailTestMail.Polled huge = one.polled(10 + i);
+                    huge.reportedSize = 1L << 40;
+                    assertEquals(Disposition.SETTLED, process(fail, huge, Instant.now()));
+                } else {
+                    assertEquals(Disposition.SETTLED, process(fail, one.polled(10 + i), Instant.now()));
+                }
+            }
+            assertEquals(EmailInboundProcessor.MAX_UNPROVEN_COPIES, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 100).size());
+
+            Instant arrived = Instant.now();
+            assertEquals(Disposition.DEFERRED, process(temporary, genuine.polled(60), arrived), "not judged yet, so not dropped");
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(60), arrived.plus(Duration.ofMinutes(6))));
+
+            assertEquals(1, inputs.size());
+            assertEquals(State.TURN_SUBMITTED, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow().state());
+        }
+
+        @Test
         @DisplayName("a mail proven to come from somebody else does not stand in for it either; both run, each once")
         void anotherSendersMailFirst() {
             EmailTestMail other = EmailTestMail.mail().from("mallory@elsewhere.com").messageId(genuine.messageId());

@@ -370,6 +370,13 @@ public class EmailInboundProcessor {
                     return refuseUnprovenCopy(ctx, message, envelopeId, namedId, rawHash, sender, authentication, now);
                 }
             }
+            // A temporary verdict is none yet: that mail may still be proven, so it gets
+            // its row.
+            if (known.isEmpty() && settings.requireAuthentication() && !authentication.isAuthenticated() && !authentication.temporary()
+                    && copiesFull(id, namedId)) {
+                count(ctx, EmailMetrics.DUPLICATE);
+                return Disposition.SETTLED;
+            }
             LedgerEntry fresh = null;
             if (known.isEmpty()) {
                 boolean free = ownsNamedId && ledger.findByMessage(id, Direction.IN, namedId).isEmpty();
@@ -2828,7 +2835,7 @@ public class EmailInboundProcessor {
         String key = rawHash != null ? CONTENT_KEY_PREFIX + rawHash : SOURCE_KEY_PREFIX + source;
         LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), id, Kind.TRIGGER, Direction.IN, key, null, message.sourceRef(), source, null,
                 State.REFUSED, 0, null, null, null, reason, now, now, now.plus(retention)).ofMail(envelopeId, rawHash);
-        if (ledger.insertIfAbsent(row)) {
+        if (!copiesFull(id, envelopeId) && ledger.insertIfAbsent(row)) {
             count(ctx, outcome);
             audit(ctx, row, reason, null);
             LOGGER.infof("Email integration %s: mail refused (%s)", sanitize(id), reason);
@@ -2907,7 +2914,7 @@ public class EmailInboundProcessor {
         LedgerEntry copy = new LedgerEntry(UUID.randomUUID().toString(), id, Kind.TRIGGER, Direction.IN, contentKey, null, message.sourceRef(),
                 sourceKey(id, message, envelopeId, contentKey), sender, State.REFUSED, 0, null, null, null, reason, now, now, now.plus(retention))
                 .ofMail(namedId, rawHash);
-        if (ledger.findByClaimedMessageId(id, namedId, MAX_UNPROVEN_COPIES).size() < MAX_UNPROVEN_COPIES && ledger.insertIfAbsent(copy)) {
+        if (!copiesFull(id, namedId) && ledger.insertIfAbsent(copy)) {
             count(ctx, EmailMetrics.UNAUTHENTICATED);
             audit(ctx, copy, reason, sender, "refused");
             LOGGER.infof("Email integration %s: mail %s refused (%s); it names the Message-ID of a mail received before", sanitize(id), copy.id(),
@@ -2918,8 +2925,15 @@ public class EmailInboundProcessor {
         return Disposition.SETTLED;
     }
 
-    /** Mails recorded at most that name one Message-ID, the proven one included. */
+    /**
+     * Mails recorded under one Message-ID before further ones that are not proven
+     * to carry it are only counted. A proven mail always gets its row.
+     */
     static final int MAX_UNPROVEN_COPIES = 20;
+
+    private boolean copiesFull(String integrationId, String namedId) {
+        return namedId != null && ledger.findByClaimedMessageId(integrationId, namedId, MAX_UNPROVEN_COPIES).size() >= MAX_UNPROVEN_COPIES;
+    }
 
     private void finish(LedgerEntry row, State terminal, String reason, Instant now) {
         if (!ledger.transition(row.id(), State.RECEIVED, terminal, null, null, reason, false, now)) {

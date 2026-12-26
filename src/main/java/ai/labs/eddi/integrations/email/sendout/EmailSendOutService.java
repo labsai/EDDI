@@ -230,6 +230,12 @@ public class EmailSendOutService {
         boolean repeated;
         try {
             if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
+                if (suppressions.findByAddress(request.recipient()).stream().anyMatch(entry -> grant.integrationId().equals(entry.integrationId())
+                        && IEmailSuppressionStore.REASON_MANUAL.equals(entry.reason()))) {
+                    return Decision.refused("Mail from this integration to the recipient was stopped by hand; nothing was sent and nobody was "
+                            + "asked. Somebody with edit access to the integration can lift that: POST /channelstore/channels/"
+                            + grant.integrationId() + "/email-suppressions/clear with the address in the body.");
+                }
                 return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
                         + "sent.");
             }

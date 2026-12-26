@@ -2041,7 +2041,7 @@ public class EmailReplySender {
                 unproven.putIfAbsent(address, status);
             } else if (block.isPermanentFailure() && !isTo) {
                 applied |= copyBounced(integrationId, row, address, block, now);
-                decided(row, address, status, now);
+                decided(row, address, "CC_BOUNCED: " + status, now);
             } else if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
@@ -2052,7 +2052,7 @@ public class EmailReplySender {
                     LOGGER.infof("Email integration %s: address %s suppressed after a permanent bounce (%s)", sanitize(integrationId),
                             recipientPseudonym(address), sanitize(status));
                 }
-                decided(row, address, status, now);
+                decided(row, address, null, now);
                 applied = true;
             } else if (isTo && block.isTransientFailure()) {
                 // A delay must not cover up a failure that waits for somebody to look at it.
@@ -2065,7 +2065,9 @@ public class EmailReplySender {
         boolean waiting = false;
         for (Map.Entry<String, String> failure : unproven.entrySet()) {
             if (suppressions.isSuppressed(integrationId, failure.getKey())) {
-                // Nothing to decide: mail to that address is stopped already.
+                // Nothing to decide (any more): mail to that address is stopped already. The
+                // report stays unproven, so the row does not call it a bounce.
+                decided(row, failure.getKey(), null, now);
                 applied = true;
             } else {
                 noteUnproven(integrationId, row, failure.getKey(), failure.getValue());
@@ -2106,9 +2108,10 @@ public class EmailReplySender {
 
     /**
      * Mail to {@code address} is stopped, so nothing about it waits on {@code row}
-     * any more. The row stops saying so once no other recipient does.
+     * any more. The row stops saying so once no other recipient does, and says
+     * {@code reason} instead, or nothing for null.
      */
-    private void decided(LedgerEntry row, String address, String status, Instant now) {
+    private void decided(LedgerEntry row, String address, String reason, Instant now) {
         ledger.clearPendingBounce(row.id(), address);
         if (!pendingBounces(row).isEmpty()) {
             return;
@@ -2119,7 +2122,7 @@ public class EmailReplySender {
         }
         ledger.setNotice(row.id(), null, now);
         if (BOUNCE_UNVERIFIED.equals(IEmailMessageLedger.reasonCategory(current.lastError()))) {
-            ledger.transition(row.id(), State.SENT, State.SENT, null, null, "CC_BOUNCED: " + status, false, now);
+            ledger.transition(row.id(), State.SENT, State.SENT, null, null, reason, false, now);
         }
         if (!pendingBounces(row).isEmpty()) {
             // Another report was noted in between.
@@ -2177,7 +2180,7 @@ public class EmailReplySender {
         } else {
             ledger.markReplyRecipientBounced(row.id(), address);
         }
-        decided(row, address, status, now);
+        decided(row, address, address.equals(row.recipient()) ? null : "CC_BOUNCED: " + status, now);
         audit(row, "bounced", null, "BOUNCED: " + status);
         LOGGER.infof("Email integration %s: an administrator stopped mail to %s after an unproven delivery report on reply %s",
                 sanitize(integrationId), recipientPseudonym(address), row.id());

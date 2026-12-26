@@ -286,6 +286,11 @@ public class EmailMailboxPoller {
                 if (batch.entries().size() < pageSize || page >= MAX_LISTINGS_PER_POLL || batch.end().equals(batch.start())) {
                     break;
                 }
+                if (processed >= maxMessagesPerPoll || Instant.now().isAfter(deadline)) {
+                    // This listing was worked to its end and there is no room for another: one
+                    // that failed would lose the progress made here.
+                    break;
+                }
                 Batch next = session.messagesAfter(batch.end(), pageSize);
                 if (next.cursorReset()) {
                     // The folder changed under this poll. The next poll starts from the stored

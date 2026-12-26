@@ -1438,7 +1438,8 @@ overrides in the body are written out (`<U+202E>`) in the preview. Only the send
 a mail that continues another agent's conversation runs that agent without it. At every check the agent must still be
 a send-out target and the requester's role must still allow send-out; the `default` and `anonymous` roles never may. In code, in this order: send-out still on → one bare address → on
 `outboundRecipients` → not on the suppression list → today's cap not spent → the approval. A call that fails a check
-is refused before an approval is asked for, with a reason for the model that names the rule, never a value.
+is refused before an approval is asked for, with a reason for the model that names the rule, never a value. For an address somebody stopped by hand the reason says
+so, and where that is lifted.
 
 **The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
@@ -1742,7 +1743,7 @@ A row belongs to a Message-ID only once the mail is proven to carry it (an align
 the `Message-ID`). A mail without that proof gets a row of its own, so it cannot stand in for the genuine mail with the
 same id, whichever of the two arrives first; the log shows both under that id. Once the genuine mail has run, such a
 copy is refused as `unauthenticated:<verdict>` without a turn or a review. Once 20 mails are recorded under that
-Message-ID, further copies are only counted (`eddi_email_inbound_total{outcome="duplicate"}`).
+Message-ID, whether the genuine one is among them yet or not, further unproven ones are only counted (`eddi_email_inbound_total{outcome="duplicate"}`).
 
 When **no row is found**, first rule out the filters and paging (clear the filters, load more). Then: the row may
 have expired (`eddi.email.ledger-retention`, 30 days by default — a mail fetched and processed earlier leaves no
@@ -2250,7 +2251,8 @@ Further reports about the same recipient add nothing.
 If the report is right, choose **Stop mail to this address** beside that recipient in the
 [mail log](#troubleshooting-why-didnt-eddi-act-on-a-mail), or `POST …/email-suppressions` with the row and the address you saw:
 `{"logRowId": "…", "address": "…"}`. When nothing about that address waits on that row (any more), the answer is 404 and nothing
-is stopped. `{"address": "…"}` alone stops mail to any address.
+is stopped. `{"address": "…"}` alone stops mail to any address; once another report names a stopped address, that reply no
+longer asks about it.
 
 What helps when such reports keep coming depends on why they are not believed:
 
