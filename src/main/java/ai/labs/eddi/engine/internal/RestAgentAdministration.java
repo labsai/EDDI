@@ -90,6 +90,15 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
     private static final Logger log = Logger.getLogger(RestAgentAdministration.class);
 
+    /** How long a deploy with {@code waitForCompletion=true} waits. */
+    private static final long DEPLOY_WAIT_SECONDS = 30;
+
+    /**
+     * How much longer it waits when the agent serves, but recording that has not
+     * ended.
+     */
+    private static final long RECORD_WAIT_SECONDS = 2;
+
     private final ResourceAccessGuard resourceAccessGuard;
     private final SpaceReferenceGuard spaceReferenceGuard;
 
@@ -211,41 +220,26 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 String deployError = null;
                 boolean timedOut = false;
                 try {
-                    deployError = deployFuture.get(30, TimeUnit.SECONDS);
+                    deployError = deploymentError(deployFuture, DEPLOY_WAIT_SECONDS, agentId, version);
                 } catch (TimeoutException e) {
                     log.warn("Deployment wait timed out for Agent " + sanitize(agentId) + " v" + version);
                     deployError = "Deployment timed out";
                     timedOut = true;
-                } catch (ExecutionException e) {
-                    Throwable cause = e.getCause();
-                    // Log full details server-side, expose only safe message to client.
-                    //
-                    // The MESSAGE is sanitized; the throwable is deliberately not, and
-                    // cannot be. quarkus.log.console.format ends in %s%e, so %e renders
-                    // the stack trace whose first line is the throwable's own toString()
-                    // — a CR/LF in an exception message therefore still reaches the log
-                    // through that half. That is not a property of this call site: ~415
-                    // log calls in src/main/java pass a throwable, and the only fix that
-                    // covers them is a sanitizing log handler or formatter, because
-                    // LogSanitizer collapses newlines and would flatten any stack trace
-                    // it was pointed at. Dropping the throwable here is not the trade:
-                    // the client is told only "Check server logs for details", so this
-                    // stack trace is the sole diagnostic a failed deployment leaves.
-                    log.warn("Deployment failed for Agent " + sanitize(agentId) + " v" + version + ": "
-                            + sanitize(cause != null ? cause.getMessage() : e.getMessage()), cause != null ? cause : e);
-                    deployError = "Deployment failed. Check server logs for details.";
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    deployError = "Deployment was interrupted";
                 }
 
                 // Return the actual status after waiting
                 IAgent deployed = deployedAgent(environment, agentId, version);
-                Status status = deployed != null ? deployed.getDeploymentStatus() : NOT_FOUND;
-                if (timedOut && status == READY) {
-                    // Reading the agent waits for a deployment under way: it was only slow.
-                    deployError = null;
+                if (timedOut && deployed != null && deployed.getDeploymentStatus() == READY) {
+                    // Only slow. But the agent is in service before its deployment is
+                    // recorded, so the outcome of that is still needed.
+                    try {
+                        deployError = deploymentError(deployFuture, RECORD_WAIT_SECONDS, agentId, version);
+                    } catch (TimeoutException e) {
+                        deployError = autoDeploy ? notConfirmed(environment, agentId, version) : null;
+                    }
+                    deployed = deployedAgent(environment, agentId, version);
                 }
+                Status status = deployed != null ? deployed.getDeploymentStatus() : NOT_FOUND;
                 var responseBody = new LinkedHashMap<String, Object>();
                 responseBody.put("status", status.toString());
                 responseBody.put("agentId", agentId);
@@ -276,6 +270,46 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             log.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException(e.getLocalizedMessage(), e);
         }
+    }
+
+    /**
+     * Waits for a deployment to end.
+     *
+     * @return what the person deploying has to know about it, or null
+     * @throws TimeoutException
+     *             when it has not ended by then
+     */
+    private static String deploymentError(Future<String> deployment, long seconds, String agentId, Integer version) throws TimeoutException {
+        try {
+            return deployment.get(seconds, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            // Log full details server-side, expose only safe message to client.
+            //
+            // The MESSAGE is sanitized; the throwable is deliberately not, and
+            // cannot be. quarkus.log.console.format ends in %s%e, so %e renders
+            // the stack trace whose first line is the throwable's own toString()
+            // — a CR/LF in an exception message therefore still reaches the log
+            // through that half. That is not a property of this call site: ~415
+            // log calls in src/main/java pass a throwable, and the only fix that
+            // covers them is a sanitizing log handler or formatter, because
+            // LogSanitizer collapses newlines and would flatten any stack trace
+            // it was pointed at. Dropping the throwable here is not the trade:
+            // the client is told only "Check server logs for details", so this
+            // stack trace is the sole diagnostic a failed deployment leaves.
+            log.warn("Deployment failed for Agent " + sanitize(agentId) + " v" + version + ": "
+                    + sanitize(cause != null ? cause.getMessage() : e.getMessage()), cause != null ? cause : e);
+            return "Deployment failed. Check server logs for details.";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "Deployment was interrupted";
+        }
+    }
+
+    private static String notConfirmed(Deployment.Environment environment, String agentId, Integer version) {
+        return String.format("Agent %s v%d runs on this server in %s, but it is not confirmed yet that its deployment was recorded. Without "
+                + "the record it is not deployed on other servers or after a restart. Deploy the agent again in a minute to be sure; if that "
+                + "fails, ask an administrator to check the database.", sanitize(agentId), version, environment);
     }
 
     /**

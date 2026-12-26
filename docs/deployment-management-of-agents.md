@@ -87,7 +87,7 @@ The deployment of a specific agent is done through a **`POST`** to **`/administr
 | {agentId}     | (`Path parameter`):`String` id of the agent that you wish to **deploy**.                 |
 | `version`     | (`Query parameter`) agent version to deploy (required).                                  |
 | `autoDeploy`  | (`Query parameter`) default `true`.                                                      |
-| `waitForCompletion` | (`Query parameter`) default `false`. `true` waits up to 30 s and returns the final status; otherwise `202` is returned immediately. |
+| `waitForCompletion` | (`Query parameter`) default `false`. `true` waits up to 30 s and returns the final status; otherwise `202` is returned immediately. `error` beside the status `READY` means that the agent runs on this server, but its deployment was not recorded, or this is not confirmed yet; the text says what to do. |
 | Refusals      | `404` agent not found; `429` when the tenant's `maxAgentsPerTenant` quota (distinct agent ids) is exceeded; the message says how many are allowed and in use, and what to do. In the rare case that the deployment loses its place in that limit while the agent is loading, it ends in `ERROR` and `failure.message` says so. `GET /administration/{environment}/deploy/{agentId}/preflight?version=N` runs the vault-grant check without deploying, see [Secrets Vault](secrets-vault.md#preflight-before-deploying). |
 
 ### Example _:_

@@ -14,7 +14,9 @@
   The refusal says how many agents are allowed and in use, and what to do. An agent that already serves when its
   deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
   so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
-  The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`) and the Manager say it, too.
+  The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
+  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
+  The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
   Three exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
@@ -23,7 +25,8 @@
 - **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
   to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
-  the deployment was already signing. It counts as tampering. The Manager explains it.
+  the deployment was already signing. It counts as tampering. The Manager explains it. A signed entry earlier in
+  the conversation is found, too, when it lies outside the range that is verified.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
   in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
   erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
@@ -73,6 +76,9 @@
 - **Repeat every erasure made during the upgrade.** A server of the previous version does not erase agent test runs,
   spending changes and version 5 user data, and it can write back a spending change it had read before the erasure,
   with the erased name.
+- **Start no agent test runs during the upgrade.** When a run ends on a server of the previous version, it removes the
+  agent's oldest run records without looking whether their test conversations still have to be deleted. How to find
+  conversations left that way is in [GDPR](../gdpr-compliance.md), under "Rolling upgrades".
 - **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
   cannot save such a document until its credential is a reference.
 - **Give every node the same audit signing key.** An entry written by a node without it is reported as
@@ -88,13 +94,16 @@ The Manager loads the Platform Operator's prompt on demand, which keeps every pa
 
 ### Before going back to the previous version
 
-- **Wait until no closed agent test run has conversations left to delete.** The previous version does not find those
-  runs, so their temporary conversations would stay. A run that still has some shows `"conversationCleanup": "PENDING"`
-  in `GET /agenttests/runs/{runId}` and in the list of an agent's runs. To check all of them at once, count them in the
-  database: MongoDB `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
+- **First start no new agent test runs, and wait until the running ones have ended** (status `RUNNING` in
+  `GET /agenttests/runs/{runId}` and in the list of an agent's runs). A run that ends later can still leave work behind.
+- **Then wait until no closed agent test run has conversations left to delete, and keep this version running until
+  then.** The previous version does not find those runs, so their temporary conversations would stay. A run that still
+  has some shows `"conversationCleanup": "PENDING"` in `GET /agenttests/runs/{runId}` and in the list of an agent's
+  runs. To check all of them at once, count them in the database: MongoDB
+  `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
   `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
-  A running server deletes them a few minutes after the run was closed. If the previous version runs already, start a
-  server with this release again later: it finds the runs that are still stored and finishes.
+  A running server deletes them a few minutes after the run was closed. If the previous version runs already, start a server with this release again
+  later: it finds the runs that are still stored and finishes.
 
 **Docs:** [Security](../security.md), [Audit ledger](../audit-ledger.md), [GDPR](../gdpr-compliance.md),
 [Tenant quotas](../tenant-quotas.md)

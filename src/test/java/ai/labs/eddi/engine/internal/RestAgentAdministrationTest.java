@@ -448,12 +448,39 @@ class RestAgentAdministrationTest {
             var body = (Map<String, Object>) response.getEntity();
             assertNotNull(body.get("status"));
             assertEquals("Deployment timed out", body.get("error"));
+        }
 
-            // Slow, but in service when the agent is read: nothing is wrong.
+        @Test
+        @DisplayName("an agent in service after the wait: the answer says whether its deployment was recorded")
+        void slowButInService() throws Exception {
+            var agent = mock(IAgent.class);
             when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
-            var ready = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
-            assertEquals("READY", ready.get("status"));
-            assertFalse(ready.containsKey("error"), ready.toString());
+            when(agentFactory.getAgent(any(), anyString(), anyInt())).thenReturn(agent);
+            @SuppressWarnings("unchecked")
+            Future<String> deployment = mock(Future.class);
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(deployment);
+
+            doThrow(new TimeoutException()).doReturn(null).when(deployment).get(anyLong(), any(TimeUnit.class));
+            assertFalse(readyAnswer(true).containsKey("error"), "recorded in the meantime");
+
+            doThrow(new TimeoutException()).doReturn("could not be recorded").when(deployment).get(anyLong(), any(TimeUnit.class));
+            assertEquals("could not be recorded", readyAnswer(true).get("error"));
+
+            doThrow(new TimeoutException()).doThrow(new ExecutionException(new IllegalStateException("database down")))
+                    .when(deployment).get(anyLong(), any(TimeUnit.class));
+            assertEquals("Deployment failed. Check server logs for details.", readyAnswer(true).get("error"));
+
+            doThrow(new TimeoutException()).when(deployment).get(anyLong(), any(TimeUnit.class));
+            String unknown = String.valueOf(readyAnswer(true).get("error"));
+            assertTrue(unknown.contains("runs on this server"), unknown);
+            assertTrue(unknown.contains("not confirmed yet"), unknown);
+            assertFalse(readyAnswer(false).containsKey("error"), "a deployment without autoDeploy is never recorded");
+        }
+
+        private Map<?, ?> readyAnswer(boolean autoDeploy) {
+            var body = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, autoDeploy, true).getEntity();
+            assertEquals("READY", body.get("status"));
+            return body;
         }
 
         @Test

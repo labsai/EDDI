@@ -208,4 +208,39 @@ describe("Workforce wizard - vault grants for new advisors", () => {
     expect(setupBodies).toHaveLength(2);
     expect(calls.filter((c) => c.startsWith("deploy"))).toEqual(["deploy new-agent-1", "deploy new-agent-2"]);
   });
+
+  it("shows what a deployment warned about again on every attempt, until the group is saved", async () => {
+    serve();
+    const warning = "Agent new-agent-1 runs on this server, but its deployment could not be recorded.";
+    let groupPosts = 0;
+    server.use(
+      http.post("*/administration/:env/deploy/:agentId", ({ params }) =>
+        HttpResponse.json({
+          status: "READY",
+          agentId: params.agentId,
+          version: 1,
+          environment: "production",
+          ...(params.agentId === "new-agent-1" ? { error: warning } : {}),
+        }),
+      ),
+      http.post("*/groupstore/groups", () => {
+        groupPosts += 1;
+        // Once refused; then the handler of serve() answers.
+        return groupPosts === 1 ? HttpResponse.json({ error: "database down" }, { status: 503 }) : undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderWizard();
+    await user.click(await completeCustomTeam(user));
+    await screen.findByTestId("grant-required-dialog");
+    await user.click(screen.getByTestId("grant-required-confirm"));
+
+    const tryAgain = await screen.findByRole("button", { name: /try again/i });
+    expect(groupPosts).toBe(1);
+    expect(vi.mocked(toast.warning).mock.calls.map((c) => c[0])).toEqual([warning]);
+
+    await user.click(tryAgain);
+    await waitFor(() => expect(groupBodies).toHaveLength(1));
+    expect(vi.mocked(toast.warning).mock.calls.map((c) => c[0])).toEqual([warning, warning]);
+  });
 });
