@@ -31,6 +31,11 @@
 - **An overall daily limit.** `maxTurnsPerDay` counts all senders together: 1000 by default for a conversation-mode
   mailbox with an empty `senderAllowlist`, otherwise none. Mail beyond it waits; the owners are told. Delivery reports and
   the self-test are processed all the same.
+- **A reply is submitted once.** The claim on it is checked and renewed right before each submission. A reply the
+  mail server may have, but whose outcome could not be recorded, is not sent again: it ends `FAILED` with
+  `OUTCOME_UNKNOWN`, and the owners get the notice `reply_unconfirmed`.
+- **A send-out reads the recipient's stop again right before it is submitted.** An address stopped meanwhile gets no
+  mail, and neither does anybody while that list cannot be read; the row says why.
 - The mail log explains these reasons in plain words, in all languages of the Manager.
 
 **Document ingestion**
@@ -56,6 +61,8 @@
 - If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
   `acceptedRecipients`.
 - If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`.
+- A reply interrupted while it was being submitted used to be sent again and could arrive twice. It now ends as
+  `OUTCOME_UNKNOWN`; look for the notice `reply_unconfirmed` and answer by hand if the sender did not get it.
 
 The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
 

@@ -1164,7 +1164,7 @@ mail whose conversation was started but whose own turn never ran — it is found
 `outcome="reply_rebuilt"` is a conversation-mode reply the dead node had not queued, rebuilt from the conversation.
 
 Conversation-mode replies are `eddi_email_outbound_total{kind="reply"}`: `retry` a deferred attempt, `failed` a reply
-given up on (the owners get the `reply_failed` notice), `suppressed` a reply to an address on the suppression list
+given up on (the owners get the `reply_failed` notice, or `reply_unconfirmed` when no outcome of its submission was recorded), `suppressed` a reply to an address on the suppression list
 (or a pause decided before its notice went out), `throttled` a conversation over `maxRepliesPerThreadPerHour` — a
 sustained rise is usually a mail loop — `refused` a reply the recipient rules did not allow (for example an
 integration switched to trigger mode while a retry was pending), `bounced` a sent reply a proven delivery report failed,

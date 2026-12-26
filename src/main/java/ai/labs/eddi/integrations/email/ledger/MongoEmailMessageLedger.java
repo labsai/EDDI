@@ -307,6 +307,13 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean beginSend(String id, String claimToken, Instant leaseUntil, String note, Instant now) {
+        var result = rows.updateOne(claimed(id, claimToken), Updates.combine(Updates.set(F_NEXT, Date.from(leaseUntil)),
+                Updates.set(F_ERROR, IEmailMessageLedger.cap(note, MAX_LAST_ERROR)), Updates.set(F_UPDATED, Date.from(now))));
+        return result.getMatchedCount() == 1;
+    }
+
+    @Override
     public boolean hold(String id, String claimToken, Instant nextAttemptAt, String reason, Instant now) {
         var result = rows.updateOne(claimed(id, claimToken), Updates.combine(Updates.set(F_NEXT, Date.from(nextAttemptAt)),
                 Updates.set(F_ERROR, IEmailMessageLedger.cap(reason, MAX_LAST_ERROR)), Updates.set(F_CLAIM, null), Updates.inc(F_ATTEMPTS, -1),

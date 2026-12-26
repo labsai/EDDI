@@ -99,6 +99,11 @@ public class EmailSendOutService {
      */
     static final String OTHER_RUN = "sendout:other_run";
 
+    /** The {@code lastError}s of a send dropped right before its submission. */
+    static final String RECIPIENT_STOPPED = "sendout:recipient_stopped";
+    static final String RECIPIENT_BOUNCED = "sendout:recipient_bounced";
+    static final String STOP_UNREADABLE = "sendout:stop_unreadable";
+
     /** Bidirectional format characters: shown escaped, never sent, in a subject. */
     private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
 
@@ -278,6 +283,19 @@ public class EmailSendOutService {
                         : Stop.BOUNCED;
     }
 
+    /** The ledger note why {@code recipient} gets no mail now, or null. */
+    private String recipientStopped(String integrationId, String recipient) {
+        try {
+            return switch (stopOf(integrationId, recipient)) {
+                case NONE -> null;
+                case BOUNCED -> RECIPIENT_BOUNCED;
+                case BY_HAND -> RECIPIENT_STOPPED;
+            };
+        } catch (RuntimeException e) {
+            return STOP_UNREADABLE;
+        }
+    }
+
     private static String whereToLift(String integrationId) {
         return "Somebody with edit access to the integration can lift that: POST /channelstore/channels/" + integrationId
                 + "/email-suppressions/clear with the address in the body.";
@@ -326,11 +344,11 @@ public class EmailSendOutService {
      * attempt for {@code recipient}.
      * <p>
      * That alone keeps two runs from both sending: each writes its row before it
-     * looks, and a run that may send never becomes {@code SUPPRESSED}, so the one
-     * that looks last sees it. The order of the run ids decides only who gives up
-     * at once and who waits a moment for the other to give up, so that two runs
-     * that see each other do not both give up. A run that waited in vain gives up
-     * too.
+     * looks, and a run that goes on to submit never becomes {@code SUPPRESSED}, so
+     * the one that looks last sees it. The order of the run ids decides only who
+     * gives up at once and who waits a moment for the other to give up, so that two
+     * runs that see each other do not both give up. A run that waited in vain gives
+     * up too.
      */
     private boolean mayStillSend(SendOutGrant.Grant grant, String recipient) {
         for (int check = 0; check < RACE_CHECKS; check++) {
@@ -479,6 +497,22 @@ public class EmailSendOutService {
         if (!approvedRepeat && !mayStillSend(grant, decision.recipient())) {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, OTHER_RUN);
             return result("NOT_SENT", "Another run of this request is mailing this recipient or already tried to; this mail was not sent.");
+        }
+        // And the recipient's stop, which may have come in since the check.
+        String stopped = recipientStopped(grant.integrationId(), decision.recipient());
+        if (stopped != null) {
+            try {
+                complete(grant.integrationId(), row, State.SUPPRESSED, null, stopped);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: send-out %s was not sent, but its ledger row could not be completed: %s",
+                        sanitize(grant.integrationId()), row.id(), e.getClass().getSimpleName());
+            }
+            return result("REFUSED", switch (stopped) {
+                case RECIPIENT_STOPPED -> "Mail from this integration to the recipient was stopped by hand; nothing was sent. "
+                        + whereToLift(grant.integrationId());
+                case RECIPIENT_BOUNCED -> "The recipient is on this integration's suppression list (an earlier mail bounced); nothing was sent.";
+                default -> "Whether mail to the recipient is stopped could not be checked; nothing was sent. Try again later.";
+            });
         }
         // Graph delivers to every address the headers name, in one submission: the
         // requester's Cc goes out with it, and a second one would deliver both again.

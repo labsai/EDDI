@@ -421,6 +421,22 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean beginSend(String id, String claimToken, Instant leaseUntil, String note, Instant now) {
+        String sql = "UPDATE " + TABLE + " SET next_attempt_at = ?, last_error = ?, updated_at = ? "
+                + "WHERE id = ? AND state = 'PENDING' AND claim_token = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, timestamp(leaseUntil));
+            statement.setString(2, IEmailMessageLedger.cap(note, MAX_LAST_ERROR));
+            statement.setTimestamp(3, timestamp(now));
+            statement.setString(4, id);
+            statement.setString(5, claimToken);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to begin the send of an email ledger row", e);
+        }
+    }
+
+    @Override
     public boolean hold(String id, String claimToken, Instant nextAttemptAt, String reason, Instant now) {
         String sql = "UPDATE " + TABLE + " SET next_attempt_at = ?, last_error = ?, claim_token = NULL, attempts = GREATEST(attempts - 1, 0), "
                 + "updated_at = ? WHERE id = ? AND state = 'PENDING' AND claim_token = ?";

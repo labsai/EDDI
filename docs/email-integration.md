@@ -299,7 +299,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `acceptedRecipients` | *(empty)* | Up to 50 plain addresses that stand for this integration in `To`/`Cc`: a distribution list or a forwarding address whose mail ends up here |
 | `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
-| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a send-out has no recorded outcome |
+| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a reply or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
@@ -1268,8 +1268,7 @@ with credential shapes redacted (its first 3,000 characters).
   `approvalState` `email_gate:awaiting_review`. The resume observer sends the approved reply (or notes the
   rejection) and marks it `email_gate:review_settled`; when that observer missed the decision — a node that died, an
   event that never came — the stranded sweep settles it from the conversation, under the same reply key, which
-  deduplicates the reply *rows* (a relay that accepts a reply before its row is marked `SENT` can still deliver a
-  retry twice, as [Delivery, retries, limits](#delivery-retries-limits) says). A review still waiting is looked at again every `eddi.email.inbound.stranded-after`.
+  keeps it to one reply ([Delivery, retries, limits](#delivery-retries-limits)). A review still waiting is looked at again every `eddi.email.inbound.stranded-after`.
 - A turn with nothing to send does not wait. A reviewed turn that ended without reaching its review (a rejected step,
   an error) never sends what the agent wrote.
 - The decision runs no task again: no rule, no model call, no `postResponse`.
@@ -1446,7 +1445,9 @@ neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
 the pause pins a SHA-256 over recipient, subject and body. The requester's copy leaves only when the stored preview
 showed it and `copyRequester` is still on when the mail is submitted, so a change while the approval waits can drop the copy but never add one, and
-never stops the mail. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
+never stops the mail. Whether the recipient is stopped is read once more right before the mail is submitted: if it is, or if
+the list cannot be read, nothing is sent, the row ends `SUPPRESSED` with the reason (`sendout:recipient_stopped`,
+`sendout:recipient_bounced` or `sendout:stop_unreadable`), and the model is told. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
 whether after a bounce or because somebody stopped the address by hand: this is checked at the call, so the approver is shown none, and
 again when the mail is submitted. The mail itself still goes out, and the result says that the copy was left out, why, and whether the
 approver had been shown one. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
@@ -1682,7 +1683,7 @@ is shown with credentials and connection-string passwords redacted):
 
   Filters: `direction` (`IN`, `OUT`), `kind` (`TRIGGER` = an inbound mail in either mode, `REPLY`, `NOTIFY`,
   `NOTICE`, `SELF_TEST` = a [self-test](#sending-health-self-test) mail), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
-  a [send-out](#send-out-to-third-parties) whose outcome is not known has `OUTCOME_UNKNOWN`; `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
+  a [send-out](#send-out-to-third-parties) or a [reply](#delivery-retries-limits) whose outcome is not known has `OUTCOME_UNKNOWN`; `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
   stored text would tell, one guessed character at a time, what the redaction hides), and `since`/`until` (ISO-8601
   instants; `until` is exclusive). `limit` defaults to 50 and is clamped to 1–200. An unknown or malformed value, or a
   malformed cursor, is a 400. A cursor is a position (time and row id), not a credential: the listing stays limited to
@@ -2211,9 +2212,11 @@ target starts that agent's own conversation instead.
 
 Each reply is an outbound `REPLY` row in the [message ledger](#the-message-ledger), keyed by conversation, the step it
 answers and its kind (reply, pause notice, continuation, group synthesis), so there is **one** reply however many
-observers see the turn complete. The ledger deduplicates rows, not deliveries: a node that dies after the relay
-accepted a reply but before the row was marked `SENT` leaves a claim whose lease runs out, and the retry sends the
-reply again, under the same Message-ID. The first attempt starts as soon as the turn ends; a failure that may be transient is
+observers see the turn complete. Right before each submission EDDI checks that this server still holds the row, renews
+its five-minute lease and notes on the row that the mail is being handed over. If no outcome is recorded after that (the
+node died, or the database failed after the relay had taken the mail and the repeated write failed too), the
+recipient may have the reply, so it is **not** sent again: once the lease has passed the row ends `FAILED` with
+`OUTCOME_UNKNOWN`, and `ownerNotifyAddresses` get the once-a-day `reply_unconfirmed` notice. The first attempt starts as soon as the turn ends; a failure that may be transient is
 retried with backoff until `eddi.email.outbound.max-attempts`; a permanent refusal (5xx) or the last attempt ends the
 row `FAILED`, and the owners get the once-a-day `reply_failed` notice. The ledger holds no body: a retry re-reads the
 conversation and re-renders the reply under the Message-ID the row was given. A mail thread over
@@ -2295,7 +2298,7 @@ tool call is built the same way.
 When the pause is decided, the sender gets the
 continuation after an approval (also without the model's text in the gated message, and that includes a real answer the
 model wrote ahead of the call; the Manager and the chat still show it), or a plain notice after a rejection, a cancellation or a timeout; the approver is
-never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
+never named. Both go through the ledger like any reply, so a second observer or a node failover sends no second one. A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
 in the mailbox until the conversation continues. The exception is the email approval gate's own wait before the
 agent runs ([Waiting before the agent runs](#waiting-before-the-agent-runs)): that pause carries the mail, so the

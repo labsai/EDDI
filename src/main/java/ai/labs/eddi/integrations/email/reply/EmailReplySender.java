@@ -97,7 +97,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * hour) until {@code eddi.email.outbound.max-attempts}. A permanent refusal, or
  * the last failed attempt, ends the row {@code FAILED} and tells the
  * integration's owners once a day
- * ({@link EmailOwnerNotifier.Reason#REPLY_FAILED}).
+ * ({@link EmailOwnerNotifier.Reason#REPLY_FAILED}). Right before each
+ * submission the claim is checked and its lease renewed. A submission whose
+ * outcome was never recorded is not repeated: the row ends {@code FAILED}
+ * ({@value #UNCONFIRMED}) and the owners hear that it is unknown.
  * <p>
  * <b>No body in the ledger.</b> A retry re-reads the conversation and
  * re-renders the reply from the step it answers, under the Message-ID the row
@@ -158,6 +161,11 @@ public class EmailReplySender {
     static final String TRANSPORT_CHANGED = "TRANSPORT_CHANGED: the mailbox, the relay or the signing changed after the reply was composed";
     static final String CONTENT_UNAVAILABLE = "CONTENT_UNAVAILABLE: the reply cannot be rebuilt here";
     static final String RECIPIENT_REFUSED = "RECIPIENT_REFUSED: ";
+    /**
+     * On a row from right before a submission until its outcome is recorded, and
+     * for good when none was.
+     */
+    static final String UNCONFIRMED = "OUTCOME_UNKNOWN: handed to the mail server, no outcome recorded";
 
     /** The kinds of reply, part of the idempotency key. */
     public enum ReplyKind {
@@ -1505,6 +1513,9 @@ public class EmailReplySender {
             Prepared sending = withoutSuppressedCopies(row, prepared);
             List<String> envelope = envelopeOf(row, sending);
             MailTransport.Sent sent;
+            if (!beginSend(row, now)) {
+                return;
+            }
             try {
                 sent = transport.sendMail(row.integrationId(), sending.settings(), sending.mail().mime(), envelope);
             } catch (MailSendException refused) {
@@ -1521,19 +1532,12 @@ public class EmailReplySender {
                         sanitize(row.integrationId()), refusedCopies.size(), row.id());
                 sending = withoutCopies(row, sending, refusedCopies);
                 envelope = envelopeOf(row, sending);
+                if (!beginSend(row, now)) {
+                    return;
+                }
                 sent = transport.sendMail(row.integrationId(), sending.settings(), sending.mail().mime(), envelope);
             }
-            String provider = sent.providerResponse();
-            if (ledger.complete(row.id(), row.claimToken(), State.SENT, provider, sending.capped() ? CC_CAPPED : null, sent.signed(), now)) {
-                metrics.reply("sent", sent.signed());
-                // Wall clock: the first attempt runs with the time the row was written.
-                metrics.replyLatency(Duration.between(row.createdAt(), Instant.now()));
-                metrics.replyRecipients(envelope.size());
-                audit(row, "sent", provider, null, sending.cc());
-                groupReplies.invalidate(row.id());
-                LOGGER.infof("Email integration %s: reply %s for conversation %s sent", sanitize(row.integrationId()), row.id(),
-                        sanitize(row.conversationId()));
-            }
+            recordSent(row, sending, envelope, sent, now);
         } catch (MailSendException e) {
             if (e.getCategory() == MailSendException.Category.SIGNING) {
                 hold(row, prepared.settings(), e, now);
@@ -1551,6 +1555,80 @@ public class EmailReplySender {
             LOGGER.warnf(e, "Email integration %s: reply %s failed unexpectedly", sanitize(row.integrationId()), row.id());
             String error = "OTHER: " + e.getClass().getSimpleName();
             retry.deferOrFail(row, error, false, now, () -> fail(row, prepared.settings(), error, now), () -> metrics.reply("retry"));
+        }
+    }
+
+    /**
+     * Right before a submission: renews the lease, unless another sweep has taken
+     * the row over, and notes on the row that the mail server may have the mail
+     * from here on. Whatever is recorded afterwards replaces the note.
+     *
+     * @return whether to submit
+     */
+    private boolean beginSend(LedgerEntry row, Instant now) {
+        // The sweep's time is when its batch began; earlier rows may have taken long.
+        Instant current = clock.get().isBefore(now) ? now : clock.get();
+        if (ledger.beginSend(row.id(), row.claimToken(), current.plus(LEASE), UNCONFIRMED, now)) {
+            return true;
+        }
+        LOGGER.debugf("Email integration %s: reply %s is no longer claimed here; not sent", sanitize(row.integrationId()), row.id());
+        return false;
+    }
+
+    /**
+     * Records that the mail server took the mail. Never throws: a failure here must
+     * not be taken for a failed send. The write is repeated once; if that fails
+     * too, the note of {@link #beginSend} stands and the sweep ends the row as
+     * unconfirmed ({@link #endUnconfirmed}).
+     */
+    private void recordSent(LedgerEntry row, Prepared sending, List<String> envelope, MailTransport.Sent sent, Instant now) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                boolean recorded = ledger.complete(row.id(), row.claimToken(), State.SENT, sent.providerResponse(),
+                        sending.capped() ? CC_CAPPED : null, sent.signed(), now)
+                        // The first write may have been stored although its answer was lost.
+                        || attempt > 1 && ledger.findById(row.id()).filter(stored -> stored.state() == State.SENT).isPresent();
+                if (!recorded) {
+                    LOGGER.warnf("Email integration %s: reply %s was sent, but its row is no longer claimed here; not recorded",
+                            sanitize(row.integrationId()), row.id());
+                    return;
+                }
+                break;
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Email integration %s: reply %s was sent but its ledger row could not be completed (attempt %d): %s",
+                        sanitize(row.integrationId()), row.id(), attempt, e.getClass().getSimpleName());
+                if (attempt == 2) {
+                    return;
+                }
+            }
+        }
+        try {
+            metrics.reply("sent", sent.signed());
+            // Wall clock: the first attempt runs with the time the row was written.
+            metrics.replyLatency(Duration.between(row.createdAt(), Instant.now()));
+            metrics.replyRecipients(envelope.size());
+            audit(row, "sent", sent.providerResponse(), null, sending.cc());
+            groupReplies.invalidate(row.id());
+            LOGGER.infof("Email integration %s: reply %s for conversation %s sent", sanitize(row.integrationId()), row.id(),
+                    sanitize(row.conversationId()));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Email integration %s: reply %s was sent, but not fully audited", sanitize(row.integrationId()), row.id());
+        }
+    }
+
+    /**
+     * Ends a row whose last submission left no outcome - the node stopped, or the
+     * ledger failed, after {@link #beginSend}. The recipient may have the mail, so
+     * it is not sent again; the owners are told.
+     */
+    private void endUnconfirmed(LedgerEntry row, EmailChannelSettings settings, Instant now) {
+        if (ledger.complete(row.id(), row.claimToken(), State.FAILED, null, UNCONFIRMED, now)) {
+            metrics.reply("failed");
+            audit(row, "failed", null, UNCONFIRMED);
+            groupReplies.invalidate(row.id());
+            LOGGER.warnf("Email integration %s: the outcome of reply %s for conversation %s was never recorded; the mail may have been sent. "
+                    + "It is not sent again", sanitize(row.integrationId()), row.id(), sanitize(row.conversationId()));
+            notifyOwners(row.integrationId(), settings, EmailOwnerNotifier.Reason.REPLY_UNCONFIRMED, now);
         }
     }
 
@@ -1843,6 +1921,10 @@ public class EmailReplySender {
 
     void retry(LedgerEntry row, Instant now) {
         Optional<EmailIntegration> integration = directory.find(row.integrationId());
+        if (UNCONFIRMED.equals(row.lastError())) {
+            endUnconfirmed(row, integration.map(EmailIntegration::settings).orElse(null), now);
+            return;
+        }
         if (integration.isEmpty() || !integration.get().settings().replies()) {
             terminal(row, State.SUPPRESSED, NOT_CONVERSATION_MODE, "suppressed", now);
             return;

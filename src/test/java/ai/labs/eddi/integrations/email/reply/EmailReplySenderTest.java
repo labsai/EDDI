@@ -106,6 +106,8 @@ class EmailReplySenderTest {
 
     InMemoryEmailMessageLedger ledger;
     boolean failNextRecipientWrite;
+    /** How many of the next writes that record a reply as sent fail. */
+    int failSentWrites;
     InMemoryEmailSuppressionStore suppressions;
     EmailIntegrationDirectory directory;
     IConversationService conversations;
@@ -129,6 +131,8 @@ class EmailReplySenderTest {
         final List<byte[]> messages = new ArrayList<>();
         final List<MailSendException> failures = new ArrayList<>();
         final List<RuntimeException> crashes = new ArrayList<>();
+        /** Runs once, during the next accepted submission. */
+        Runnable whileSending;
 
         @Override
         public String id() {
@@ -151,6 +155,11 @@ class EmailReplySenderTest {
             }
             recipients.add(recipient);
             messages.add(mime);
+            if (whileSending != null) {
+                Runnable work = whileSending;
+                whileSending = null;
+                work.run();
+            }
             return "250 2.0.0 queued";
         }
 
@@ -171,7 +180,18 @@ class EmailReplySenderTest {
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         failNextRecipientWrite = false;
+        failSentWrites = 0;
         ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed,
+                                                 Instant now) {
+                if (terminal == State.SENT && failSentWrites > 0) {
+                    failSentWrites--;
+                    throw new IllegalStateException("ledger down");
+                }
+                return super.complete(id, claimToken, terminal, providerId, lastError, signed, now);
+            }
+
             @Override
             public synchronized void addReplyRecipients(List<ReplyRecipient> entries) {
                 if (failNextRecipientWrite) {
@@ -1064,6 +1084,62 @@ class EmailReplySenderTest {
             assertEquals(State.PENDING, pending.state());
             assertEquals("OTHER: IllegalStateException", pending.lastError());
             assertEquals(1.0, registry.get("eddi.email.outbound").tag("kind", "reply").tag("outcome", "retry").counter().count());
+        }
+
+        @Test
+        @DisplayName("the relay took the mail and one write failed: the write is repeated, the mail is not")
+        void sentWriteIsRepeated() {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            failSentWrites = 1;
+
+            var row = sender.onTurnCompleted(INTEGRATION, settings(), inbound, CONVERSATION, answered("Ships Monday."), NOW).orElseThrow();
+
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertEquals(List.of(SENDER), transport.recipients);
+            verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("the relay took the mail and it could not be recorded: never sent again, FAILED as unknown, the owners are told")
+        void unrecordedSendIsNotRepeated() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(answered("Ships Monday."));
+            failSentWrites = 2;
+
+            var row = sender.onTurnCompleted(INTEGRATION, settings(), inbound, CONVERSATION, answered("Ships Monday."), NOW).orElseThrow();
+            LedgerEntry unrecorded = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.PENDING, unrecorded.state());
+            sender.sweep(unrecorded.nextAttemptAt().plusSeconds(1));
+
+            assertEquals(List.of(SENDER), transport.recipients, "one mail");
+            LedgerEntry ended = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.FAILED, ended.state());
+            assertEquals(EmailReplySender.UNCONFIRMED, ended.lastError());
+            verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.REPLY_UNCONFIRMED), any());
+        }
+
+        @Test
+        @DisplayName("a row another server took over while an earlier one of the batch was sent is not sent here")
+        void takenOverRowIsNotSent() throws Exception {
+            String other = "0d0d0d0d0d0d0d0d0d0d0d0d";
+            LedgerEntry first = storedInbound(State.DONE);
+            LedgerEntry second = inbound("in-2", "<second@supplier.com>", SENDER, State.DONE);
+            ledger.put(second);
+            var secondAnswer = snapshot(ConversationState.READY, EmailUserIdentity.perSender(INTEGRATION, SENDER),
+                    output("Ships Friday.", mail("<second@supplier.com>", SENDER)));
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            sender.onTurnCompleted(INTEGRATION, settings(), first, CONVERSATION, answered("Ships Monday."), NOW).orElseThrow();
+            sender.onTurnCompleted(INTEGRATION, settings(), second, other, secondAnswer, NOW).orElseThrow();
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(answered("Ships Monday."));
+            when(conversations.readConversation(other, true, false, List.of())).thenReturn(secondAnswer);
+            Instant due = replies().stream().map(LedgerEntry::nextAttemptAt).max(Instant::compareTo).orElseThrow().plusSeconds(1);
+            Instant leaseOver = due.plus(EmailReplySender.LEASE).plusSeconds(1);
+            transport.whileSending = () -> assertFalse(ledger.claimDue(Kind.REPLY, leaseOver, leaseOver.plus(EmailReplySender.LEASE), 10).isEmpty());
+
+            sender.sweep(due);
+
+            assertEquals(1, transport.recipients.size(), "the other server sends the second");
         }
 
         @Test

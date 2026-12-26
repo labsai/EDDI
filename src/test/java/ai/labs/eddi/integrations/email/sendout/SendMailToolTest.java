@@ -18,6 +18,8 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
+import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutService.Need;
 import ai.labs.eddi.modules.llm.tools.spi.ApprovalBoundToolExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolCallRefusedException;
@@ -31,11 +33,14 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.List;
 import java.util.Map;
 
@@ -595,6 +600,66 @@ class SendMailToolTest {
             String result = asApproved(approved, "f".repeat(64), true, call("c1", args("carol@company.com", "Hi", "Body")));
 
             assertTrue(result.contains("NOT_APPROVED"), result);
+        }
+
+        /** A ledger that runs {@code reserved} once a send-out's row is written. */
+        private InMemoryEmailMessageLedger ledgerThen(Runnable reserved) {
+            return new InMemoryEmailMessageLedger() {
+                @Override
+                public synchronized boolean insertIfAbsent(LedgerEntry entry) {
+                    boolean inserted = super.insertIfAbsent(entry);
+                    reserved.run();
+                    return inserted;
+                }
+            };
+        }
+
+        private String sendWith(InMemoryEmailSuppressionStore suppressions, InMemoryEmailMessageLedger ledger) {
+            var service = new EmailSendOutService(support.directory, ledger, suppressions, support.transport, Duration.ofDays(30),
+                    Clock.systemUTC());
+            var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            return service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, "c1", decision);
+        }
+
+        @Test
+        @DisplayName("a recipient stopped after the row was reserved gets no mail; the row and the result say why")
+        void recipientStoppedRightBeforeTheSubmission() throws Exception {
+            for (String reason : List.of(IEmailSuppressionStore.REASON_MANUAL, "bounce:5.1.1")) {
+                var suppressions = new InMemoryEmailSuppressionStore();
+                var ledger = ledgerThen(() -> suppressions.suppress(INTEGRATION, JANE, reason, Instant.now()));
+
+                String result = sendWith(suppressions, ledger);
+
+                boolean byHand = reason.equals(IEmailSuppressionStore.REASON_MANUAL);
+                assertTrue(result.contains("\"REFUSED\"") && result.contains(byHand ? "stopped by hand" : "an earlier mail bounced"), result);
+                assertEquals(byHand, result.contains("/email-suppressions/clear"), result);
+                LedgerEntry row = ledger.all().get(0);
+                assertEquals(State.SUPPRESSED, row.state());
+                assertEquals(byHand ? EmailSendOutService.RECIPIENT_STOPPED : EmailSendOutService.RECIPIENT_BOUNCED, row.lastError());
+            }
+            neverSent();
+        }
+
+        @Test
+        @DisplayName("a suppression list that cannot be read right before the submission stops the mail")
+        void suppressionListUnreadableBeforeTheSubmission() throws Exception {
+            var down = new AtomicBoolean();
+            var ledger = ledgerThen(() -> down.set(true));
+            var suppressions = new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (down.get()) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+
+            String result = sendWith(suppressions, ledger);
+
+            assertTrue(result.contains("\"REFUSED\"") && result.contains("could not be checked"), result);
+            assertEquals(EmailSendOutService.STOP_UNREADABLE, ledger.all().get(0).lastError());
+            neverSent();
         }
 
         @Test

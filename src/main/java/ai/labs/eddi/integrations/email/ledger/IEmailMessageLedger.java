@@ -582,6 +582,18 @@ public interface IEmailMessageLedger {
     boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed, Instant now);
 
     /**
+     * Called right before a claimed row is handed to the mail server: checks that
+     * {@code claimToken} still holds the claim, moves its lease to
+     * {@code leaseUntil} and stores {@code note} as {@code lastError}, in one
+     * conditional update. The note says what is known should nothing be recorded
+     * afterwards; every later {@link #complete}, {@link #reschedule} and
+     * {@link #hold} replaces it.
+     *
+     * @return whether the claim still held the row; when not, nothing may be sent
+     */
+    boolean beginSend(String id, String claimToken, Instant leaseUntil, String note, Instant now);
+
+    /**
      * Releases a claimed {@code PENDING} row to wait until {@code nextAttemptAt}
      * without spending an attempt: the claim's increment is given back. For mail
      * held for a reason a retry cannot fix by itself — an S/MIME certificate that

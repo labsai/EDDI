@@ -111,6 +111,18 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean beginSend(String id, String claimToken, Instant leaseUntil, String note, Instant now) {
+        LedgerEntry r = rows.get(id);
+        if (r == null || r.state() != State.PENDING || claimToken == null || !claimToken.equals(r.claimToken())) {
+            return false;
+        }
+        store(new LedgerEntry(r.id(), r.integrationId(), r.kind(), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), leaseUntil, r.claimToken(), r.providerId(), note, r.createdAt(), now,
+                r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r).withRequester(r.requester()));
+        return true;
+    }
+
+    @Override
     public synchronized boolean hold(String id, String claimToken, Instant nextAttemptAt, String reason, Instant now) {
         LedgerEntry r = rows.get(id);
         if (r == null || r.state() != State.PENDING || claimToken == null || !claimToken.equals(r.claimToken())) {

@@ -111,6 +111,25 @@ interface EmailMessageLedgerContract {
     }
 
     @Test
+    @DisplayName("beginning a send renews the claim's lease and keeps its note until an outcome replaces it; a lost claim cannot begin")
+    default void beginSend() {
+        assertTrue(ledger().insertIfAbsent(entry("begin-1", NOW, "a@example.com")));
+        LedgerEntry claimed = ledger().claimDue(Kind.NOTIFY, NOW, NOW.plusSeconds(60), 10).get(0);
+        assertTrue(ledger().beginSend(claimed.id(), claimed.claimToken(), NOW.plusSeconds(300), "OUTCOME_UNKNOWN: in flight", NOW));
+        LedgerEntry sending = ledger().findById(claimed.id()).orElseThrow();
+        assertEquals(State.PENDING, sending.state());
+        assertEquals(claimed.claimToken(), sending.claimToken());
+        assertEquals(claimed.attempts(), sending.attempts());
+        assertEquals("OUTCOME_UNKNOWN: in flight", sending.lastError());
+        assertTrue(ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(61), NOW.plusSeconds(120), 10).isEmpty(), "the lease was renewed");
+        LedgerEntry later = ledger().claimDue(Kind.NOTIFY, NOW.plusSeconds(301), NOW.plusSeconds(400), 10).get(0);
+        assertEquals("OUTCOME_UNKNOWN: in flight", later.lastError(), "the next claim sees that a send was begun");
+        assertFalse(ledger().beginSend(claimed.id(), claimed.claimToken(), NOW.plusSeconds(900), "x", NOW), "the claim was taken over");
+        assertTrue(ledger().complete(later.id(), later.claimToken(), State.SENT, "250 ok", null, NOW));
+        assertNull(ledger().findById(claimed.id()).orElseThrow().lastError());
+    }
+
+    @Test
     @DisplayName("a self-test slot row — terminal, no recipient, no next attempt — is a claim: its key is taken once")
     default void selfTestSlotRow() {
         LedgerEntry slot = new LedgerEntry(UUID.randomUUID().toString(), "integration-1", Kind.SELF_TEST, Direction.OUT,

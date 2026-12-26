@@ -92,6 +92,12 @@ public class EmailOwnerNotifier {
                                                                                         + "linked, unlinked, or rejected by the provider), so it "
                                                                                         + "cannot be read; an administrator must link it again under "
                                                                                         + "Connections → Mailbox grants"),
+        /**
+         * A reply was handed to the mail server and no outcome was recorded.
+         */
+        REPLY_UNCONFIRMED("reply_unconfirmed", "a reply was handed to the mail server, but whether it took it was never recorded, so that "
+                + "reply may or may not have gone out, and it is not sent again; check the email ledger rows of kind REPLY in state FAILED with "
+                + "reason OUTCOME_UNKNOWN, and ask the recipient or look in the mail server's log"),
         /** {@code maxTurnsPerDay} is reached. */
         DAILY_TURNS("daily_limit", "it started as many turns as its maxTurnsPerDay allows for all senders together; new mail waits in the "
                 + "mailbox until the next UTC day, and none of it is lost. If this is normal use, raise maxTurnsPerDay on the integration; if "
@@ -143,7 +149,7 @@ public class EmailOwnerNotifier {
 
         /** A reply was held back; mail intake goes on. */
         boolean isReplyProblem() {
-            return this == REPLY_FAILED || this == THREAD_THROTTLED || this == SMIME_HOLD_EXPIRED;
+            return this == REPLY_FAILED || this == REPLY_UNCONFIRMED || this == THREAD_THROTTLED || this == SMIME_HOLD_EXPIRED;
         }
 
         /** About the S/MIME certificate; mail intake goes on. */
