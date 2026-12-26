@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.configs.changes.ChangeKind;
@@ -2357,30 +2358,64 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     SlackWorkspaceVerifier slackWorkspaceVerifier;
 
     /**
+     * Which hosts a vault secret may be sent to, and the Slack Web API base URL the
+     * token would go to: the check the router makes before it uses a bot token.
+     * Field-injected like {@link #slackWorkspaceVerifier}, null outside the
+     * container.
+     */
+    @Inject
+    VaultHostAllowlist vaultHostAllowlist;
+
+    @Inject
+    SlackConfig slackConfig;
+
+    /**
      * The workspace the users of a Slack integration are named in: the one it
      * declares ({@code platformConfig.teamId}), else the one Slack names for its
      * bot token — what the webhook uses for an integration that declares none. A
-     * token that is no vault reference, cannot be resolved here or is refused by
-     * Slack gives no workspace ({@code REFUSED}); such an integration receives no
-     * events either.
+     * token that cannot be resolved here, whose secret may not be sent to Slack
+     * ({@code allowedHosts}) or that Slack refuses gives no workspace
+     * ({@code REFUSED}); such an integration receives no events either. An allow
+     * list that cannot be read is no answer ({@code UNAVAILABLE}).
      */
     private SlackWorkspaceVerifier.Workspace effectiveSlackWorkspace(ChannelIntegrationConfiguration config) {
         String declared = blankToNull(config.getPlatformConfig().get("teamId"));
         if (declared != null) {
             return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, declared);
         }
-        String token = resolvedSlackBotToken(config);
+        String token;
+        try {
+            token = resolvedSlackBotToken(config);
+        } catch (VaultHostAllowlist.HostNotAllowedException e) {
+            LOG.warnf("The hosts a Slack bot token may be sent to could not be read: %s", sanitize(e.getMessage()));
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
+        }
         if (slackWorkspaceVerifier == null || token == null) {
             return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null);
         }
         return slackWorkspaceVerifier.workspaceOf(token);
     }
 
-    /** The integration's bot token as the router would resolve it, or null. */
+    /**
+     * The integration's bot token as the router would resolve it, or null. The
+     * hosts its secrets may be sent to are checked first, so a secret not meant for
+     * Slack is neither resolved nor sent.
+     *
+     * @throws VaultHostAllowlist.HostNotAllowedException
+     *             if those hosts could not be read (a refusal gives null)
+     */
     private String resolvedSlackBotToken(ChannelIntegrationConfiguration config) {
         String configured = blankToNull(config.getPlatformConfig().get("botToken"));
         if (configured == null) {
             return null;
+        }
+        if (vaultHostAllowlist != null && slackConfig != null) {
+            try {
+                vaultHostAllowlist.requireAllowed(List.copyOf(VaultHostAllowlist.referencesIn(List.of(configured))), slackConfig.getApiBaseUrl(),
+                        "Slack integration bot token");
+            } catch (VaultHostAllowlist.HostRefusedException e) {
+                return null;
+            }
         }
         try {
             // A channel integration is not an agent and the agent grant has never
@@ -2415,8 +2450,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // The workspace too, as between two integrations: a legacy connector declares
         // none, so its users are named in the workspace of its bot token, and an
         // integration that serves that workspace names the same people. Judged when
-        // the integration is new or its workspace settings changed, like a reference.
-        boolean workspaceIsNew = stored == null || stored.getPlatformConfig() == null
+        // the integration is new, was another channel type until now, or its workspace
+        // settings changed, like a reference.
+        boolean workspaceIsNew = stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
                 || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
                 || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
                         blankToNull(stored.getPlatformConfig().get("botToken")));

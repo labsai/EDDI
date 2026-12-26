@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -167,7 +168,11 @@ class RestChannelIntegrationStoreAccessTest {
     void connectionEntryIsNotFollowed() throws Exception {
         var checker = workspaces(false);
         var config = slackWith("${vault:slack-bot}");
-        config.getPlatformConfig().put("connection", "${connection:shared-by-finance}");
+        // getPlatformConfig() answers a copy.
+        var platform = new HashMap<>(config.getPlatformConfig());
+        platform.put("connection", "${connection:shared-by-finance}");
+        config.setPlatformConfig(platform);
+        assertTrue(config.getPlatformConfig().containsKey("connection"));
         var judged = org.mockito.ArgumentCaptor.forClass(Object.class);
         when(checker.referencedTenantsOf(judged.capture())).thenReturn(Set.of("default"));
 
@@ -187,25 +192,31 @@ class RestChannelIntegrationStoreAccessTest {
         String foreign = SpaceTenants.tenantFor("team:finance");
         var checker = workspaces(false);
         when(checker.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(SpaceTenants.tenantFor("team:research"), "default"));
-        assertSpaceCheckPasses(slackWith("${vault:" + SpaceTenants.tenantFor("team:research") + "/slack-bot}"));
+        assertCreated(slackWith("${vault:" + SpaceTenants.tenantFor("team:research") + "/slack-bot}"));
+        verify(checker, org.mockito.Mockito.atLeastOnce()).referencedTenantsOf(org.mockito.ArgumentMatchers.any());
 
         var asAdmin = workspaces(true);
         when(asAdmin.referencedTenantsOf(org.mockito.ArgumentMatchers.any())).thenReturn(Set.of(foreign));
-        assertSpaceCheckPasses(slackWith("${vault:" + foreign + "/slack-bot}"));
+        assertCreated(slackWith("${vault:" + foreign + "/slack-bot}"));
     }
 
-    /**
-     * Passes when a create is not refused for a space; later validation may still
-     * object.
-     */
-    private void assertSpaceCheckPasses(ChannelIntegrationConfiguration config) {
-        try {
-            store.createChannel(config);
-        } catch (ForbiddenException refused) {
-            throw new AssertionError("refused for a space: " + refused.getMessage(), refused);
-        } catch (RuntimeException laterValidation) {
-            // Not this test's subject.
-        }
+    private void assertCreated(ChannelIntegrationConfiguration config) throws Exception {
+        org.mockito.Mockito.clearInvocations(channelStore);
+        when(channelStore.create(org.mockito.ArgumentMatchers.any())).thenReturn(new IResourceStore.IResourceId() {
+            @Override
+            public String getId() {
+                return "cccccccccccccccccccccccc";
+            }
+
+            @Override
+            public Integer getVersion() {
+                return 1;
+            }
+        });
+
+        assertEquals(201, store.createChannel(config).getStatus());
+
+        verify(channelStore).create(org.mockito.ArgumentMatchers.any());
     }
 
     @Test

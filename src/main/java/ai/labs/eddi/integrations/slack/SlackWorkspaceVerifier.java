@@ -51,6 +51,11 @@ public class SlackWorkspaceVerifier {
     /** A Slack workspace id: {@code T} and upper-case letters or digits. */
     static final Pattern TEAM_ID = Pattern.compile("T[A-Z0-9]{2,30}");
 
+    /** Whether {@code value} has the form of a Slack workspace id. */
+    public static boolean isWorkspaceId(String value) {
+        return value != null && TEAM_ID.matcher(value).matches();
+    }
+
     static final Duration MATCH_TTL = Duration.ofHours(1);
     static final Duration REFUSAL_TTL = Duration.ofMinutes(5);
     private static final int MAX_ENTRIES = 10_000;
