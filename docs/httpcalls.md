@@ -537,7 +537,7 @@ argument without naming one). In a `forEach`, the guarded copies of the array
 and the other arguments are made once per call, not once per item; the rendered
 body and the parsed trees are not cached. Refusals are counted in
 `eddi.httpcalls.tool.argument.refused` (tag `reason`: `bare_value`, `not_json`,
-`empty`, `structure`, `reference`, `header`, `raw_alias`), once per refused call
+`empty`, `structure`, `reference`, `header`, `raw_alias`, `path`), once per refused call
 (or refused retry), however often the tool loop rendered its request before
 refusing it. A call refused before
 its first attempt was sent counts as not executed for the tool loop (an audit
@@ -555,7 +555,8 @@ validates it), the value `{json:serialize(...)}` expressions read (still the
 raw argument — they are the author's own escaping; an argument they read that
 could form a reference is refused before serialisation, see **No `${...}`
 reference from an argument** above), a body that does not mention any
-argument, URL path and query values (percent-encoded per segment), a call
+argument, URL path and query values (percent-encoded per segment; see
+[Values in the request path](#values-in-the-request-path)), a call
 triggered by a behavior rule (a call with `actions` runs there unescaped, so the
 deploy-time warning keeps naming its argument expressions), a call an LLM task
 runs as `httpCallRag` (the user's input is bound as `userInput` and substituted
@@ -573,6 +574,29 @@ String methods on an argument (`{name.length}`, `{name.substring(0,10)}`)
 operate on the escaped text inside a string literal; a cut that leaves a
 dangling `\` makes the body invalid JSON and the call is refused. Prefer
 `argumentSchema` constraints (`maxLength`) over cutting in the template.
+
+### Values in the request path
+
+A value substituted into `request.path` is percent-encoded, `/`, `?` and `#`
+included, so it is sent as one path segment. This holds for tool arguments,
+properties, context and every other template value. A server that decodes `%2F`
+before it routes sees a `/` there.
+
+One kind of value is refused: a segment that contains a value may not read `.` or
+`..` once decoded, because a server resolves such a segment as a step in the
+path. That covers a single value (`{id}`), several values side by side (`{a}{b}`)
+and literal text with a value (`.{a}`). Values such as `6.2.0`, `..name` or `a..b`
+are sent as they are, and so is a `.` or `..` segment the author wrote in the path
+or an operator wrote in a `${vars:…}` value.
+
+- **LLM tool call:** nothing is sent. The model gets a message that names the
+  path's placeholders and asks for a name or id, and the turn goes on. A gated
+  call is normally refused before anyone is asked to approve it. Counted under
+  `reason=path`. With `forEach`, one such item refuses the whole call.
+- **Call triggered by a behavior rule:** the step fails like any request that
+  cannot be built, and the message is in the log and the task error. With
+  `forEach`, only that item is not sent. A `batchRequests` batch is refused as a
+  whole.
 
 ### Running behind a reverse proxy
 

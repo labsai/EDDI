@@ -646,6 +646,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 return result;
             }
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
+            if (ruleTriggered && guard == null) {
+                // No model to answer: the step fails like any request that cannot be built.
+                LOGGER.errorf("ApiCall (%s) not sent: %s", LogSanitizer.sanitize(call.getName()), LogSanitizer.sanitize(refused.getMessage()));
+                throw new LifecycleException(refused.getMessage(), refused);
+            }
             // Not a failure of the call: the model's arguments were refused before
             // anything was sent, and the message (value-free) is the tool's answer.
             throw refused;
@@ -825,12 +830,13 @@ public class ApiCallExecutor implements IApiCallExecutor {
             BuiltRequest built;
             try {
                 built = buildRequest(targetServerUrl, call, itemData, secretAccessOf(memory), conversationProperties, secretContext, itemGuard);
-            } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
-                // The model's arguments are refused as a whole, here, while every item is
-                // still only built and none is sent: the answer names what to correct, and
-                // no partial fan-out runs that the model could not tell apart.
-                throw refused;
             } catch (RuntimeException | ITemplatingEngine.TemplateEngineException e) {
+                if (e instanceof ToolArgumentBodyEscaper.ArgumentRefusedException && !(ruleTriggered && guard == null)) {
+                    // The model's arguments are refused as a whole, here, while every item is
+                    // still only built and none is sent: the answer names what to correct, and
+                    // no partial fan-out runs that the model could not tell apart.
+                    throw (ToolArgumentBodyEscaper.ArgumentRefusedException) e;
+                }
                 // This item's request cannot be built (a refused reference, a template
                 // that does not render): nothing of it is sent, and the others still are.
                 String reason = "request not built: " + ForEachItems.describe(e, Set.of(), MAX_ITEM_ERROR_CHARS);
@@ -1946,6 +1952,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         SecretContextReferences.rejectOutsideHeader(targetUriStr, "the request path");
         rejectConnectionReference(targetUriStr, "the request path");
         rejectExpiredSecretContext(targetUriStr, "the request path");
+        rejectSubstitutedDotSegment(targetDestination, targetUriStr);
         var targetUri = URI.create(targetUriStr);
         // On the LLM tool path the model's arguments are rendered through the call's
         // guard (ToolArgumentBodyEscaper), so an argument cannot change the JSON around
@@ -2459,6 +2466,30 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 + "plain header, or give it a name the connection does not claim.");
     }
 
+    /**
+     * Refuses a request whose path has a {@code .} or {@code ..} segment that a
+     * substituted value made, alone or together with other values or literal text
+     * (see {@link RenderedPathSegments}). Judged on the URL as it will be sent,
+     * after global variables and vault references, so {@link #resolve} and every
+     * attempt, batch request and forEach item of {@link #execute} answer alike. The
+     * message names the configured placeholders, never the rendered URL.
+     */
+    private void rejectSubstitutedDotSegment(String targetDestination, String renderedUrl) {
+        if (RenderedPathSegments.substitutedDotSegment(targetDestination, renderedUrl) == null) {
+            return;
+        }
+        // A dot segment written in a global variable is the operator's own text.
+        String segment = RenderedPathSegments.substitutedDotSegment(globalVariableResolver.resolveValue(targetDestination), renderedUrl);
+        if (segment == null) {
+            return;
+        }
+        Set<String> placeholders = RenderedPathSegments.placeholders(targetDestination);
+        ToolArgumentBodyEscaper
+                .refusePath("A value in the request path" + (placeholders.isEmpty() ? "" : " (" + String.join(", ", placeholders) + ")")
+                        + " makes a path segment read '" + segment + "', which is not possible in a path: servers take it as a step to another path. "
+                        + "Use the name or id of the resource instead.");
+    }
+
     /** What a substituted value may keep when it lands in a URL's host:port. */
     private static final String HOST_UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.:";
 
@@ -2467,12 +2498,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * "unreserved", minus {@code .} — everything else is percent-encoded, including
      * {@code /}, {@code ?} and {@code #}, which is the point.
      * <p>
-     * The dot is excluded deliberately: a substituted value of exactly {@code ..}
-     * would otherwise survive as a dot-segment and normalize one level up even with
-     * every slash encoded. Dot-segment removal (RFC 3986 §5.2.4) runs on the raw
-     * path BEFORE percent-decoding, so {@code %2E%2E} is not a dot-segment; the
-     * server then decodes it back to the literal value. Identifiers like
-     * {@code 6.2.0} round-trip unchanged.
+     * The dot is encoded too, so a value stays distinguishable from the author's
+     * own text, and an identifier such as {@code 6.2.0} reaches the server
+     * unchanged. Encoding alone does not make {@code ..} a plain value: a server
+     * may decode unreserved characters before it removes dot segments (RFC 3986
+     * §6.2.2.2). {@link #rejectSubstitutedDotSegment} therefore refuses such a
+     * segment.
      */
     private static final String PATH_SEGMENT_UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_~";
 
@@ -2532,14 +2563,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * <p>
      * A 5.x configuration such as {@code https://{properties.apiHost}} templates
      * the host. The path-safe view percent-encodes every dot, which is right for a
-     * path segment (it keeps {@code ..} from traversing) and wrong for a host:
-     * {@code api.example.com} became {@code api%2Eexample%2Ecom} and the call
-     * failed with an unknown host. A host-safe value keeps letters, digits,
-     * {@code . - _} and {@code :}; anything else in a substituted value
-     * ({@code / @ ? #}, spaces, {@code %}) is still percent-encoded, so a value
-     * cannot add a path, a userinfo part or a query to the authority. The result is
-     * validated as before ({@link UrlValidationUtils}), so a host that resolves to
-     * a private or metadata address is refused all the same.
+     * path segment and wrong for a host: {@code api.example.com} became
+     * {@code api%2Eexample%2Ecom} and the call failed with an unknown host. A
+     * host-safe value keeps letters, digits, {@code . - _} and {@code :}; anything
+     * else in a substituted value ({@code / @ ? #}, spaces, {@code %}) is still
+     * percent-encoded, so a value cannot add a path, a userinfo part or a query to
+     * the authority. The result is validated as before
+     * ({@link UrlValidationUtils}), so a host that resolves to a private or
+     * metadata address is refused all the same.
      */
     String templateTargetUri(String targetDestination, Map<String, Object> templateDataObjects)
             throws ITemplatingEngine.TemplateEngineException {

@@ -892,7 +892,9 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > captured from user input, so without validation of the rendered host the
 > chatting user could pick loopback — EDDI's own admin API included. A
 > `${vars:…}` reference in the host is still accepted: its value is set by an
-> operator. Templating the *path* or query is unaffected.
+> operator. Templating the *path* or query is unaffected; a value in the path may
+> not make a segment read `.` or `..` (see
+> [Values in the request path](httpcalls.md#values-in-the-request-path)).
 >
 > **Keep internal APIs with protection on** by listing them:
 >

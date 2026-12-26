@@ -7,21 +7,29 @@ package ai.labs.eddi.modules.apicalls.impl;
 import ai.labs.eddi.modules.properties.impl.SecretPropertyVault;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.BatchRequestBuildingInstruction;
+import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
+import ai.labs.eddi.configs.apicalls.model.HttpPreRequest;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.httpclient.IHttpClient;
 import ai.labs.eddi.engine.httpclient.IRequest;
 import ai.labs.eddi.engine.httpclient.IResponse;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper.ArgumentRefusedException;
+import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.quarkus.qute.Engine;
+import io.quarkus.qute.ValueResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -31,6 +39,7 @@ import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,16 +72,19 @@ class ApiCallExecutorPathEncodingTest {
     private ApiCallExecutor executor;
     private IConversationMemory memory;
     private IRequest mockRequest;
+    private IRuntime runtime;
+    private GlobalVariableResolver globalVariableResolver;
 
     @BeforeEach
     void setUp() throws Exception {
         httpClient = mock(IHttpClient.class);
         var jsonSerialization = mock(IJsonSerialization.class);
-        var runtime = mock(IRuntime.class);
+        runtime = mock(IRuntime.class);
         var secretResolver = mock(SecretResolver.class);
         var callerIdentityResolver = mock(CallerIdentityResolver.class);
         var callerIdentityContext = mock(CallerIdentityContext.class);
-        var globalVariableResolver = mock(GlobalVariableResolver.class);
+        when(callerIdentityContext.propagate(any(Callable.class))).thenAnswer(inv -> inv.getArgument(0));
+        globalVariableResolver = mock(GlobalVariableResolver.class);
 
         when(secretResolver.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
         when(globalVariableResolver.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
@@ -80,7 +92,14 @@ class ApiCallExecutorPathEncodingTest {
         when(callerIdentityResolver.redactCallerToken(anyString(), anyString())).thenAnswer(inv -> inv.getArgument(0));
 
         // Real templating: the point of these tests.
-        var realEngine = Engine.builder().addDefaults().strictRendering(false).build();
+        var realEngine = Engine.builder().addDefaults().strictRendering(false)
+                .addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable())
+                // two of EDDI's string functions, which Quarkus generates at build time
+                .addValueResolver(ValueResolver.builder().applyToBaseClass(String.class).applyToName("toLowerCase")
+                        .resolveSync(ctx -> ((String) ctx.getBase()).toLowerCase()).build())
+                .addValueResolver(ValueResolver.builder().applyToBaseClass(String.class).applyToName("replace")
+                        .resolveSync(ctx -> ((String) ctx.getBase()).replace("%2E", ".")).build())
+                .build();
         var prePostUtils = new PrePostUtils(jsonSerialization, new TemplatingEngine(realEngine), mock(IDataFactory.class),
                 mock(SecretPropertyVault.class));
 
@@ -142,9 +161,7 @@ class ApiCallExecutorPathEncodingTest {
                 "the call must still target the configured endpoint, got: " + uri);
         assertEquals(3, uri.getRawPath().chars().filter(c -> c == '/').count(),
                 "the substituted value must remain a single path segment: " + uri);
-        // normalize() applies dot-segment removal (RFC 3986 §5.2.4) to the RAW path,
-        // before any decoding — so the encoded form must survive it. This is why '.'
-        // is excluded from the unreserved set.
+        // normalize() removes dot segments from the raw path, without decoding.
         assertEquals(uri.getRawPath(), uri.normalize().getRawPath(),
                 "the path collapsed a level once normalized: " + uri.normalize());
     }
@@ -166,6 +183,166 @@ class ApiCallExecutorPathEncodingTest {
         URI uri = executeWithId("6a7d818a524a6102900dea0f");
 
         assertEquals("http://localhost:7070/agentstore/agents/6a7d818a524a6102900dea0f", uri.toString());
+    }
+
+    // ==================== dot segments ====================
+
+    private ApiCall callTo(String path) {
+        var call = new ApiCall();
+        call.setName("readAgent");
+        call.setSaveResponse(false);
+        call.setFireAndForget(false);
+        var request = new Request();
+        request.setPath(path);
+        request.setMethod("GET");
+        call.setRequest(request);
+        return call;
+    }
+
+    /** Template data as the LLM tool path hands it over. */
+    private static Map<String, Object> toolArguments(Map<String, Object> arguments) {
+        Map<String, Object> data = new HashMap<>(arguments);
+        data.put(ToolMockRegistry.TOOL_PATH_MARKER, Boolean.TRUE);
+        return data;
+    }
+
+    private URI sentTo(String path, Map<String, Object> arguments) throws Exception {
+        clearInvocations(httpClient);
+        executor.execute(callTo(path), memory, toolArguments(arguments), "http://localhost:7070");
+        var captor = ArgumentCaptor.forClass(URI.class);
+        verify(httpClient).newRequest(captor.capture(), any());
+        return captor.getValue();
+    }
+
+    private ArgumentRefusedException refused(String path, Map<String, Object> arguments) {
+        return assertThrows(ArgumentRefusedException.class,
+                () -> executor.execute(callTo(path), memory, toolArguments(arguments), "http://localhost:7070"), path + " " + arguments);
+    }
+
+    @Test
+    @DisplayName("a value that makes a path segment '.' or '..' is refused and no request is sent")
+    void dotSegmentValueSendsNothing() {
+        refused("/agents/{id}/versions", Map.of("id", ".."));
+        refused("/agents/{id}", Map.of("id", "."));
+        refused("/agents/{id}?full=true", Map.of("id", ".."));
+        refused("/agents/{properties.id}", Map.of("properties", Map.of("id", "..")));
+        // put together from several values, or from literal text and a value
+        refused("/agents/{a}{b}", Map.of("a", ".", "b", "."));
+        refused("/agents/.{a}", Map.of("a", "."));
+        refused("/agents/{a}.", Map.of("a", "."));
+        refused("/agents/%{a}{b}", Map.of("a", "2E", "b", "."));
+        refused("/agents/{a.toLowerCase()}", Map.of("a", ".."));
+        refused("/agents/{a.replace('%2E', '.')}", Map.of("a", ".."));
+        refused("/agents/{a};v=1", Map.of("a", ".."));
+        // a literal '..' elsewhere does not cover the value's own
+        refused("/agents/%2E%2E/{a}", Map.of("a", ".."));
+
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
+    @DisplayName("a value the template rewrites after encoding is recognised in every spelling")
+    void rewrittenDotSegments() {
+        String base = "https://api.example.com:8443/agents/";
+        for (String sent : List.of("..", "%2e%2E", ".%2e", "%2E.")) {
+            assertEquals("..", RenderedPathSegments.substitutedDotSegment(base + "{a.toLowerCase()}/x", base + sent + "/x"), sent);
+        }
+        assertEquals(".", RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%2e"));
+        assertNull(RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%252E%252E"));
+        assertNull(RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%2E%2E%2E"));
+    }
+
+    @Test
+    @DisplayName("the refusal names the placeholder and what to use, and no rendered value")
+    void dotSegmentRefusalMessage() {
+        String message = refused("/agents/{id}/{other}", Map.of("id", "..", "other", "s3cr3t-value")).getMessage();
+
+        assertTrue(message.contains("{id}"), message);
+        assertTrue(message.contains("'..'"), message);
+        assertTrue(message.contains("name or id"), message);
+        assertFalse(message.contains("s3cr3t-value"), message);
+    }
+
+    @Test
+    @DisplayName("values that only contain dots, and segments the author wrote, are sent as before")
+    void otherDotsAreSent() throws Exception {
+        for (String value : List.of("6.2.0", "..name", "a..b", "...", ".hidden", "v1.")) {
+            assertEquals("/agents/" + value, sentTo("/agents/{id}", Map.of("id", value)).getPath(), value);
+        }
+        // reads as the text %2E%2E after one decoding
+        assertEquals("/agents/%252E%252E", sentTo("/agents/{id}", Map.of("id", "%2E%2E")).getRawPath());
+        assertEquals("/agents/", sentTo("/agents/{id}", Map.of("id", "")).getRawPath());
+        assertEquals("/a/../b/x", sentTo("/a/../b/{id}", Map.of("id", "x")).getRawPath());
+        assertEquals("/a/%2E%2E/b/x", sentTo("/a/%2E%2E/b/{id}", Map.of("id", "x")).getRawPath());
+        assertEquals("/a/../b/x", sentTo("/a/{#if up}../{/if}b/{id}", Map.of("id", "x", "up", true)).getRawPath());
+        assertEquals("p=../%2E%2E", sentTo("/a?p=../{id}", Map.of("id", "..")).getRawQuery());
+    }
+
+    @Test
+    @DisplayName("a dot segment inside a global variable is the operator's text; a value next to a variable is not")
+    void globalVariablesInThePath() throws Exception {
+        when(globalVariableResolver.resolveValue(anyString()))
+                .thenAnswer(inv -> inv.<String>getArgument(0).replace("${vars:base}", "x/../y").replace("${vars:suffix}", "/v1"));
+
+        assertEquals("/x/../y/1", sentTo("/${vars:base}/{id}", Map.of("id", "1")).getRawPath());
+        clearInvocations(httpClient);
+        refused("/agents/{id}${vars:suffix}", Map.of("id", ".."));
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
+    @DisplayName("resolve() refuses what execute() refuses, so no approval is asked for it")
+    void resolveRefusesTheSameValue() {
+        assertThrows(ArgumentRefusedException.class,
+                () -> executor.resolve(callTo("/agents/{id}"), memory, toolArguments(Map.of("id", "..")), "http://localhost:7070"));
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
+    @DisplayName("a call a behavior rule triggers fails its step like any request that cannot be built")
+    void ruleTriggeredCallFailsItsStep() {
+        var failure = assertThrows(LifecycleException.class,
+                () -> executor.execute(callTo("/agents/{id}"), memory, new HashMap<>(Map.of("id", "..")), "http://localhost:7070"));
+
+        assertTrue(failure.getMessage().contains("{id}"), failure.getMessage());
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
+    @DisplayName("a batch with one such value sends none of its requests")
+    void batchIsRefusedBeforeAnythingIsSent() {
+        var batch = new BatchRequestBuildingInstruction();
+        batch.setPathToTargetArray("ids");
+        batch.setIterationObjectName("id");
+        var preRequest = new HttpPreRequest();
+        preRequest.setBatchRequests(batch);
+        var call = callTo("/agents/{id}");
+        call.setFireAndForget(true);
+        call.setPreRequest(preRequest);
+
+        assertThrows(ArgumentRefusedException.class,
+                () -> executor.execute(call, memory, toolArguments(Map.of("ids", List.of("a", ".."))), "http://localhost:7070"));
+        // triggered by a rule
+        assertThrows(LifecycleException.class,
+                () -> executor.execute(call, memory, new HashMap<>(Map.of("ids", List.of("a", ".."))), "http://localhost:7070"));
+        verifyNoInteractions(runtime);
+        verify(mockRequest, never()).setQueryParam(any(), any());
+    }
+
+    @Test
+    @DisplayName("forEach: a tool call is refused as a whole, a rule's other items are still sent")
+    void forEachItems() throws Exception {
+        var forEach = new ForEachInstruction();
+        forEach.setPathToTargetArray("ids");
+        var call = callTo("/agents/{item}");
+        call.setForEach(forEach);
+
+        assertThrows(ArgumentRefusedException.class,
+                () -> executor.execute(call, memory, toolArguments(Map.of("ids", List.of("a", ".."))), "http://localhost:7070"));
+        verify(mockRequest, never()).send();
+
+        executor.execute(call, memory, new HashMap<>(Map.of("ids", List.of("a", "..", "b"))), "http://localhost:7070");
+        verify(mockRequest, times(2)).send();
     }
 
     // ==================== nested (conversation-state) values ====================
