@@ -447,14 +447,15 @@ public class RestSecretStore implements IRestSecretStore {
         }
     }
 
-    /**
-     * 409 for a grant edit whose precondition no longer holds, with the grant as it
-     * now stands so the editor can show it without another round trip.
-     */
+    /** Host lists as sets; an absent list and an empty one are equal. */
     private static boolean sameHosts(List<String> left, List<String> right) {
         return new HashSet<>(left == null ? List.<String>of() : left).equals(new HashSet<>(right == null ? List.<String>of() : right));
     }
 
+    /**
+     * 409 for a grant edit whose precondition no longer holds, with the grant as it
+     * now stands so the editor can show it without another round trip.
+     */
     private static Response grantConflictResponse(SecretReference ref, List<String> currentAllowedAgents) {
         var body = new LinkedHashMap<String, Object>();
         body.put("error", "The grant was changed since it was loaded");

@@ -422,6 +422,57 @@ class MongoSecretPersistenceTest extends MongoTestBase {
             assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, List.of("*", "agent-a"), "g1:a2", "g1:a3"));
             assertFalse(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, List.of("agent-a"), "g1:a3", "g1:x"));
         }
+
+        @Test
+        @DisplayName("confirming a grant writes both tags or neither, guarded on both lists and both tags")
+        void confirmIsOneDecision() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a", "agent-b"), List.of("api.example.com", "eu.example.com")));
+            List<String> agents = List.of("agent-b", "agent-a");
+            List<String> hosts = List.of("eu.example.com", "api.example.com");
+
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", List.of("agent-a"), "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", null, "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(
+                    persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", List.of("api.example.com"), "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", null, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, null, "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", hosts, "g1:stale", "g1:h2"));
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag(), "a refused confirmation writes neither tag");
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            assertTrue(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertEquals("g1:a2", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:h2", row("k1").getAllowedHostsTag());
+
+            // All agents, any destination, no tag yet: the shape of a row from before the
+            // tags.
+            persistence.upsertSecret(createSecret("t1", "old", "v1", "iv", "d1"));
+            assertTrue(persistence.confirmSecretGrantTags("t1", "old", List.of("*"), null, "g1:a", null, null, "g1:h"));
+            assertEquals("g1:a", row("old").getAllowedAgentsTag());
+            assertEquals("g1:h", row("old").getAllowedHostsTag());
+            assertEquals("v1", row("old").getEncryptedValue());
+            assertFalse(persistence.confirmSecretGrantTags("t1", "missing", List.of("*"), null, "g1:a", null, null, "g1:h"));
+        }
+
+        @Test
+        @DisplayName("a conditional host edit is written only over the list that was read")
+        void hostEditIsConditional() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com", "eu.example.com")));
+
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("api.example.com"), List.of("x.example.com"), "g1:x"));
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("x.example.com"), "g1:x"));
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("eu.example.com", "api.example.com"), List.of(), "g1:h2"));
+            assertEquals("g1:h2", row("k1").getAllowedHostsTag());
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("us.example.com"), "g1:h3"));
+            assertEquals(List.of("us.example.com"), row("k1").getAllowedHosts());
+
+            persistence.upsertSecret(createSecret("t1", "absent", "v1", "iv", "d1"));
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "absent", List.of(), List.of("us.example.com"), "g1:h"));
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "missing", List.of(), List.of("us.example.com"), "g1:h"));
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────
