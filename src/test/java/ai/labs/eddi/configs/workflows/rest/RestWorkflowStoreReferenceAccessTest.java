@@ -180,16 +180,15 @@ class RestWorkflowStoreReferenceAccessTest {
     }
 
     @Test
-    @DisplayName("re-pointing a step at another space's configuration is refused, prefix trick included")
-    void updateResourceInWorkflowRefusesForeignTarget() throws Exception {
-        // updateResourceUri matches the stored reference by prefix, so a target id that
-        // is a prefix of the stored one replaces it with a DIFFERENT resource.
+    @DisplayName("an id that only begins like the stored one names another configuration, so nothing is re-pointed")
+    void updateResourceInWorkflowIgnoresAPrefix() throws Exception {
         String prefixId = OWN_LLM.substring(0, OWN_LLM.length() - 1);
-        doThrow(new ForbiddenException("Access denied")).when(guard).requireAccess(eq(prefixId), eq(AccessLevel.VIEW), anyString());
         when(workflowStore.read(WORKFLOW_ID, 1)).thenReturn(workflow(OWN_LLM)).thenReturn(workflow(OWN_LLM));
 
-        assertThrows(ForbiddenException.class,
-                () -> sut.updateResourceInWorkflow(WORKFLOW_ID, 1, URI.create("eddi://ai.labs.llm/llmstore/llms/" + prefixId + "?version=2")));
+        Response response = sut.updateResourceInWorkflow(WORKFLOW_ID, 1,
+                URI.create("eddi://ai.labs.llm/llmstore/llms/" + prefixId + "?version=2"));
+
+        assertEquals(400, response.getStatus());
         verify(workflowStore, never()).update(anyString(), any(), any());
     }
 

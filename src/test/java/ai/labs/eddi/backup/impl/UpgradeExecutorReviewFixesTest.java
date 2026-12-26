@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.AgentSourceData;
 import ai.labs.eddi.backup.IResourceSource.ExtensionSourceData;
@@ -434,6 +435,25 @@ class UpgradeExecutorReviewFixesTest {
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         verify(descriptorStore, never()).createDescriptor(anyString(), anyInt(), any(), any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new workflow with a hidden credential is refused before its extensions are created")
+    void hiddenCredentialLeavesNoOrphans() throws Exception {
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var wfStore = mock(IWorkflowStore.class);
+        WorkflowConfiguration config = ragWorkflow();
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", ConfigSecretRedactor.REDACTED);
+
+        var source = newWorkflowWithRag(config);
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
 

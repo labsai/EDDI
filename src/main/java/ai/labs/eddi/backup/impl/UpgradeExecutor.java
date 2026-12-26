@@ -1798,6 +1798,8 @@ public class UpgradeExecutor {
         try {
             WorkflowConfiguration preview = jsonSerialization.deserialize(
                     jsonSerialization.serialize(sourceWf.config()), WorkflowConfiguration.class);
+            // Checked again on what is stored; here so that a refusal leaves no orphans.
+            RedactionMarkerGuard.requireNone(preview);
             Set<String> repointed = new HashSet<>();
             int standIn = 0;
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(preview)) {

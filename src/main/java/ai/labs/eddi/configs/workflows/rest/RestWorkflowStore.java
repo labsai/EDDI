@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
+import java.util.Arrays;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -52,6 +53,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class RestWorkflowStore implements IRestWorkflowStore {
     private static final String KEY_CONFIG = "config";
     private static final String KEY_URI = "uri";
+    private static final String RESOURCE_SCHEME = "eddi";
     private static final String KEY_TYPE = "type";
     private static final String KEY_DICTIONARIES = "dictionaries";
     private static final String DICTIONARY_TYPE_HOST = "ai.labs.parser.dictionaries.regular";
@@ -371,21 +373,29 @@ public class RestWorkflowStore implements IRestWorkflowStore {
     @Override
     public Response updateResourceInWorkflow(String id, Integer version, URI resourceURI) {
         // Must carry a real version, not merely a '?' — same guard and same reason as
-        // the agent-store variant: a stored reference is matched by everything before
-        // the query and then replaced by this URI, so '...?other=2' would overwrite a
-        // versioned reference with a versionless one.
-        String resourceURIWithoutVersion = RestUtilities.pathWithoutVersionQuery(resourceURI);
-        if (resourceURIWithoutVersion == null) {
+        // the agent-store variant: a stored reference to the same resource is replaced
+        // by this URI, so '...?other=2' would overwrite a versioned reference with a
+        // versionless one.
+        if (RestUtilities.pathWithoutVersionQuery(resourceURI) == null) {
             return Response.status(BAD_REQUEST)
                     .entity("resourceURI must carry a version, e.g. '...?version=2'")
                     .type(MediaType.TEXT_PLAIN).build();
         }
 
+        // A stored reference may be relative, but what replaces it is written for the
+        // engine, which loads complete URIs only.
+        if (!RESOURCE_SCHEME.equals(resourceURI.getScheme()) || resourceURI.getHost() == null) {
+            return Response.status(BAD_REQUEST)
+                    .entity("resourceURI must be the complete URI of the resource, e.g. 'eddi://ai.labs.llm/llmstore/llms/<id>?version=2'")
+                    .type(MediaType.TEXT_PLAIN).build();
+        }
+        List<String> resource = resourcePath(resourceURI);
+
         boolean updated = false;
         WorkflowConfiguration workflowConfig = readUnredacted(id, version);
         for (WorkflowStep workflowStep : workflowConfig.getWorkflowSteps()) {
             Map<String, Object> workflowStepConfig = workflowStep.getConfig();
-            if (updateResourceURI(resourceURI, resourceURIWithoutVersion, workflowStepConfig)) {
+            if (updateResourceURI(resourceURI, resource, workflowStepConfig)) {
                 updated = true;
             }
 
@@ -407,7 +417,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
                             && elementMap.get(KEY_CONFIG) instanceof Map<?, ?> configMap) {
                         @SuppressWarnings("unchecked")
                         var config = (Map<String, Object>) configMap;
-                        if (updateResourceURI(resourceURI, resourceURIWithoutVersion, config)) {
+                        if (updateResourceURI(resourceURI, resource, config)) {
                             updated = true;
                         }
                     }
@@ -423,14 +433,31 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         }
     }
 
-    private boolean updateResourceURI(URI resourceURI, String resourceURIWithoutVersion, Map<String, Object> config) {
+    /**
+     * Store, type and id of the resource a URI names, whether it is written in full
+     * or relative ({@code /llmstore/llms/<id>}); the version and the host, which
+     * has older aliases, do not count. Empty when it names none.
+     */
+    private static List<String> resourcePath(Object uri) {
+        try {
+            URI parsed = URI.create(uri.toString().trim());
+            if (parsed.getRawPath() == null || parsed.getScheme() != null && !RESOURCE_SCHEME.equals(parsed.getScheme())) {
+                return List.of();
+            }
+            return Arrays.stream(parsed.getRawPath().split("/")).filter(segment -> !segment.isEmpty()).toList();
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
+    }
+
+    private static boolean updateResourceURI(URI resourceURI, List<String> resource, Map<String, Object> config) {
         // Null-tolerant on both sides: a step may have no config at all, and a
         // present-but-null "uri" (JSON `"uri": null`) used to NPE on uri.toString().
         if (config == null) {
             return false;
         }
         Object uri = config.get(KEY_URI);
-        if (uri != null && uri.toString().startsWith(resourceURIWithoutVersion)) {
+        if (uri != null && !resource.isEmpty() && resource.equals(resourcePath(uri))) {
             // found resource URI to update
             config.put(KEY_URI, resourceURI);
             return true;
