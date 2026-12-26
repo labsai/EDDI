@@ -1080,10 +1080,21 @@ class PostgresUserMemoryStoreUnitTest {
 
     @Test
     void searchGroupEntries_bindsTheScopeThenTheTerms_boundedPage_noAccessCount() throws Exception {
-        when(resultSet.next()).thenReturn(false);
+        // One group-visible row comes back: a search that returned something still
+        // counts no access.
+        setupResultSetForEntry();
+        when(resultSet.getString("visibility")).thenReturn("group");
+        when(resultSet.getString("group_ids")).thenReturn("[\"g1\"]");
+        when(resultSet.next()).thenReturn(true, false);
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
 
-        sut.searchGroupEntries("user1", "agent1", List.of("g1"), "dog name", false, true);
+        List<UserMemoryEntry> found = sut.searchGroupEntries("user1", "agent1", List.of("g1"), "dog name", false, true);
+
+        assertEquals(1, found.size());
+        assertEquals("entry-1", found.getFirst().id());
+        assertEquals(Visibility.group, found.getFirst().visibility());
+        assertEquals(List.of("g1"), found.getFirst().groupIds());
+        verify(preparedStatement, never()).executeUpdate();
 
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
         String query = sql.getAllValues().getLast();
