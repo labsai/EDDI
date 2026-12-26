@@ -13,7 +13,7 @@ final class ReadBudget {
     /** Characters of configurations, as JSON; far more than people write. */
     static final long MAX_LOADED = 20_000_000;
     /** Characters of templates, each as often as it is parsed. */
-    static final long MAX_PARSED = 8_000_000;
+    static final long MAX_PARSED = 4_000_000;
 
     private long loaded;
     private long parsed;
