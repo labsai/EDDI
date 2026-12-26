@@ -145,7 +145,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         }
         try {
             return archive.relationships(relationshipsPart).stream()
-                    .filter(relationship -> relationship.is("sharedStrings") && relationship.target() != null)
+                    .filter(relationship -> relationship.is("sharedStrings"))
                     .map(OpenXmlPackage.Relationship::target).findFirst().orElse(SHARED_STRINGS);
         } catch (XMLStreamException e) {
             throw unreadableIndex(e);
@@ -189,7 +189,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         }
         try {
             for (OpenXmlPackage.Relationship relationship : archive.relationships(relationshipsPart)) {
-                if (relationship.is("table") && relationship.target() != null) {
+                if (relationship.is("table")) {
                     tables.add(relationship.target());
                 }
             }
@@ -232,7 +232,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive, String workbook, boolean visibleOnly,
                                                              boolean readOnly) {
         boolean indexed = archive.has(OpenXmlPackage.relationshipsOf(workbook));
-        Map<String, String> byRelationshipId = indexed ? sheetsById(archive, OpenXmlPackage.relationshipsOf(workbook)) : Map.of();
+        Map<String, String> byRelationshipId = indexed ? sheetsById(archive, OpenXmlPackage.relationshipsOf(workbook)) : new HashMap<>();
 
         Map<String, String> sheets = new LinkedHashMap<>();
         Set<String> listedParts = OpenXmlPackage.names(List.of());
@@ -280,7 +280,7 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         Map<String, String> byId = new HashMap<>();
         try {
             for (OpenXmlPackage.Relationship relationship : archive.relationships(relationshipsPart)) {
-                if (relationship.mayBe("worksheet") && relationship.id() != null && relationship.target() != null) {
+                if (relationship.mayBe("worksheet") && relationship.id() != null) {
                     byId.put(relationship.id(), relationship.target());
                 }
             }

@@ -178,7 +178,7 @@ class OfficePackageIndexTest {
         }
 
         @Test
-        @DisplayName("the document defaults are the base of every style and run")
+        @DisplayName("text the document defaults hide is hidden unless its run says otherwise; a style can give another size")
         void documentDefaults() {
             String defaults = "<w:docDefaults><w:rPrDefault><w:rPr>%s</w:rPr></w:rPrDefault></w:docDefaults>"
                     + "<w:style w:type=\"paragraph\" w:styleId=\"Shown\"><w:rPr><w:vanish w:val=\"0\"/><w:sz w:val=\"22\"/></w:rPr></w:style>"
@@ -186,9 +186,8 @@ class OfficePackageIndexTest {
             String body = p("GONE") + "<w:p><w:pPr><w:pStyle w:val=\"Silent\"/></w:pPr>" + r("", "GONE") + "</w:p>"
                     + "<w:p><w:pPr><w:pStyle w:val=\"Shown\"/></w:pPr>" + r("", "By style") + "</w:p>"
                     + "<w:p>" + r("<w:vanish w:val=\"0\"/><w:sz w:val=\"20\"/>", "By run") + "</w:p>";
-            for (String hiding : List.of("<w:vanish/>", "<w:sz w:val=\"2\"/>")) {
-                assertEquals("By style\n\nBy run", withStyles(defaults.formatted(hiding), body).strip(), hiding);
-            }
+            assertEquals("By run", withStyles(defaults.formatted("<w:vanish/>"), body).strip());
+            assertEquals("By style\n\nBy run", withStyles(defaults.formatted("<w:sz w:val=\"2\"/>"), body).strip());
             assertTrue(withStyles(defaults.formatted("<w:sz w:val=\"22\"/>"), body).contains("GONE"), "ordinary defaults hide nothing");
         }
 
@@ -210,6 +209,49 @@ class OfficePackageIndexTest {
             for (String kept : List.of("Says so", "Box", "Plain table", "After")) {
                 assertTrue(text.contains(kept), text);
             }
+        }
+
+        @Test
+        @DisplayName("an attribute of another namespace is not the element's own, whatever its name and place")
+        void foreignAttributes() {
+            String hidden = "<w:style w:type=\"character\" w:styleId=\"H\"><w:rPr><w:vanish x:val=\"0\"/></w:rPr></w:style>";
+            String text = withStyles(hidden, "<w:p>" + r("<w:vanish x:val=\"0\"/>", "GONE") + r("<w:vanish x:val=\"0\" w:val=\"1\"/>", "GONE")
+                    + r("<w:rStyle x:val=\"Z\" w:val=\"H\"/>", "GONE") + r("<w:vanish x:val=\"1\" w:val=\"0\"/>", "Kept")
+                    + r("<w:vanish val=\"0\"/>", " too") + "</w:p>");
+            assertEquals("Kept too", text.strip());
+        }
+
+        @Test
+        @DisplayName("a style that is unknown or of another kind counts as none named, for paragraphs and tables")
+        void unknownStyles() {
+            String styles = "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"N\"><w:rPr><w:vanish/></w:rPr></w:style>"
+                    + "<w:style w:type=\"character\" w:styleId=\"C\"/><w:style w:type=\"paragraph\" w:styleId=\"Own\"/>";
+            String styled = "<w:p><w:pPr><w:pStyle w:val=\"%s\"/></w:pPr>" + r("", "%s") + "</w:p>";
+            assertEquals("Kept", withStyles(styles, styled.formatted("Nowhere", "GONE") + styled.formatted("C", "GONE")
+                    + styled.formatted("Own", "Kept")).strip());
+
+            String tables = "<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"T\"><w:rPr><w:vanish/></w:rPr></w:style>"
+                    + "<w:style w:type=\"table\" w:styleId=\"Own\"/><w:style w:type=\"paragraph\" w:styleId=\"P\"/>";
+            String table = "<w:tbl><w:tblPr><w:tblStyle w:val=\"%s\"/></w:tblPr><w:tr><w:tc>%s</w:tc></w:tr></w:tbl>";
+            String text = withStyles(tables,
+                    table.formatted("Nowhere", p("GONE")) + table.formatted("P", p("GONE")) + table.formatted("Own", p("Kept")));
+            assertTrue(text.contains("Kept") && !text.contains("GONE"), text);
+        }
+
+        @Test
+        @DisplayName("links to the outside are not counted among a part's relationships; more parts than any document has are refused")
+        void manyRelationships() {
+            String[] links = new String[20_001];
+            String[] inside = new String[20_001];
+            for (int i = 0; i < links.length; i++) {
+                links[i] = "l" + i + "|" + TRANSITIONAL + "hyperlink|https://a.example/|External";
+                inside[i] = "l" + i + "|" + TRANSITIONAL + "image|media/i.png";
+            }
+            String document = document("", p("Shown text"));
+            assertEquals("Shown text", text(parts("word/document.xml", document, "word/_rels/document.xml.rels", relationships(links))).strip());
+            var refused = assertThrows(UnreadableDocumentException.class,
+                    () -> text(parts("word/document.xml", document, "word/_rels/document.xml.rels", relationships(inside))));
+            assertTrue(refused.getMessage().contains("more than 20000"), refused.getMessage());
         }
 
         @Test
@@ -336,6 +378,35 @@ class OfficePackageIndexTest {
         }
 
         @Test
+        @DisplayName("what stands in an extension list neither hides a slide, lists one, nor is its text")
+        void extensionLists() {
+            String extension = "<p:extLst><p:ext><p:sld show=\"0\"><a:r><a:t>EXTRA</a:t></a:r></p:sld></p:ext></p:extLst>";
+            String listed = presentation("a").replace("</p:presentation>",
+                    "<p:extLst><p:ext><p:sldIdLst><p:sldId r:id=\"b\"/></p:sldIdLst></p:ext></p:extLst></p:presentation>");
+            String text = extractor.extract(
+                    OfficeFixtures.zip(parts("ppt/slides/slide1.xml", text("Kept").replace("</p:sld>", extension + "</p:sld>"),
+                            "ppt/slides/slide2.xml", text("UNLISTED"), "ppt/presentation.xml", listed, "ppt/_rels/presentation.xml.rels",
+                            relationships("a|" + TRANSITIONAL + "slide|slides/slide1.xml", "b|" + TRANSITIONAL + "slide|slides/slide2.xml"))),
+                    LIMITS);
+
+            assertEquals("## Slide 1\n\nKept", text.strip());
+        }
+
+        @Test
+        @DisplayName("only the slide itself is marked as hidden, and only the presentation's own list has its slides")
+        void nestedNames() {
+            String nested = "<x:a><p:sldIdLst><p:sldId r:id=\"b\"/></p:sldIdLst></x:a><p:sldIdLst>";
+            String listed = presentation("x:a", "a").replace("<p:sldIdLst>", nested).replace("<p:presentation ",
+                    "<p:presentation xmlns:x=\"urn:x\" ");
+            String slide = text("Kept").replace("<p:cSld>", "<x:a><p:sld show=\"0\"/></x:a><p:cSld>");
+            String text = extractor.extract(OfficeFixtures.zip(parts("ppt/slides/slide1.xml", slide, "ppt/slides/slide2.xml", text("UNLISTED"),
+                    "ppt/presentation.xml", listed, "ppt/_rels/presentation.xml.rels",
+                    relationships("a|" + TRANSITIONAL + "slide|slides/slide1.xml", "b|" + TRANSITIONAL + "slide|slides/slide2.xml"))), LIMITS);
+
+            assertEquals("## Slide 1\n\nKept", text.strip());
+        }
+
+        @Test
         @DisplayName("of alternative content one branch is read")
         void alternatives() {
             String text = extractor.extract(OfficeFixtures.zip(Map.of("ppt/slides/slide1.xml", slide("<mc:AlternateContent>"
@@ -387,6 +458,14 @@ class OfficePackageIndexTest {
 
             assertTrue(text.contains("## Data") && text.contains("Header") && text.contains("Filtered"), text);
             assertFalse(text.contains("DECOY") || text.contains("TUCKED"), text);
+        }
+
+        @Test
+        @DisplayName("a sheet without a relationship, in a workbook without a relationship part, is read by its name")
+        void sheetWithoutRelationship() {
+            String text = extractor.extract(OfficeFixtures.zip(parts("xl/workbook.xml", workbook("<sheet name=\"One\"/>"),
+                    "xl/worksheets/sheet1.xml", sheet(row(1, "", inline("Found"))))), LIMITS);
+            assertTrue(text.contains("Found"), text);
         }
 
         @Test

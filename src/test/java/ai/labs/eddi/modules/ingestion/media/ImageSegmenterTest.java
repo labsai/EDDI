@@ -219,6 +219,19 @@ public class ImageSegmenterTest {
     }
 
     @Test
+    @DisplayName("a PNG's compressed text is not decompressed: a damaged one does not matter")
+    void compressedTextIsSkipped() throws IOException {
+        byte[] png = image(40, 30, "png");
+        ByteBuffer text = ByteBuffer.allocate(png.length + 12 + 12);
+        text.put(png, 0, 33);
+        chunk(text, "zTXt", "Comment\0\0bad".getBytes(StandardCharsets.ISO_8859_1));
+        text.put(png, 33, png.length - 33);
+        byte[] file = Arrays.copyOf(text.array(), text.position());
+
+        assertEquals("image/png", ImageSegmenter.segment(file, "image/png").getFirst().mimeType());
+    }
+
+    @Test
     @DisplayName("a PNG is re-encoded as PNG, its metadata chunks dropped")
     void pngReencodedWithoutMetadata() throws IOException {
         byte[] png = image(40, 30, "png");

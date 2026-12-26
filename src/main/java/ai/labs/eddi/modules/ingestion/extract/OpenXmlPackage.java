@@ -90,12 +90,23 @@ final class OpenXmlPackage {
     private static final String RELATIONSHIPS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
     private static final String STRICT_RELATIONSHIPS = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
 
+    /** The namespaces of {@code r:id}, transitional and strict. */
+    private static final Set<String> RELATIONSHIP_NAMESPACES = Set.of("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships");
+
     /**
      * How often an archive is walked at most: for the parts at their usual names,
      * the main part under another one, the parts it names, and the parts those
      * name. An ordinary file takes one walk.
      */
     private static final int MAX_PASSES = 4;
+
+    /**
+     * How many parts one relationship part may name; a sheet, slide or document of
+     * an ordinary file names at most a few hundred. Links to the outside are not
+     * counted.
+     */
+    private static final int MAX_RELATIONSHIPS = 20_000;
 
     private final Map<String, byte[]> parts;
     private final boolean metadataSkipped;
@@ -150,10 +161,7 @@ final class OpenXmlPackage {
         return result;
     }
 
-    /**
-     * A relationship: its type may be missing, and its target is the part's name,
-     * null when it is outside the package.
-     */
+    /** A relationship: its type may be missing; its target is the part's name. */
     record Relationship(String id, String type, String target) {
         /** Whether it is of this type; {@code name} is the last part of its URI. */
         boolean is(String name) {
@@ -172,7 +180,14 @@ final class OpenXmlPackage {
         return part.substring(0, file) + "_rels/" + part.substring(file) + ".rels";
     }
 
-    /** The relationships in {@code relationshipsPart}, in the order it has them. */
+    /**
+     * The relationships to other parts that {@code relationshipsPart} has, in its
+     * order. A link to something outside the package, as every hyperlink of a
+     * document is one, names no part and is left out.
+     *
+     * @throws UnreadableDocumentException
+     *             when it names more than {@value #MAX_RELATIONSHIPS}
+     */
     List<Relationship> relationships(String relationshipsPart) throws XMLStreamException {
         // The targets are relative to the part the relationships are of.
         String base = relationshipsPart.substring(0, relationshipsPart.lastIndexOf("_rels/"));
@@ -185,7 +200,15 @@ final class OpenXmlPackage {
                     String target = attribute(xml, "Target");
                     String mode = attribute(xml, "TargetMode");
                     boolean inside = target != null && (mode == null || !"External".equalsIgnoreCase(mode.strip()));
-                    result.add(new Relationship(attribute(xml, "Id"), type == null ? null : type.strip(), inside ? resolve(base, target) : null));
+                    String part = inside ? resolve(base, target) : null;
+                    if (part == null) {
+                        continue;
+                    }
+                    if (result.size() >= MAX_RELATIONSHIPS) {
+                        throw new UnreadableDocumentException("A part of this file refers to more than " + MAX_RELATIONSHIPS
+                                + " others, which is more than one document may have.");
+                    }
+                    result.add(new Relationship(attribute(xml, "Id"), type == null ? null : type.strip(), part));
                 }
             }
         }
@@ -202,7 +225,7 @@ final class OpenXmlPackage {
         }
         try {
             return relationships(PACKAGE_RELATIONSHIPS).stream()
-                    .filter(relationship -> relationship.is("officeDocument") && relationship.target() != null)
+                    .filter(relationship -> relationship.is("officeDocument"))
                     .map(Relationship::target).findFirst().orElse(null);
         } catch (XMLStreamException e) {
             throw new UnreadableDocumentException("This file does not say which of its parts is the document.", e);
@@ -497,24 +520,33 @@ final class OpenXmlPackage {
      */
     static String relationshipId(XMLStreamReader xml) {
         for (int i = 0; i < xml.getAttributeCount(); i++) {
-            String namespace = xml.getAttributeNamespace(i);
-            // Namespaced, and non-empty with it: a reader may report an unprefixed
-            // attribute's namespace as "" rather than null, and taking that as
-            // "namespaced" puts us straight back on the plain `id`.
-            if ("id".equals(xml.getAttributeLocalName(i)) && namespace != null && !namespace.isEmpty()) {
+            if ("id".equals(xml.getAttributeLocalName(i)) && RELATIONSHIP_NAMESPACES.contains(String.valueOf(xml.getAttributeNamespace(i)))) {
                 return xml.getAttributeValue(i);
             }
         }
         return null;
     }
 
-    /** The attribute's value regardless of which namespace prefix wrote it. */
+    /**
+     * The value of the element's own attribute: written without a prefix, or in the
+     * namespace of the element, as WordprocessingML writes them. One of another
+     * namespace is a different attribute, whatever its name.
+     */
     static String attribute(XMLStreamReader xml, String name) {
+        String plain = null;
+        String qualified = null;
         for (int i = 0; i < xml.getAttributeCount(); i++) {
             if (name.equals(xml.getAttributeLocalName(i))) {
-                return xml.getAttributeValue(i);
+                String namespace = xml.getAttributeNamespace(i);
+                if (namespace == null || namespace.isEmpty()) {
+                    plain = xml.getAttributeValue(i);
+                } else if (namespace.equals(xml.getNamespaceURI())) {
+                    qualified = xml.getAttributeValue(i);
+                }
             }
         }
-        return null;
+        boolean qualifiedFirst = WordTextExtractor.isWordprocessing(xml);
+        String first = qualifiedFirst ? qualified : plain;
+        return first != null ? first : qualifiedFirst ? plain : qualified;
     }
 }

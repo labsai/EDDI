@@ -110,7 +110,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
             try {
                 Map<String, String> byId = new HashMap<>();
                 for (OpenXmlPackage.Relationship relationship : archive.relationships(OpenXmlPackage.relationshipsOf(presentation))) {
-                    if (relationship.mayBe("slide") && relationship.id() != null && relationship.target() != null) {
+                    if (relationship.mayBe("slide") && relationship.id() != null) {
                         byId.put(relationship.id(), relationship.target());
                     }
                 }
@@ -139,12 +139,22 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
         List<String> relationshipIds = new ArrayList<>();
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(presentationXml)) {
             XMLStreamReader xml = reader.reader();
+            // Only the presentation's own list: p:presentation, p:sldIdLst, p:sldId.
+            int depth = 0;
+            boolean inList = false;
             while (xml.hasNext()) {
-                if (xml.next() == XMLStreamConstants.START_ELEMENT && "sldId".equals(xml.getLocalName())) {
-                    String relationshipId = OpenXmlPackage.relationshipId(xml);
+                int event = xml.next();
+                if (event == XMLStreamConstants.START_ELEMENT) {
+                    depth++;
+                    if (depth == 2) {
+                        inList = "sldIdLst".equals(xml.getLocalName());
+                    }
+                    String relationshipId = depth == 3 && inList && "sldId".equals(xml.getLocalName()) ? OpenXmlPackage.relationshipId(xml) : null;
                     if (relationshipId != null) {
                         relationshipIds.add(relationshipId);
                     }
+                } else if (event == XMLStreamConstants.END_ELEMENT) {
+                    depth--;
                 }
             }
         }
@@ -174,7 +184,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                     switch (xml.getLocalName()) {
                         case "sld" -> {
                             // A slide marked "hide slide" is not shown in the presentation.
-                            if (visibleOnly && isFalse(OpenXmlPackage.attribute(xml, "show"))) {
+                            if (visibleOnly && depth == 1 && isFalse(OpenXmlPackage.attribute(xml, "show"))) {
                                 return "";
                             }
                         }

@@ -310,6 +310,7 @@ public class AttachmentTextExtractor {
     private String extractAllPages(byte[] pdfBytes, int cap, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
             PDFTextStripper stripper = new BoundedTextStripper(MAX_CONTENT_OPERATORS, deadline, (long) cap + GLYPH_SLACK);
+            BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
             // Stop at the page cap: a document with tens of thousands of pages would
             // otherwise have every page extracted into memory before the character
             // cap trims the result. Extracting only up to the cap bounds both.
@@ -367,6 +368,7 @@ public class AttachmentTextExtractor {
     private String extractPageRange(byte[] pdfBytes, int startPage, int endPage, int cap, boolean readingOrder, Duration deadline)
             throws IOException, AttachmentExtractionException {
         try (PDDocument document = loadPdf(pdfBytes)) {
+            BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
             int totalPages = document.getNumberOfPages();
             if (startPage < 1 || startPage > totalPages) {
                 throw new AttachmentExtractionException(
@@ -399,10 +401,11 @@ public class AttachmentTextExtractor {
      * {@link #extractPdfInfo(byte[])} for a read that must end by {@code until}.
      */
     public PdfInfo extractPdfInfo(byte[] pdfBytes, Instant until) throws AttachmentExtractionException {
-        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until, () -> readPdfInfo(pdfBytes));
+        return withDecodeBudget(pdfBytes, "Failed to read PDF information", until,
+                () -> readPdfInfo(pdfBytes, atMost(EXTRACTION_DEADLINE, until)));
     }
 
-    private static PdfInfo readPdfInfo(byte[] pdfBytes) throws IOException {
+    private static PdfInfo readPdfInfo(byte[] pdfBytes, Duration deadline) throws IOException {
         try (PDDocument document = loadPdf(pdfBytes)) {
             var info = document.getDocumentInformation();
             String title = info != null ? info.getTitle() : null;
@@ -410,6 +413,7 @@ public class AttachmentTextExtractor {
             String subject = info != null ? info.getSubject() : null;
             String creator = info != null ? info.getCreator() : null;
             Calendar creationDate = info != null ? info.getCreationDate() : null;
+            BoundedPdfLoader.requireReadablePageTree(document, Instant.now().plus(deadline));
             int pages = document.getNumberOfPages();
             BoundedPdfLoader.requireWithinCap(document);
             return new PdfInfo(pages, title, author, subject, creator, creationDate);

@@ -13,6 +13,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -412,6 +414,50 @@ class DocumentExtractorsTest {
             var failure = assertThrows(UnreadableDocumentException.class,
                     () -> extractor.extract(pdf, oneMegabyte, false));
             assertTrue(failure.getMessage().contains("while it is read"), failure.getMessage());
+        }
+
+        @Test
+        @DisplayName("a page tree nested too deeply is refused with a reason")
+        void deepPageTree() {
+            var failure = assertThrows(UnreadableDocumentException.class,
+                    () -> extractor.extract(PdfFixtures.deepPageTree(20_000), ExtractionLimits.defaults()));
+            assertTrue(failure.getMessage().contains("page tree is nested"), failure.getMessage());
+        }
+
+        @Test
+        @DisplayName("what a JPEG declares is checked before it is decoded, in a stream that is no image too")
+        void jpegContentStream() throws IOException {
+            var image = new ByteArrayOutputStream();
+            ImageIO.write(new BufferedImage(8, 8, BufferedImage.TYPE_BYTE_GRAY), "jpg", image);
+            byte[] large = PdfFixtures.patchFrame(image.toByteArray(), 0xC0, 8, 5_000, 5_000);
+
+            var failure = assertThrows(UnreadableDocumentException.class,
+                    () -> extractor.extract(loadablePdf(large, "/DCTDecode", "\n", 0), oneMegabyte, false));
+            assertTrue(failure.getMessage().contains("while it is read"), failure.getMessage());
+
+            try (var budget = PdfDecodeBudget.open(1024 * 1024)) {
+                Filter jpeg = FilterFactory.INSTANCE.getFilter(COSName.DCT_DECODE);
+                var decoded = new ByteArrayOutputStream();
+                jpeg.decode(new ByteArrayInputStream(image.toByteArray()), decoded, new COSDictionary(), 0);
+                assertEquals(64, decoded.size());
+                assertThrows(PdfDecodeBudget.BudgetExceeded.class, () -> jpeg.decode(new ByteArrayInputStream(large), new ByteArrayOutputStream(),
+                        new COSDictionary(), 0));
+                assertTrue(budget.exceeded());
+            }
+        }
+
+        @Test
+        @DisplayName("a JBIG2 stream that does not match what its dictionary declares is not decoded")
+        void jbig2ContentStream() throws IOException {
+            try (var budget = PdfDecodeBudget.open(1024 * 1024)) {
+                Filter jbig2 = FilterFactory.INSTANCE.getFilter(COSName.JBIG2_DECODE);
+                var refused = assertThrows(IOException.class,
+                        () -> jbig2.decode(new ByteArrayInputStream(new byte[]{0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19,
+                                0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}), new ByteArrayOutputStream(),
+                                new COSDictionary(), 0));
+                assertTrue(refused.getMessage().contains("not read"), refused.getMessage());
+                assertFalse(budget.exceeded());
+            }
         }
 
         @Test

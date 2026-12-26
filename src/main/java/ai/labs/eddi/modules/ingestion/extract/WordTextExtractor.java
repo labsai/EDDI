@@ -216,7 +216,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
         }
         try {
             return archive.relationships(relationshipsPart).stream()
-                    .filter(relationship -> relationship.is("styles") && relationship.target() != null)
+                    .filter(relationship -> relationship.is("styles"))
                     .map(OpenXmlPackage.Relationship::target).findFirst().orElse(null);
         } catch (XMLStreamException e) {
             return null;

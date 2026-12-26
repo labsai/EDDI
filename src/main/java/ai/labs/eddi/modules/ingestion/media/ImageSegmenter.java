@@ -161,7 +161,8 @@ public final class ImageSegmenter {
         try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(content))) {
             ImageReader reader = readerFor(input, mimeType);
             try {
-                reader.setInput(input, true, false);
+                // Without the metadata, whose compressed text only costs time and memory here.
+                reader.setInput(input, true, true);
                 ImageInfo info = info(reader, mimeType, content);
                 int longEdge = Math.max(info.width(), info.height());
                 // Subsampled by a whole factor that keeps the long edge at or above

@@ -25,6 +25,9 @@ import java.util.Set;
  * not understood is left out with its content, or without it when
  * {@code mc:ProcessContent} names the element.
  * <p>
+ * An extension list ({@code extLst}) is left out too: what stands in it is data
+ * for an application, not content of the document.
+ * <p>
  * Which namespaces are understood depends on the application, so it follows
  * from the part's root element.
  */
@@ -180,6 +183,9 @@ final class MarkupCompatibilityReader extends StreamReaderDelegate {
             return stated(true, false);
         }
         if (parent != null && parent.alternatives) {
+            return null;
+        }
+        if ("extLst".equals(getLocalName()) && SHARED.contains(String.valueOf(namespace))) {
             return null;
         }
         Element element = stated(false, false);
