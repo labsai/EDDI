@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanRequestDetail;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import org.jboss.logging.Logger;
 
@@ -76,9 +77,9 @@ public final class GroupHumanMembers {
      * Whether the member turn {@code discussion} waits on still belongs to the
      * person it waits on. {@link PendingMember#MEMBER} when nothing is pending, and
      * for the two requests that are not a member's turn and whose addressee need
-     * not be a member: a facilitator's escalation and a tie-break (neither has a
-     * speaker position). A group that no longer exists has no members; a
-     * configuration that could not be read says nothing either way.
+     * not be a member: a facilitator's escalation and a tie-break. A task of a task
+     * force is a member's turn like any other. A group that no longer exists has no
+     * members; a configuration that could not be read says nothing either way.
      */
     public static PendingMember pendingMember(IAgentGroupStore store, GroupConversation discussion) {
         return pendingMember(discussion, currentMembers(store, discussion == null ? null : discussion.getGroupId()));
@@ -124,7 +125,7 @@ public final class GroupHumanMembers {
 
     private static PendingMember pendingMember(GroupConversation discussion, Members configured) {
         GroupConversation.PendingHumanInput pending = discussion == null ? null : discussion.getPendingHumanInput();
-        if (pending == null || pending.speakerIdx() < 0 || (pending.detail() != null && pending.detail().isTieBreak())) {
+        if (pending == null || !isMemberTurn(pending)) {
             return PendingMember.MEMBER;
         }
         String memberId = pending.memberId();
@@ -132,6 +133,19 @@ public final class GroupHumanMembers {
             return PendingMember.MEMBER;
         }
         return configured.unreadable() ? PendingMember.UNCHECKED : PendingMember.REMOVED;
+    }
+
+    /**
+     * Whether the pause waits on a member as such. A task-force task does although
+     * it has no speaker position; without a detail, no position means an
+     * escalation.
+     */
+    private static boolean isMemberTurn(GroupConversation.PendingHumanInput pending) {
+        HumanRequestDetail detail = pending.detail();
+        if (detail != null && (detail.isTask() || detail.isTieBreak())) {
+            return detail.isTask();
+        }
+        return pending.speakerIdx() >= 0;
     }
 
     private static boolean isHumanMember(List<GroupMember> members, String principal) {

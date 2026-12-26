@@ -107,6 +107,24 @@ class GroupHumanMembersTest {
                 pausedOn("decider", -1, HumanRequestDetail.tieBreak(List.of("a", "b"), 0, "SKIP_TURN"))));
     }
 
+    private static GroupConversation taskOf(String memberId) {
+        return pausedOn(memberId, -1, new HumanRequestDetail(HumanRequestDetail.KIND_TASK, List.of(), "task-1", null, null));
+    }
+
+    @Test
+    @DisplayName("a task-force task is a member's turn although it has no speaker position")
+    void taskFollowsMembership() throws Exception {
+        config.setMembers(List.of(human("hannah")));
+        assertEquals(GroupHumanMembers.PendingMember.MEMBER, GroupHumanMembers.pendingMember(store, taskOf("hannah")));
+
+        config.setMembers(List.of(human("somebody-else")));
+        assertEquals(GroupHumanMembers.PendingMember.REMOVED, GroupHumanMembers.pendingMember(store, taskOf("hannah")));
+        assertTrue(new GroupHumanMembers.Lookup(store).pendingMemberRemoved(taskOf("hannah")), "and so in the listing");
+
+        when(store.read(anyString(), anyInt())).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertEquals(GroupHumanMembers.PendingMember.UNCHECKED, GroupHumanMembers.pendingMember(store, taskOf("hannah")));
+    }
+
     @Test
     @DisplayName("a configuration that cannot be read says nothing either way: not removed, but unchecked")
     void unreadableIsUncheckedNotRemoved() throws Exception {

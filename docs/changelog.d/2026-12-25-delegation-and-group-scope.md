@@ -27,7 +27,7 @@ Work that changes hands (an agent asking another agent, a sub-agent, a discussio
 
 ### Human turns of people who left the group
 
-- A person taken out of a group while a turn waits on them can no longer read the prompt or answer: `403` with a plain text, and the turn leaves their inbox. While the group's configuration cannot be read, the person is told that their membership could not be checked and to try again; the turn stays in their inbox. Each access decision reads the group once and admits the person only when that one answer is "member". The owner, administrators and approvers see `pendingMemberRemoved` on the pending entry and the approval status (shown in the Manager's inbox) and use the controls they have: cancel, the turn timeout, or an administrator answering for the member. Tie-break deciders and escalation addressees need not be members and are unaffected.
+- A person taken out of a group while a turn waits on them can no longer read the prompt or answer: `403` with a plain text, and the turn leaves their inbox. While the group's configuration cannot be read, the person is told that their membership could not be checked and to try again; the turn stays in their inbox. Each access decision reads the group once and admits the person only when that one answer is "member". The owner, administrators and approvers see `pendingMemberRemoved` on the pending entry and the approval status (shown in the Manager's inbox) and use the controls they have: cancel, the turn timeout, or an administrator answering for the member. A task-force task assigned to the person (`pendingKind: TASK`) is checked like every other turn. Tie-break deciders and escalation addressees need not be members and are unaffected.
 
 ### Check-backs
 

@@ -407,7 +407,7 @@ roster like any agent, but their turn **pauses the discussion**
   see `pendingMemberRemoved: true` on the pending entry and in the approval status (the Manager's inbox says
   so), and end the wait with the controls they already have: cancel the discussion, let `turnTimeout` skip or
   abort the turn, or (an administrator) answer for the member. Without a `turnTimeout` the turn waits until
-  the discussion is cancelled. A tie-break decider and a facilitator's escalation addressee need not be
+  the discussion is cancelled. A task of a task force assigned to the member is such a turn too. A tie-break decider and a facilitator's escalation addressee need not be
   members and are not affected.
 - **Timeouts** (`humanMemberConfig`): `turnTimeout` (ISO-8601; unset = wait
   indefinitely) with `onTimeout: SKIP_TURN` (a SKIPPED entry — "no response from
