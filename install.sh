@@ -3561,6 +3561,10 @@ print_config_summary() {
 # should keep running untouched. Needs neither Docker nor the network.
 repair_permissions() {
   section "Install folder permissions"
+  case "${OSTYPE:-}" in
+    # Git Bash shows invented file modes; the real permissions are Windows' own.
+    msys*|cygwin*) fail "This cannot check Windows permissions. Nothing was changed. Run in PowerShell:\n     .\\\\install.ps1 -RepairPermissions -EddiDir <folder>" ;;
+  esac
   if [[ ! -d "$EDDI_DIR" ]]; then
     fail "There is no install folder at ${EDDI_DIR}. Name the folder EDDI is installed in:\n     EDDI_DIR=/path/to/eddi bash install.sh --repair-permissions"
   fi

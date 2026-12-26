@@ -248,10 +248,14 @@ class InstallDirectoryProtectionTest {
         var run = InstallerScripts.runBash(dir, driver);
         String out = run.output();
         assertFalse(out.contains("NETWORK") || out.contains("DOCKER"), run.toString());
-        if (!WINDOWS) {
+        if (WINDOWS) {
+            // Git Bash cannot see Windows permissions, so it must not report on them.
+            assertTrue(out.contains(".\\install.ps1 -RepairPermissions") && !out.contains("DONE") && !out.contains("Only your account"),
+                    run.toString());
+        } else {
             assertTrue(out.contains("No setting was changed.") && out.contains("DONE"), run.toString());
+            assertTrue(out.contains("There is no install folder at") && out.contains("holds no EDDI installation"), run.toString());
         }
-        assertTrue(out.contains("There is no install folder at") && out.contains("holds no EDDI installation"), run.toString());
         assertEquals("EDDI_PORT=7171\n", Files.readString(eddi.resolve(".eddi-config")));
         assertEquals("EDDI_DATASTORE_TYPE=postgres\n", Files.readString(eddi.resolve(".env")));
         assertEquals(2, Files.list(eddi).count(), "nothing may be added");

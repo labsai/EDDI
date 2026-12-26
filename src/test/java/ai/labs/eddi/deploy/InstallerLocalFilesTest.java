@@ -118,6 +118,46 @@ class InstallerLocalFilesTest {
         assertEquals(shell.split("curl -", -1).length, shell.split("\\n +load_release_checksums\\n", -1).length, "install.sh");
     }
 
+    @Test
+    @DisplayName("without the network, EDDI_LOCAL_FILES=true starts the images already on the machine; otherwise a failed pull stops")
+    void localImagesWhenThePullFails() throws Exception {
+        Path dir = sandbox("local-files-images");
+        var sh = InstallerScripts.runBash(dir, InstallerScripts.shFunctions("start_eddi") + """
+                section() { :; }
+                compose_cmd() { echo "COMPOSE $1" >&2; [[ "$1" != pull ]]; }
+                LOCAL_IMAGE=false
+                WITH_AUTH=false
+                EDDI_PORT=7070
+                EDDI_HTTPS_PORT=7443
+                EDDI_DIR=$PWD
+                EDDI_BIND=''
+                echo offline
+                (EDDI_LOCAL_FILES=true; start_eddi; echo "STARTED=$CONTAINERS_STARTED")
+                echo usual
+                (EDDI_LOCAL_FILES=''; start_eddi; echo "STARTED=$CONTAINERS_STARTED") || echo STOPPED
+                """);
+        assertEquals(0, sh.exit(), sh.toString());
+        checkPull(sh.output());
+
+        var ps = InstallerScripts.runPowerShell(dir, InstallerScripts.psFunctions("Start-Eddi {") + """
+                function Write-Section($t) { }
+                function docker { if ($args -contains 'pull') { $global:LASTEXITCODE = 1 } else { $global:LASTEXITCODE = 0 } }
+                $Local = $false; $WithAuth = $false; $EddiDir = $PSScriptRoot; $ComposeFiles = @('docker-compose.yml')
+                $EddiPort = 7070; $EddiHttpsPort = 7443; $env:EDDI_BIND = ''
+                'offline'; $env:EDDI_LOCAL_FILES = 'true'; Start-Eddi; "STARTED=$($script:ContainersStarted)".ToLower().Replace('started', 'STARTED')
+                'usual'; $env:EDDI_LOCAL_FILES = ''; try { Start-Eddi } catch { "FAIL: $($_.Exception.Message)"; 'STOPPED' }
+                """);
+        assertEquals(0, ps.exit(), ps.toString());
+        checkPull(ps.output());
+    }
+
+    private static void checkPull(String output) {
+        String offline = output.substring(output.indexOf("offline"), output.indexOf("usual"));
+        String usual = output.substring(output.indexOf("usual"));
+        assertTrue(offline.contains("WARN: Could not pull the images") && offline.contains("STARTED=true"), output);
+        assertTrue(usual.contains("FAIL: Failed to pull images") && usual.contains("STOPPED") && !usual.contains("STARTED="), output);
+    }
+
     private static void checkList(String output) {
         String text = output.replace("\r\n", "\n");
         String beside = text.substring(text.indexOf("beside\n"), text.indexOf("missing\n"));

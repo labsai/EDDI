@@ -111,8 +111,8 @@ The installer downloads the released compose files and checks them, also when fi
 name lie beside it. For an offline install, or to use your own copies with a published image, set
 `EDDI_LOCAL_FILES=true`; `--local` does so by itself. When every file it needs lies beside the
 installer, it downloads neither files nor the checksum list; a file that is missing there is
-downloaded and checked. Offline, load the Docker images first (`docker load`): the installer then
-says that it could not pull them and starts the ones already on the machine.
+downloaded and checked. Offline, the Docker images must have been pulled on this machine before: the
+installer then says that it could not pull them and starts the ones it has.
 
 With the default `latest` image, the compose files are downloaded from the newest
 release's tag (looked up through the GitHub API), not from `main`. The wizard
