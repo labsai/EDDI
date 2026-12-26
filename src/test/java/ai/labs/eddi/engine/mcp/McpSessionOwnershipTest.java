@@ -9,6 +9,8 @@ import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.vertx.http.runtime.filters.Filters;
 import io.quarkus.vertx.http.runtime.security.QuarkusHttpUser;
 import io.smallrye.mutiny.Uni;
+import io.vertx.core.AsyncResult;
+import io.vertx.core.Future;
 import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpMethod;
@@ -24,6 +26,7 @@ import java.security.Principal;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -42,11 +45,13 @@ class McpSessionOwnershipTest {
 
     private SimpleMeterRegistry meters;
     private McpSessionOwnership ownership;
+    private long nanos;
 
     @BeforeEach
     void setUp() {
         meters = new SimpleMeterRegistry();
-        ownership = new McpSessionOwnership(true, true, "/mcp", "/", Duration.ofMinutes(30), meters);
+        nanos = 0;
+        ownership = new McpSessionOwnership(true, true, "/mcp", "/", Duration.ofMinutes(30), meters, () -> nanos);
     }
 
     /** One request, with the response it would get. */
@@ -81,6 +86,14 @@ class McpSessionOwnershipTest {
             ArgumentCaptor<Handler<Void>> onHeaders = ArgumentCaptor.forClass(Handler.class);
             verify(context).addHeadersEndHandler(onHeaders.capture());
             onHeaders.getValue().handle(null);
+        }
+
+        /** The exchange ends without an answer, as when the connection is lost. */
+        @SuppressWarnings("unchecked")
+        void endWithoutAnswer() {
+            ArgumentCaptor<Handler<AsyncResult<Void>>> onEnd = ArgumentCaptor.forClass(Handler.class);
+            verify(context).addEndHandler(onEnd.capture());
+            onEnd.getValue().handle(Future.failedFuture("Connection closed"));
         }
 
         /** The identity lazy authentication would produce for this request. */
@@ -298,6 +311,64 @@ class McpSessionOwnershipTest {
         first.answerWithStatus(400);
 
         legacy("mallory", SESSION).assertNotFound();
+    }
+
+    @Test
+    @DisplayName("a first use that ends without an answer leaves no owner behind; one that was accepted stays when its exchange ends")
+    void anUnansweredFirstUseOwnsNothing() {
+        legacy("mallory", SESSION).endWithoutAnswer();
+
+        Exchange opener = legacy("alice", SESSION);
+        opener.assertPassedOn();
+        opener.answerWithStatus(200);
+        opener.endWithoutAnswer();
+
+        assertTrue(ownership.isOwner(SESSION, "alice"));
+        legacy("mallory", SESSION).assertNotFound();
+    }
+
+    @Test
+    @DisplayName("an unconfirmed first use is kept for a minute, however often it is looked up; a confirmed one for as long as it is used")
+    void anUnconfirmedClaimRunsOut() {
+        legacy("mallory", SESSION);
+        for (int i = 0; i < 5; i++) {
+            nanos += Duration.ofSeconds(11).toNanos();
+            legacy("mallory", SESSION).assertPassedOn();
+            legacy("alice", SESSION).assertNotFound();
+        }
+        nanos += Duration.ofSeconds(6).toNanos();
+
+        legacy("alice", SESSION).answerWithStatus(200);
+        for (int i = 0; i < 5; i++) {
+            nanos += Duration.ofMinutes(20).toNanos();
+            assertTrue(ownership.isOwner(SESSION, "alice"));
+        }
+        nanos += Duration.ofMinutes(36).toNanos();
+        assertFalse(ownership.isOwner(SESSION, "alice"));
+    }
+
+    @Test
+    @DisplayName("an accepted request does not take over a record another account made meanwhile, provisional or confirmed")
+    void anAcceptedRequestTakesNothingOver() {
+        for (boolean confirmed : new boolean[]{false, true}) {
+            setUp();
+            Exchange first = legacy("mallory", SESSION);
+            Exchange second = legacy("mallory", SESSION);
+            first.answerWithStatus(404);
+            Exchange opener = legacy("alice", SESSION);
+            if (confirmed) {
+                opener.answerWithStatus(200);
+            }
+
+            second.answerWithStatus(200);
+
+            assertTrue(ownership.isOwner(SESSION, "alice"));
+            if (!confirmed) {
+                opener.answerWithStatus(200);
+            }
+            legacy("alice", SESSION).assertPassedOn();
+            legacy("mallory", SESSION).assertNotFound();
+        }
     }
 
     @Test
