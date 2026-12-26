@@ -687,8 +687,9 @@ public class RestSecretStore implements IRestSecretStore {
                 // Before anything else can fail, and also when there was nothing left to
                 // confirm: a repeat of a call whose answer was lost finds the grant
                 // verified already, and what was cached before the confirmation must
-                // still go.
-                secretResolver.invalidateAll();
+                // still go. This secret only, here and on the other nodes: whatever
+                // uses another secret is left alone.
+                secretResolver.invalidateCache(reference);
             }
             SecretMetadata now = withoutChecksum(secretProvider.getStoredMetadata(reference));
             if (outcome == ISecretProvider.GrantAcceptance.CHANGED) {
@@ -730,6 +731,19 @@ public class RestSecretStore implements IRestSecretStore {
             List<SecretMetadata> accepted = result.confirmed().stream().map(RestSecretStore::withoutChecksum).toList();
             List<SecretMetadata> unresolved = result.unresolved().stream().map(RestSecretStore::withoutChecksum).toList();
             secretResolver.invalidateAll();
+            if (result.interrupted()) {
+                // Each secret is confirmed by its own write, so these are confirmed
+                // although the call failed. They are named here because a repeat finds
+                // them verified and would not name them again.
+                LOGGER.error("Confirming the stored grants stopped on a failure after " + accepted.size() + " secret(s)");
+                return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                        .entity(Map.of("error", "Failed to confirm all stored grants", "accepted", accepted, "unresolved", unresolved, "message",
+                                "The call stopped on a failure after " + accepted.size() + " stored grant(s) were confirmed; they are listed "
+                                        + "under 'accepted' with the lists that now count, and this is the only answer that lists them. "
+                                        + "Repeat the call for the remaining secrets: GET /secretstore/secrets/{tenantId} marks them "
+                                        + "with grantUnverified."))
+                        .build();
+            }
             String message;
             if (!unresolved.isEmpty()) {
                 // Said first: these are still refused, whatever else was confirmed.

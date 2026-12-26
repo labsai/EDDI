@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.impl.VaultSecretProvider.BindingMigration;
+import ai.labs.eddi.secrets.impl.VaultSecretProvider.LastPass;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -36,17 +37,19 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * only after a pass that ran when the period was over has finished (see
  * {@link VaultGrantGuard}). So when a pass reports that one is owed, this class
  * waits for the end of the period and runs it; a pass that could not finish is
- * repeated, further apart each time. While grant lists are owed it goes on
- * hourly (that side ends by itself after one more period); when only sealed
- * values are owed it is left to the next start after the listed waits. A read
- * that meets such a row while the pass is owed asks for it too
- * ({@link #requestLastPass}), which covers a node whose wait was lost. This is
- * a one-off per deployment, so it is a waiting virtual thread and not a stored
- * schedule. A cluster's nodes take turns through
- * {@link VaultSecretProvider#claimLastPass}: a node that finds the pass claimed
- * stands back, and walks the rows itself only if the records then still say a
- * pass is owed. Every write of the pass is guarded on what it read, so a turn
- * taken twice changes nothing.
+ * repeated, further apart each time. While grant lists are owed, or while it
+ * cannot be told whether they are (a pass that failed gives no answer, and
+ * neither does a record that cannot be read), it goes on hourly: it stops only
+ * on "not owed", which the records give once the pass has finished and the
+ * clock one period after the deadline. When only sealed values are owed it is
+ * left to the next start after the listed waits. A read that meets such a row
+ * while the pass is owed asks for it too ({@link #requestLastPass}), which
+ * covers a node whose wait was lost. This is a one-off per deployment, so it is
+ * a waiting virtual thread and not a stored schedule. A cluster's nodes take
+ * turns through {@link VaultSecretProvider#claimLastPass}: a node that finds
+ * the pass claimed stands back, and walks the rows itself only if the records
+ * then still say a pass is owed. Every write of the pass is guarded on what it
+ * read, so a turn taken twice changes nothing.
  * <p>
  * An operator who upgrades should not have to find a secret whose grant is no
  * longer believed by an agent failing: the secrets that need a decision are
@@ -69,6 +72,12 @@ public class VaultBindingMigration {
 
     private final VaultSecretProvider vault;
     private final AtomicBoolean running = new AtomicBoolean();
+
+    /** Whether the current run of failed passes has been logged already. */
+    private volatile boolean failureLogged;
+
+    /** What the last pass reported, so that a repeat does not log it again. */
+    private volatile List<String> lastReport = List.of();
 
     /** Before this, a read's request for the pass is not followed. */
     private volatile Instant noRequestBefore = Instant.MIN;
@@ -148,22 +157,27 @@ public class VaultBindingMigration {
      */
     void runUntilSettled() {
         int repeats = 0;
-        boolean grantListsOwed = false;
+        failureLogged = false;
+        lastReport = List.of();
         BindingMigration result = runAndReport();
-        while (result == null || result.nextPassDue() != null) {
-            Instant now = vault.bindingClock();
-            if (result != null) {
-                grantListsOwed = result.grantWindowEnds() != null;
+        while (true) {
+            // A pass that did not finish says nothing about the grant lists, so the
+            // records are asked; and what cannot be told is not "nothing owed".
+            LastPass grantLists = result != null ? result.grantLists() : grantLists();
+            if (result != null && result.nextPassDue() == null && grantLists == LastPass.NOT_OWED) {
+                return;
             }
+            Instant now = vault.bindingClock();
             Duration wait;
-            if (result != null && result.nextPassDue().isAfter(now)) {
+            if (result != null && result.nextPassDue() != null && result.nextPassDue().isAfter(now)) {
                 wait = Duration.between(now, result.nextPassDue());
             } else if (repeats < RETRY_AFTER.size()) {
                 wait = RETRY_AFTER.get(repeats++);
-            } else if (grantListsOwed) {
-                // Nothing reads a secret nobody uses, so nothing else would ask for
-                // this pass before those lists are refused. It ends by itself: one
-                // period after the deadline no pass is owed for grant lists.
+            } else if (grantLists != LastPass.NOT_OWED) {
+                // Owed, or not known. Nothing reads a secret nobody uses, so nothing
+                // else would ask for this pass before those lists are refused. It
+                // stops on "not owed" only, which the records give once the pass has
+                // finished, and the clock one period after the deadline.
                 wait = RETRY_AFTER.getLast();
             } else {
                 noRequestBefore = now.plus(Duration.ofHours(1));
@@ -177,7 +191,7 @@ public class VaultBindingMigration {
                     // Another node is at it. Look again when it is likely done, and
                     // walk the rows only if the records still say a pass is owed.
                     sleeper.accept(CLAIMED_ELSEWHERE);
-                    if (!vault.lastPassOwed()) {
+                    if (vault.lastPass() == LastPass.NOT_OWED) {
                         return;
                     }
                 }
@@ -196,17 +210,39 @@ public class VaultBindingMigration {
     BindingMigration runAndReport() {
         try {
             BindingMigration result = vault.migrateBindings();
-            for (String line : report(result, vault.unboundDataRetired())) {
-                if (line.startsWith("[SECURITY]")) {
-                    LOGGER.error(line);
-                } else {
-                    LOGGER.info(line);
+            List<String> lines = report(result, vault.unboundDataRetired());
+            // A repeat that has nothing new to say says nothing.
+            if (!lines.equals(lastReport)) {
+                lastReport = lines;
+                for (String line : lines) {
+                    if (line.startsWith("[SECURITY]")) {
+                        LOGGER.error(line);
+                    } else {
+                        LOGGER.info(line);
+                    }
                 }
             }
+            failureLogged = false;
             return result;
         } catch (SecretProviderException | RuntimeException e) {
-            LOGGER.warnf("[VAULT] The binding migration did not finish and is repeated: %s", sanitize(e.getMessage()));
+            // Once per run of failures: the repeats may go on for hours.
+            if (failureLogged) {
+                LOGGER.debugf("[VAULT] The binding migration did not finish again: %s", sanitize(e.getMessage()));
+            } else {
+                failureLogged = true;
+                LOGGER.warnf("[VAULT] The binding migration did not finish and is repeated until it does: %s", sanitize(e.getMessage()));
+            }
             return null;
+        }
+    }
+
+    /** The records' answer for the grant lists; a missing one is "unknown". */
+    private LastPass grantLists() {
+        try {
+            LastPass answer = vault.grantListsLastPass();
+            return answer == null ? LastPass.UNKNOWN : answer;
+        } catch (RuntimeException e) {
+            return LastPass.UNKNOWN;
         }
     }
 

@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets.impl;
 
 import ai.labs.eddi.secrets.impl.VaultSecretProvider.BindingMigration;
+import ai.labs.eddi.secrets.impl.VaultSecretProvider.LastPass;
 import ai.labs.eddi.secrets.model.SecretReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -161,12 +162,52 @@ class VaultBindingMigrationTest {
     }
 
     @Test
+    @DisplayName("when every pass fails, the worker does not take the missing answer for 'nothing owed': it goes on hourly until the records say so")
+    void aMissingAnswerIsNotNothingOwed() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(true);
+        // The store is unreachable: no pass finishes, and the records cannot be read.
+        when(vault.migrateBindings()).thenThrow(new IllegalStateException("store unreachable"));
+        LastPass unknown = LastPass.UNKNOWN;
+        // Seven times unknown, then the store is back and the records say the pass
+        // has been done (by another node, or the clock ran out).
+        when(vault.grantListsLastPass()).thenReturn(unknown, unknown, unknown, unknown, unknown, unknown, unknown, LastPass.NOT_OWED);
+        List<Duration> waits = new ArrayList<>();
+        VaultBindingMigration migration = runner(vault, waits);
+
+        migration.runUntilSettled();
+
+        List<Duration> expected = new ArrayList<>(VaultBindingMigration.RETRY_AFTER);
+        expected.addAll(List.of(Duration.ofHours(1), Duration.ofHours(1)));
+        assertEquals(expected, waits, "the listed waits, then the longest one, and never a wait of nothing");
+        verify(vault, times(8)).migrateBindings();
+    }
+
+    @Test
+    @DisplayName("a pass that finished but could not tell whether grant lists are owed is repeated, too")
+    void anUnknownAnswerFromAFinishedPassIsRepeated() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(true);
+        BindingMigration unknown = new BindingMigration(0, List.of(), null, 0, 0, null, LATER, LastPass.UNKNOWN);
+        when(vault.migrateBindings()).thenReturn(unknown, unknown, unknown, unknown, unknown, unknown, unknown, SETTLED);
+        List<Duration> waits = new ArrayList<>();
+
+        runner(vault, waits).runUntilSettled();
+
+        assertEquals(7, waits.size());
+        assertEquals(Duration.ofHours(1), waits.getLast());
+        verify(vault, times(8)).migrateBindings();
+    }
+
+    @Test
     @DisplayName("while another node holds the pass this one stands back, then looks whether anything is left")
     void standsBackForAnotherNode() throws Exception {
         VaultSecretProvider vault = mock(VaultSecretProvider.class);
         when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
         when(vault.claimLastPass()).thenReturn(false);
-        when(vault.lastPassOwed()).thenReturn(true);
+        when(vault.lastPass()).thenReturn(LastPass.OWED);
         when(vault.migrateBindings()).thenReturn(owedAt(LATER), SETTLED);
         List<Duration> waits = new ArrayList<>();
 
@@ -182,7 +223,7 @@ class VaultBindingMigrationTest {
         VaultSecretProvider vault = mock(VaultSecretProvider.class);
         when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
         when(vault.claimLastPass()).thenReturn(false);
-        when(vault.lastPassOwed()).thenReturn(false);
+        when(vault.lastPass()).thenReturn(LastPass.NOT_OWED);
         when(vault.migrateBindings()).thenReturn(owedAt(LATER));
 
         runner(vault, new ArrayList<>()).runUntilSettled();

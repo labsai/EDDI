@@ -595,12 +595,22 @@ public interface ISecretProvider {
      * What a confirmation of several stored grants did.
      *
      * @param confirmed
-     *            the secrets whose grant was confirmed by this call
+     *            the secrets whose grant was confirmed by this call, each with the
+     *            two lists exactly as they were confirmed (taken at the write, not
+     *            read again afterwards)
      * @param unresolved
      *            the secrets that needed confirming and were not: a list changed
      *            while the call ran. They are still not handed out
+     * @param interrupted
+     *            whether the call stopped on a failure after it had confirmed
+     *            {@code confirmed}: secrets it did not reach still need confirming
      */
-    record StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved) {
+    record StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved, boolean interrupted) {
+
+        /** A call that went through. */
+        public StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved) {
+            this(confirmed, unresolved, false);
+        }
     }
 
     /**

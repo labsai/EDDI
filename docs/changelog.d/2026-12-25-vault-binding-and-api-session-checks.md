@@ -193,6 +193,22 @@ Confirming one grant drops cached values before the grant is read back, and also
 a repeated call finds it verified already. The legacy SSE transport's first-use rule is
 documented. The Secrets page uses the shared `Button`.
 
+**14. The worker's question has three answers; a confirmation answers with what it wrote.**
+Whether a last pass over the grant lists is still owed is now asked in two ways. A read
+keeps its answer at once and stays closed when the record cannot be read. Whoever runs
+the pass gets `OWED`, `NOT_OWED` or `UNKNOWN` (`VaultSecretProvider.LastPass`): a pass
+that failed, or a record that could not be read, is `UNKNOWN`, and the pass then goes on
+at its longest interval (hourly) instead of stopping. It stops only on `NOT_OWED`, which
+comes from the record of the last pass or from the clock (twice the period). A repeat
+logs a failure once per run of failures and a report only when it differs from the last.
+`POST …/admin/accept-stored-grants` answers with each grant exactly as it was confirmed
+(taken at the write, not read again). Each secret is confirmed by its own write, so a
+call that fails part-way now answers `500` and still lists what it had confirmed, since
+a repeat finds those verified and does not name them; the restore guide says so and
+points to the `[SECURITY]` log lines for an answer that was lost.
+`POST …/{key}/grant/accept` drops the cached value and grant of that one secret, on
+every node, with the existing single-secret event, instead of everything.
+
 ### Design decisions
 
 - **Time, not membership, ends the window, and a pass, not the clock, starts the

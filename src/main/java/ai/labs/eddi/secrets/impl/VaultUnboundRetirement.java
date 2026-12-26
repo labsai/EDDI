@@ -190,16 +190,21 @@ final class VaultUnboundRetirement {
         }
     }
 
-    /** When the last pass is due, while it is still owed and a record exists. */
+    /**
+     * When the last pass is due, while it is still owed and a record exists.
+     *
+     * @throws RuntimeException
+     *             when the record cannot be read: whoever runs the pass must not
+     *             take that for "nothing owed"
+     */
     Optional<Instant> lastPassDue() {
-        try {
-            VaultStateMarker.Read read = marker.read();
-            if (explicitSetting().isPresent() || !read.present() || finished(read.since())) {
-                return Optional.empty();
-            }
-            return Optional.of(read.since().plus(settlePeriod.get()));
-        } catch (RuntimeException e) {
+        if (explicitSetting().isPresent()) {
             return Optional.empty();
         }
+        VaultStateMarker.Read read = marker.read();
+        if (!read.present() || finished(read.since())) {
+            return Optional.empty();
+        }
+        return Optional.of(read.since().plus(settlePeriod.get()));
     }
 }

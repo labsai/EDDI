@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding.Field;
 import ai.labs.eddi.secrets.crypto.VaultSaltManager;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -543,11 +544,53 @@ class VaultGrantBindingTest {
             now = now.plus(Duration.ofMinutes(5));
             assertTrue(vault.claimLastPass(), "the holder's own repeat is not turned away");
             assertFalse(second.claimLastPass());
-            assertTrue(second.lastPassOwed(), "and it can tell without walking the rows that the pass is still owed");
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.lastPass(),
+                    "and it can tell without walking the rows that the pass is still owed");
 
             now = now.plus(Duration.ofMinutes(11));
             assertTrue(second.claimLastPass(), "a claim nobody renewed is taken over");
             assertFalse(vault.claimLastPass());
+        }
+
+        @Test
+        @DisplayName("while the records cannot be read a read is refused, but whoever runs the pass is told 'unknown', never 'nothing owed'")
+        void anUnreadableRecordIsUnknownToTheWorkerAndClosedToARead() throws Exception {
+            VaultSecretProvider second = node();
+            second.resolve(KEY);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, List.of("api.example.com", "eu.example.com"));
+            afterThePeriod();
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.grantListsLastPass());
+
+            persistence.metaReadFailure = new PersistenceException("store unreachable");
+
+            assertEquals(VaultSecretProvider.LastPass.UNKNOWN, second.grantListsLastPass());
+            assertEquals(VaultSecretProvider.LastPass.UNKNOWN, second.lastPass());
+            assertThrows(ISecretProvider.SecretProviderException.class, () -> second.resolve(KEY), "the read decision stays closed");
+
+            persistence.metaReadFailure = null;
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.grantListsLastPass(), "and the pass is still owed when the store is back");
+            var last = second.migrateBindings();
+            assertEquals(1, last.grantsTagged());
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, last.grantLists());
+            assertEquals("s3cret", second.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("what is not owed is said from the records or the clock: enforce, a recorded last pass, twice the period")
+        void notOwedIsStoredOrComputed() throws Exception {
+            assertEquals(VaultSecretProvider.LastPass.OWED, vault.grantListsLastPass(), "the period is running");
+            afterThePeriod();
+            vault.migrateBindings();
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, node().grantListsLastPass(), "recorded");
+
+            persistence.meta.remove(VaultGrantGuard.FINAL_META_KEY);
+            afterTheWindow();
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, node().grantListsLastPass(), "twice the period has passed");
+
+            VaultSecretProvider enforcing = node();
+            enforcing.grantBinding = "enforce";
+            now = START;
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, enforcing.grantListsLastPass());
         }
 
         @Test
@@ -593,6 +636,74 @@ class VaultGrantBindingTest {
             afterTheWindow();
 
             assertRefused(vault);
+        }
+    }
+
+    @Nested
+    @DisplayName("confirming every stored grant at once")
+    class BulkConfirmation {
+
+        private final SecretReference other = new SecretReference(TENANT, "second");
+
+        @BeforeEach
+        void twoSecretsNeedConfirming() throws Exception {
+            vault.store(other, "v", null, List.of("agent-b"), List.of("b.example.com"));
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.stripTags(TENANT, other.keyName());
+            afterTheWindow();
+        }
+
+        @Test
+        @DisplayName("the answer names each grant as it was confirmed, also when a list is changed right after its confirmation")
+        void theAnswerIsWhatWasConfirmed() throws Exception {
+            // Something that writes no tags changes the first confirmed secret's
+            // hosts while the call is still going through the others.
+            String[] changed = new String[1];
+            persistence.afterNextConfirm = () -> {
+                changed[0] = persistence.secrets.values().stream().filter(row -> row.getAllowedAgentsTag() != null).findFirst().orElseThrow()
+                        .getKeyName();
+                persistence.writeListWithoutTag(TENANT, changed[0], Field.HOSTS, List.of("elsewhere.example.net"));
+            };
+
+            var result = vault.acceptStoredGrants(null, null);
+
+            assertEquals(2, result.confirmed().size());
+            assertFalse(result.interrupted());
+            var first = result.confirmed().stream().filter(metadata -> metadata.keyName().equals(changed[0])).findFirst().orElseThrow();
+            assertFalse(first.allowedHosts().contains("elsewhere.example.net"), "the answer is the record of what was confirmed");
+            assertTrue(vault.isGrantUnverified(new SecretReference(TENANT, changed[0])), "and the later change is not covered by it");
+        }
+
+        @Test
+        @DisplayName("a call that fails part-way still says what it had confirmed; the repeat confirms the rest and lists only that")
+        void anInterruptedCallNamesWhatItConfirmed() throws Exception {
+            persistence.afterNextConfirm = () -> persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            var interrupted = vault.acceptStoredGrants(null, null);
+
+            assertTrue(interrupted.interrupted());
+            assertEquals(1, interrupted.confirmed().size());
+            String done = interrupted.confirmed().getFirst().keyName();
+            assertFalse(vault.isGrantUnverified(new SecretReference(TENANT, done)));
+
+            var repeat = vault.acceptStoredGrants(null, null);
+
+            assertFalse(repeat.interrupted());
+            assertEquals(1, repeat.confirmed().size());
+            assertNotEquals(done, repeat.confirmed().getFirst().keyName());
+            assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("a call that fails before it confirmed anything fails as a whole")
+        void aCallThatConfirmedNothingFails() {
+            persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            assertThrows(ISecretProvider.SecretProviderException.class, () -> vault.acceptStoredGrants(null, null));
         }
     }
 

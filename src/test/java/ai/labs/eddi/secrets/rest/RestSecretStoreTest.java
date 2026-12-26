@@ -771,7 +771,9 @@ class RestSecretStoreTest {
         SecretMetadata answered = (SecretMetadata) body.get("secret");
         assertEquals(List.of("api.example.com"), answered.allowedHosts());
         assertNull(answered.checksum(), "the checksum is withheld here as everywhere else");
-        verify(secretResolver).invalidateAll();
+        // This secret only: what uses another secret keeps its clients and caches.
+        verify(secretResolver).invalidateCache(CHANGED_KEY);
+        verify(secretResolver, never()).invalidateAll();
     }
 
     @Test
@@ -791,6 +793,7 @@ class RestSecretStoreTest {
         assertTrue(String.valueOf(body.get("error")).contains("Nothing was confirmed"), String.valueOf(body));
         assertEquals("grantChanged", body.get("conflict"));
         verify(secretResolver, never()).invalidateAll();
+        verify(secretResolver, never()).invalidateCache(any());
     }
 
     @Test
@@ -805,7 +808,7 @@ class RestSecretStoreTest {
 
         InOrder first = inOrder(secretProvider, secretResolver);
         first.verify(secretProvider).acceptStoredGrant(CHANGED_KEY, null);
-        first.verify(secretResolver).invalidateAll();
+        first.verify(secretResolver).invalidateCache(CHANGED_KEY);
         first.verify(secretProvider).getStoredMetadata(CHANGED_KEY);
 
         // The administrator repeats the call: nothing is left to confirm, and what
@@ -813,7 +816,8 @@ class RestSecretStoreTest {
         doReturn(new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", List.of("*"), null)).when(secretProvider)
                 .getStoredMetadata(CHANGED_KEY);
         assertEquals(200, rest.acceptStoredGrant("default", "changed", null).getStatus());
-        verify(secretResolver, times(2)).invalidateAll();
+        verify(secretResolver, times(2)).invalidateCache(CHANGED_KEY);
+        verify(secretResolver, never()).invalidateAll();
     }
 
     @Test
@@ -871,6 +875,27 @@ class RestSecretStoreTest {
         assertEquals(List.of("b"), unresolved.stream().map(SecretMetadata::keyName).toList());
         assertTrue(unresolved.stream().allMatch(metadata -> metadata.checksum() == null));
         assertTrue(String.valueOf(body.get("message")).startsWith("1 secret(s) changed while"), String.valueOf(body.get("message")));
+        verify(secretResolver).invalidateAll();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a bulk confirmation that failed part-way answers 500 and still names what it confirmed, and drops cached values")
+    void acceptStoredGrants_interruptedStillNamesWhatWasConfirmed() throws Exception {
+        when(secretProvider.acceptStoredGrants(null, null)).thenReturn(new ISecretProvider.StoredGrantConfirmations(
+                List.of(new SecretMetadata("default", "a", Instant.now(), null, null, "h1:x", "d", List.of("*"), List.of("api.example.com"))),
+                List.of(), true));
+
+        Response resp = rest.acceptStoredGrants();
+
+        assertEquals(500, resp.getStatus());
+        Map<String, Object> body = (Map<String, Object>) resp.getEntity();
+        List<SecretMetadata> accepted = (List<SecretMetadata>) body.get("accepted");
+        assertEquals(List.of("a"), accepted.stream().map(SecretMetadata::keyName).toList());
+        assertEquals(List.of("api.example.com"), accepted.getFirst().allowedHosts());
+        assertNull(accepted.getFirst().checksum());
+        String message = String.valueOf(body.get("message"));
+        assertTrue(message.contains("1 stored grant(s) were confirmed") && message.contains("Repeat the call"), message);
         verify(secretResolver).invalidateAll();
     }
 

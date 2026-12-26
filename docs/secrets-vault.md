@@ -576,10 +576,18 @@ leave the tags valid.
   note naming the call). The Manager's access dialog shows both lists and sends both
   for such a secret, so one save there settles it. After restoring the secrets from
   another copy, `POST /secretstore/secrets/admin/accept-stored-grants` confirms every
-  secret in one call and returns the lists that now count (`accepted`), so you can
-  read through them, and separately the secrets it could not confirm because a list
+  secret in one call and returns, under `accepted`, each secret it confirmed with the
+  two lists exactly as it confirmed them (taken when the confirmation was written, so
+  a list changed a moment later does not show up there; such a secret is marked for
+  review again), and separately the secrets it could not confirm because a list
   changed while it ran (`unresolved`): those are still not handed out and need
-  confirming one by one. A confirmation is one decision on both lists: either the
+  confirming one by one. Each secret is confirmed on its own. If the call fails
+  part-way it answers `500` and still lists under `accepted` what it had confirmed
+  by then; repeat it for the rest. A repeat lists only what it confirms itself, so
+  keep the first answer: it is the only one that names those secrets. If an answer
+  is lost altogether (the connection dropped), the server log has one `[SECURITY]`
+  line per confirmed secret with both lists, and `GET /secretstore/secrets/{tenantId}`
+  shows every grant as it now stands. A confirmation is one decision on both lists: either the
   stored pair is the pair that was reviewed and both are confirmed, or neither is.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
   is damaged, missing, or does not open with the node's master key), tagged secrets are

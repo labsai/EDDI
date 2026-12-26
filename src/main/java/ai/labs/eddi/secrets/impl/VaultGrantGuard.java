@@ -9,6 +9,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding.Field;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding.State;
 import ai.labs.eddi.secrets.model.EncryptedDek;
+import ai.labs.eddi.secrets.impl.VaultSecretProvider.LastPass;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -143,11 +144,11 @@ final class VaultGrantGuard {
      * @param windowEnds
      *            when the period ends and the last pass is due; null once refusals
      *            have started, or when no window is used
-     * @param lastPassOwed
-     *            whether the last pass has still to run (or to be repeated): the
-     *            period is running, or it ended and this pass could not finish
+     * @param lastPass
+     *            whether the last pass has still to run (or to be repeated), as
+     *            {@link #lastPass()} answers it after this pass
      */
-    record Sweep(int rows, int tagged, List<Unverified> refused, Instant windowEnds, boolean lastPassOwed) {
+    record Sweep(int rows, int tagged, List<Unverified> refused, Instant windowEnds, LastPass lastPass) {
     }
 
     /**
@@ -205,13 +206,44 @@ final class VaultGrantGuard {
     }
 
     /**
-     * Whether a list without a valid tag is still accepted: the period is running,
-     * or it ended and the last pass has not finished. Reads the records, walks no
-     * rows.
+     * Whether the last pass has still to run: the question of whoever runs it, kept
+     * apart from the decision about a row that is being read.
+     * <p>
+     * A read must have an answer at once, so when the records cannot be read it
+     * refuses ({@link #finished}). The pass has no such need, and for it "cannot
+     * tell" must not become "nothing left to do": it would stop, and a list on a
+     * secret nobody reads would then wait untagged until it is refused. So this
+     * answers {@link LastPass#UNKNOWN} whenever a record could not be read, and
+     * {@link LastPass#NOT_OWED} only from what the records or the clock say. Reads
+     * the records, walks no rows, never throws.
      */
-    boolean lastPassOwed() {
-        Checker checker = checker();
-        return checker != null && phase(mode.get(), checker.window()) != Phase.CLOSED;
+    LastPass lastPass() {
+        if (mode.get() != Mode.AUTO) {
+            return LastPass.NOT_OWED;
+        }
+        try {
+            Window known = window();
+            if (!known.supported() || !known.since().isAfter(CLOSED)) {
+                return LastPass.NOT_OWED;
+            }
+            Instant now = clock.get();
+            Instant periodEnds = known.since().plus(settlePeriod.get());
+            if (now.isBefore(periodEnds)) {
+                return LastPass.OWED;
+            }
+            if (!now.isBefore(periodEnds.plus(settlePeriod.get())) || known.since().equals(finishedFor)) {
+                return LastPass.NOT_OWED;
+            }
+            VaultStateMarker.Read read = finalMarker.read();
+            if (read.unreadable() || read.present() && !read.since().isBefore(known.since())) {
+                finishedFor = known.since();
+                return LastPass.NOT_OWED;
+            }
+            return LastPass.OWED;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("[VAULT] Whether a last pass over the grant lists is owed cannot be told right now: %s", sanitize(e.getMessage()));
+            return LastPass.UNKNOWN;
+        }
     }
 
     // ─── Tags for writers ───
@@ -362,7 +394,7 @@ final class VaultGrantGuard {
         int tagged = 0;
         List<Unverified> refused = new ArrayList<>();
         if (current == Mode.OFF) {
-            return new Sweep(0, 0, refused, null, false);
+            return new Sweep(0, 0, refused, null, LastPass.NOT_OWED);
         }
         Checker checker = checker();
         // Decided before the first row: a pass counts as the last one only when
@@ -400,9 +432,11 @@ final class VaultGrantGuard {
         if (lastPass && complete) {
             recordLastPass(checker.window());
         }
-        Phase now = checker == null ? Phase.CLOSED : phase(current, checker.window());
-        Instant windowEnds = now == Phase.CLOSED ? null : checker.window().since().plus(settlePeriod.get());
-        return new Sweep(rows, tagged, refused, windowEnds, now != Phase.CLOSED);
+        // Asked the worker's way, not the read's: a record that cannot be read just
+        // now leaves the pass owed-or-unknown instead of calling it done.
+        LastPass after = lastPass();
+        Instant windowEnds = after == LastPass.NOT_OWED || checker == null ? null : checker.window().since().plus(settlePeriod.get());
+        return new Sweep(rows, tagged, refused, windowEnds, after);
     }
 
     /**
@@ -429,8 +463,20 @@ final class VaultGrantGuard {
         }
     }
 
-    /** What a confirmation of several rows did. */
-    record Confirmed(List<Unverified> confirmed, List<Unverified> unresolved) {
+    /**
+     * What a confirmation of several rows did.
+     *
+     * @param confirmed
+     *            the rows whose tags this call wrote, each with the lists the tags
+     *            were written for: captured at the write, not read again, so they
+     *            are what was confirmed even if a list has changed since
+     * @param unresolved
+     *            the rows that needed confirming and were not, as stored now
+     * @param interruptedBy
+     *            the failure that ended the call before every row was looked at;
+     *            null when it went through
+     */
+    record Confirmed(List<EncryptedSecret> confirmed, List<EncryptedSecret> unresolved, RuntimeException interruptedBy) {
     }
 
     /**
@@ -448,8 +494,23 @@ final class VaultGrantGuard {
      */
     Confirmed acceptStored(String tenantId, String keyName) throws GrantIntegrityException {
         Checker checker = requireChecker();
-        List<Unverified> confirmed = new ArrayList<>();
-        List<Unverified> unresolved = new ArrayList<>();
+        List<EncryptedSecret> confirmed = new ArrayList<>();
+        List<EncryptedSecret> unresolved = new ArrayList<>();
+        try {
+            confirmInto(checker, tenantId, keyName, confirmed, unresolved);
+        } catch (RuntimeException e) {
+            if (confirmed.isEmpty()) {
+                throw e;
+            }
+            // Each row is its own write, so some are confirmed already. The caller
+            // has to learn which: a repeat would skip them as verified.
+            return new Confirmed(confirmed, unresolved, e);
+        }
+        return new Confirmed(confirmed, unresolved, null);
+    }
+
+    private void confirmInto(Checker checker, String tenantId, String keyName, List<EncryptedSecret> confirmed,
+                             List<EncryptedSecret> unresolved) {
         for (String tenant : tenantId == null ? tenants() : List.of(tenantId)) {
             List<EncryptedSecret> rows = tenantId != null && keyName != null
                     ? persistence.findSecret(tenant, keyName).map(List::of).orElseGet(List::of)
@@ -460,23 +521,21 @@ final class VaultGrantGuard {
                 if (agents == State.VALID && hosts == State.VALID) {
                     continue;
                 }
-                Unverified entry = new Unverified(row.getTenantId(), row.getKeyName(), agents, hosts, row.getAllowedAgents(),
-                        row.getAllowedHosts());
                 if (confirm(checker.key(), row)) {
-                    confirmed.add(entry);
+                    // The row as it was read: the guarded write landed only because
+                    // the stored lists were still these.
+                    confirmed.add(row);
                 } else {
                     // Lost to a change. If that change left the row verified (a grant edit
                     // of this version), there is nothing left to do; otherwise it is said.
                     EncryptedSecret now = persistence.findSecret(row.getTenantId(), row.getKeyName()).orElse(null);
                     if (now != null && !(check(checker.key(), Field.AGENTS, now) == State.VALID
                             && check(checker.key(), Field.HOSTS, now) == State.VALID)) {
-                        unresolved.add(new Unverified(now.getTenantId(), now.getKeyName(), State.MISMATCH, State.MISMATCH,
-                                now.getAllowedAgents(), now.getAllowedHosts()));
+                        unresolved.add(now);
                     }
                 }
             }
         }
-        return new Confirmed(confirmed, unresolved);
     }
 
     /**

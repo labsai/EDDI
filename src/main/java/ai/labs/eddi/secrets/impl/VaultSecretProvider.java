@@ -797,19 +797,23 @@ public class VaultSecretProvider implements ISecretProvider {
         ensureAvailable();
         try {
             VaultGrantGuard.Confirmed result = grantGuard.acceptStored(tenantId, keyName);
-            return new StoredGrantConfirmations(storedMetadataOf(result.confirmed()), storedMetadataOf(result.unresolved()));
+            if (result.interruptedBy() != null) {
+                errorCounter.increment();
+                LOGGER.errorf(result.interruptedBy(), "[VAULT] Confirming the stored grants stopped after %d secret(s)", result.confirmed().size());
+            }
+            return new StoredGrantConfirmations(grantsOf(result.confirmed()), grantsOf(result.unresolved()), result.interruptedBy() != null);
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not confirm the stored grants", e);
         }
     }
 
-    private List<SecretMetadata> storedMetadataOf(List<VaultGrantGuard.Unverified> rows) {
-        List<SecretMetadata> metadata = new ArrayList<>();
-        for (VaultGrantGuard.Unverified row : rows) {
-            persistence.findSecret(row.tenantId(), row.keyName()).map(VaultSecretProvider::metadataOf).ifPresent(metadata::add);
-        }
-        return metadata;
+    /**
+     * The rows as the guard holds them, nothing read again: for a confirmed row
+     * these are the lists its tags were written for.
+     */
+    private static List<SecretMetadata> grantsOf(List<EncryptedSecret> rows) {
+        return rows.stream().map(VaultSecretProvider::metadataOf).toList();
     }
 
     @Override
@@ -853,10 +857,21 @@ public class VaultSecretProvider implements ISecretProvider {
      *            decides, values are still left, or that pass has run
      * @param nextPassDue
      *            when this pass should run again because a last pass is owed (in
-     *            the past when it was due and could not finish); null when none is
+     *            the past when it was due and could not finish, or when that could
+     *            not be told); null when none is
+     * @param grantLists
+     *            whether a last pass over the grant lists is still owed after this
+     *            one
      */
     public record BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
-            int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue) {
+            int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue, LastPass grantLists) {
+
+        /** A pass whose answer about the grant lists follows from its window. */
+        public BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
+                int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue) {
+            this(grantsTagged, grantsRefused, grantWindowEnds, unboundResealed, unboundLeft, unboundRetiresAt, nextPassDue,
+                    grantWindowEnds != null ? LastPass.OWED : LastPass.NOT_OWED);
+        }
 
         /** A pass after which no last pass is owed. */
         public BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
@@ -903,11 +918,20 @@ public class VaultSecretProvider implements ISecretProvider {
                     ? unboundRetirement.recordClean(started).filter(clean -> !clean.retired()).map(VaultUnboundRetirement.Clean::lastPassDue)
                             .orElse(null)
                     : null;
-            Instant unboundDue = unboundRetirement.lastPassDue().orElse(null);
-            Instant grantsDue = grants.lastPassOwed() ? grants.windowEnds() : null;
+            Instant unboundDue;
+            try {
+                unboundDue = unboundRetirement.lastPassDue().orElse(null);
+            } catch (RuntimeException e) {
+                unboundDue = started; // Cannot tell: asked again, like a pass that was due.
+            }
+            Instant grantsDue = switch (grants.lastPass()) {
+                case OWED -> grants.windowEnds();
+                case UNKNOWN -> grants.windowEnds() != null ? grants.windowEnds() : started;
+                case NOT_OWED -> null;
+            };
             Instant nextPassDue = grantsDue == null || unboundDue != null && unboundDue.isBefore(grantsDue) ? unboundDue : grantsDue;
             return new BindingMigration(grants.tagged(), grants.refused().stream().map(VaultGrantGuard.Unverified::reference).toList(),
-                    grants.windowEnds(), resealed, left, retiresAt, nextPassDue);
+                    grants.windowEnds(), resealed, left, retiresAt, nextPassDue, grants.lastPass());
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("The vault's binding migration did not finish; it runs again at the next start", e);
@@ -954,13 +978,39 @@ public class VaultSecretProvider implements ISecretProvider {
         }
     }
 
+    /** The answer to "is a last pass still owed?", for whoever runs it. */
+    public enum LastPass {
+        /** The period is running, or it ended and the pass has not finished. */
+        OWED,
+        /** The records, or the clock, say that none is. */
+        NOT_OWED,
+        /** A record could not be read. Never taken for {@link #NOT_OWED}. */
+        UNKNOWN
+    }
+
     /**
      * Whether a last pass is still owed, for grant lists or for sealed values.
      * Reads the records only: what a node asks after it stood back for another one,
-     * before it walks every row itself.
+     * before it walks every row itself. Never throws.
      */
-    public boolean lastPassOwed() {
-        return grantGuard.lastPassOwed() || unboundRetirement.lastPassDue().isPresent();
+    public LastPass lastPass() {
+        LastPass grants = grantGuard.lastPass();
+        if (grants == LastPass.OWED) {
+            return LastPass.OWED;
+        }
+        try {
+            if (unboundRetirement.lastPassDue().isPresent()) {
+                return LastPass.OWED;
+            }
+        } catch (RuntimeException e) {
+            return LastPass.UNKNOWN;
+        }
+        return grants;
+    }
+
+    /** As {@link #lastPass()}, for the grant lists alone. Never throws. */
+    public LastPass grantListsLastPass() {
+        return grantGuard.lastPass();
     }
 
     /** The time the two migrations go by. */

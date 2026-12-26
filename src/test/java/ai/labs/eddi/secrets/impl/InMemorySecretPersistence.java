@@ -295,8 +295,16 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         }
         stored.setAllowedAgentsTag(newAgentsTag);
         stored.setAllowedHostsTag(newHostsTag);
+        Runnable after = afterNextConfirm;
+        afterNextConfirm = null;
+        if (after != null) {
+            after.run();
+        }
         return true;
     }
+
+    /** Runs once, right after the next confirmation that was written. */
+    Runnable afterNextConfirm;
 
     @Override
     public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,

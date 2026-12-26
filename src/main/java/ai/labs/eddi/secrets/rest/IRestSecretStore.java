@@ -247,7 +247,10 @@ public interface IRestSecretStore {
     @RolesAllowed("eddi-admin")
     @Operation(summary = "Confirm the stored grants of all secrets",
                description = "Confirms allowedAgents and allowedHosts as stored for every secret marked grantUnverified, in every "
-                       + "tenant, and returns them. Use after restoring secrets from another copy; review the returned lists.")
+                       + "tenant, and returns them with the lists exactly as confirmed. Use after restoring secrets from another "
+                       + "copy; review the returned lists. Each secret is confirmed on its own: a call that fails part-way "
+                       + "answers 500 and still lists under 'accepted' what it had confirmed; a repeat lists only what it "
+                       + "confirms itself.")
     Response acceptStoredGrants();
 
     /**
