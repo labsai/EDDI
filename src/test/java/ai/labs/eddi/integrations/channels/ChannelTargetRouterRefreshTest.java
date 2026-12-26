@@ -852,6 +852,11 @@ class ChannelTargetRouterRefreshTest {
             assertEquals("locked-target", result.target().getName());
             assertEquals("xoxb-leg", result.legacyBotToken());
             assertEquals("sign-leg", result.legacySigningSecret());
+
+            // What the adoption of an older thread mapping goes by, in a channel only a
+            // legacy connector serves.
+            assertTrue(router.isChannelOwned("slack", CHANNEL_ID));
+            assertEquals("legacy:" + CHANNEL_ID, router.signerKeyOf(router.threadRoute("slack", CHANNEL_ID, target)));
         }
 
         @Test

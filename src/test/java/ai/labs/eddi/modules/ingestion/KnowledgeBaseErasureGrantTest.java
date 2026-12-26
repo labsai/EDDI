@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -204,6 +205,8 @@ class KnowledgeBaseErasureGrantTest {
         service.retryAllPendingCleanups();
         assertEquals(List.of(KB), service.knowledgeBasesOwedTo("alice"));
         assertEquals(List.of(), service.knowledgeBasesOwedTo("bob"));
+        verify(pseudonymizer, atLeastOnce()).stableTokenFor("alice");
+        assertEquals(List.of(), stateStore.knowledgeBasesOwedToErasure("alice"), "the record does not hold the user id");
 
         grantAllows();
         service.retryAllPendingCleanups();
