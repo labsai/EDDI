@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.memory.ConversationGroups;
@@ -115,6 +116,14 @@ public class RagContextProvider {
     CallerIdentityContext callerIdentityContext;
 
     /**
+     * Which agent versions the owner of a knowledge base with audience
+     * {@code OWNER} approved. Null when built by hand, which then answers from none
+     * of them.
+     */
+    @Inject
+    KnowledgeBaseApprovals approvals;
+
+    /**
      * The most matches one retrieval asks the store for, while grouping and the
      * folder scope leave fewer than wanted. Field-injected with its default.
      */
@@ -175,6 +184,7 @@ public class RagContextProvider {
         List<RetrievalResult> allResults = new ArrayList<>();
         List<Map<String, Object>> traceEntries = new ArrayList<>();
         List<String> withheld = new ArrayList<>();
+        List<String> notApproved = new ArrayList<>();
         var currentStep = memory.getCurrentStep();
         String taskId = task.getId() != null ? task.getId() : "default";
 
@@ -254,6 +264,22 @@ public class RagContextProvider {
                 traceEntries.add(withheldTrace);
                 withheld.add(kbName);
                 continue;
+            }
+
+            // And only on an agent version its owner approved, because the agent decides
+            // which model and which tools receive the text. Before anything of the
+            // knowledge base is opened.
+            if (KnowledgeBaseAudience.isOwnerOnly(ragConfig) || KnowledgeBaseAudience.isOwnerOnly(current)) {
+                String unapproved = missingApproval(memory, step.stepConfig(), kbName,
+                        KnowledgeBaseAudience.isOwnerOnly(current) ? current.getOwner() : ragConfig.getOwner());
+                if (unapproved != null) {
+                    Map<String, Object> withheldTrace = new HashMap<>();
+                    withheldTrace.put("kb", kbName);
+                    withheldTrace.put("withheld", "not_approved");
+                    traceEntries.add(withheldTrace);
+                    notApproved.add(unapproved);
+                    continue;
+                }
             }
 
             // Finding I3: chunkStrategy was accepted and never read — ingestion always
@@ -392,7 +418,7 @@ public class RagContextProvider {
             currentStep.storeData(ragTraceData);
         }
 
-        String notice = withheldNotice(withheld);
+        String notice = noticeOf(withheld, notApproved);
         if (allResults.isEmpty()) {
             return notice;
         }
@@ -433,6 +459,45 @@ public class RagContextProvider {
                 && !ConversationGroups.tookPartInDiscussion(memory)
                 && !ConversationGroups.hasContext(memory, "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH)
                 && !ConversationGroups.hasContext(memory, "context:" + CreateSubAgentTool.CONTEXT_OPENED_BY_AGENT);
+    }
+
+    /**
+     * Whether the owner, who is the one asking here, has approved this agent
+     * version for a knowledge base; what cannot be read is not approved.
+     *
+     * @return null when approved, otherwise what to tell the model
+     */
+    private String missingApproval(IConversationMemory memory, Map<String, Object> stepConfig, String kbName, String owner) {
+        try {
+            String ragId = ragConfigIdOf(stepConfig);
+            if (approvals == null) {
+                throw new IllegalStateException("no approvals");
+            }
+            if (approvals.isApproved(ragId, owner, memory.getAgentId(), memory.getAgentVersion())) {
+                return null;
+            }
+            return "Not searched: the owner of knowledge base '" + kbName + "' has not approved version " + memory.getAgentVersion()
+                    + " of this agent. The owner can approve it in the Manager under the knowledge base, or with "
+                    + KnowledgeBaseApprovals.requestFor(ragId, memory.getAgentId(), memory.getAgentVersion()) + ".";
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Knowledge base '%s' is not searched: whether its owner approved agent %s v%s could not be checked (%s)",
+                    LogSanitizer.sanitize(kbName), LogSanitizer.sanitize(memory.getAgentId()), memory.getAgentVersion(),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return "Not searched: whether the owner of knowledge base '" + kbName + "' has approved version " + memory.getAgentVersion()
+                    + " of this agent could not be checked just now. Asking again in a moment may help; if it does not, the owner can look at "
+                    + "the agent in the Manager under the knowledge base.";
+        }
+    }
+
+    /** All that was not searched, and why; null when everything was. */
+    private static String noticeOf(List<String> withheld, List<String> notApproved) {
+        List<String> notices = new ArrayList<>();
+        String audience = withheldNotice(withheld);
+        if (audience != null) {
+            notices.add(audience);
+        }
+        notices.addAll(notApproved);
+        return notices.isEmpty() ? null : String.join("\n\n", notices);
     }
 
     /**

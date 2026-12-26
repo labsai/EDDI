@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
@@ -53,6 +54,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -72,6 +74,7 @@ class RagContextProviderIsolationTest {
 
     private IResourceClientLibrary resourceClientLibrary;
     private IWorkflowStore workflowStore;
+    private IAgentStore agentStore;
     private EmbeddingStoreFactory embeddingStoreFactory;
     private RagContextProvider provider;
     private IConversationMemory memory;
@@ -80,7 +83,7 @@ class RagContextProviderIsolationTest {
     @BeforeEach
     void setUp() throws Exception {
         WorkflowTraversal.clearCache();
-        var agentStore = mock(IAgentStore.class);
+        agentStore = mock(IAgentStore.class);
         workflowStore = mock(IWorkflowStore.class);
         resourceClientLibrary = mock(IResourceClientLibrary.class);
         // The version a step pins is the current one unless a test says otherwise.
@@ -285,6 +288,8 @@ class RagContextProviderIsolationTest {
         when(memory.getResolutionProvenance()).thenReturn(ResolutionPrincipal.Provenance.VERIFIED);
         provider.callerIdentityContext = mock(CallerIdentityContext.class);
         speaking("alice");
+        provider.approvals = mock(KnowledgeBaseApprovals.class);
+        when(provider.approvals.isApproved(ALPHA_ID, "alice", "agent-iso", 1)).thenReturn(true);
         sharedStore.removeAll();
         add("ALICES NOTES about apples", ALPHA_ID);
         return config;
@@ -329,9 +334,72 @@ class RagContextProviderIsolationTest {
     }
 
     @Test
-    @DisplayName("a knowledge base with audience OWNER answers its verified owner")
-    void ownerIsAnswered() throws Exception {
+    @DisplayName("a knowledge base with audience OWNER answers its verified owner on a version they approved")
+    void ownerOnAnApprovedVersionIsAnswered() throws Exception {
         assertTrue(retrieve(alices()).contains("ALICES NOTES"));
+    }
+
+    @Test
+    @DisplayName("on a version they have not approved it is not opened, and the notice says who can approve what, and how")
+    void ownerOnAnUnapprovedAgentVersionIsNotAnswered() throws Exception {
+        RagConfiguration config = alices();
+        when(provider.approvals.isApproved(ALPHA_ID, "alice", "agent-iso", 1)).thenReturn(false);
+
+        String context = retrieve(config);
+
+        assertFalse(context.contains("NOTES"), context);
+        assertTrue(context.startsWith("Not searched: the owner of knowledge base 'alpha' has not approved version 1 of this agent."), context);
+        assertTrue(context.contains("PUT /ragstore/rags/" + ALPHA_ID + "/approvals/agent-iso?agentVersion=1"), context);
+        verify(embeddingStoreFactory, never()).requireGranted(any(), any());
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    void approvalOfVersion1DoesNotCoverVersion2() throws Exception {
+        RagConfiguration config = alices();
+        when(memory.getAgentVersion()).thenReturn(2);
+        when(provider.approvals.isApproved(ALPHA_ID, "alice", "agent-iso", 2)).thenReturn(false);
+        when(agentStore.read("agent-iso", 2)).thenAnswer(call -> agentStore.read("agent-iso", 1));
+
+        String context = retrieve(config);
+
+        assertFalse(context.contains("NOTES"), context);
+        assertTrue(context.contains("version 2 of this agent"), context);
+    }
+
+    @Test
+    @DisplayName("nor when the approvals cannot be read, nor without them")
+    void unreadableApprovalStoreWithholds() throws Exception {
+        RagConfiguration config = alices();
+        when(provider.approvals.isApproved(any(), any(), any(), any())).thenThrow(new IllegalStateException("down"));
+        withheld(config);
+        provider.approvals = null;
+        withheld(config);
+        verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a knowledge base named by the task needs the approval too")
+    void explicitReferenceNeedsTheApprovalToo() throws Exception {
+        RagConfiguration config = alices();
+        when(provider.approvals.isApproved(ALPHA_ID, "alice", "agent-iso", 1)).thenReturn(false);
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class))).thenReturn(config);
+        var reference = new LlmConfiguration.KnowledgeBaseReference();
+        reference.setName("alpha");
+        var task = new LlmConfiguration.Task();
+        task.setKnowledgeBases(List.of(reference));
+
+        String context = provider.retrieveContext(memory, task, "apples");
+
+        assertFalse(context.contains("NOTES"), context);
+    }
+
+    @Test
+    @DisplayName("a knowledge base for every user of its agents asks nobody")
+    void ordinaryKnowledgeBasesNeedNoApproval() throws Exception {
+        provider.approvals = mock(KnowledgeBaseApprovals.class);
+        assertTrue(retrieve(alpha(null)).contains("ALPHA-LEGIT"));
+        verifyNoInteractions(provider.approvals);
     }
 
     @Test
