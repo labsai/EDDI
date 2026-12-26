@@ -279,11 +279,14 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         for (ApiCall call : httpCallsConfig.getHttpCalls()) {
             Request request = call.getRequest();
+            if (request == null || request.getBody() == null) {
+                continue;
+            }
             // By the header as well: a Content-Type among the headers is what the wire
             // carries, whatever contentType says (or leaves empty).
-            boolean jsonByContentType = request != null && request.getContentType() != null
+            boolean jsonByContentType = request.getContentType() != null
                     && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
-            if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
+            if (!jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
                 List<String> unguarded = unguardedArguments(call);
                 if (!unguarded.isEmpty()) {
                     LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: the body has content type '%s', for which EDDI knows no "

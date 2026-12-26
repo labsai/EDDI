@@ -178,6 +178,16 @@ class ApiCallsTaskJsonBodyWarningTest {
     }
 
     @Test
+    @DisplayName("a call without a request, or without a body, is deployed without a warning")
+    void callWithoutARequestOrBody() {
+        var withoutRequest = toolCall(FORM, "a=b&{q}");
+        withoutRequest.setRequest(null);
+
+        assertEquals(List.of(), warningsOf(withoutRequest));
+        assertEquals(List.of(), warningsOf(toolCall("text/plain", null)));
+    }
+
+    @Test
     @DisplayName("a long body is scanned in time proportional to its length")
     void longBody() {
         for (String part : List.of("{", "{q", "${", "{q ", "q.", "{#if q ", "&{q}", "'")) {
