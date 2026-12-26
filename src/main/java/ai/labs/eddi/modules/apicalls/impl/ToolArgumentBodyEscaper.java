@@ -41,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -191,6 +192,24 @@ public final class ToolArgumentBodyEscaper {
     private static final Set<String> HELPER_NAMESPACES = Set.of("encoder", "uuidUtils", "str", "time");
 
     private static final Pattern WHOLE_BODY_TEMPLATE = Pattern.compile("^\\{([A-Za-z_][A-Za-z0-9_]*)}$");
+    /** The boundary parameter of a multipart content type, quoted or not. */
+    private static final Pattern MULTIPART_BOUNDARY = Pattern.compile("(?i);\\s*+boundary\\s*+=\\s*+(?:\"([^\"]++)\"|([^;\\s\"]++))");
+    /**
+     * A dotted path as an expression reads data: {@code name}, {@code user.name}.
+     */
+    private static final String DATA_PATH = "(?:data:)?+[\\p{L}\\p{N}_$-]++(?:\\.[\\p{L}\\p{N}_$-]++|\\[[0-9]++])*+";
+    static final Pattern PLAIN_PATH = Pattern.compile(DATA_PATH);
+    /**
+     * {@code {json:serialize(path)}} of one plain path, as a form or XML has it.
+     */
+    static final Pattern PLAIN_SERIALIZE = Pattern.compile("\\{\\s*+json:serialize\\(\\s*+(" + DATA_PATH + ")\\s*+\\)\\s*+}");
+    /**
+     * An expression that prints a path as it is, or a default when it is absent.
+     */
+    static final Pattern PLAIN_OUTPUT = Pattern
+            .compile(DATA_PATH + "(?:\\?\\?)?+(?:\\s*+\\?:\\s*+(?:'[^']*+'|\"[^\"]*+\"|" + DATA_PATH + "))?+");
+    /** Longest construct quoted in a deployment warning. */
+    private static final int MAX_NAMED_CONSTRUCT = 120;
     /** A JSON number, as text. */
     private static final Pattern JSON_NUMBER = Pattern.compile("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
     private static final Pattern NAMESPACE = Pattern.compile("^([A-Za-z_][A-Za-z0-9_]*):");
@@ -225,7 +244,7 @@ public final class ToolArgumentBodyEscaper {
      * sees an opener in it.
      */
     private static final String BRACE_ESCAPE = "\\u007b";
-    private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
+    static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
     /**
      * What a {@code data:} read can name that is the whole data map, or a view of
      * it, rather than one root entry: it reaches every argument without naming one.
@@ -362,9 +381,63 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /**
+     * How a body reads the text an argument puts into it, by its content type.
+     */
+    enum BodyKind {
+        /** Rendered twice and compared, see {@link Guard#renderBody}. */
+        JSON,
+        /** {@code application/x-www-form-urlencoded}: values are percent-encoded. */
+        FORM,
+        /** XML: values are entity-escaped. */
+        XML,
+        /** {@code multipart/*}: a value may not hold a part delimiter. */
+        MULTIPART,
+        /** Anything else: sent as the template renders it. */
+        OTHER
+    }
+
+    /**
+     * The kind of {@code request}'s body. A literal {@code Content-Type} header
+     * wins over {@code contentType}, as it does on the wire, except that either one
+     * naming JSON makes the body JSON (see {@link #sendsJsonBody}).
+     */
+    static BodyKind bodyKind(Request request) {
+        if (request == null) {
+            return BodyKind.OTHER;
+        }
+        if (sendsJsonBody(request)) {
+            return BodyKind.JSON;
+        }
+        String type = mediaType(effectiveContentType(request));
+        if (type.equals("application/x-www-form-urlencoded")) {
+            return BodyKind.FORM;
+        }
+        if (type.equals("application/xml") || type.equals("text/xml") || type.endsWith("+xml")) {
+            return BodyKind.XML;
+        }
+        return type.startsWith("multipart/") ? BodyKind.MULTIPART : BodyKind.OTHER;
+    }
+
+    private static String effectiveContentType(Request request) {
+        if (request.getHeaders() != null) {
+            for (Map.Entry<String, String> header : request.getHeaders().entrySet()) {
+                if (header.getKey() != null && header.getValue() != null && "content-type".equalsIgnoreCase(header.getKey().trim())
+                        && header.getValue().indexOf('{') < 0) {
+                    return header.getValue();
+                }
+            }
+        }
+        return request.getContentType();
+    }
+
+    private static String mediaType(String contentType) {
+        return contentType == null ? "" : contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * The guard for one tool invocation of {@code call}, or {@code null} when there
      * is nothing to guard: escaping opted out, no request, no model argument, or
-     * neither a JSON body that mentions an argument nor a templated header.
+     * neither a body of a guarded {@link BodyKind} nor a templated header.
      *
      * @param argumentNames
      *            the template-data keys that came from the model
@@ -379,7 +452,8 @@ public final class ToolArgumentBodyEscaper {
             return null;
         }
         String body = request.getBody();
-        boolean bodyGuarded = body != null && !body.isEmpty() && sendsJsonBody(request) && !WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
+        BodyKind kind = bodyKind(request);
+        boolean bodyGuarded = body != null && !body.isEmpty() && kind != BodyKind.OTHER && !isWholeBodyVariable(body);
         boolean headersTemplated = request.getHeaders() != null
                 && request.getHeaders().values().stream().anyMatch(value -> value != null && value.indexOf('{') >= 0);
         if (!bodyGuarded && !headersTemplated) {
@@ -392,7 +466,29 @@ public final class ToolArgumentBodyEscaper {
         if (names.isEmpty()) {
             return null;
         }
-        return new Guard(bodyGuarded ? body : null, Set.copyOf(names), Map.copyOf(typedValues), null);
+        String delimiter = kind == BodyKind.MULTIPART ? partDelimiter(request) : null;
+        return new Guard(bodyGuarded ? body : null, kind, delimiter, Set.copyOf(names), Map.copyOf(typedValues), null);
+    }
+
+    /** Whether a body template is one {@code {variable}} and nothing else. */
+    static boolean isWholeBodyVariable(String body) {
+        return WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
+    }
+
+    /**
+     * What a delimiter line of a multipart body starts with: two dashes and the
+     * boundary, or just the dashes when the boundary is not known here because the
+     * content type names none or is a template.
+     */
+    static String partDelimiter(Request request) {
+        Matcher parameter = MULTIPART_BOUNDARY.matcher(effectiveContentType(request));
+        if (!parameter.find() || request.getHeaders() != null && request.getHeaders().entrySet().stream()
+                .anyMatch(header -> header.getKey() != null && header.getValue() != null
+                        && "content-type".equalsIgnoreCase(header.getKey().trim()) && header.getValue().indexOf('{') >= 0)) {
+            return EncodedBodyTemplate.UNKNOWN_DELIMITER;
+        }
+        String boundary = parameter.group(1) != null ? parameter.group(1) : parameter.group(2);
+        return EncodedBodyTemplate.UNKNOWN_DELIMITER + (boundary.indexOf('{') >= 0 ? "" : boundary);
     }
 
     /**
@@ -427,12 +523,17 @@ public final class ToolArgumentBodyEscaper {
      */
     public static final class Guard {
         private final String body;
+        private final BodyKind kind;
+        /** The {@link #partDelimiter} of a multipart body, else null. */
+        private final String delimiter;
         private final Set<String> names;
         private final Map<String, JsonNode> typed;
         /** The {@code forEach} item name: a new value per element, never reused. */
         private final String perItem;
         /** The body's analysis: the body and the names are fixed, so computed once. */
         private volatile Analysis analysis;
+        /** The same for a body that is not JSON. */
+        private volatile EncodedBodyTemplate template;
         /**
          * The guarded twins of bindings that are the same object for every element of a
          * {@code forEach} (the array itself, the other arguments), by identity: built
@@ -448,8 +549,10 @@ public final class ToolArgumentBodyEscaper {
          */
         private final Map<String, String> inertStrings = new ConcurrentHashMap<>();
 
-        private Guard(String body, Set<String> names, Map<String, JsonNode> typed, String perItem) {
+        private Guard(String body, BodyKind kind, String delimiter, Set<String> names, Map<String, JsonNode> typed, String perItem) {
             this.body = body;
+            this.kind = kind;
+            this.delimiter = delimiter;
             this.names = names;
             this.typed = typed;
             this.perItem = perItem;
@@ -492,8 +595,9 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
-         * Whether the body is rendered through {@link #renderBody}: a JSON body that is
-         * not a single whole-body variable. Otherwise only the headers are judged.
+         * Whether the body is rendered through {@link #renderBody}: a JSON, form, XML
+         * or multipart body that is not a single whole-body variable. Otherwise only
+         * the headers are judged.
          */
         public boolean guardsBody() {
             return body != null;
@@ -515,7 +619,7 @@ public final class ToolArgumentBodyEscaper {
             withItem.add(iterationName.trim());
             // The item differs per element; every other binding is the same object for
             // every element, so its guarded twins are built once (see twins).
-            return new Guard(body, withItem, typed, iterationName.trim());
+            return new Guard(body, kind, delimiter, withItem, typed, iterationName.trim());
         }
 
         /**
@@ -527,6 +631,10 @@ public final class ToolArgumentBodyEscaper {
          */
         public void validate(Map<String, Object> data) {
             if (body == null) {
+                return;
+            }
+            if (kind != BodyKind.JSON) {
+                encodedData(data, new HashMap<>());
                 return;
             }
             requireNoAliasedRawRead();
@@ -598,6 +706,97 @@ public final class ToolArgumentBodyEscaper {
         }
 
         /**
+         * The data a form, XML or multipart body is rendered against: every argument
+         * written the way that format carries text, so the receiver decodes exactly
+         * what the model sent and none of it is read as markup or as a delimiter.
+         */
+        private Map<String, Object> encodedData(Map<String, Object> data, Map<String, String> rawByEncoded) {
+            Map<String, Object> encoded = withoutReservedKeys(data);
+            for (String name : names) {
+                if (data.containsKey(name)) {
+                    encoded.put(name, mapLeaves(data.get(name), null, (at, value, text) -> {
+                        String result = encodeText(name, text,
+                                () -> kind == BodyKind.MULTIPART && template().printedInHeader(name, keysOf(at), value));
+                        rawByEncoded.put(result, text);
+                        return result;
+                    }));
+                }
+            }
+            return encoded;
+        }
+
+        private EncodedBodyTemplate template() {
+            EncodedBodyTemplate read = template;
+            if (read == null) {
+                read = new EncodedBodyTemplate(body, names, delimiter);
+                template = read;
+            }
+            return read;
+        }
+
+        private String encodeText(String name, String text, BooleanSupplier inPartHeader) {
+            return switch (kind) {
+                // A dot means something in a path only. A literal "%2E" in the text is
+                // "%252E" here, so this never touches it.
+                case FORM -> ApiCallExecutor.encodePathSegment(text).replace("%2E", ".");
+                case XML -> xmlText(name, text);
+                default -> multipartText(name, text, inPartHeader);
+            };
+        }
+
+        /**
+         * A multipart value has no escape form, so it is sent as it is or refused: a
+         * value with a part delimiter would end its part, and one with a line break
+         * would do so too when the boundary is not known here.
+         */
+        private String multipartText(String name, String text, BooleanSupplier inPartHeader) {
+            boolean endsItsPart = !EncodedBodyTemplate.UNKNOWN_DELIMITER.equals(delimiter)
+                    ? text.contains(delimiter) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader.getAsBoolean()
+                    : text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0;
+            if (endsItsPart || EncodedBodyTemplate.holdsMark(text) || text.indexOf('"') >= 0 && inPartHeader.getAsBoolean()) {
+                throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a line break, a quote or a part "
+                        + "delimiter where the multipart request body cannot carry one. Send the value without it.");
+            }
+            return text;
+        }
+
+        private String renderEncoded(Map<String, Object> data, Renderer renderer) throws ITemplatingEngine.TemplateEngineException {
+            Map<String, String> rawByEncoded = new HashMap<>();
+            Map<String, Object> encoded = encodedData(data, rawByEncoded);
+            EncodedBodyTemplate read = template();
+            // {json:serialize(…)}: the JSON of the argument, encoded as a whole. Left to
+            // the template it would serialise the encoded values, and a quote in one
+            // would reach the receiver unescaped inside that JSON.
+            read.serializedArguments().forEach((name, header) -> {
+                Object live = data.get(name);
+                JsonNode node = typedFor(name, live);
+                encoded.put(EncodedBodyTemplate.serializedKey(name), encodeText(name, canonicalText(node != null ? node : live), () -> header));
+            });
+            String any = String.join("', '", names);
+            encoded.put(SerializedValues.KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> false)));
+            encoded.put(SerializedValues.HEADER_KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> true)));
+            try {
+                String sent = renderer.render(read.template(), encoded);
+                String unmarked = read.withoutMarks(sent);
+                if (sent != null && unmarked == null) {
+                    throw refused("structure", "The request was NOT sent: a value of the arguments '" + any + "' forms a part delimiter of the "
+                            + "multipart request body together with the text beside it. Send it without dashes at its start or end.");
+                }
+                return unmarked;
+            } catch (ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+                // A value judged while the template prints it: the refusal, not a template
+                // error.
+                Throwable cause = e;
+                for (int depth = 0; cause != null && depth < 20; cause = cause.getCause(), depth++) {
+                    if (cause instanceof ArgumentRefusedException refusal) {
+                        throw refusal;
+                    }
+                }
+                throw e;
+            }
+        }
+
+        /**
          * The body to send.
          *
          * @throws ArgumentRefusedException
@@ -608,6 +807,9 @@ public final class ToolArgumentBodyEscaper {
         public String renderBody(Map<String, Object> data, Renderer renderer) throws ITemplatingEngine.TemplateEngineException {
             if (body == null) {
                 return null;
+            }
+            if (kind != BodyKind.JSON) {
+                return renderEncoded(data, renderer);
             }
             Analysis analysis = analysis();
             requireNoAliasedRawRead();
@@ -797,6 +999,237 @@ public final class ToolArgumentBodyEscaper {
             return List.of();
         }
         return analyse(body, argumentNames).aliasedRaw().stream().map(expression -> "{" + expression + "}").toList();
+    }
+
+    /**
+     * The constructs of a form or XML body whose result depends on an argument
+     * being written there encoded.
+     *
+     * @param transformed
+     *            read an argument through a function, a method or a comparison,
+     *            which work on the encoded text
+     * @param asFields
+     *            stand where a form field's name is expected, so the argument is
+     *            one encoded name and adds no {@code key=value} part
+     * @param inCdata
+     *            expressions in a CDATA section, where XML entities are not decoded
+     */
+    record EncodedReads(List<String> transformed, List<String> asFields, List<String> inCdata) {
+    }
+
+    /**
+     * What a deployment should know about a form or XML {@code body}: see
+     * {@link EncodedReads}. A plain {@code {name}}, a default for an absent one, a
+     * presence check and a loop over an argument read it as before and are not
+     * named. One pass over the body; names constructs, never values.
+     */
+    static EncodedReads encodedReads(String body, Set<String> argumentNames, boolean form) {
+        Set<String> transformed = new LinkedHashSet<>();
+        Set<String> asFields = new LinkedHashSet<>();
+        Set<String> inCdata = new LinkedHashSet<>();
+        var scan = new ArgumentScan(argumentNames);
+        // What the CDATA section or comment around the place read now ends with.
+        String xmlEnd = null;
+        Matcher reference = REFERENCE_OPENER.matcher(body);
+        boolean inFieldName = form;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            char next = i + 1 < body.length() ? body.charAt(i + 1) : 0;
+            if (next == '{' && (c == '\\' || c == '$' && reference.region(i, body.length()).lookingAt())) {
+                // an escaped brace, or a ${ns:…} reference, which is not an expression
+                i++;
+                continue;
+            }
+            if (!form && c != '{') {
+                if (xmlEnd == null) {
+                    xmlEnd = body.startsWith("<![CDATA[", i) ? "]]>" : body.startsWith("<!--", i) ? "-->" : null;
+                } else if (body.startsWith(xmlEnd, i)) {
+                    xmlEnd = null;
+                }
+            }
+            if (c != '{') {
+                inFieldName = form && (c == '&' || c != '=' && inFieldName);
+                continue;
+            }
+            if (next == '!') {
+                int close = body.indexOf("!}", i + 2);
+                i = close < 0 ? body.length() : close + 1;
+                continue;
+            }
+            boolean section = next == '#';
+            if (!section && next != '/' && !isIdentifierStart(next)) {
+                continue;
+            }
+            int end = next == '/' ? body.indexOf('}', i) : tagEnd(body, i + 1);
+            if (end < 0) {
+                break;
+            }
+            String tag = body.substring(i + 1, end).trim();
+            i = end;
+            if (section) {
+                if (scan.openSection(tag.substring(1).trim())) {
+                    transformed.add(namedConstruct(tag));
+                }
+            } else if (next == '/') {
+                scan.closeSection(tag.substring(1).trim());
+            } else if (scan.readsArgument(tag)) {
+                if (!PLAIN_OUTPUT.matcher(tag).matches() && !PLAIN_SERIALIZE.matcher("{" + tag + "}").matches()) {
+                    transformed.add(namedConstruct(tag));
+                } else if (inFieldName) {
+                    asFields.add(namedConstruct(tag));
+                } else if ("]]>".equals(xmlEnd)) {
+                    inCdata.add(namedConstruct(tag));
+                }
+            }
+        }
+        return new EncodedReads(List.copyOf(transformed), List.copyOf(asFields), List.copyOf(inCdata));
+    }
+
+    /** What the names in a template mean while {@link #encodedReads} walks it. */
+    private static final class ArgumentScan {
+        /** Template data that is not an argument, nor a property of one. */
+        private static final Set<String> DATA_ROOTS = Set.of("properties", "context", "memory", "snippets", "vars", "userInfo",
+                "conversationInfo", "conversationLog");
+        private static final Set<String> WORDS = Set.of("true", "false", "null", "and", "or", "eq", "ne", "gt", "ge", "lt", "le", "is",
+                "in", "ni", "if");
+
+        /**
+         * An open section; {@code locals}: names it binds to something else than an
+         * argument.
+         */
+        private record Open(String section, boolean withArgument, Set<String> locals) {
+        }
+
+        /** The arguments and their aliases: an alias holds the encoded text as well. */
+        private final Set<String> names;
+        private final Deque<Open> open = new ArrayDeque<>();
+
+        ArgumentScan(Set<String> argumentNames) {
+            names = new HashSet<>(argumentNames);
+        }
+
+        boolean readsArgument(String expression) {
+            String text = withoutLiterals(expression);
+            return mentionsAny(text, names, new ArrayDeque<>()) || readsScopedProperty(text);
+        }
+
+        /**
+         * Whether {@code text} reads a name that a {@code {#with argument}} around it
+         * can resolve to a property of the argument.
+         */
+        private boolean readsScopedProperty(String text) {
+            if (open.stream().noneMatch(Open::withArgument)) {
+                return false;
+            }
+            for (int i = 0; i < text.length(); i++) {
+                if (!isIdentifierPart(text.charAt(i))) {
+                    continue;
+                }
+                int start = i;
+                while (i < text.length() && isIdentifierPart(text.charAt(i))) {
+                    i++;
+                }
+                char before = start == 0 ? 0 : text.charAt(start - 1);
+                char after = i < text.length() ? text.charAt(i) : 0;
+                String word = text.substring(start, i);
+                if (before != '.' && before != ':' && after != ':' && after != '(' && !Character.isDigit(word.charAt(0))
+                        && !WORDS.contains(word) && !DATA_ROOTS.contains(word)
+                        && open.stream().noneMatch(section -> section.locals().contains(word))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Reads a section tag. Whether it computes with an argument instead of only
+         * testing its presence or walking it.
+         */
+        boolean openSection(String content) {
+            String section = leadingIdentifier(content);
+            String params = content.substring(section.length()).trim();
+            String source = readPart(section, params);
+            boolean reads = readsArgument(source);
+            boolean transforms = false;
+            Set<String> locals = new HashSet<>();
+            switch (section) {
+                case "for", "each" -> {
+                    bind("each".equals(section) ? "it" : leadingIdentifier(params), reads, locals);
+                    transforms = reads && !PLAIN_PATH.matcher(source.trim()).matches();
+                }
+                case "let", "set" -> {
+                    for (String assignment : splitParams(params)) {
+                        int eq = assignment.indexOf('=');
+                        if (eq > 0) {
+                            String value = assignment.substring(eq + 1);
+                            boolean readsHere = readsArgument(value);
+                            bind(leadingIdentifier(assignment), readsHere, locals);
+                            transforms |= readsHere && !PLAIN_OUTPUT.matcher(value).matches();
+                        }
+                    }
+                }
+                case "with" -> transforms = reads && !PLAIN_PATH.matcher(params).matches();
+                case "if" -> transforms = reads && !testsPresenceOnly(params);
+                case "else" -> transforms = reads && !testsPresenceOnly(params.startsWith("if ") ? params.substring(3) : params);
+                default -> transforms = reads;
+            }
+            if (!BLOCK_LABELS.contains(section) && !params.endsWith("/")) {
+                open.push(new Open(section, reads && "with".equals(section), locals));
+            }
+            return transforms;
+        }
+
+        private void bind(String name, boolean toArgument, Set<String> locals) {
+            if (toArgument) {
+                names.add(name);
+            } else {
+                locals.add(name);
+            }
+        }
+
+        void closeSection(String section) {
+            if (section.isEmpty()) {
+                open.poll();
+            } else if (open.stream().anyMatch(candidate -> candidate.section().equals(section))) {
+                while (!open.pop().section().equals(section)) {
+                    // a section left open inside the one that is closed
+                }
+            }
+        }
+    }
+
+    /** Whether a condition only asks if values are there: {@code a && !b}. */
+    private static boolean testsPresenceOnly(String condition) {
+        boolean operandExpected = true;
+        for (String part : splitParams(condition.replace('!', ' ').replace('(', ' ').replace(')', ' '))) {
+            boolean operator = part.equals("&&") || part.equals("||") || part.equals("and") || part.equals("or");
+            if (operator == operandExpected || !operator && !PLAIN_PATH.matcher(part).matches()) {
+                return false;
+            }
+            operandExpected = operator;
+        }
+        return !operandExpected;
+    }
+
+    /** {@code text} with every quoted literal emptied. */
+    static String withoutLiterals(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        char literal = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (literal == 0) {
+                out.append(c);
+                literal = c == '\'' || c == '"' ? c : 0;
+            } else if (c == literal) {
+                out.append(c);
+                literal = 0;
+            }
+        }
+        return out.toString();
+    }
+
+    private static String namedConstruct(String tag) {
+        return "{" + (tag.length() > MAX_NAMED_CONSTRUCT ? tag.substring(0, MAX_NAMED_CONSTRUCT) + "…" : tag) + "}";
     }
 
     /**
@@ -1306,7 +1739,7 @@ public final class ToolArgumentBodyEscaper {
      * The closing brace of the tag that starts at {@code from}, skipping braces
      * inside a single- or double-quoted literal, as Qute does; -1 when none.
      */
-    private static int tagEnd(String body, int from) {
+    static int tagEnd(String body, int from) {
         char literal = 0;
         for (int k = from; k < body.length(); k++) {
             char ch = body.charAt(k);
@@ -1353,7 +1786,7 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /** Section parameters split on whitespace outside quoted literals. */
-    private static List<String> splitParams(String params) {
+    static List<String> splitParams(String params) {
         List<String> parts = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char literal = 0;
@@ -1384,7 +1817,7 @@ public final class ToolArgumentBodyEscaper {
      * of a {@code for}, the right-hand sides of a {@code let}/{@code set} — the
      * names an alias declares are not reads.
      */
-    private static String readPart(String sectionName, String params) {
+    static String readPart(String sectionName, String params) {
         if ("for".equals(sectionName)) {
             int in = params.indexOf(" in ");
             return in < 0 ? params : params.substring(in + 4);
@@ -1707,7 +2140,7 @@ public final class ToolArgumentBodyEscaper {
         return Character.isWhitespace(c) || c == '.' || c == '[' || c == '(' || c == ')' || c == ',';
     }
 
-    private static boolean isPlainIdentifier(String name) {
+    static boolean isPlainIdentifier(String name) {
         return !name.isEmpty() && leadingIdentifier(name).length() == name.length();
     }
 
@@ -1791,7 +2224,7 @@ public final class ToolArgumentBodyEscaper {
         return false;
     }
 
-    private static String leadingIdentifier(String text) {
+    static String leadingIdentifier(String text) {
         int end = 0;
         while (end < text.length() && isIdentifierPart(text.charAt(end))) {
             end++;
@@ -1799,7 +2232,7 @@ public final class ToolArgumentBodyEscaper {
         return end > 0 && isIdentifierStart(text.charAt(0)) ? text.substring(0, end) : "";
     }
 
-    private static boolean isIdentifierStart(char c) {
+    static boolean isIdentifierStart(char c) {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
@@ -1825,23 +2258,91 @@ public final class ToolArgumentBodyEscaper {
      * backslash or control character survives unescaped.
      */
     static Object escapeLeaves(Object value) {
+        return mapLeaves(value, null, (at, leaf, text) -> escapeContent(text));
+    }
+
+    /**
+     * A place inside an argument; {@code key} is null for a position in a list, and
+     * the argument itself is {@code null}.
+     */
+    private record Place(Place parent, String key) {
+    }
+
+    /** The keys from the argument down to {@code place}. */
+    private static List<String> keysOf(Place place) {
+        List<String> keys = new ArrayList<>();
+        for (Place at = place; at != null; at = at.parent()) {
+            keys.add(at.key());
+        }
+        Collections.reverse(keys);
+        return keys;
+    }
+
+    /** Encodes one text of an argument. */
+    private interface LeafEncoder {
+        /**
+         * @param value
+         *            what {@code text} is the text of; null for a map key
+         */
+        String encode(Place at, Object value, String text);
+    }
+
+    /**
+     * The argument with {@code encoder} applied to every string, every map key and
+     * the text a map or list prints.
+     */
+    private static Object mapLeaves(Object value, Place at, LeafEncoder encoder) {
         if (value == null || value instanceof Number || value instanceof Boolean) {
             return value;
         }
-        if (value instanceof String s) {
-            return escapeContent(s);
-        }
         if (value instanceof Map<?, ?> map) {
-            TextMap copy = new TextMap(() -> escapeContent(canonicalText(map)));
-            map.forEach((k, v) -> copy.put(escapeContent(String.valueOf(k)), escapeLeaves(v)));
+            TextMap copy = new TextMap(() -> encoder.encode(at, map, canonicalText(map)));
+            map.forEach((k, v) -> {
+                Place entry = new Place(at, String.valueOf(k));
+                copy.put(encoder.encode(entry, null, entry.key()), mapLeaves(v, entry, encoder));
+            });
             return copy;
         }
         if (value instanceof Iterable<?> items) {
-            TextList copy = new TextList(() -> escapeContent(canonicalText(items)));
-            items.forEach(item -> copy.add(escapeLeaves(item)));
+            TextList copy = new TextList(() -> encoder.encode(at, items, canonicalText(items)));
+            items.forEach(item -> copy.add(mapLeaves(item, new Place(at, null), encoder)));
             return copy;
         }
-        return escapeContent(String.valueOf(value));
+        return encoder.encode(at, value, String.valueOf(value));
+    }
+
+    /**
+     * {@code text} as XML character data or a quoted attribute value. Line breaks
+     * and tabs are written as references too, because a parser normalises literal
+     * ones; so are {@code $} and the opening brace, so no {@code ${ns:…}} resolver
+     * that runs on the rendered body finds an opener an argument wrote.
+     */
+    private static String xmlText(String name, String text) {
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        for (int i = 0; i < text.length();) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            switch (c) {
+                case '&' -> out.append("&amp;");
+                case '<' -> out.append("&lt;");
+                case '>' -> out.append("&gt;");
+                case '"' -> out.append("&quot;");
+                case '\'' -> out.append("&#39;");
+                case '{' -> out.append("&#123;");
+                case '$' -> out.append("&#36;");
+                case '\t' -> out.append("&#9;");
+                case '\n' -> out.append("&#10;");
+                case '\r' -> out.append("&#13;");
+                default -> {
+                    if (c < 0x20 || c >= 0xD800 && c <= 0xDFFF || c == 0xFFFE || c == 0xFFFF) {
+                        throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a character XML cannot "
+                                + "carry (a control character). Send the value without it.");
+                    }
+                    out.appendCodePoint(c);
+                }
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -1858,7 +2359,7 @@ public final class ToolArgumentBodyEscaper {
         return quoted.indexOf('{') < 0 ? quoted : quoted.replace("{", BRACE_ESCAPE);
     }
 
-    private static String canonicalText(Object value) {
+    static String canonicalText(Object value) {
         try {
             return PLAIN_JSON.writeValueAsString(value);
         } catch (Exception e) {
@@ -2246,8 +2747,9 @@ public final class ToolArgumentBodyEscaper {
      * render: the same kind of node everywhere; objects with the same keys in the
      * same order (a key may differ only where the inert key is argument-derived);
      * arrays of the same length; author-written leaves equal; and at an
-     * argument-derived string any string. A wildcard leaf is a canonical bare slot:
-     * one value this class serialised itself.
+     * argument-derived string any string — unless the author wrote a JSON document
+     * inside that string, which is compared the same way. A wildcard leaf is a
+     * canonical bare slot: one value this class serialised itself.
      */
     static boolean sameStructure(JsonNode expected, JsonNode actual) {
         if (expected.isTextual() && WILDCARD.equals(expected.textValue())) {
@@ -2257,7 +2759,15 @@ public final class ToolArgumentBodyEscaper {
             return false;
         }
         if (expected.isTextual()) {
-            return isArgumentDerived(expected.textValue()) || expected.textValue().equals(actual.textValue());
+            if (!isArgumentDerived(expected.textValue())) {
+                return expected.textValue().equals(actual.textValue());
+            }
+            JsonNode inner = parseOrNull(bareInertAsWildcards(expected.textValue()));
+            if (inner == null || !inner.isContainerNode()) {
+                return true;
+            }
+            JsonNode actualInner = parseOrNull(actual.textValue());
+            return actualInner != null && sameStructure(inner, actualInner);
         }
         if (expected.isObject()) {
             if (expected.size() != actual.size()) {
@@ -2293,6 +2803,31 @@ public final class ToolArgumentBodyEscaper {
             return true;
         }
         return expected.equals(actual);
+    }
+
+    /**
+     * {@code json}, the inert text of a document inside a string, with every
+     * argument that stands outside a string literal there written as the wildcard
+     * value, so the document parses and that position takes exactly one value.
+     */
+    private static String bareInertAsWildcards(String json) {
+        StringBuilder out = new StringBuilder(json.length() + 16);
+        boolean inString = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString && c == '\\' && i + 1 < json.length()) {
+                out.append(c).append(json.charAt(++i));
+            } else if (!inString && c >= INERT && c <= INERT_LAST) {
+                while (i + 1 < json.length() && json.charAt(i + 1) >= INERT && json.charAt(i + 1) <= INERT_LAST) {
+                    i++;
+                }
+                out.append(WILDCARD_JSON);
+            } else {
+                inString ^= c == '"';
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private static boolean isArgumentDerived(String text) {

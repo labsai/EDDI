@@ -32,8 +32,10 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.BlobLoader;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.Bridged;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
+import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
+import ai.labs.eddi.modules.llm.impl.builder.RequestNotSentException;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
@@ -1090,13 +1092,15 @@ public class DocumentModalityBridge {
     /**
      * Whether a failed request is known not to be billed: the provider refused it
      * (bad request, credentials, unknown model, rate or quota limit), or no
-     * connection was made. Anything else may have been billed.
+     * connection was made, or the destination check stopped it. Anything else may
+     * have been billed.
      */
     static boolean neverBilled(Throwable failure) {
         Throwable cause = failure;
         for (int depth = 0; cause != null && depth < 20; cause = cause.getCause(), depth++) {
             if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException
-                    || cause instanceof NoRouteToHostException || cause instanceof HttpConnectTimeoutException) {
+                    || cause instanceof NoRouteToHostException || cause instanceof HttpConnectTimeoutException
+                    || cause instanceof RequestNotSentException) {
                 return true;
             }
         }
@@ -1433,9 +1437,13 @@ public class DocumentModalityBridge {
             targetPolicy.validateUrl(destination.strip());
         }
         AudioTranscriptionModel transcription = switch (model.type()) {
-            case "openai" -> OpenAiAudioTranscriptionModel.builder().apiKey(p.get("apiKey")).baseUrl(p.get("baseUrl"))
+            // The same client as the chat model's: a bounded response, and the
+            // destination checked again as each request is sent.
+            case "openai" -> OpenAiAudioTranscriptionModel.builder().httpClientProvider(BoundedJdkHttpClient.builder(targetPolicy))
+                    .apiKey(p.get("apiKey")).baseUrl(p.get("baseUrl"))
                     .organizationId(p.get("organizationId")).projectId(p.get("projectId"))
                     .modelName(p.getOrDefault("modelName", DocumentSettings.DEFAULT_BRIDGE_AUDIO_MODEL)).timeout(CALL_TIMEOUT).maxRetries(0).build();
+            // The Azure SDK brings its own HTTP client, as for the Azure chat model.
             case "azure-openai" -> {
                 var builder = AzureOpenAiAudioTranscriptionModel.builder().endpoint(p.get("endpoint")).deploymentName(p.get("deploymentName"))
                         .serviceVersion(p.get("serviceVersion")).timeout(CALL_TIMEOUT).maxRetries(0);

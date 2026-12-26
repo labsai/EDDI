@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.hitl.oversight.autonomy;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The earned-autonomy state of one (agent, approval category): its current
@@ -29,6 +30,22 @@ import java.util.Map;
 public record AutonomyState(String agentId, String category, Instant evidenceResetAt, Instant lastDemotionAt,
         Recommendation recommendation, Suspension suspension, Integer suppressUntilCount, long version) {
 
+    /**
+     * A node of an earlier release does not know
+     * {@link Suspension#permanentFromVersion} and drops it when it writes this row.
+     * The applied REVERT recommendation beside it, which every release keeps, says
+     * the same, so it is restored from there.
+     */
+    public AutonomyState {
+        if (suspension != null && suspension.active() && suspension.permanentFromVersion() == null && suspension.since() != null
+                && recommendation != null && recommendation.kind() == Recommendation.Kind.REVERT
+                && recommendation.status() == Recommendation.Status.APPLIED && recommendation.resultingAgentVersion() != null
+                && recommendation.appliedAt() != null && suspension.since().isBefore(recommendation.appliedAt())
+                && Objects.equals(suspension.pattern(), recommendation.pattern())) {
+            suspension = suspension.permanentFrom(recommendation.resultingAgentVersion());
+        }
+    }
+
     /** {@code agentId} of the engine's own marker rows (never an agent). */
     public static final String SYSTEM_AGENT_ID = "__system__";
 
@@ -45,6 +62,14 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
     /** Whether a suspension is active. */
     public boolean suspended() {
         return suspension != null && suspension.active();
+    }
+
+    /**
+     * Whether an active suspension covers the newest agent version too — false once
+     * it was made permanent, when it only still protects older versions.
+     */
+    public boolean suspendedInEveryVersion() {
+        return suspended() && suspension.permanentFromVersion() == null;
     }
 
     /** Whether an OPEN recommendation exists. */
@@ -136,9 +161,15 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
      *
      * @param triggerRef
      *            the sample or decision that caused it, or null for a manual one
+     * @param permanentFromVersion
+     *            the agent version that carries the gate in its own configuration,
+     *            once somebody made the suspension permanent: from it on the
+     *            suspension adds nothing, while conversations still running on an
+     *            older version stay gated. Null while the suspension covers every
+     *            version (and on rows stored before the field existed)
      */
     public record Suspension(boolean active, String pattern, Instant since, Trigger trigger, String triggerRef, String reasonCode,
-            String suspendedBy, String liftedBy, Instant liftedAt, String liftNote) {
+            String suspendedBy, String liftedBy, Instant liftedAt, String liftNote, Integer permanentFromVersion) {
 
         /** What caused a suspension. */
         public enum Trigger {
@@ -151,7 +182,20 @@ public record AutonomyState(String agentId, String category, Instant evidenceRes
         }
 
         public Suspension lifted(String by, Instant at, String note) {
-            return new Suspension(false, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, by, at, note);
+            return new Suspension(false, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, by, at, note, permanentFromVersion);
+        }
+
+        /** Still active, but only for agent versions before {@code version}. */
+        public Suspension permanentFrom(int version) {
+            return new Suspension(active, pattern, since, trigger, triggerRef, reasonCode, suspendedBy, liftedBy, liftedAt, liftNote, version);
+        }
+
+        /**
+         * Whether the suspension gates a conversation on {@code agentVersion}; an
+         * unknown version is gated.
+         */
+        public boolean covers(Integer agentVersion) {
+            return active && (permanentFromVersion == null || agentVersion == null || agentVersion < permanentFromVersion);
         }
     }
 }

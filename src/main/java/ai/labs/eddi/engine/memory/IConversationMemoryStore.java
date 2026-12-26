@@ -128,9 +128,11 @@ public interface IConversationMemoryStore {
      * store may leave out the pending batch's resume machinery that projection
      * nulls anyway — {@code chatTranscriptJson},
      * {@code gatingAssistantMessageJson}, {@code traceSoFar}, {@code fingerprint},
-     * each call's {@code argumentsRaw} — so a paused conversation's frozen LLM
-     * transcript is not transferred only to be discarded. Everything else is the
-     * full snapshot. Never persist or resume from it.
+     * {@code planNonce} — so a paused conversation's frozen LLM transcript is not
+     * transferred only to be discarded. Everything else is the full snapshot, each
+     * call's {@code argumentsRaw} included: the projection derives what the
+     * approver is shown from it and then removes it. Never serve this snapshot
+     * without that projection, and never persist or resume from it.
      * <p>
      * The default is the full load.
      *

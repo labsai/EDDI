@@ -415,11 +415,15 @@ public class HttpClientWrapper implements IHttpClient {
                         log.error(e.getLocalizedMessage(), e);
                     }
                 } else {
-                    log.error(ar.cause().getLocalizedMessage(), ar.cause());
+                    // By type and address only: the client's own message quotes the request
+                    // line, query string included, and a query parameter can hold a resolved
+                    // secret.
+                    String failure = ar.cause().getClass().getSimpleName();
+                    log.errorf("Asynchronous request failed: %s for %s %s", failure, method, originOf(uri));
                     // Notify listener of failure via a synthetic 503 response.
                     ResponseWrapper errorResponse = new ResponseWrapper();
                     errorResponse.setHttpCode(503);
-                    errorResponse.setHttpCodeMessage("Service Unavailable: " + ar.cause().getLocalizedMessage());
+                    errorResponse.setHttpCodeMessage("Service Unavailable: " + failure);
                     errorResponse.setContentAsString("");
                     errorResponse.setHttpHeader(Collections.emptyMap());
                     try {
@@ -429,6 +433,11 @@ public class HttpClientWrapper implements IHttpClient {
                     }
                 }
             });
+        }
+
+        /** Scheme, host and port of {@code uri}; a path can hold a secret as well. */
+        private static String originOf(URI uri) {
+            return uri == null ? "" : uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
         }
 
         @Override

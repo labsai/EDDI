@@ -5,12 +5,14 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolCallTrace;
 import ai.labs.eddi.modules.llm.tools.ToolInvocation;
@@ -1275,7 +1277,8 @@ class ToolLoopRunner {
             } catch (ConfigReferenceRefusedException refused) {
                 LOGGER.warnf("Refusing gated tool '%s' before asking for approval: a credential reference in its request came "
                         + "from conversation data.", sanitize(req.name()));
-                addResult(currentMessages, aiMessage, req, errorJson(refused.getMessage()), exchangeRecorder);
+                String told = StoredReferenceRefusedException.causedBy(refused) ? StoredReferenceRefusedException.CHAT_MESSAGE : refused.getMessage();
+                addResult(currentMessages, aiMessage, req, errorJson(told), exchangeRecorder);
                 Map<String, Object> step = new HashMap<>();
                 step.put("type", "tool_error");
                 step.put("tool", req.name());
@@ -1912,7 +1915,7 @@ class ToolLoopRunner {
         // the redacted form. Execution keeps using toolRequest directly; a
         // model that embeds a credential in its arguments must not have it
         // echoed through every surface that renders the trace.
-        callStep.put("arguments", SecretRedactionFilter.redact(toolRequest.arguments()));
+        callStep.put("arguments", HitlToolCallPreview.redactedCopyOf(toolRequest.arguments()));
         trace.add(callStep);
 
         // Agent test harness: a test conversation's tool call is answered by its

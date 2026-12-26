@@ -1081,8 +1081,13 @@ function ToolCallRow({
               </span>
             )}
             {call.argsTruncated && (
-              <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
-                {t("hitl.argsTruncated", "arguments truncated")}
+              <span
+                className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                data-testid={`tool-args-badge-${call.callId}`}
+              >
+                {call.argsNotShownReason === "NOT_ONE_JSON_OBJECT"
+                  ? t("hitl.argsNotReliable", "not shown reliably")
+                  : t("hitl.argsTruncated", "arguments truncated")}
               </span>
             )}
             {outcomeUnknown && (
@@ -1182,6 +1187,19 @@ function ToolCallRow({
             </pre>
           )}
         </div>
+      )}
+      {call.argsTruncated && (
+        <p className="mt-1.5 text-[11px] text-destructive" data-testid={`tool-args-not-shown-${call.callId}`}>
+          {call.argsNotShownReason === "NOT_ONE_JSON_OBJECT"
+            ? t(
+                "hitl.argsMalformedHint",
+                "This call will not run, even if you approve it: its arguments are not one clean JSON object, so what you read here may differ from what the tool would receive. Reject it and ask the agent to try again.",
+              )
+            : t(
+                "hitl.argsTooLargeHint",
+                "This call will not run, even if you approve it: its arguments are too large to show in full. Reject it and ask for smaller steps.",
+              )}
+        </p>
       )}
       {/* The server refuses amended arguments on a mandatory call. */}
       {!call.argsTruncated && !call.mandatoryReasonCode && (
