@@ -133,7 +133,7 @@ final class NamedValueReferences {
      * A setting with the named values put in. What is computed from a value, or has
      * none, stays as it is written.
      */
-    static String filled(String text, NamedValues values) {
+    static String filled(String text, NamedValues values, ReadBudget budget) {
         if (!text.contains("{")) {
             return text;
         }
@@ -143,12 +143,12 @@ final class NamedValueReferences {
             if (value == null) {
                 value = match.group(5) != null ? match.group(5) : match.group(6) != null ? match.group(6) : match.group(4) != null ? "" : null;
             }
-            return Matcher.quoteReplacement(value == null ? match.group() : value);
+            return put(value == null ? match.group() : value, budget);
         });
         for (int pass = 0; pass < MAX_NESTING && GlobalVariableResolver.containsReference(current); pass++) {
             String next = GlobalVariableResolver.VARS_PATTERN.matcher(current).replaceAll(match -> {
                 String value = values.of(NamedValue.variable(match.group(1), match.group(2)));
-                return Matcher.quoteReplacement(value == null ? match.group() : value);
+                return put(value == null ? match.group() : value, budget);
             });
             if (next.equals(current) || next.length() > MAX_FILLED_LENGTH) {
                 break;
@@ -156,6 +156,11 @@ final class NamedValueReferences {
             current = next;
         }
         return current;
+    }
+
+    private static String put(String value, ReadBudget budget) {
+        budget.load(value.length());
+        return Matcher.quoteReplacement(value);
     }
 
     // --- Where the texts are ---

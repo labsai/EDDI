@@ -16,6 +16,8 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.impl.PromptSnippetService;
+import ai.labs.eddi.modules.llm.bootstrap.RealModelBuilders;
+import ai.labs.eddi.modules.llm.impl.ModelDestinations;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
 
@@ -50,7 +52,7 @@ public class ChainFixture {
     /** By {@code id#version}. */
     public final Map<String, Object> documents = new HashMap<>();
     public final AgentChainReader reader = new AgentChainReader(() -> agentStore, () -> workflowStore, () -> library,
-            new PersistenceMapperProducer().persistenceMapper());
+            () -> new ModelDestinations(RealModelBuilders.all()), new PersistenceMapperProducer().persistenceMapper());
 
     /** What prompt snippets and global variables hold now, by name. */
     public final Map<String, Object> snippets = new HashMap<>();

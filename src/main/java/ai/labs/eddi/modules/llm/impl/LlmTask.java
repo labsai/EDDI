@@ -3957,23 +3957,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     static Map<String, String> resolveInheritedSummaryParameters(Map<String, String> parentParameters, String parentProvider,
                                                                  String summaryProvider) {
-        if (parentParameters == null || parentParameters.isEmpty()) {
-            return parentParameters;
-        }
-        if (!isNullOrEmpty(parentProvider) && !isNullOrEmpty(summaryProvider)
-                && parentProvider.trim().equalsIgnoreCase(summaryProvider.trim())) {
-            return parentParameters;
-        }
-
-        var safeParameters = new LinkedHashMap<String, String>();
         var dropped = new ArrayList<String>();
-        parentParameters.forEach((key, value) -> {
-            if (key != null && (EndpointParameters.isEndpointKey(key) || PROVIDER_BOUND_PARAMETERS.stream().anyMatch(key::equalsIgnoreCase))) {
-                dropped.add(key);
-            } else {
-                safeParameters.put(key, value);
-            }
-        });
+        Map<String, String> safeParameters = inheritedSummaryParameters(parentParameters, parentProvider, summaryProvider, dropped);
 
         if (!dropped.isEmpty()) {
             LOGGER.warnf("[SUMMARY] conversationSummary runs on provider '%s' while the task runs on '%s' — not inheriting %s. "
@@ -3981,6 +3966,30 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     + "(global variable or vault-backed default), or omit llmProvider to reuse the task's model.",
                     sanitize(summaryProvider), sanitize(parentProvider), dropped, sanitize(summaryProvider));
         }
+        return safeParameters;
+    }
+
+    /**
+     * @param dropped
+     *            receives the keys that stay with the task's provider
+     */
+    static Map<String, String> inheritedSummaryParameters(Map<String, String> parentParameters, String parentProvider, String summaryProvider,
+                                                          List<String> dropped) {
+        if (parentParameters == null || parentParameters.isEmpty()) {
+            return parentParameters;
+        }
+        if (!isNullOrEmpty(parentProvider) && !isNullOrEmpty(summaryProvider)
+                && parentProvider.trim().equalsIgnoreCase(summaryProvider.trim())) {
+            return parentParameters;
+        }
+        var safeParameters = new LinkedHashMap<String, String>();
+        parentParameters.forEach((key, value) -> {
+            if (key != null && (EndpointParameters.isEndpointKey(key) || PROVIDER_BOUND_PARAMETERS.stream().anyMatch(key::equalsIgnoreCase))) {
+                dropped.add(key);
+            } else {
+                safeParameters.put(key, value);
+            }
+        });
         return safeParameters;
     }
 

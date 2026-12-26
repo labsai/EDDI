@@ -116,7 +116,7 @@ class NamedValueReferencesTest {
             "{vars.url.toUpperCase} | {vars.url.toUpperCase}",
             "{context.a} | {context.a}"})
     void filled(String text, String expected) {
-        assertEquals(expected, NamedValueReferences.filled(text, VALUES));
+        assertEquals(expected, NamedValueReferences.filled(text, VALUES, new ReadBudget()));
     }
 
     @ParameterizedTest

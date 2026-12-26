@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Function;
 
 /**
  * The configurations of one agent version, read once. They do not change; what
@@ -42,7 +43,11 @@ import java.util.TreeMap;
  *            the ids of the knowledge bases with audience {@code OWNER}
  */
 record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue> names, Obstacle obstacle, List<Destination> destinations,
-        List<Document> settings, Set<String> personalKnowledgeBases) {
+        List<Settings> settings, Set<String> personalKnowledgeBases, Function<List<Document>, List<Destination>> destinationsIn) {
+
+    /** A configuration whose settings name snippets or variables, and which. */
+    record Settings(Document document, Set<NamedValue> names) {
+    }
 
     /** More than any real agent names; ends what leads nowhere. */
     private static final int MAX_NAMES = 1_000;
@@ -59,8 +64,10 @@ record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue
         Obstacle first = obstacle;
         Set<Destination> named = new LinkedHashSet<>(destinations);
         if (!settings.isEmpty()) {
-            List<Document> filled = settings.stream().map(document -> document.withTree(filled(document.tree(), values))).toList();
-            named.addAll(AgentChainReader.destinationsIn(filled));
+            ReadBudget budget = new ReadBudget();
+            List<Document> filled = settings.stream().map(Settings::document)
+                    .map(document -> document.withTree(filled(document.tree(), values, budget))).toList();
+            named.addAll(destinationsIn.apply(filled));
             first = first == null ? obstacleIn(filled, values) : first;
         }
         return new AgentChain(new AgentChainDigest(total, content, parts, digests), first, List.copyOf(named), personalKnowledgeBases);
@@ -96,19 +103,19 @@ record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue
         return digests;
     }
 
-    private static Object filled(Object node, NamedValues values) {
+    private static Object filled(Object node, NamedValues values, ReadBudget budget) {
         return switch (node) {
             case Map<?, ?> map -> {
                 Map<Object, Object> copy = new TreeMap<>();
-                map.forEach((key, value) -> copy.put(String.valueOf(key), filled(value, values)));
+                map.forEach((key, value) -> copy.put(String.valueOf(key), filled(value, values, budget)));
                 yield copy;
             }
             case List<?> list -> {
                 List<Object> copy = new ArrayList<>();
-                list.forEach(element -> copy.add(filled(element, values)));
+                list.forEach(element -> copy.add(filled(element, values, budget)));
                 yield copy;
             }
-            case String text -> NamedValueReferences.filled(text, values);
+            case String text -> NamedValueReferences.filled(text, values, budget);
             case null, default -> node;
         };
     }
@@ -117,7 +124,7 @@ record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue
         for (int i = 0; i < filled.size(); i++) {
             Obstacle found = AgentChainReader.filledInObstacle(filled.get(i));
             if (found != null) {
-                NamedValue missing = NamedValueReferences.in(settings.get(i).tree()).names().stream().filter(name -> values.of(name) == null)
+                NamedValue missing = settings.get(i).names().stream().filter(name -> values.of(name) == null)
                         .findFirst().orElse(null);
                 return missing == null ? found : new Obstacle(found.where(), Changeable.MISSING_VALUE, missing.label());
             }

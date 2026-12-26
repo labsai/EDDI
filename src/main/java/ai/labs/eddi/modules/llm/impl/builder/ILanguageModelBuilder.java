@@ -4,11 +4,14 @@
  */
 package ai.labs.eddi.modules.llm.impl.builder;
 
+import ai.labs.eddi.utils.EndpointParameters;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public interface ILanguageModelBuilder {
     /**
@@ -102,6 +105,42 @@ public interface ILanguageModelBuilder {
      */
     default String defaultEndpoint(Map<String, String> parameters) {
         return null;
+    }
+
+    /**
+     * The endpoint parameters ({@link EndpointParameters}) this builder reads.
+     */
+    default Set<String> endpointParameters() {
+        return recognisedParameters().stream().filter(EndpointParameters::isEndpointKey).collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
+     * The address a model built from these parameters sends to, for a person who
+     * decides whether their text may go there; {@code null} when the builder cannot
+     * tell or the model runs in this process. An endpoint parameter the builder
+     * does not read, or that another one replaces, is not it.
+     */
+    default String destination(Map<String, String> parameters) {
+        String byDefault = defaultEndpoint(parameters);
+        if (byDefault != null && !byDefault.isBlank()) {
+            return byDefault;
+        }
+        return firstSet(parameters, endpointParameters());
+    }
+
+    /**
+     * The model these parameters select, or {@code null} for the provider's
+     * default.
+     */
+    default String modelName(Map<String, String> parameters) {
+        Set<String> read = recognisedParameters();
+        return firstSet(parameters, ModelParameterCatalog.MODEL_KEYS.stream().filter(read::contains).toList());
+    }
+
+    private static String firstSet(Map<String, String> parameters, Collection<String> keys) {
+        return parameters == null
+                ? null
+                : keys.stream().map(parameters::get).filter(value -> value != null && !value.isBlank()).findFirst().map(String::trim).orElse(null);
     }
 
     /**

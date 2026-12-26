@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.approvals;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.rag.model.ChangeableReferences;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -14,6 +15,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.PersistenceMapper;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
+import ai.labs.eddi.modules.llm.impl.ModelDestinations;
+import ai.labs.eddi.modules.llm.impl.builder.ModelParameterCatalog;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.utils.EndpointParameters;
 import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -38,6 +43,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -112,8 +118,7 @@ public class AgentChainReader {
     private static final String PARAMETERS = "parameters";
     /** {@code LlmTask}'s prompt parameters: templates that go to the model. */
     private static final Set<String> PROMPT_PARAMETERS = Set.of("systemMessage", "prompt", "emptyInputPrompt");
-    private static final Set<String> MODEL_PARAMETERS = Set.of("model", "modelName", "modelId", "modelID", "deploymentName");
-    private static final Set<String> ADDRESS_PARAMETERS = Set.of("baseUrl", "endpoint", "region", "location", "serverName", "projectId",
+    private static final Set<String> ADDRESS_PARAMETERS = Set.of("region", "location", "serverName", "projectId",
             "organizationId", "publisher", "compartmentId", "customHeaders", "customQueryParams", "api");
     private static final Set<String> TOOL_FIELDS = Set.of("tools", "enableBuiltInTools", "enableHttpCallTools", "enableMcpCallTools",
             "builtInToolsWhitelist", "mcpServers", "a2aAgents", "agentOps", "teamHandoff", "toolApprovals");
@@ -123,14 +128,16 @@ public class AgentChainReader {
     private final Provider<IAgentStore> agentStore;
     private final Provider<IWorkflowStore> workflowStore;
     private final Provider<IResourceClientLibrary> resourceClientLibrary;
+    private final Provider<ModelDestinations> models;
     private final ObjectMapper mapper;
 
     @Inject
     public AgentChainReader(Provider<IAgentStore> agentStore, Provider<IWorkflowStore> workflowStore,
-            Provider<IResourceClientLibrary> resourceClientLibrary, @PersistenceMapper ObjectMapper mapper) {
+            Provider<IResourceClientLibrary> resourceClientLibrary, Provider<ModelDestinations> models, @PersistenceMapper ObjectMapper mapper) {
         this.agentStore = agentStore;
         this.workflowStore = workflowStore;
         this.resourceClientLibrary = resourceClientLibrary;
+        this.models = models;
         this.mapper = mapper.copy();
         this.mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_LEVELS).build());
         // A null in a map counts; for the properties of a class OnlyWhatWasSet decides.
@@ -206,9 +213,9 @@ public class AgentChainReader {
      * What stands in the way of an approval.
      *
      * @param setting
-     *            the setting that is filled in, the configuration named without a
-     *            version, the snippet or variable that is missing, or the
-     *            expression that does not say which it reads
+     *            the setting that is filled in, the address of the configuration
+     *            named without a version, the snippet or variable that is missing,
+     *            or the expression that does not say which it reads
      */
     public record Obstacle(Part where, Changeable why, String setting) {
     }
@@ -223,9 +230,18 @@ public class AgentChainReader {
      *            for a model its provider and name; for built-in tools which ones,
      *            null for all of them; else null
      * @param address
-     *            the host, or null for the provider's own
+     *            the host, or null when it cannot be told or there is none
+     * @param settings
+     *            for a model, what else decides where the text is processed
+     * @param ignored
+     *            for a model, the parameters that name an address or a model and
+     *            that its provider does not use
      */
-    public record Destination(String kind, String name, String address) {
+    public record Destination(String kind, String name, String address, List<String> settings, List<String> ignored) {
+
+        Destination(String kind, String name, String address) {
+            this(kind, name, address, List.of(), List.of());
+        }
     }
 
     /**
@@ -246,18 +262,10 @@ public class AgentChainReader {
      *             when any part cannot be read
      */
     AgentContent read(String agentId, int version) {
-        Walk walk = new Walk();
-        Object agent;
-        try {
-            agent = tree(agentStore.get().read(agentId, version), NOT_RUN, new Part(AGENT, agentId, version));
-        } catch (ChainUnreadableException e) {
-            throw e;
-        } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException | RuntimeException e) {
-            throw unreadable(new Part(AGENT, agentId, version), e);
-        }
-        Document document = new Document(AGENT, agentId, version, agent, false);
-        requireWorkflows(document);
-        requireClearReferences(document);
+        ReadBudget budget = new ReadBudget();
+        Walk walk = new Walk(budget);
+        Document document = walk.agent(agentId, version);
+        Object agent = document.tree();
         String content = walk.contentOf(agent);
         List<Document> all = new ArrayList<>();
         all.add(document);
@@ -265,8 +273,7 @@ public class AgentChainReader {
         Obstacle obstacle = null;
         Set<NamedValue> names = new LinkedHashSet<>();
         List<Document> written = new ArrayList<>();
-        List<Document> settings = new ArrayList<>();
-        ReadBudget budget = new ReadBudget();
+        List<AgentContent.Settings> settings = new ArrayList<>();
         for (Document part : all) {
             if (RAG.equals(part.type())) {
                 // A shared knowledge base is asked the user's question, not told what this one
@@ -280,13 +287,42 @@ public class AgentChainReader {
             }
             // Its prompts can be long and name no server, so only the rest is kept.
             Document rest = references.names().isEmpty() ? part : part.withTree(withoutPrompts(part.tree()));
-            boolean variable = rest != part && !NamedValueReferences.in(rest.tree(), budget).names().isEmpty();
-            (variable ? settings : written).add(rest);
+            Set<NamedValue> inSettings = rest == part ? Set.of() : NamedValueReferences.in(rest.tree(), budget).names();
+            boolean variable = !inSettings.isEmpty();
+            if (variable) {
+                settings.add(new AgentContent.Settings(rest, inSettings));
+            } else {
+                written.add(rest);
+            }
             if (obstacle == null) {
                 obstacle = obstacleIn(part, references, all, !variable);
             }
         }
-        return new AgentContent(content, walk.parts(agent), names, obstacle, destinationsIn(written), settings, personalKnowledgeBasesIn(all));
+        return new AgentContent(content, walk.parts(agent), names, obstacle, destinationsIn(written), settings, personalKnowledgeBasesIn(all),
+                this::destinationsIn);
+    }
+
+    /**
+     * Whether a workflow of this agent version has a personal knowledge base as a
+     * step: only then can one be searched. Reads the agent, its workflows and the
+     * knowledge bases, not the rest.
+     *
+     * @throws ChainUnreadableException
+     *             when one of those cannot be read
+     */
+    boolean searchesPersonalKnowledgeBase(String agentId, int version) {
+        Walk walk = new Walk(new ReadBudget());
+        for (Reference workflow : referencesIn(walk.agent(agentId, version).tree())) {
+            if (!WORKFLOW.equals(workflow.type())) {
+                continue;
+            }
+            for (Reference step : referencesIn(walk.documentAt(workflow).tree())) {
+                if (RAG.equals(step.type()) && walk.documentAt(step).byId()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -348,7 +384,40 @@ public class AgentChainReader {
         /** Which configuration each reference led to, by the order they were met. */
         private final List<Object> ledTo = new ArrayList<>();
         private final Map<Part, Integer> numbers = new HashMap<>();
+        private final ReadBudget budget;
+        /** Everything named so far, read or not. */
+        private final Set<Part> named = new HashSet<>();
         private boolean circle;
+
+        private Walk(ReadBudget budget) {
+            this.budget = budget;
+        }
+
+        private Document agent(String agentId, int version) {
+            Object tree;
+            try {
+                tree = tree(agentStore.get().read(agentId, version), NOT_RUN, new Part(AGENT, agentId, version), budget);
+            } catch (ChainUnreadableException e) {
+                throw e;
+            } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException | RuntimeException e) {
+                throw unreadable(new Part(AGENT, agentId, version), e);
+            }
+            Document document = new Document(AGENT, agentId, version, tree, false);
+            requireWorkflows(document);
+            requireClearReferences(document);
+            count(document);
+            return document;
+        }
+
+        /** Before any of them is read. */
+        private void count(Document document) {
+            for (Reference reference : referencesIn(document.tree())) {
+                named.add(new Part(reference.type(), reference.id(), reference.version()));
+                if (named.size() > MAX_CONFIGURATIONS) {
+                    throw new ChainUnreadableException("it names more than " + MAX_CONFIGURATIONS + " configurations", null);
+                }
+            }
+        }
 
         /** Digest over everything the agent runs. */
         private String contentOf(Object agent) {
@@ -438,10 +507,10 @@ public class AgentChainReader {
             if (known != null) {
                 return known;
             }
-            if (documents.size() >= MAX_CONFIGURATIONS) {
-                throw new ChainUnreadableException("it names more than " + MAX_CONFIGURATIONS + " configurations", null);
+            Document document = load(reference, version, budget);
+            if (!document.byId()) {
+                count(document);
             }
-            Document document = load(reference, version);
             documents.put(key, document);
             return document;
         }
@@ -496,7 +565,9 @@ public class AgentChainReader {
                 parameters.forEach((name, value) -> {
                     Map<Object, Object> target = PROMPT_PARAMETERS.contains(name)
                             ? prompt
-                            : MODEL_PARAMETERS.contains(name) ? model : ADDRESS_PARAMETERS.contains(name) ? address : others;
+                            : ModelParameterCatalog.MODEL_KEYS.contains(name)
+                                    ? model
+                                    : ADDRESS_PARAMETERS.contains(name) || EndpointParameters.isEndpointKey(String.valueOf(name)) ? address : others;
                     target.put(name, value);
                 });
                 rest.put(PARAMETERS, others);
@@ -537,7 +608,29 @@ public class AgentChainReader {
      *            all it says besides the type and the version: in a prompt, it is
      *            text like any other
      */
-    private record Reference(String type, String host, String id, int version, List<Object> rest) {
+    private record Reference(String type, String host, String path, String id, int version, List<Object> rest) {
+    }
+
+    private static List<Reference> referencesIn(Object node) {
+        List<Reference> found = new ArrayList<>();
+        addReferences(node, found);
+        return found;
+    }
+
+    private static void addReferences(Object node, List<Reference> found) {
+        switch (node) {
+            case Map<?, ?> map -> map.values().forEach(value -> addReferences(value, found));
+            case List<?> list -> list.forEach(value -> addReferences(value, found));
+            case String text -> {
+                Reference reference = referenceIn(text);
+                if (reference != null) {
+                    found.add(reference);
+                }
+            }
+            case null, default -> {
+                // Names nothing.
+            }
+        }
     }
 
     /**
@@ -576,7 +669,7 @@ public class AgentChainReader {
         if (!inPath.equals(id) || versionsIn(uri.getQuery()) > 1) {
             throw new IllegalArgumentException("more than one id or version");
         }
-        return new Reference(type, host, id, named.getVersion() == null ? 0 : named.getVersion(), restOf(uri));
+        return new Reference(type, host, uri.getRawPath(), id, named.getVersion() == null ? 0 : named.getVersion(), restOf(uri));
     }
 
     private static List<Object> restOf(URI uri) {
@@ -647,7 +740,7 @@ public class AgentChainReader {
         }
     }
 
-    private Document load(Reference reference, int version) {
+    private Document load(Reference reference, int version, ReadBudget budget) {
         Document document;
         try {
             Object content = WORKFLOW.equals(reference.type())
@@ -655,7 +748,7 @@ public class AgentChainReader {
                     : resourceClientLibrary.get().getResource(uriOf(reference, version), Object.class);
             boolean byId = content instanceof RagConfiguration knowledgeBase && KnowledgeBaseAudience.isOwnerOnly(knowledgeBase);
             Object tree = tree(content, WORKFLOW.equals(reference.type()) ? WRITER_FIELDS : Set.of(),
-                    new Part(reference.type(), reference.id(), version));
+                    new Part(reference.type(), reference.id(), version), budget);
             document = new Document(reference.type(), reference.id(), version, tree, byId);
         } catch (ChainUnreadableException e) {
             throw e;
@@ -674,13 +767,15 @@ public class AgentChainReader {
         return URI.create("eddi://" + reference.host() + "/store/configurations/" + reference.id() + (version > 0 ? "?version=" + version : ""));
     }
 
-    private Object tree(Object content, Set<String> leftOut, Part part) {
+    private Object tree(Object content, Set<String> leftOut, Part part, ReadBudget budget) {
         if (content == null) {
             throw new IllegalStateException("there is no such version");
         }
         Object tree;
         try {
-            tree = mapper.readValue(mapper.writeValueAsString(content), Object.class);
+            String json = mapper.writeValueAsString(content);
+            budget.load(json.length());
+            tree = mapper.readValue(json, Object.class);
         } catch (JsonProcessingException e) {
             if (isTooDeep(e)) {
                 throw new ChainUnreadableException(part.type() + " " + part.id() + " version " + part.version() + " has more than " + MAX_LEVELS
@@ -783,13 +878,14 @@ public class AgentChainReader {
         }
         Reference newest = referenceToTheNewest(document.tree(), documents);
         if (newest != null) {
-            return new Obstacle(document.part(), Changeable.NEWEST_VERSION, newest.type() + " " + newest.id());
+            return new Obstacle(document.part(), Changeable.NEWEST_VERSION,
+                    NamedValue.shown("eddi://" + newest.host() + newest.path()));
         }
         return written ? filledInObstacle(document) : null;
     }
 
     static Obstacle filledInObstacle(Document document) {
-        String setting = filledInSetting(document.tree(), LLM.equals(document.type()));
+        String setting = filledInSetting(document.tree(), LLM.equals(document.type()) || AGENT.equals(document.type()));
         return setting == null ? null : new Obstacle(document.part(), Changeable.FILLED_IN, setting);
     }
 
@@ -816,8 +912,9 @@ public class AgentChainReader {
      * The first model setting or address that is filled in from the conversation.
      *
      * @param models
-     *            whether {@code parameters} are a model's; elsewhere they describe
-     *            a tool's arguments
+     *            whether {@code parameters} are a model's, as in an agent and in a
+     *            language-model configuration; elsewhere they describe a tool's
+     *            arguments
      */
     private static String filledInSetting(Object node, boolean models) {
         if (node instanceof Map<?, ?> map) {
@@ -874,14 +971,18 @@ public class AgentChainReader {
         return ids;
     }
 
-    static List<Destination> destinationsIn(List<Document> documents) {
+    private List<Destination> destinationsIn(List<Document> documents) {
         Set<Destination> found = new LinkedHashSet<>();
         for (Document document : documents) {
             if (!(document.tree() instanceof Map<?, ?> tree)) {
                 continue;
             }
             switch (document.type()) {
-                case LLM -> addModels(tree, found);
+                case AGENT -> addModels(models.get().of(typed(document, AgentConfiguration.class)), found);
+                case LLM -> {
+                    addModels(models.get().of(typed(document, LlmConfiguration.class)), found);
+                    addTools(tree, found);
+                }
                 case API_CALLS -> {
                     addAddress("API", tree.get("targetServerUrl"), found);
                     addFullPaths(tree.get("httpCalls"), found);
@@ -915,28 +1016,37 @@ public class AgentChainReader {
         }
     }
 
-    /**
-     * Every model of a language-model configuration: whatever has a provider
-     * {@code type} next to its {@code parameters}.
-     */
-    private static void addModels(Object node, Set<Destination> found) {
+    private <T> T typed(Document document, Class<T> type) {
+        try {
+            return mapper.convertValue(document.tree(), type);
+        } catch (IllegalArgumentException e) {
+            // Its message can quote the document.
+            throw unreadable(document.part(), null);
+        }
+    }
+
+    /** As they are shown: nothing in a name may pass for something else. */
+    private static void addModels(List<ModelDestinations.Target> targets, Set<Destination> found) {
+        for (ModelDestinations.Target target : targets) {
+            String provider = NamedValue.shown(target.provider());
+            found.add(new Destination("MODEL", target.model() == null ? provider : provider + " / " + NamedValue.shown(target.model()),
+                    hostOf(target.address()), target.settings().stream().map(NamedValue::shown).toList(), target.ignored()));
+        }
+    }
+
+    /** The tools and agents of a language-model configuration's tasks. */
+    private static void addTools(Object node, Set<Destination> found) {
         if (node instanceof List<?> list) {
-            list.forEach(element -> addModels(element, found));
+            list.forEach(element -> addTools(element, found));
             return;
         }
         if (!(node instanceof Map<?, ?> map)) {
             return;
         }
-        if (map.get("type") instanceof String provider && map.get(PARAMETERS) instanceof Map<?, ?> parameters) {
-            String model = MODEL_PARAMETERS.stream().sorted().map(parameters::get).filter(String.class::isInstance).map(String.class::cast)
-                    .findFirst().orElse(null);
-            Object address = parameters.get("baseUrl") != null ? parameters.get("baseUrl") : parameters.get("endpoint");
-            found.add(new Destination("MODEL", model == null ? provider : provider + " / " + model, hostOf(address)));
-        }
         if (Boolean.TRUE.equals(map.get("enableBuiltInTools"))) {
             // Without a list it may use all of them.
             String tools = map.get("builtInToolsWhitelist") instanceof List<?> list && !list.isEmpty()
-                    ? list.stream().map(String::valueOf).distinct().sorted().collect(Collectors.joining(", "))
+                    ? list.stream().map(tool -> toolName(String.valueOf(tool))).distinct().sorted().collect(Collectors.joining(", "))
                     : null;
             found.add(new Destination("BUILT_IN_TOOLS", tools, null));
         }
@@ -946,9 +1056,17 @@ public class AgentChainReader {
             } else if ("a2aAgents".equals(key) && value instanceof List<?> agents) {
                 agents.forEach(agent -> addAddress("AGENT", agent instanceof Map<?, ?> entry ? entry.get("url") : null, found));
             } else {
-                addModels(value, found);
+                addTools(value, found);
             }
         });
+    }
+
+    /**
+     * One that is not a plain name in quotes, so that a comma in it separates
+     * nothing.
+     */
+    private static String toolName(String name) {
+        return name.matches("[\\w.-]+") ? name : "'" + NamedValue.shown(name).replace("'", "\\'") + "'";
     }
 
     /** The host only: an address can carry a credential. */
@@ -959,7 +1077,8 @@ public class AgentChainReader {
         try {
             URI uri = URI.create(text.trim());
             if (uri.getHost() != null) {
-                return uri.getPort() > 0 ? uri.getHost() + ":" + uri.getPort() : uri.getHost();
+                String host = NamedValue.shown(uri.getHost());
+                return uri.getPort() > 0 ? host + ":" + uri.getPort() : host;
             }
         } catch (IllegalArgumentException e) {
             // Said without quoting it.

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.approvals;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.model.TitleGeneration;
 import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Changeable;
 import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Destination;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -34,6 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("What an agent version amounts to")
@@ -419,6 +424,74 @@ class AgentChainReaderTest {
             assertNull(chain.read(1).obstacle(), path);
         }
         assertTrue(chain.read(1).destinations().contains(new Destination("API", null, "other.example.com")));
+    }
+
+    @Test
+    @DisplayName("the address shown is the one the provider's builder uses, and one it does not use is named as such")
+    void theAddressInUse() {
+        LlmConfiguration llm = llm(new HashMap<>(Map.of("endpoint", "https://azure.example.com", "baseUrl", "https://shown.example.com",
+                "deploymentName", "d", "customHeaders", "{\"X-Route\": \"secret\"}")));
+        llm.tasks().getFirst().setType("azure-openai");
+        chain.put(LLM, 1, llm);
+        assertTrue(chain.read(1).destinations().contains(
+                new Destination("MODEL", "azure-openai / d", "azure.example.com", List.of("customHeaders: X-Route"), List.of("baseUrl"))));
+
+        llm.tasks().getFirst().getParameters().put("nonAzureApiKey", "${vault:key}");
+        assertTrue(chain.read(1).destinations().contains(
+                new Destination("MODEL", "azure-openai / d", "api.openai.com", List.of("customHeaders: X-Route"), List.of("baseUrl", "endpoint"))));
+    }
+
+    @Test
+    @DisplayName("the models of titles and of memories are among them, with the values of variables")
+    void theModelsOfTheAgent() {
+        AgentConfiguration agent = agent(1);
+        agent.setTitleGeneration(new TitleGeneration());
+        agent.getTitleGeneration().setEnabled(true);
+        agent.getTitleGeneration().setLlmProvider("openai");
+        agent.getTitleGeneration().setLlmModel("titles");
+        agent.getTitleGeneration().setParameters(new HashMap<>(Map.of("baseUrl", "https://${vars:titles}/v1")));
+        chain.put(AGENT, 1, agent);
+        assertEquals("vars.titles", chain.read(1).obstacle().setting());
+
+        chain.variables.put("titles", "titles.example.com");
+        assertNull(chain.read(1).obstacle());
+        assertTrue(chain.read(1).destinations().contains(new Destination("MODEL", "openai / titles", "titles.example.com")));
+    }
+
+    @Test
+    @DisplayName("nothing in a name can pass for something else")
+    void namesAreShownAsTheyAre() {
+        LlmConfiguration llm = llmWith("modelName", "small\u202e\u200b, api.openai.com");
+        llm.tasks().getFirst().setEnableBuiltInTools(true);
+        llm.tasks().getFirst().setBuiltInToolsWhitelist(List.of("calculator", "x, websearch\u200b"));
+        chain.put(LLM, 1, llm);
+        assertEquals(Set.of("openai / small\\u{202e}\\u{200b}, api.openai.com", "'x, websearch\\u{200b}', calculator"),
+                chain.read(1).destinations().stream().map(Destination::name).filter(Objects::nonNull).collect(Collectors.toSet()));
+    }
+
+    @Test
+    @DisplayName("an agent that names too many configurations is refused before one of them is read")
+    void tooManyAreNotRead() throws Exception {
+        WorkflowConfiguration workflow = workflow(1, 1, 1);
+        for (int i = 0; i < 2_001; i++) {
+            workflow.getWorkflowSteps().add(step("ai.labs.rules", URI.create(uri("ai.labs.rules", "%024x".formatted(i + 1), 1).toString())));
+        }
+        chain.put(WORKFLOW, 1, workflow);
+        assertTrue(assertThrows(ChainUnreadableException.class, () -> chain.read(1)).getMessage().contains("more than 2000"));
+        verify(chain.library, never()).getResource(any(URI.class), any());
+    }
+
+    @Test
+    @DisplayName("what all configurations hold together has a limit, and so has what is parsed of it")
+    void howMuchIsRead() {
+        chain.put(LLM, 1, llmWith("systemMessage", "x".repeat(20_000_001)));
+        assertTrue(assertThrows(ChainUnreadableException.class, () -> chain.read(1)).getMessage().contains("more than 20000000 characters"));
+        chain.put(LLM, 1, llmWith("systemMessage", "{context.a} ".repeat(800_000)));
+        assertTrue(assertThrows(ChainUnreadableException.class, () -> chain.read(1)).getMessage().contains("longer than can be checked"));
+
+        chain.variables.put("big", "x".repeat(1_000_000));
+        chain.put(LLM, 1, llmWith("other", "${vars:big}".repeat(1_000)));
+        assertThrows(ChainUnreadableException.class, () -> chain.read(1));
     }
 
     private static Object callTo(String path) {
