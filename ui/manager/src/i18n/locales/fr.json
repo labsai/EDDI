@@ -1255,6 +1255,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Cette configuration contient un identifiant que vous ne pouvez pas voir (affiché « <redacted: …> ») : elle ne peut donc pas être enregistrée telle quelle. Remplacez ce texte par une référence au coffre ou par un nouvel identifiant, ou demandez à un administrateur de déplacer l’identifiant dans le coffre.",
     "compare": "Comparer",
     "compareVersions": "Comparer les versions",
     "deploying": "Déploiement…",
@@ -2641,6 +2642,7 @@
     "automated": "automatisé",
     "verify": {
       "entryInvalid": "La signature ne correspond pas",
+      "entrySignatureRemoved": "Signature manquante",
       "entryAgentSignatureInvalid": "La signature de l'agent ne correspond pas",
       "entryLegacyKey": "Ancienne clé d'agent",
       "legacyAgentKeys": "Certaines signatures d'agent ont été faites avec une ancienne clé : une clé que l'agent a remplacée, ou une clé inférieure à l'algorithme minimal désormais en vigueur. Elles sont valides ; les entrées sont marquées.",
@@ -2656,6 +2658,7 @@
       "verifiedBadge": "VÉRIFIÉ",
       "tamperedTitle": "Échec du contrôle d'intégrité",
       "tamperedInvalid": "{{count}} signature(s) d'entrée ne correspondent pas à leur contenu — les entrées ont été modifiées après leur écriture.",
+      "tamperedSignatureRemoved": "{{count}} entrée(s) n’ont pas de signature alors que la signature était déjà active lors de leur écriture. Soit la signature a été retirée dans la base de données, soit un serveur fonctionnait alors sans la clé de signature. Vérifiez que tous les serveurs ont la même clé ; si c’était le cas, considérez ces entrées comme modifiées.",
       "tamperedAgentSignature": "{{count}} signature(s) d'agent ne se vérifient pas — le contenu est intact, mais la signature a été modifiée ou falsifiée.",
       "tamperedChain": "Des entrées manquent dans la séquence ({{sequences}}) — l'historique a été raccourci.",
       "disabledTitle": "Les signatures ne peuvent pas être vérifiées",
@@ -4801,6 +4804,18 @@
     "sharedArtifactsDeleted": "Artefacts partagés supprimés",
     "schedulesDeleted": "Planifications supprimées",
     "teamDocumentsDeleted": "Documents d’équipe supprimés",
+    "failedCategories": "Absent car la base de données n’a pas pu être lue : {{sections}}. Exportez de nouveau dans quelques minutes ; si cela manque toujours, consultez le journal du serveur.",
+    "auditEntriesTruncated": "Seules les 10 000 entrées d’audit les plus récentes sont incluses. Les plus anciennes se trouvent dans le registre d’audit.",
+    "section": {
+      "memories": "Souvenirs",
+      "conversations": "Conversations",
+      "managedConversations": "Conversations gérées",
+      "auditEntries": "Entrées d’audit",
+      "groupConversations": "Discussions de groupe",
+      "sharedArtifacts": "Artefacts partagés",
+      "attachments": "Pièces jointes",
+      "connectionGrants": "Comptes liés"
+    },
     "conversationsTruncated_one": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "conversationsTruncated_other": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "failedConversations_one": "{{count}} conversation n’a pas pu être lue et est absente du paquet.",

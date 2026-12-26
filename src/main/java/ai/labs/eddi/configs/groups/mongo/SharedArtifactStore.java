@@ -121,7 +121,7 @@ public class SharedArtifactStore implements ISharedArtifactStore {
         }
         try {
             var filter = new IResourceFilter.QueryFilters(
-                    List.of(new IResourceFilter.QueryFilter("groupConversationId", "^" + groupConversationId + "$")));
+                    List.of(IResourceFilter.QueryFilter.exact("groupConversationId", groupConversationId)));
             var resourceIds = storage.findResources(
                     new IResourceFilter.QueryFilters[]{filter}, "createdAt", 0, IResourceStorage.MAX_RESULT_LIMIT);
             List<SharedArtifact> artifacts = new ArrayList<>();

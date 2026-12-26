@@ -1243,6 +1243,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Diese Konfiguration enthält ein Zugangsdatum, das Sie nicht sehen können (angezeigt als „<redacted: …>“), und lässt sich so nicht speichern. Ersetzen Sie diesen Text durch einen Vault-Verweis oder ein neues Zugangsdatum, oder bitten Sie eine Administratorin oder einen Administrator, das Zugangsdatum in den Vault zu verschieben.",
     "compare": "Vergleichen",
     "compareVersions": "Versionen vergleichen",
     "deploying": "Wird bereitgestellt…",
@@ -2613,6 +2614,7 @@
     "automated": "automatisiert",
     "verify": {
       "entryInvalid": "Signatur stimmt nicht überein",
+      "entrySignatureRemoved": "Signatur fehlt",
       "entryAgentSignatureInvalid": "Agentensignatur stimmt nicht überein",
       "entryLegacyKey": "Alter Agent-Schlüssel",
       "legacyAgentKeys": "Einige Agent-Signaturen stammen von einem Altschlüssel: einem, den der Agent abgelöst hat, oder einem unterhalb des jetzt geltenden Mindestalgorithmus. Sie sind gültig; die Einträge sind markiert.",
@@ -2628,6 +2630,7 @@
       "verifiedBadge": "VERIFIZIERT",
       "tamperedTitle": "Integritätsprüfung fehlgeschlagen",
       "tamperedInvalid": "{{count}} Eintragssignatur(en) passen nicht zum Inhalt — die Einträge wurden nach dem Schreiben verändert.",
+      "tamperedSignatureRemoved": "{{count}} Eintrag/Einträge haben keine Signatur, obwohl die Signierung beim Schreiben bereits aktiv war. Entweder wurde die Signatur in der Datenbank entfernt, oder ein Server lief zu dieser Zeit ohne den Signaturschlüssel. Prüfen Sie, ob alle Server denselben Schlüssel haben; war das der Fall, gelten diese Einträge als verändert.",
       "tamperedAgentSignature": "{{count}} Agentensignatur(en) lassen sich nicht verifizieren — der Inhalt ist unverändert, aber die Signatur wurde verändert oder gefälscht.",
       "tamperedChain": "In der Sequenz fehlen Einträge ({{sequences}}) — der Datensatz wurde gekürzt.",
       "disabledTitle": "Signaturen können nicht geprüft werden",
@@ -4764,6 +4767,18 @@
     "sharedArtifactsDeleted": "Geteilte Artefakte gelöscht",
     "schedulesDeleted": "Zeitpläne gelöscht",
     "teamDocumentsDeleted": "Teamdokumente gelöscht",
+    "failedCategories": "Fehlt, weil die Datenbank nicht gelesen werden konnte: {{sections}}. Exportieren Sie in ein paar Minuten erneut; fehlt es dann immer noch, prüfen Sie das Serverprotokoll.",
+    "auditEntriesTruncated": "Nur die neuesten 10.000 Audit-Einträge sind enthalten. Die älteren finden Sie im Audit-Ledger.",
+    "section": {
+      "memories": "Erinnerungen",
+      "conversations": "Gespräche",
+      "managedConversations": "Verwaltete Gespräche",
+      "auditEntries": "Audit-Einträge",
+      "groupConversations": "Gruppendiskussionen",
+      "sharedArtifacts": "Geteilte Artefakte",
+      "attachments": "Anhänge",
+      "connectionGrants": "Verknüpfte Konten"
+    },
     "conversationsTruncated_one": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "conversationsTruncated_other": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "failedConversations_one": "{{count}} Gespräch konnte nicht gelesen werden und fehlt im Paket.",

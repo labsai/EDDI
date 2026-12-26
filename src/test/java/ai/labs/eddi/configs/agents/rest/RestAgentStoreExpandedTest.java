@@ -406,6 +406,44 @@ class RestAgentStoreExpandedTest {
             verify(agentStore, never()).update(eq(AGENT_ID), eq(1), any());
         }
 
+        private static final String WORKFLOWS = "eddi://ai.labs.workflow/workflowstore/workflows/";
+
+        /** @return the agent's workflow after the call, whose status is checked */
+        private String repoint(String storedUri, String target, int status) throws Exception {
+            var config = new AgentConfiguration();
+            config.setWorkflows(new ArrayList<>(List.of(URI.create(storedUri))));
+            when(agentStore.read(AGENT_ID, 1)).thenReturn(config);
+            lenient().when(agentStore.update(eq(AGENT_ID), eq(1), any(), eq(false))).thenReturn(2);
+            assertEquals(status, sut.updateResourceInAgent(AGENT_ID, 1, URI.create(target), false).getStatus(), storedUri + " -> " + target);
+            return config.getWorkflows().getFirst().toString();
+        }
+
+        @Test
+        @DisplayName("every spelling of the same workflow is re-pointed")
+        void everySpellingOfTheWorkflow() throws Exception {
+            String next = WORKFLOWS + PKG_ID + "?version=2";
+            for (String spelling : List.of(WORKFLOWS + PKG_ID + "?version=1", WORKFLOWS + PKG_ID,
+                    "/workflowstore/workflows/" + PKG_ID + "?version=1")) {
+                assertEquals(next, repoint(spelling, next, 200));
+            }
+        }
+
+        @Test
+        @DisplayName("a workflow whose id only begins like the given one is left alone")
+        void longerIdIsLeftAlone() throws Exception {
+            String other = WORKFLOWS + PKG_ID + "11?version=1";
+            assertEquals(other, repoint(other, WORKFLOWS + PKG_ID + "?version=2", 400));
+            verify(agentStore, never()).update(any(), any(), any(), anyBoolean());
+        }
+
+        @Test
+        @DisplayName("a relative URI is refused, because the engine could not load what it would leave behind")
+        void relativeTargetIsRefused() throws Exception {
+            String relative = "/workflowstore/workflows/" + PKG_ID;
+            assertEquals(relative + "?version=1", repoint(relative + "?version=1", relative + "?version=2", 400));
+            verify(agentStore, never()).update(any(), any(), any(), anyBoolean());
+        }
+
         @Test
         @DisplayName("a query without a version parameter cannot unpin the stored reference")
         void queryWithoutVersionParameterIsRejected() throws Exception {

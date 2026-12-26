@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.Map;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -93,6 +95,89 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
 
     private static String freshTenant(String storeName) {
         return "parity-" + storeName + "-" + TENANT_SEQ.incrementAndGet();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: every reservation sees the unexpired earlier ones, until they are released")
+    void agentSlots(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        Duration ttl = Duration.ofMinutes(10);
+
+        assertEquals(Map.of(), store.reserveAgentSlot(tenant, "agent-a", storeName + "-1", ttl), storeName);
+        assertEquals(Map.of(storeName + "-1", "agent-a"), store.reserveAgentSlot(tenant, "$agent-b", storeName + "-2", ttl), storeName);
+        store.releaseAgentSlot(tenant, storeName + "-1");
+        store.releaseAgentSlot(tenant, storeName + "-1");
+        assertEquals(Map.of(storeName + "-2", "$agent-b"), store.reserveAgentSlot(tenant, "agent-c", storeName + "-3", Duration.ZERO), storeName);
+        // agent-c expired at once and no longer counts.
+        assertEquals(Map.of(storeName + "-2", "$agent-b"), store.reserveAgentSlot(tenant, "agent-d", storeName + "-4", ttl), storeName);
+        assertEquals(Map.of(storeName + "-2", "$agent-b", storeName + "-4", "agent-d"), store.agentSlots(tenant), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: a reservation is extended while it counts, and never brought back")
+    void renewedAgentSlots(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        store.reserveAgentSlot(tenant, "agent-a", storeName + "-kept", Duration.ofMinutes(10));
+
+        assertTrue(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ofMinutes(20)), storeName);
+        assertFalse(store.renewAgentSlot(tenant, storeName + "-unknown", Duration.ofMinutes(20)), storeName);
+        // Expires at once.
+        assertTrue(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ZERO), storeName);
+        assertFalse(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ofMinutes(20)), storeName);
+        assertEquals(Map.of(), store.agentSlots(tenant), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("agent slots: a reservation that lapses while it is being extended is not brought back")
+    void slotThatLapsesDuringTheRenewal(String storeName) {
+        var clock = new SteppingClock(FIXED_CLOCK.instant());
+        ITenantQuotaStore store = "mongo".equals(storeName)
+                ? new MongoTenantQuotaStore(getDatabase(), clock)
+                : new PostgresTenantQuotaStore(PostgresTestBase.createDataSourceInstance(), clock);
+        String tenant = freshTenant(storeName);
+        String token = storeName + "-late";
+        store.reserveAgentSlot(tenant, "agent-a", token, Duration.ofMinutes(10));
+
+        clock.step = Duration.ofMinutes(11);
+        assertFalse(store.renewAgentSlot(tenant, token, Duration.ofMinutes(60)), storeName);
+        clock.step = Duration.ZERO;
+
+        assertEquals(Map.of(), store.agentSlots(tenant), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: concurrent reservations are ordered, so exactly one sees nobody before it")
+    void concurrentAgentSlots(String storeName, Supplier<ITenantQuotaStore> factory) throws Exception {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        List<Future<Integer>> earlier = new ArrayList<>();
+        CountDownLatch start = new CountDownLatch(1);
+        List<Integer> seen = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(10);
+        try {
+            for (int i = 0; i < 10; i++) {
+                String id = storeName + "-race-" + i;
+                earlier.add(pool.submit(() -> {
+                    start.await();
+                    return store.reserveAgentSlot(tenant, id, id, Duration.ofMinutes(10)).size();
+                }));
+            }
+            start.countDown();
+            for (Future<Integer> one : earlier) {
+                seen.add(one.get(60, TimeUnit.SECONDS));
+            }
+        } finally {
+            // Not close(): that waits without a limit for a stalled reservation.
+            pool.shutdownNow();
+        }
+        seen.sort(null);
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), seen, storeName);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -311,6 +396,8 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
     /** A clock the test can step forward; the stores read it on every call. */
     private static final class SteppingClock extends Clock {
         private Instant now;
+        /** How far the clock moves on after every look at it. */
+        private Duration step = Duration.ZERO;
 
         SteppingClock(Instant start) {
             this.now = start;
@@ -332,7 +419,9 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
 
         @Override
         public Instant instant() {
-            return now;
+            Instant seen = now;
+            now = now.plus(step);
+            return seen;
         }
     }
 

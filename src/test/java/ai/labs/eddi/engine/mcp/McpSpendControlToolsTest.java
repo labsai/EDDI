@@ -14,7 +14,9 @@ import ai.labs.eddi.engine.spendcontrol.ISpendControlChangeStore;
 import ai.labs.eddi.engine.spendcontrol.SpendControlAudit;
 import ai.labs.eddi.engine.spendcontrol.SpendControlChangeService;
 import ai.labs.eddi.engine.spendcontrol.model.SpendControlChange;
+import ai.labs.eddi.engine.tenancy.ITenantQuotaStore;
 import ai.labs.eddi.engine.tenancy.InMemoryTenantQuotaStore;
+import ai.labs.eddi.engine.tenancy.QuotaAccountingUnavailableException;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -45,8 +47,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -162,6 +166,19 @@ class McpSpendControlToolsTest {
     }
 
     @Test
+    @DisplayName("usage that cannot be read is an error that says what to do")
+    void unreadableUsage() {
+        quotaStore = spy(quotaStore);
+        doThrow(new QuotaAccountingUnavailableException(ITenantQuotaStore.NOT_READ, null)).when(quotaStore).getUsage("default");
+        quotaService = new TenantQuotaService(quotaStore, new SimpleMeterRegistry(), "default");
+
+        String result = tools(Set.of("eddi-admin")).readTenantQuota(null);
+
+        assertTrue(result.contains("error"), result);
+        assertTrue(result.contains(ITenantQuotaStore.NOT_READ), result);
+    }
+
+    @Test
     @DisplayName("withdrawing another's or an unknown change, and an unknown status filter, are caller errors; APPLYING and FAILED filter")
     void withdrawAndList() throws Exception {
         var admin = tools(Set.of("eddi-admin"));
@@ -177,9 +194,9 @@ class McpSpendControlToolsTest {
                 mine.expiresAtMillis(), null, null, null, null, "h");
         when(store.read("other")).thenReturn(Optional.of(othersChange));
         assertEquals("NOT_FOUND", json(admin.withdrawSpendControlChange("other", "r")).get("errorCode").asText());
-        verify(store, never()).compareAndSetStatus(eq("other"), any(), any());
+        verify(store, never()).compareAndSet(any(), any());
 
-        when(store.compareAndSetStatus(eq(id), eq(SpendControlChange.Status.PENDING), any())).thenReturn(true);
+        when(store.compareAndSet(any(), any())).thenReturn(true);
         assertEquals("WITHDRAWN", json(admin.withdrawSpendControlChange(id, "not needed")).get("status").asText());
 
         assertTrue(json(admin.listSpendControlChanges("applying", null)).has("changes"));

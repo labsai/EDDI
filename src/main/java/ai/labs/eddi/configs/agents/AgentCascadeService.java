@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
@@ -94,6 +95,14 @@ public class AgentCascadeService {
      */
     @Inject
     RestAgentStore localAgentStore;
+
+    /**
+     * The local workflow store, for the same reason: the workflow is written back
+     * too. Field-injected; {@code null} in tests built with {@code new}, which
+     * falls back to the loopback read.
+     */
+    @Inject
+    RestWorkflowStore localWorkflowStore;
 
     /**
      * Binds origin {@code CASCADE} around the writes, so every version they produce
@@ -215,9 +224,9 @@ public class AgentCascadeService {
             if (repointed) {
                 // The agent's own workflow list may only move to another VERSION of the
                 // same workflow — exactly what PUT .../updateResourceUri allows (it matches
-                // on the path without the version). Re-pointing the agent at a DIFFERENT
-                // workflow id is not something the granted endpoints can do, so it is not
-                // something the cascade adds. Step references are different: PUT on the
+                // the workflow by its store, type and id). Re-pointing the agent at a
+                // DIFFERENT workflow id is not something the granted endpoints can do, so it
+                // is not something the cascade adds. Step references are different: PUT on the
                 // workflow can already set any step to any resource, so they stay free.
                 if (!Objects.equals(idOf(referenced.toString()), idOf(repointTo))) {
                     throw new CascadeException(CascadeException.Kind.BAD_REQUEST, "An agent's workflow reference can only move to another version"
@@ -236,7 +245,9 @@ public class AgentCascadeService {
 
             String workflowId = idOf(effective.toString());
             int workflowVersion = versionOf(effective.toString());
-            WorkflowConfiguration workflow = workflowId == null ? null : workflowStore.readWorkflow(workflowId, workflowVersion);
+            WorkflowConfiguration workflow = workflowId == null
+                    ? null
+                    : RestWorkflowStore.readUnredacted(localWorkflowStore != null ? localWorkflowStore : workflowStore, workflowId, workflowVersion);
 
             boolean stepsUpdated = false;
             if (workflow != null) {
@@ -458,7 +469,7 @@ public class AgentCascadeService {
                     failure = reported;
                 }
             }
-            boolean redeployed = deployResponse.getStatus() == 200 && error == null && Deployment.Status.READY.name().equals(String.valueOf(status));
+            boolean redeployed = deployResponse.getStatus() == 200 && Deployment.Status.READY.name().equals(String.valueOf(status));
             // The previous version stays deployed: deploy never retires a version, and
             // undeploying would also disable the agent's schedules.
             return new AgentCascadeResult.Deployment(environment.name(), redeployed, status == null ? null : String.valueOf(status),

@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.Comparator;
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
@@ -38,7 +42,16 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     private static final String FIELD_AGENT_ID = "agentId";
     private static final String FIELD_STARTED_AT = "startedAt";
     private static final String FIELD_STATUS = "status";
+    private static final String FIELD_STARTED_BY = "startedBy";
+    private static final String FIELD_ERROR = "error";
+    private static final String FIELD_CANCELLED_BY = "cancelledBy";
     private static final String FIELD_HEARTBEAT_AT = "heartbeatAt";
+    private static final String FIELD_CONVERSATION_CLEANUP = "conversationCleanup";
+
+    static final String STARTER_ERASED = "Stopped because the account that started the run was erased.";
+
+    /** Attempts to change one run that other nodes keep writing to. */
+    private static final int CHANGE_ATTEMPTS = 5;
 
     /**
      * Agent ids are hex ObjectIds or UUIDs. Anything else cannot have runs, and is
@@ -50,7 +63,8 @@ public class AgentTestRunStore implements IAgentTestRunStore {
 
     @Inject
     public AgentTestRunStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
-        this.storage = storageFactory.create(COLLECTION_NAME, documentBuilder, AgentTestRun.class, FIELD_AGENT_ID, FIELD_STARTED_AT, FIELD_STATUS);
+        this.storage = storageFactory.create(COLLECTION_NAME, documentBuilder, AgentTestRun.class, FIELD_AGENT_ID, FIELD_STARTED_AT, FIELD_STATUS,
+                FIELD_CONVERSATION_CLEANUP);
     }
 
     @Override
@@ -58,11 +72,10 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         try {
             // The backend assigns the id on the first write (MongoDB has none before it).
             var resource = storage.newResource(run);
+            // Once: every read adds the id, and a second write could put back what
+            // somebody else changed in between.
             storage.store(resource);
-            String id = resource.getId();
-            // Written again with the id inside, so a run read through any path carries it.
-            storage.store(storage.newResource(id, SINGLE_VERSION, run.withId(id)));
-            return id;
+            return resource.getId();
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to create agent test run: " + e.getMessage(), e);
         }
@@ -88,6 +101,23 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         }
         try {
             storage.storeIfFieldEquals(storage.newResource(run.id(), SINGLE_VERSION, run), FIELD_HEARTBEAT_AT, expectedHeartbeatAt);
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to update agent test run: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void updateIfWithoutHeartbeat(AgentTestRun run, AgentTestRun asRead)
+            throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        Map<String, String> expected = new HashMap<>();
+        expected.put(FIELD_HEARTBEAT_AT, null);
+        expected.put(FIELD_STATUS, asRead.status().name());
+        expected.put(FIELD_STARTED_BY, asRead.startedBy());
+        expected.put(FIELD_ERROR, asRead.error());
+        expected.put(FIELD_CANCELLED_BY, asRead.cancelledBy());
+        expected.put(FIELD_CONVERSATION_CLEANUP, asRead.conversationCleanup());
+        try {
+            storage.storeIfFieldsEqual(storage.newResource(asRead.id(), SINGLE_VERSION, run), expected);
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to update agent test run: " + e.getMessage(), e);
         }
@@ -132,10 +162,20 @@ public class AgentTestRunStore implements IAgentTestRunStore {
 
     @Override
     public List<AgentTestRun> listByStatus(AgentTestRun.Status status, int limit) throws IResourceStore.ResourceStoreException {
+        return firstBy(FIELD_STATUS, status.name(), limit);
+    }
+
+    @Override
+    public List<AgentTestRun> listAwaitingCleanup(int limit) throws IResourceStore.ResourceStoreException {
+        return firstBy(FIELD_CONVERSATION_CLEANUP, AgentTestRun.CLEANUP_PENDING, limit);
+    }
+
+    /** One page; a run that cannot be read is left out. */
+    private List<AgentTestRun> firstBy(String field, String value, int limit) throws IResourceStore.ResourceStoreException {
         var results = new ArrayList<AgentTestRun>();
         List<IResourceStore.IResourceId> ids;
         try {
-            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(FIELD_STATUS, status.name())));
+            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
             ids = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, 0, limit);
         } catch (RuntimeException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
@@ -154,6 +194,106 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     }
 
     @Override
+    public List<AgentTestRun> listNaming(String person, int limit) throws IResourceStore.ResourceStoreException {
+        Map<String, AgentTestRun> named = new LinkedHashMap<>();
+        for (AgentTestRun run : listBy(FIELD_STARTED_BY, person, limit)) {
+            named.put(run.id(), run);
+        }
+        for (AgentTestRun run : listBy(FIELD_CANCELLED_BY, person, limit)) {
+            named.putIfAbsent(run.id(), run);
+        }
+        // Recorded before the canceller had a field of its own.
+        for (AgentTestRun run : listBy(FIELD_ERROR, AgentTestRun.cancelledText(person), limit)) {
+            named.putIfAbsent(run.id(), run);
+        }
+        return named.values().stream()
+                .sorted(Comparator.comparing(AgentTestRun::startedAt, Comparator.nullsLast(Comparator.reverseOrder()))).limit(limit).toList();
+    }
+
+    private List<AgentTestRun> listBy(String field, String value, int limit) throws IResourceStore.ResourceStoreException {
+        var results = new ArrayList<AgentTestRun>();
+        // One page holds at most MAX_RESULT_LIMIT rows, whatever was asked for.
+        for (int skip = 0; results.size() < limit; skip += IResourceStorage.MAX_RESULT_LIMIT) {
+            var ids = idsBy(field, value, skip);
+            for (var id : ids) {
+                AgentTestRun run = readIfPresent(id.getId());
+                if (run != null && results.size() < limit) {
+                    results.add(run);
+                }
+            }
+            if (ids.size() < IResourceStorage.MAX_RESULT_LIMIT) {
+                break;
+            }
+        }
+        return results;
+    }
+
+    @Override
+    public int pseudonymize(String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        return pseudonymize(FIELD_STARTED_BY, person, person, pseudonym)
+                + pseudonymize(FIELD_CANCELLED_BY, person, person, pseudonym)
+                + pseudonymize(FIELD_ERROR, AgentTestRun.cancelledText(person), person, pseudonym);
+    }
+
+    private int pseudonymize(String field, String value, String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        int changed = 0;
+        List<IResourceStore.IResourceId> ids;
+        do {
+            // Always the first page: a changed run no longer matches.
+            ids = idsBy(field, value, 0);
+            for (var id : ids) {
+                if (pseudonymizeRun(id.getId(), person, pseudonym)) {
+                    changed++;
+                }
+            }
+        } while (ids.size() >= IResourceStorage.MAX_RESULT_LIMIT);
+        return changed;
+    }
+
+    private boolean pseudonymizeRun(String runId, String person, String pseudonym) throws IResourceStore.ResourceStoreException {
+        for (int attempt = 0; attempt < CHANGE_ATTEMPTS; attempt++) {
+            AgentTestRun run = readIfPresent(runId);
+            if (run == null) {
+                return false;
+            }
+            AgentTestRun changed = run.withoutPerson(person, pseudonym);
+            if (run.status() == AgentTestRun.Status.RUNNING && person.equals(run.startedBy())) {
+                changed = changed.aborted(STARTER_ERASED, System.currentTimeMillis());
+            }
+            try {
+                if (run.heartbeatAt() == null) {
+                    updateIfWithoutHeartbeat(changed, run);
+                } else {
+                    updateIfHeartbeat(changed, run.heartbeatAt());
+                }
+                return true;
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                return false;
+            } catch (IResourceStore.ResourceModifiedException e) {
+                // the run was written meanwhile: read it again
+            }
+        }
+        throw new IResourceStore.ResourceStoreException("An agent test run kept changing while a name on it was replaced");
+    }
+
+    private AgentTestRun readIfPresent(String runId) throws IResourceStore.ResourceStoreException {
+        try {
+            return read(runId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    private List<IResourceStore.IResourceId> idsBy(String field, String value, int skip) throws IResourceStore.ResourceStoreException {
+        try {
+            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
+            return storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, skip, IResourceStorage.MAX_RESULT_LIMIT);
+        } catch (RuntimeException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
     public int pruneOlderRuns(String agentId, int keep) throws IResourceStore.ResourceStoreException {
         if (keep < 1) {
             keep = 1;
@@ -161,10 +301,28 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         int deleted = 0;
         // Bounded sweep: anything beyond one page of surplus is caught by the next run.
         for (var id : idsByAgent(agentId, keep, IResourceStorage.MAX_RESULT_LIMIT)) {
+            if (mustStay(id.getId())) {
+                continue;
+            }
             storage.removeAllPermanently(id.getId());
             deleted++;
         }
         return deleted;
+    }
+
+    /**
+     * A run that executes stores its result here, and the conversations of a closed
+     * run are found through its record only.
+     */
+    private boolean mustStay(String runId) {
+        try {
+            AgentTestRun run = readIfPresent(runId);
+            return run != null && (run.status() == AgentTestRun.Status.RUNNING || run.conversationCleanup() != null);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Agent test run %s is older than the runs to keep, but was not deleted: whether it has ended could not be "
+                    + "read: %s", sanitize(runId), sanitize(e.getMessage()));
+            return true;
+        }
     }
 
     private List<IResourceStore.IResourceId> idsByAgent(String agentId, int index, int limit) throws IResourceStore.ResourceStoreException {

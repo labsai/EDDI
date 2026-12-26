@@ -520,7 +520,7 @@ Skipped keys are logged by name and count, never by value, and they don't count 
 db.usermemories.deleteMany({ category: "legacy", key: "userInfo" })
 ```
 
-Once the migration is verified, consider dropping `properties_migrated_v6`, since it keeps the legacy values, credentials included.
+Once the migration is verified, consider dropping `properties_migrated_v6`, since it keeps the legacy values, credentials included. Until then a GDPR erasure removes the erased user's documents from it as well.
 
 > **Note:** PostgreSQL deployments do not need migration — the `properties` table only existed in MongoDB (v5).
 

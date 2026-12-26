@@ -465,6 +465,38 @@ describe("GDPR Privacy Admin Page", () => {
     expect(screen.getByTestId("gdpr-failed-conversations")).toHaveTextContent("2");
   });
 
+  it("names the sections the database could not deliver and a shortened audit section", async () => {
+    server.use(
+      http.get("*/admin/gdpr/:userId/export", ({ params }) =>
+        HttpResponse.json(
+          {
+            userId: params.userId as string,
+            memories: [],
+            conversations: [],
+            managedConversations: [],
+            auditEntries: [],
+            attachments: [],
+            totalConversations: 0,
+            conversationsTruncated: false,
+            failedConversationIds: [],
+            failedCategories: ["memories", "somethingNew"],
+            auditEntriesTruncated: true,
+            omittedCategories: [],
+            complete: false,
+          },
+          { status: 207 },
+        ),
+      ),
+    );
+    renderPage();
+    await runExport();
+
+    const missing = await screen.findByTestId("gdpr-failed-categories");
+    expect(missing).toHaveTextContent("Memories, somethingNew");
+    expect(missing).toHaveTextContent("Export again");
+    expect(screen.getByTestId("gdpr-audit-truncated")).toBeInTheDocument();
+  });
+
   // ─── Restrict processing toggle ─────────────────────────────────────
 
   it("clicking restrict toggle triggers restrict mutation for non-restricted user", async () => {

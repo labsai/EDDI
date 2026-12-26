@@ -456,8 +456,8 @@ class RestAgentEngineHitlTest {
         }
 
         @Test
-        @DisplayName("detail=full withholds the compiled system prompt from a caller without VIEW on the agent")
-        void fullWithholdsCompiledPromptWithoutView() throws Exception {
+        @DisplayName("detail=full withholds the compiled system prompt from a caller who only chats, also with workspaces off")
+        void fullWithholdsCompiledPromptFromAChatUser() throws Exception {
             var snapshot = snapshotInState(ConversationState.AWAITING_HUMAN);
             snapshot.setAgentId("agent-1");
             var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
@@ -467,7 +467,7 @@ class RestAgentEngineHitlTest {
             step.getWorkflows().add(workflow);
             snapshot.getConversationSteps().add(step);
             var guard = mock(ResourceAccessGuard.class);
-            doReturn(false).when(guard).hasAccess("agent-1", AccessLevel.VIEW);
+            doReturn(true).when(guard).hasAccess("agent-1", AccessLevel.VIEW);
             var engine = new RestAgentEngine(conversationService, conversationMemoryStore, identity, ownershipValidator,
                     new ConversationAccessGuard(identity, ownershipValidator, conversationDescriptorStore), guard,
                     new HitlAccessGuard(identity, ownershipValidator, conversationDescriptorStore, conversationService,

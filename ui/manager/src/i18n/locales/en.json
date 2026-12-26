@@ -1285,6 +1285,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "This configuration contains a credential you cannot see (shown as “<redacted: …>”), so it cannot be saved as it is. Replace that text with a vault reference or a new credential, or ask an administrator to move the credential into the vault.",
     "compare": "Compare",
     "compareVersions": "Compare Versions",
     "deploying": "Deploying…",
@@ -2696,6 +2697,7 @@
     "automated": "automated",
     "verify": {
       "entryInvalid": "Signature does not match",
+      "entrySignatureRemoved": "Signature missing",
       "entryAgentSignatureInvalid": "Agent signature does not match",
       "entryLegacyKey": "Legacy agent key",
       "legacyAgentKeys": "Some agent signatures were made with a legacy key: one the agent has superseded, or one below the minimum algorithm now in force. They verify; the entries are marked.",
@@ -2711,6 +2713,7 @@
       "verifiedBadge": "VERIFIED",
       "tamperedTitle": "Integrity check failed",
       "tamperedInvalid": "{{count}} entry signature(s) do not match their content — the entries were changed after they were written.",
+      "tamperedSignatureRemoved": "{{count}} entry(ies) carry no signature although signing was already on when they were written. Either someone removed the signature in the database, or a server ran without the signing key at that time. Check that every server has the same key; if it had, treat these entries as altered.",
       "tamperedAgentSignature": "{{count}} agent signature(s) do not verify — the content is intact, but the signature was altered or forged.",
       "tamperedChain": "Entries are missing from the sequence ({{sequences}}) — the record has been shortened.",
       "disabledTitle": "Signatures cannot be verified",
@@ -4805,6 +4808,18 @@
     "sharedArtifactsDeleted": "Shared Artifacts Deleted",
     "schedulesDeleted": "Schedules Deleted",
     "teamDocumentsDeleted": "Team Documents Deleted",
+    "failedCategories": "Missing because the database could not be read: {{sections}}. Export again in a few minutes; if they are still missing, check the server log.",
+    "auditEntriesTruncated": "Only the newest 10,000 audit entries are included. Get the older ones from the audit ledger.",
+    "section": {
+      "memories": "Memories",
+      "conversations": "Conversations",
+      "managedConversations": "Managed conversations",
+      "auditEntries": "Audit entries",
+      "groupConversations": "Group discussions",
+      "sharedArtifacts": "Shared artifacts",
+      "attachments": "Attachments",
+      "connectionGrants": "Linked accounts"
+    },
     "conversationsTruncated_one": "Conversations were capped — the user has {{count}} in total.",
     "conversationsTruncated_other": "Conversations were capped — the user has {{count}} in total.",
     "failedConversations_one": "{{count}} conversation could not be read and is absent from the bundle.",

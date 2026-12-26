@@ -158,11 +158,20 @@ class AgentTestRunRecoveryTest {
     }
 
     @Test
-    @DisplayName("this boot's own run, and a run active in this JVM, are never touched")
-    void ownLiveRunIsLeftAlone() throws Exception {
-        listed(owned(false, SELF.toString(), 1_000L));
+    @DisplayName("a run of this boot that no longer executes is closed like any other")
+    void ownDeadRunIsClosed() throws Exception {
+        listed(owned(true, SELF.toString(), 1_000L));
+        when(runner.isActive(RUN_ID)).thenReturn(true);
         assertEquals(0, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1));
 
+        when(runner.isActive(RUN_ID)).thenReturn(false);
+        assertEquals(1, sweepTwice(AgentTestRunRecovery.SAME_NODE_STALE_AFTER_MS + 1));
+        verify(runStore).updateIfHeartbeat(any(), eq(1_000L));
+    }
+
+    @Test
+    @DisplayName("a run active in this JVM is never touched")
+    void ownLiveRunIsLeftAlone() throws Exception {
         listed(owned(false, "node-b/boot0001", 1_000L));
         when(runner.isActive(RUN_ID)).thenReturn(true);
         assertEquals(0, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1));
@@ -180,12 +189,83 @@ class AgentTestRunRecoveryTest {
         assertEquals(1, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1), "a legacy run without a heartbeat counts as stopped");
 
         var captor = ArgumentCaptor.forClass(AgentTestRun.class);
-        verify(runStore).update(captor.capture());
+        verify(runStore).updateIfWithoutHeartbeat(captor.capture(), any());
         assertEquals(AgentTestRun.Status.ABORTED, captor.getValue().status());
         assertEquals(AgentTestRunRecovery.ABORT_REASON, captor.getValue().error());
         assertNotNull(captor.getValue().finishedAt());
         verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
         verify(purgeService).purgeAgentTestConversation("c2", RUN_ID);
+    }
+
+    /** A run the erasure of its starter has closed. */
+    private AgentTestRun closedByErasure() throws Exception {
+        AgentTestRun closed = owned(false, "node-b/boot0001", 42L).withoutPerson("alice", "pseudonym").aborted("closed", 2_000L);
+        when(runStore.listAwaitingCleanup(AgentTestRunRecovery.MAX_RUNS_PER_SWEEP)).thenReturn(List.of(closed));
+        when(memoryStore.getConversationIdsByUserId(AgentTestConversations.userIdFor(RUN_ID, 0, 1))).thenReturn(List.of("c1"));
+        return closed;
+    }
+
+    /** Long enough for the owner of a closed run to have stopped. */
+    private static long afterCleanupDelay() {
+        return NOW + ms(AgentTestRunRecovery.cleanupDelayMs(new AgentTestSuite("s", null, null, null, null, List.of())) + 1);
+    }
+
+    @Test
+    @DisplayName("the conversations of a run closed by an erasure are deleted once its owner had the time to stop")
+    void closedRunIsCleanedUp() throws Exception {
+        AgentTestRun closed = closedByErasure();
+
+        assertEquals(0, recovery.finishCleanups(NOW));
+        assertEquals(0, recovery.finishCleanups(NOW + ms(AgentTestRunRecovery.STALE_AFTER_MS)));
+        verifyNoInteractions(purgeService);
+
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
+
+        verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+        var written = ArgumentCaptor.forClass(AgentTestRun.class);
+        verify(runStore).updateIfWithoutHeartbeat(written.capture(), eq(closed));
+        assertNull(written.getValue().conversationCleanup());
+        assertEquals("pseudonym", written.getValue().startedBy());
+        assertEquals(AgentTestRun.Status.ABORTED, written.getValue().status());
+    }
+
+    @Test
+    @DisplayName("a closed run stays listed while one of its conversations cannot be deleted")
+    void closedRunIsTriedAgain() throws Exception {
+        closedByErasure();
+        doThrow(new IllegalStateException("db down")).doNothing().when(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+
+        recovery.finishCleanups(NOW);
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+        verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
+
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
+        verify(runStore).updateIfWithoutHeartbeat(any(), any());
+    }
+
+    @Test
+    @DisplayName("a closed run that is still stopping on this node is left to it")
+    void closedRunStillStoppingHere() throws Exception {
+        closedByErasure();
+        when(runner.isActive(RUN_ID)).thenReturn(true);
+
+        recovery.finishCleanups(NOW);
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+
+        verifyNoInteractions(purgeService);
+    }
+
+    @Test
+    @DisplayName("a closed run whose suite cannot be read stays listed, one whose suite is gone does not")
+    void closedRunWithoutItsSuite() throws Exception {
+        closedByErasure();
+        when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        recovery.finishCleanups(NOW);
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+
+        reset(suiteStore);
+        when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
     }
 
     @Test
@@ -194,7 +274,7 @@ class AgentTestRunRecoveryTest {
 
         sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1);
 
-        verify(runStore).update(any(AgentTestRun.class));
+        verify(runStore).updateIfWithoutHeartbeat(any(AgentTestRun.class), any());
         verifyNoInteractions(purgeService);
     }
 

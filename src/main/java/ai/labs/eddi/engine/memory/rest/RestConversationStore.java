@@ -1045,39 +1045,18 @@ public class RestConversationStore implements IRestConversationStore {
             // here, which JAX-RS renders as 204 No Content — indistinguishable from a
             // conversation that exists and happens to be empty.
             var snapshot = redactRawPendingToolCallsForRead(requireSnapshot(conversationId));
-            // Which vault references the agent uses: on the terms of a refused start, so
-            // an owner who only chats reads the generic sentence even with workspaces off.
-            // Before stripAuditData, which removes the record strip() judges entries by.
+            // Which vault references the agent uses, and the compiled system prompt
+            // (audit:compiled_prompt, which a paused turn still holds): the agent's
+            // configuration, so for its administrators and the editors who may view it.
+            // An owner who only chats reads neither, also with workspaces off. The errors
+            // before stripAuditData, which removes the record strip() judges entries by.
             if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
                 RestrictedTaskErrors.strip(snapshot);
-            }
-            // The compiled system prompt (audit:compiled_prompt) is the agent's
-            // configuration, which a caller who may only USE the agent must not read —
-            // the detailed view and MCP read_audit_trail withhold it on the same terms.
-            // An admin, or anyone with workspaces off, has VIEW and sees it.
-            if (!mayViewAgentOf(snapshot)) {
                 ConversationMemoryUtilities.stripAuditData(snapshot);
             }
             return snapshot;
         } catch (ResourceStoreException | ResourceNotFoundException e) {
             throw sneakyThrow(e);
-        }
-    }
-
-    /**
-     * Whether the caller has VIEW on the agent the conversation runs on. A snapshot
-     * that names no agent, or a guard that cannot answer, is treated as no.
-     */
-    private boolean mayViewAgentOf(ConversationMemorySnapshot snapshot) {
-        String agentId = snapshot.getAgentId();
-        if (agentId == null || resourceAccessGuard == null) {
-            return resourceAccessGuard == null;
-        }
-        try {
-            return resourceAccessGuard.hasAccess(agentId, AccessLevel.VIEW);
-        } catch (RuntimeException e) {
-            log.debugf("Could not decide VIEW on agent %s: %s", sanitize(agentId), sanitize(e.getMessage()));
-            return false;
         }
     }
 

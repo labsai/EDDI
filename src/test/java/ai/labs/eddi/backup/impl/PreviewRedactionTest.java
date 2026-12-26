@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The upgrade and sync previews carry the matcher's unredacted target content;
@@ -52,6 +53,21 @@ class PreviewRedactionTest {
         assertEquals(ConfigSecretRedactor.REDACTED, task.get("parameters").get("apiKey").asText());
         assertEquals("gpt-5", task.get("parameters").get("modelName").asText());
         assertEquals("conversation", task.get("toolCacheScopes").get("token").asText(), "the store's skipped paths apply here too");
+    }
+
+    @Test
+    @DisplayName("a credential inside a workflow step or a parser document becomes the marker too")
+    void workflowAndParserAreRedacted() {
+        String workflow = "{\"workflowSteps\":[{\"type\":\"eddi://ai.labs.parser\",\"config\":{\"apiKey\":\"" + PLAINTEXT + "\"}}]}";
+        String parser = "{\"config\":{\"semanticFallback\":{\"embeddingParameters\":{\"apiKey\":\"" + PLAINTEXT + "\"}}}}";
+
+        ImportPreview redacted = PreviewRedaction.forNonAdmin(
+                preview(diff(AbstractBackupService.WORKFLOW_EXT, null, workflow), diff(AbstractBackupService.PARSER_EXT, null, parser)));
+
+        for (ResourceDiff diff : redacted.resources()) {
+            assertFalse(diff.targetContent().contains(PLAINTEXT), diff.targetContent());
+            assertTrue(diff.targetContent().contains(ConfigSecretRedactor.REDACTED), diff.targetContent());
+        }
     }
 
     @Test

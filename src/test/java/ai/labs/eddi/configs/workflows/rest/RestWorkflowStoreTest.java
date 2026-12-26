@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -14,6 +15,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.runtime.client.configuration.ResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
@@ -1008,6 +1010,96 @@ class RestWorkflowStoreTest {
             assertTrue(captured.stream().anyMatch(value -> value.contains("Error reading workflow")),
                     "the line under test did not fire; captured: " + captured);
             assertNoForgedRecordBoundary(captured, "RestWorkflowStore.planCascade's read-failed WARN");
+        }
+    }
+
+    @Nested
+    @DisplayName("Plaintext credentials in a step's config")
+    class PlaintextCredentials {
+
+        private static final String LITERAL = "sk-fixturefixturefixturefixture";
+        private static final String PARSER = "eddi://ai.labs.parser/parserstore/parsers/aaaaaaaaaaaaaaaaaaaaaaaa";
+
+        private WorkflowConfiguration workflowWithKey(String apiKey) {
+            var parser = new WorkflowStep();
+            parser.setType(URI.create("eddi://ai.labs.parser"));
+            parser.setConfig(new HashMap<>(Map.of("uri", PARSER + "?version=1", "semanticFallback",
+                    new HashMap<>(Map.of("embeddingProvider", "openai", "embeddingParameters", new HashMap<>(Map.of("apiKey", apiKey)))))));
+            parser.setExtensions(new HashMap<>(Map.of("dictionaries",
+                    List.of(Map.of("type", "eddi://ai.labs.parser.dictionaries.regular", "config", Map.of("uri", "eddi://ai.labs.dictionary/x"))))));
+            var output = new WorkflowStep();
+            output.setType(URI.create("eddi://ai.labs.output"));
+            var workflow = new WorkflowConfiguration();
+            workflow.setWorkflowSteps(new ArrayList<>(List.of(parser, output)));
+            return workflow;
+        }
+
+        @SuppressWarnings("unchecked")
+        private Object keyOf(WorkflowConfiguration workflow) {
+            var fallback = (Map<String, Object>) workflow.getWorkflowSteps().getFirst().getConfig().get("semanticFallback");
+            return ((Map<String, Object>) fallback.get("embeddingParameters")).get("apiKey");
+        }
+
+        private RestWorkflowStore storeFor(boolean admin) {
+            var guard = mock(ResourceAccessGuard.class);
+            when(guard.isAdmin()).thenReturn(admin);
+            return new RestWorkflowStore(WorkflowStore, resourceClientLibrary, documentDescriptorStore, jsonSchemaCreator, guard);
+        }
+
+        @Test
+        @DisplayName("a caller who is not an administrator reads the marker; everything else is unchanged")
+        void editorReadIsRedacted() throws Exception {
+            var stored = workflowWithKey(LITERAL);
+            when(WorkflowStore.read("wf1", 1)).thenReturn(stored);
+
+            var read = storeFor(false).readWorkflow("wf1", 1);
+
+            assertEquals(ConfigSecretRedactor.REDACTED, keyOf(read));
+            assertEquals(LITERAL, keyOf(stored), "the stored object is not touched");
+            assertEquals(2, read.getWorkflowSteps().size());
+            var parser = read.getWorkflowSteps().getFirst();
+            assertEquals(URI.create("eddi://ai.labs.parser"), parser.getType());
+            assertEquals(PARSER + "?version=1", parser.getConfig().get("uri"));
+            assertEquals(stored.getWorkflowSteps().getFirst().getExtensions(), parser.getExtensions());
+            assertEquals(URI.create("eddi://ai.labs.output"), read.getWorkflowSteps().get(1).getType());
+        }
+
+        @Test
+        @DisplayName("an administrator, and a workflow holding only references, are read as stored")
+        void nothingToRedact() throws Exception {
+            var literal = workflowWithKey(LITERAL);
+            when(WorkflowStore.read("wf1", 1)).thenReturn(literal);
+            assertSame(literal, storeFor(true).readWorkflow("wf1", 1));
+
+            var reference = workflowWithKey("${vault:embeddings}");
+            when(WorkflowStore.read("wf1", 1)).thenReturn(reference);
+            assertSame(reference, storeFor(false).readWorkflow("wf1", 1));
+        }
+
+        @Test
+        @DisplayName("a workflow carrying the marker is refused on create, update and duplicate")
+        void markerIsNeverStored() throws Exception {
+            var redacted = workflowWithKey(ConfigSecretRedactor.REDACTED);
+            when(WorkflowStore.read("wf1", 1)).thenReturn(redacted);
+
+            assertThrows(BadRequestException.class, () -> storeFor(false).createWorkflow(redacted));
+            assertThrows(BadRequestException.class, () -> storeFor(false).updateWorkflow("wf1", 1, redacted));
+            assertThrows(BadRequestException.class, () -> storeFor(false).duplicateWorkflow("wf1", 1, false));
+            verify(WorkflowStore, never()).create(any());
+            verify(WorkflowStore, never()).update(anyString(), anyInt(), any());
+        }
+
+        @Test
+        @DisplayName("repointing a step as an editor writes the stored credential back, not the marker")
+        void repointingKeepsTheCredential() throws Exception {
+            when(WorkflowStore.read("wf1", 1)).thenAnswer(invocation -> workflowWithKey(LITERAL));
+            when(WorkflowStore.update(eq("wf1"), eq(1), any())).thenReturn(2);
+
+            Response response = storeFor(false).updateResourceInWorkflow("wf1", 1, URI.create(PARSER + "?version=2"));
+
+            assertEquals(200, response.getStatus());
+            verify(WorkflowStore).update(eq("wf1"), eq(1), argThat(written -> LITERAL.equals(keyOf(written))
+                    && (PARSER + "?version=2").equals(written.getWorkflowSteps().getFirst().getConfig().get("uri").toString())));
         }
     }
 }

@@ -53,6 +53,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -799,7 +800,7 @@ class GdprComplianceServiceTest {
                 Map.of("model", "gpt-4"), null,
                 List.of("chat_complete"), 0.003,
                 Instant.now(), null, null);
-        when(auditStore.getEntriesByUserId(eq(USER_ID), eq(0), eq(10_000)))
+        when(auditStore.getEntriesByUserId(eq(USER_ID), eq(0), eq(10_001)))
                 .thenReturn(List.of(auditEntry));
 
         // When
@@ -2588,5 +2589,66 @@ class GdprComplianceServiceTest {
         ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
         verify(rpc).callAllAwaiting(eq(IClusterRpc.GDPR_STOP), request.capture(), any(Duration.class), anySet());
         assertFalse(request.getValue().containsKey("storedUserIdHash"));
+    }
+
+    // ==================== Export: failed and shortened sections
+    // ====================
+
+    @Test
+    void exportUserData_namesEverySectionAStoreErrorLeftEmpty() throws Exception {
+        when(userMemoryStore.getAllEntries("user-1")).thenThrow(new RuntimeException("down"));
+        when(userConversationStore.getAllForUser("user-1")).thenThrow(new RuntimeException("down"));
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt())).thenThrow(new RuntimeException("down"));
+
+        var export = service.exportUserData("user-1");
+
+        assertEquals(List.of("memories", "managedConversations", "auditEntries"), export.failedCategories());
+        assertFalse(export.complete());
+        var recorded = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLedgerService).submit(recorded.capture());
+        assertEquals(export.failedCategories(), recorded.getValue().output().get("failedCategories"));
+    }
+
+    @Test
+    void exportUserData_failedConversationLookup_isNotZeroConversations() throws Exception {
+        when(conversationMemoryStore.getConversationIdsByUserId("user-1")).thenThrow(new RuntimeException("down"));
+
+        assertEquals(List.of("conversations", "attachments"), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_failedAttachmentListings_areNamedOnce() throws Exception {
+        when(attachmentStorageInstance.isResolvable()).thenReturn(true);
+        when(attachmentStorageInstance.get()).thenReturn(attachmentStore);
+        when(conversationMemoryStore.getConversationIdsByUserId("user-1")).thenReturn(List.of("c1", "c2"));
+        when(attachmentStore.listByConversation(anyString())).thenThrow(new RuntimeException("down"));
+
+        assertEquals(List.of("attachments"), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_healthyStores_nameNothing() {
+        assertEquals(List.of(), service.exportUserData("user-1").failedCategories());
+    }
+
+    @Test
+    void exportUserData_moreAuditEntriesThanTheCap_isReportedAsShortened() {
+        var entry = mock(AuditEntry.class);
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt()))
+                .thenAnswer(call -> Collections.nCopies(Math.min(10_001, call.<Integer>getArgument(2)), entry));
+
+        var export = service.exportUserData("user-1");
+
+        assertEquals(10_000, export.auditEntries().size());
+        assertTrue(export.auditEntriesTruncated());
+        assertFalse(export.complete());
+    }
+
+    @Test
+    void exportUserData_exactlyTheCap_isNotShortened() {
+        var entry = mock(AuditEntry.class);
+        when(auditStore.getEntriesByUserId(eq("user-1"), anyInt(), anyInt())).thenReturn(Collections.nCopies(10_000, entry));
+
+        assertFalse(service.exportUserData("user-1").auditEntriesTruncated());
     }
 }

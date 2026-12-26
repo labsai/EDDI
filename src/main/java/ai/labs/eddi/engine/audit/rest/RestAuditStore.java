@@ -20,6 +20,7 @@ import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.HashMap;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -212,9 +213,14 @@ public class RestAuditStore implements IRestAuditStore {
         // One budget for the whole sweep — see AuditRecoveryBudget. Spent only on
         // rows whose direct check already failed.
         var recoveryBudget = auditLedgerService.newRecoveryBudget();
+        Instant signingSince = signingEnabled ? auditLedgerService.signingSince().orElse(null) : null;
+        Map<String, Long> firstSigned = firstSignedSequences(entries);
 
         for (AuditEntry entry : entries) {
             AuditVerificationStatus status = auditLedgerService.verifyEntry(entry, recoveryBudget);
+            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned)) {
+                status = AuditVerificationStatus.SIGNATURE_REMOVED;
+            }
             switch (status) {
                 case VALID -> valid++;
                 // A recovered entry is intact — it counts as valid, and is also counted
@@ -226,7 +232,7 @@ public class RestAuditStore implements IRestAuditStore {
                 // Not proven intact, so not valid — but reported by its own status in
                 // the problem list, where an operator can tell a missing key from a
                 // forged row, and a forged agent signature from edited content.
-                case INVALID, UNKNOWN_KEY, AGENT_SIGNATURE_INVALID -> invalid++;
+                case INVALID, UNKNOWN_KEY, AGENT_SIGNATURE_INVALID, SIGNATURE_REMOVED -> invalid++;
                 // The HMAC proved the content; only the agent's vouching for it is
                 // missing. Not tampering (an owner deleting their agent is routine),
                 // but not proven either.
@@ -257,6 +263,33 @@ public class RestAuditStore implements IRestAuditStore {
         return new AuditVerificationReport(scope, scopeId, signingEnabled, entries.size(), valid, recovered,
                 recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, agentSignatureLegacy, chainStatus, missing,
                 undelivered, duplicates, problems, Instant.now());
+    }
+
+    /**
+     * Whether an entry without a signature was written while the deployment was
+     * signing: after the recorded beginning of signing, or later in its
+     * conversation than a signed entry (which also holds for a changed timestamp).
+     * An entry a GDPR erasure redacted is no exception: an erasure signs a verified
+     * row afresh and leaves only a row unsigned that was unsigned before, whose
+     * timestamp and sequence it keeps.
+     */
+    private static boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned) {
+        if (signingSince != null && entry.timestamp() != null && entry.timestamp().isAfter(signingSince)) {
+            return true;
+        }
+        Long signed = entry.conversationId() == null ? null : firstSigned.get(entry.conversationId());
+        return signed != null && entry.sequence() > signed;
+    }
+
+    /** The lowest sequence number that carries a signature, per conversation. */
+    private static Map<String, Long> firstSignedSequences(List<AuditEntry> entries) {
+        Map<String, Long> first = new HashMap<>();
+        for (AuditEntry entry : entries) {
+            if (entry.conversationId() != null && entry.sequence() != AuditEntry.UNSEQUENCED && entry.hmac() != null && !entry.hmac().isBlank()) {
+                first.merge(entry.conversationId(), entry.sequence(), Math::min);
+            }
+        }
+        return first;
     }
 
     /**

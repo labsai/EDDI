@@ -340,6 +340,16 @@ public class AgentFactory implements IAgentFactory {
         boolean ready = false;
         try {
             IAgent agent = agentStoreClientLibrary.getAgent(agentId, version);
+            // Before it is published: once it is, conversations can start on it.
+            DeploymentFailure refusal = finalDeploymentProcess.beforeReady();
+            if (refusal != null) {
+                countFailedDeployment(refusal.code());
+                placeholder.setDeploymentFailure(refusal);
+                placeholder.setDeploymentStatus(Deployment.Status.ERROR);
+                finalDeploymentProcess.completed(Deployment.Status.ERROR);
+                logAgentDeployment(environment.toString(), agentId, version, Deployment.Status.ERROR);
+                return;
+            }
             ((Agent) agent).setDeploymentStatus(Deployment.Status.READY);
 
             // replace(key, OUR placeholder, agent), never put(key, agent).

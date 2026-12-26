@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.parser.rest.RestParserStore;
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IResourceSource.*;
 import ai.labs.eddi.backup.model.ImportPreview;
@@ -130,6 +132,9 @@ public class StructuralMatcher {
 
     @Inject
     RestRagStore ragStore;
+
+    @Inject
+    RestParserStore parserStore;
 
     /** Field-injected like the stores above; null in direct test constructions. */
     @Inject
@@ -365,7 +370,7 @@ public class StructuralMatcher {
         if (contentEquals(sourceJson, targetJson)) {
             wfAction = DiffAction.SKIP;
         } else if (changedLocally(targetId, targetVersion, targetJson,
-                version -> repointedWorkflowJson(workflowStore.readWorkflow(targetId, version), targetExtensions))) {
+                version -> repointedWorkflowJson(RestWorkflowStore.readUnredacted(workflowStore, targetId, version), targetExtensions))) {
             wfAction = DiffAction.CONFLICT;
         } else {
             wfAction = DiffAction.UPDATE;
@@ -711,7 +716,9 @@ public class StructuralMatcher {
 
     private String readTargetWorkflowJson(String workflowId, int version) {
         try {
-            WorkflowConfiguration config = workflowStore.readWorkflow(workflowId, version);
+            // Unredacted: this is compared with the source, and PreviewRedaction hides
+            // literals again in the preview an editor sees.
+            WorkflowConfiguration config = RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
             return serializeSafe(config);
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not read target workflow %s v%d", workflowId, version);
@@ -762,7 +769,7 @@ public class StructuralMatcher {
 
         WorkflowConfiguration wfConfig;
         try {
-            wfConfig = workflowStore.readWorkflow(workflowId, version);
+            wfConfig = RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not read target workflow config %s v%d", workflowId, version);
             return result;
@@ -815,9 +822,9 @@ public class StructuralMatcher {
             throw new IllegalStateException("No store authority for resource " + id);
         }
         return switch (authority) {
-            case "ai.labs.parser" -> restInterfaceFactory.get(
-                    IRestParserStore.class)
-                    .readParser(id, version);
+            case "ai.labs.parser" -> parserStore != null
+                    ? parserStore.readUnredacted(id, version)
+                    : restInterfaceFactory.get(IRestParserStore.class).readParser(id, version);
             case "ai.labs.dictionary" -> restInterfaceFactory.get(
                     IRestDictionaryStore.class)
                     .readRegularDictionary(id, version, "", "", 0, 0);

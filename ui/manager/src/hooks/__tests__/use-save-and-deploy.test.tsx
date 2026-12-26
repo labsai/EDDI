@@ -7,6 +7,7 @@ import { useSaveAndDeploy } from "@/hooks/use-save-and-deploy";
 import { useChatDrawerStore } from "@/hooks/use-chat-drawer";
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { http, HttpResponse } from "msw";
+import { toast } from "sonner";
 
 // We need the i18n provider for the hook's useTranslation
 import "@/i18n/config";
@@ -93,6 +94,24 @@ describe("useSaveAndDeploy", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows what the backend said beside READY and still opens the chat", async () => {
+    server.use(
+      http.post("*/administration/:env/deploy/:agentId", () =>
+        HttpResponse.json({ status: "READY", error: "not recorded, deploy it again" }),
+      ),
+    );
+    const warning = vi.spyOn(toast, "warning");
+    const { result } = renderHook(() => useSaveAndDeploy(), { wrapper: createWrapper() });
+
+    await act(async () => {
+      await result.current.saveAndDeploy({ agentId: "agent-1", save: async () => ({ newAgentVersion: 2 }) });
+    });
+
+    expect(warning).toHaveBeenCalledWith("not recorded, deploy it again", expect.anything());
+    expect(useChatDrawerStore.getState().step).toBe("ready");
+    warning.mockRestore();
   });
 
   it("sets step to error if save throws", async () => {

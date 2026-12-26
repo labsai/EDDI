@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -12,12 +14,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -26,6 +31,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.*;
 
 /**
@@ -93,7 +99,7 @@ class PostgresTenantQuotaStoreTest {
 
             sut.getQuota(TENANT_ID);
 
-            verify(statement, times(4)).execute(anyString());
+            verify(statement, times(5)).execute(anyString());
         }
 
         @Test
@@ -104,8 +110,8 @@ class PostgresTenantQuotaStoreTest {
             sut.getQuota(TENANT_ID);
             sut.getQuota(TENANT_ID);
 
-            // Statement.execute called only 4 times (3 CREATE TABLE, 1 CREATE INDEX)
-            verify(statement, times(4)).execute(anyString());
+            // Statement.execute called only 5 times (4 CREATE TABLE, 1 CREATE INDEX)
+            verify(statement, times(5)).execute(anyString());
         }
 
         /**
@@ -263,17 +269,20 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should return empty list on SQL exception")
+        @DisplayName("reports a database that does not answer")
         void listQuotas_sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("read error"));
 
-            List<TenantQuota> result = sut.listQuotas();
-
-            assertNotNull(result);
-            assertTrue(result.isEmpty());
+            assertUnavailable(ITenantQuotaStore.NOT_READ, () -> sut.listQuotas());
         }
+    }
+
+    private static void assertUnavailable(String message, Executable call) {
+        var thrown = assertThrows(QuotaAccountingUnavailableException.class, call);
+        assertEquals(message, thrown.getMessage());
+        assertInstanceOf(SQLException.class, thrown.getCause());
     }
 
     // ─── deleteQuota ───────────────────────────────────────────────────────────
@@ -283,42 +292,118 @@ class PostgresTenantQuotaStoreTest {
     class DeleteQuota {
 
         @Test
-        @DisplayName("should delete from both tables in a transaction")
+        @DisplayName("should delete from every table in a transaction")
         void deleteQuota_success() throws Exception {
             when(preparedStatement.executeUpdate()).thenReturn(1);
 
             sut.deleteQuota(TENANT_ID);
 
             verify(connection).setAutoCommit(false);
-            // Two delete statements
-            verify(preparedStatement, times(2)).setString(1, TENANT_ID);
-            verify(preparedStatement, times(2)).executeUpdate();
+            // One delete statement per table
+            verify(preparedStatement, times(3)).setString(1, TENANT_ID);
+            verify(preparedStatement, times(3)).executeUpdate();
             verify(connection).commit();
             verify(connection).setAutoCommit(true);
         }
 
         @Test
-        @DisplayName("should rollback on inner SQL exception")
+        @DisplayName("rolls back and reports a deletion that failed half way")
         void deleteQuota_rollbackOnFailure() throws Exception {
             // First executeUpdate succeeds, second fails
             when(preparedStatement.executeUpdate())
                     .thenReturn(1)
                     .thenThrow(new SQLException("delete failed"));
 
-            assertDoesNotThrow(() -> sut.deleteQuota(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.deleteQuota(TENANT_ID));
 
             verify(connection).rollback();
             verify(connection).setAutoCommit(true);
         }
 
         @Test
-        @DisplayName("should handle outer connection exception gracefully")
+        @DisplayName("reports a database that does not answer")
         void deleteQuota_connectionException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("connection refused"));
 
-            assertDoesNotThrow(() -> sut.deleteQuota(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.deleteQuota(TENANT_ID));
+        }
+    }
+
+    @Nested
+    @DisplayName("agent slots")
+    class AgentSlots {
+
+        /**
+         * Answers each statement with a mock of its own, chosen by a part of its SQL.
+         */
+        private final class Queries {
+            private final Map<String, PreparedStatement> statements = new LinkedHashMap<>();
+
+            Queries() throws SQLException {
+                when(connection.prepareStatement(anyString())).thenAnswer(call -> statements.entrySet().stream()
+                        .filter(entry -> call.<String>getArgument(0).contains(entry.getKey())).map(Map.Entry::getValue).findFirst()
+                        .orElse(preparedStatement));
+            }
+
+            PreparedStatement on(String sqlPart, ResultSet rows) throws SQLException {
+                PreparedStatement own = mock(PreparedStatement.class);
+                when(own.executeQuery()).thenReturn(rows);
+                statements.put(sqlPart, own);
+                return own;
+            }
+        }
+
+        private static ResultSet row(String first, String second) throws SQLException {
+            ResultSet rows = mock(ResultSet.class);
+            when(rows.next()).thenReturn(true, false);
+            when(rows.getString(1)).thenReturn(first);
+            when(rows.getString(2)).thenReturn(second);
+            return rows;
+        }
+
+        @Test
+        @DisplayName("a reservation reads the earlier ones under the tenant's row lock, in one transaction")
+        void reserveUnderRowLock() throws Exception {
+            Queries queries = new Queries();
+            PreparedStatement lock = queries.on("FOR UPDATE", row("tenant_id", null));
+            PreparedStatement read = queries.on("SELECT token, agent_id", row("earlier", "agent-a"));
+            PreparedStatement insert = queries.on("INSERT INTO tenant_agent_reservations", null);
+
+            Map<String, String> earlier = sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10));
+
+            assertEquals(Map.of("earlier", "agent-a"), earlier);
+            InOrder order = inOrder(connection, lock, read, insert);
+            order.verify(connection).setAutoCommit(false);
+            order.verify(lock).executeQuery();
+            order.verify(read).executeQuery();
+            order.verify(insert).executeUpdate();
+            order.verify(connection).commit();
+        }
+
+        @Test
+        @DisplayName("without the tenant's row there is no lock, so nothing is reserved")
+        void noRowToLock() throws Exception {
+            Queries queries = new Queries();
+            queries.on("FOR UPDATE", mock(ResultSet.class));
+            PreparedStatement insert = queries.on("INSERT INTO tenant_agent_reservations", null);
+
+            assertThrows(QuotaAccountingUnavailableException.class,
+                    () -> sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10)));
+            verify(insert, never()).executeUpdate();
+            verify(connection).rollback();
+        }
+
+        @Test
+        @DisplayName("an unreachable database is an accounting outage, not a free slot")
+        void outage() throws Exception {
+            when(preparedStatement.executeUpdate()).thenThrow(new SQLException("down"));
+
+            assertThrows(QuotaAccountingUnavailableException.class,
+                    () -> sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10)));
+            verify(connection).rollback();
+            assertThrows(QuotaAccountingUnavailableException.class, () -> sut.releaseAgentSlot(TENANT_ID, "token"));
         }
     }
 
@@ -776,17 +861,13 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should return empty snapshot on SQL exception")
+        @DisplayName("reports a database that does not answer, not zero usage")
         void sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("db error"));
 
-            UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
-
-            assertNotNull(snapshot);
-            assertEquals(TENANT_ID, snapshot.tenantId());
-            assertEquals(0, snapshot.conversationsToday());
+            assertUnavailable(ITenantQuotaStore.NOT_READ, () -> sut.getUsage(TENANT_ID));
         }
     }
 
@@ -873,13 +954,13 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should handle SQL exception gracefully")
+        @DisplayName("reports a reset that was not made")
         void resetUsage_sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("db error"));
 
-            assertDoesNotThrow(() -> sut.resetUsage(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.resetUsage(TENANT_ID));
         }
     }
 
@@ -905,7 +986,7 @@ class PostgresTenantQuotaStoreTest {
             bootstrapStore.getQuota("any");
 
             // CREATE TABLE x3 + CREATE INDEX + bootstrap INSERT + getQuota SELECT
-            verify(statement, times(4)).execute(anyString());
+            verify(statement, times(5)).execute(anyString());
             verify(preparedStatement, atLeastOnce()).executeUpdate();
 
             // Assert the bootstrap used ON CONFLICT DO NOTHING (not DO UPDATE)

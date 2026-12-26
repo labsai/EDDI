@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The run record's HITL fields through the real stores: what a run recorded
@@ -92,6 +93,62 @@ class AgentTestRunHitlPersistenceTest extends MongoTestBase {
         assertEquals(awkwardArgs, loadedTurn.toolCallDetails().getFirst().arguments(), backend + ": arguments are kept as their text");
         assertEquals("AUTO_REJECT", loadedTurn.approvals().get(1).timeoutPolicy(), backend);
         assertEquals(Map.of("createdId", "c-42"), loadedTurn.captured(), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("who cancelled a run is found and replaced after the run was closed for another reason")
+    void cancellerOfAClosedRun(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        String id = store.create(run(List.of()).withCancellation(AgentTestRun.cancelledText("bob"), "bob").aborted("closed", 3000L));
+
+        assertEquals(List.of(id), store.listNaming("bob", 10).stream().map(AgentTestRun::id).toList(), backend);
+        assertEquals(1, store.pseudonymize("bob", "pseudonym"), backend);
+        assertEquals("pseudonym", store.read(id).cancelledBy(), backend);
+        assertEquals("closed", store.read(id).error(), backend);
+        assertEquals(List.of(), store.listNaming("bob", 10), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a run closed by an erasure is found until its conversations are deleted")
+    void closedRunAwaitsItsCleanup(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        store.create(run(List.of()));
+        String id = store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", "abcdefabcdefabcdefabcdef", 2,
+                AgentTestRun.Status.RUNNING, "bob", 1000L, null, null, null, 1.0, null, null, null, null, null, null, false, null, "node/boot",
+                2000L));
+        assertEquals(1, store.pseudonymize("bob", "pseudonym"), backend);
+
+        List<AgentTestRun> awaiting = store.listAwaitingCleanup(10);
+        assertEquals(List.of(id), awaiting.stream().map(AgentTestRun::id).toList(), backend);
+        AgentTestRun closed = awaiting.getFirst();
+        assertEquals("pseudonym", closed.startedBy(), backend);
+
+        store.updateIfWithoutHeartbeat(closed.withoutPendingCleanup(), closed);
+
+        assertEquals(List.of(), store.listAwaitingCleanup(10), backend);
+        assertEquals("pseudonym", store.read(id).startedBy(), backend);
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.updateIfWithoutHeartbeat(closed, closed), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a running run is kept beside newer finished ones, and pruned after it ended")
+    void runningRunIsPrunedAfterItEnded(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        String agentId = "123456123456123456123456";
+        String running = store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", agentId, 2, AgentTestRun.Status.RUNNING, "bob",
+                1000L, null, null, null, 1.0, null, null, null, null, null, null, false, null, "node/boot", 2000L));
+        store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", agentId, 2, AgentTestRun.Status.PASSED, "bob", 1500L, 2000L, 500L,
+                0.0, 1.0, false, List.of(), 0, 0, 0, List.of(), false, null, "node/boot", 2000L));
+
+        assertEquals(0, store.pruneOlderRuns(agentId, 1), backend);
+        AgentTestRun closed = store.read(running).aborted("closed", 3000L).withoutPendingCleanup();
+        store.updateIfHeartbeat(closed, 2000L);
+
+        assertEquals(1, store.pruneOlderRuns(agentId, 1), backend);
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.read(running), backend);
     }
 
     @ParameterizedTest(name = "{0}")

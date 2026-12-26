@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
@@ -118,6 +119,14 @@ public class ApiAgentSyncService {
     @Inject
     RestLlmStore localLlmStore;
 
+    /**
+     * The local workflow store, for the same reason: the workflow is written back
+     * too. Field-injected; {@code null} in tests built with {@code new}, which
+     * falls back to the loopback read.
+     */
+    @Inject
+    RestWorkflowStore localWorkflowStore;
+
     @Inject
     public ApiAgentSyncService(IRestInterfaceFactory restInterfaceFactory, AgentSetupService setupService) {
         this.restInterfaceFactory = restInterfaceFactory;
@@ -191,7 +200,8 @@ public class ApiAgentSyncService {
         WorkflowConfiguration workflow = null;
         Map<String, GeneratedStep> generatedByGroup = new LinkedHashMap<>();
         for (URI candidate : agent.getWorkflows()) {
-            WorkflowConfiguration read = workflowStore.readWorkflow(idOf(candidate.toString()), versionOf(candidate.toString()));
+            WorkflowConfiguration read = RestWorkflowStore.readUnredacted(localWorkflowStore != null ? localWorkflowStore : workflowStore,
+                    idOf(candidate.toString()), versionOf(candidate.toString()));
             if (read == null || read.getWorkflowSteps() == null) {
                 continue;
             }

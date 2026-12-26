@@ -26,9 +26,23 @@ tenant's per-tenant `enabled` flag. Nothing is enforced for a tenant until its r
 | `maxMonthlyCostUsd` | Dollar spend in the current calendar month | `-1` |
 | `enabled` | Whether enforcement is active for this tenant at all | — |
 
-Windows are **calendar-aligned, not sliding**. The daily counter resets at the start of the day in
-the store's clock, the per-minute counter at the start of the minute, and the cost counter at the
-start of the month.
+Windows are **calendar-aligned, not sliding**. The daily counter resets at midnight UTC, the
+per-minute counter at the start of the minute, and the cost counter at the start of the month in UTC.
+Each server decides this by its own clock, not by the database's: see
+[Clocks of the servers](#clocks-of-the-servers).
+
+## Clocks of the servers
+
+Keep the clocks of all servers in agreement, for example with NTP. The difference has to stay well under
+the 10 minutes that a reserved place of an agent and a cost reservation last
+(`eddi.tenant.quota.cost-reservation.ttl`, if you changed it), because each server compares their expiry
+with its own clock. If one server's clock is ahead by about that much, it treats a place or a
+reservation that another server still uses as expired. Then:
+
+- the agent limit can be exceeded by one agent for each deployment affected, and
+- the spending ceiling can be exceeded by the amount that was reserved.
+
+A server whose clock is ahead also starts a new day, minute or month earlier than the others.
 
 ## The monthly cost budget
 
@@ -150,7 +164,21 @@ same message, `Quota accounting unavailable — denying request for safety`, sur
 caller cannot tell which backend refused and cannot get a different answer by retrying against
 another node.
 
-The agent gate (`maxAgentsPerTenant`) also counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
+The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, reading the usage and
+resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
+that was not made. `read_tenant_quota` over MCP returns the same message as an error.
+
+The agent gate (`maxAgentsPerTenant`) is exact (with three exceptions, below), also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed. While the deployment runs, its server extends the place every minute, so a deployment that takes long keeps it; a place whose server died, or could not reach the database, is free again 10 minutes after it was last extended. Before the loaded agent goes into service the deployment checks that the place is still its own, and asks for a new one if it is not. If the limit is full by then, or cannot be checked, the deployment ends in `ERROR` with the reason, and the agent serves nobody. A deployment that hangs on a running server keeps its place until it ends or the server is restarted. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
+
+The gate counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
+
+If the agent already serves when the database does not take its deployment record, the deployment ends as failed, but the agent is not taken out of service: its status on this server is `READY`, and the server's log says that it runs and is not recorded. A deploy with `waitForCompletion=true` answers `READY` with that text in `error`; the MCP tools return it as `deployError`, and the Manager shows it as a warning after deploying. Such an agent keeps its place, but it is not deployed on the other nodes or after a restart, and schedules that an undeploy switched off stay off. Nothing writes the record later by itself, because somebody may have undeployed the agent on another node meanwhile. Once the database answers again, deploy the agent again, which records it, or undeploy it. Its server looks once a minute and gives the place back when the agent no longer serves there or is recorded as deployed.
+
+One case counts less than there is, and only in a cluster: an agent deployed with `autoDeploy=false` is not in the deployment records, only in the cluster's shared list of such deployments. While that list cannot be read, a server counts the recorded deployments and the agents it serves itself, writes a warning to its log and does not refuse; an unrecorded agent that only another server serves is then missing from the count, and the limit can be exceeded by it.
+
+The second case needs a server that stands still, for example a paused virtual machine: if it stops right after a deployment confirmed its place, before the deployment is recorded, and stays stopped for more than the 10 minutes a place lasts, the place is free and another deployment can take it. When the server runs again it finishes the first deployment, and the tenant has one agent more than the limit. Undeploy one of them; until then every further new agent is refused.
+
+The third case is an agent that serves without a record, as described above, while the database takes no writes for more than 10 minutes: its place cannot be extended and lapses. If the database answers again but the record still cannot be written, the other nodes do not count this agent. They also do not count it when another version of the agent was deployed and recorded at the time, so that the new version needed no place, and that version is undeployed later.
 
 The monthly cost gate is the exception to the `503`, because it runs inside a turn: when the
 month's spend cannot be read, an LLM task skips its model call and serves its fallback answer

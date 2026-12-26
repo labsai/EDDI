@@ -103,7 +103,7 @@ import { DeploymentImpactPanel } from "@/components/agents/deployment-impact-pan
 import { useWorkflowDescriptors } from "@/hooks/use-workflows";
 import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent, type SignatureAlgorithm } from "@eddi/app-kit/lib/api/agents";
 import { useDeployWithGrants, isGrantFailure } from "@eddi/app-kit/hooks/use-deploy-with-grants";
-import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { useLatestVersions } from "@/hooks/use-latest-versions";
 import { useChatDrawerStore } from "@/hooks/use-chat-drawer";
 import { useChatStore, useStartConversation } from "@eddi/app-kit/hooks/use-chat";
@@ -1093,6 +1093,7 @@ export function AgentDetailPage() {
                       reportDeployOutcome(outcome, deployOptions, t);
                       return;
                     }
+                    showDeployWarning(outcome);
                     // Invalidate immediately after deployment is confirmed so
                     // caches are fresh even if the conversation start fails.
                     queryClient.invalidateQueries({ queryKey: ["agents"] });

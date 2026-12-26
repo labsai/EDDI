@@ -373,6 +373,25 @@ export function GdprPage() {
               {exportSummary.omittedCategories.join(", ")}
             </p>
           )}
+          {exportSummary.failedCategories.length > 0 && (
+            <p className="text-xs text-foreground" data-testid="gdpr-failed-categories">
+              {t("gdpr.failedCategories", {
+                sections: exportSummary.failedCategories
+                  .map((name) => t(`gdpr.section.${name}`, name))
+                  .join(", "),
+                defaultValue:
+                  "Missing because the database could not be read: {{sections}}. Export again in a few minutes; if they are still missing, check the server log.",
+              })}
+            </p>
+          )}
+          {exportSummary.auditEntriesTruncated && (
+            <p className="text-xs text-foreground" data-testid="gdpr-audit-truncated">
+              {t(
+                "gdpr.auditEntriesTruncated",
+                "Only the newest 10,000 audit entries are included. Get the older ones from the audit ledger.",
+              )}
+            </p>
+          )}
           {exportSummary.conversationsTruncated && (
             <p className="text-xs text-foreground" data-testid="gdpr-conversations-truncated">
               {t("gdpr.conversationsTruncated", {

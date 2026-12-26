@@ -1255,6 +1255,7 @@
     }
   },
   "editor": {
+    "redactedCredential": "Esta configuração contém uma credencial que não pode ver (apresentada como “<redacted: …>”), por isso não pode ser guardada tal como está. Substitua esse texto por uma referência do cofre ou por uma nova credencial, ou peça a um administrador que mova a credencial para o cofre.",
     "compare": "Comparar",
     "compareVersions": "Comparar versões",
     "deploying": "Implantando…",
@@ -2641,6 +2642,7 @@
     "automated": "automatizado",
     "verify": {
       "entryInvalid": "A assinatura não corresponde",
+      "entrySignatureRemoved": "Assinatura em falta",
       "entryAgentSignatureInvalid": "A assinatura do agente não corresponde",
       "entryLegacyKey": "Chave de agente antiga",
       "legacyAgentKeys": "Algumas assinaturas de agente foram feitas com uma chave antiga: uma que o agente substituiu, ou uma abaixo do algoritmo mínimo agora em vigor. São válidas; as entradas estão assinaladas.",
@@ -2656,6 +2658,7 @@
       "verifiedBadge": "VERIFICADO",
       "tamperedTitle": "A verificação de integridade falhou",
       "tamperedInvalid": "{{count}} assinatura(s) de entrada não correspondem ao conteúdo — as entradas foram alteradas depois de escritas.",
+      "tamperedSignatureRemoved": "{{count}} entrada(s) não têm assinatura, embora a assinatura já estivesse ativa quando foram escritas. Ou alguém removeu a assinatura na base de dados, ou um servidor funcionou nessa altura sem a chave de assinatura. Verifique se todos os servidores têm a mesma chave; se tinham, considere estas entradas alteradas.",
       "tamperedAgentSignature": "{{count}} assinatura(s) de agente não são verificadas — o conteúdo está intacto, mas a assinatura foi alterada ou falsificada.",
       "tamperedChain": "Faltam entradas na sequência ({{sequences}}) — o registo foi encurtado.",
       "disabledTitle": "Não é possível verificar as assinaturas",
@@ -4801,6 +4804,18 @@
     "sharedArtifactsDeleted": "Artefactos partilhados eliminados",
     "schedulesDeleted": "Agendamentos eliminados",
     "teamDocumentsDeleted": "Documentos de equipa eliminados",
+    "failedCategories": "Em falta porque não foi possível ler a base de dados: {{sections}}. Exporte novamente dentro de alguns minutos; se continuar em falta, consulte o registo do servidor.",
+    "auditEntriesTruncated": "Só estão incluídas as 10 000 entradas de auditoria mais recentes. As anteriores estão no registo de auditoria.",
+    "section": {
+      "memories": "Memórias",
+      "conversations": "Conversas",
+      "managedConversations": "Conversas geridas",
+      "auditEntries": "Entradas de auditoria",
+      "groupConversations": "Discussões de grupo",
+      "sharedArtifacts": "Artefactos partilhados",
+      "attachments": "Anexos",
+      "connectionGrants": "Contas ligadas"
+    },
     "conversationsTruncated_one": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "conversationsTruncated_other": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "failedConversations_one": "{{count}} conversa não pôde ser lida e está ausente do pacote.",

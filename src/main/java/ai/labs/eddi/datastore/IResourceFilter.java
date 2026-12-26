@@ -136,6 +136,11 @@ public interface IResourceFilter {
         private Object filter;
         private boolean exact;
 
+        /**
+         * For a {@code filter} written in code. A {@code String} here is a pattern, so
+         * never build one from a value that comes from outside (an id, a name): use
+         * {@link #exact}, {@link Contains} or {@link ContainsIgnoreCase}.
+         */
         public QueryFilter(String field, Object filter) {
             this.field = field;
             this.filter = filter;

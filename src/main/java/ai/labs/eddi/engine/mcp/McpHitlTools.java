@@ -6,7 +6,6 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
-import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -240,15 +239,11 @@ public class McpHitlTools {
                 // and the running trace (all carrying raw tool arguments) reached
                 // every MCP caller the gate above admits.
                 var sanitized = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(snapshot);
-                // As REST: a refused configuration's reason is for its audience only.
-                // Before stripAuditData, which removes the record strip() judges by.
+                // As REST: a refused configuration's reason and the compiled system prompt are
+                // for the configuration's audience only. The errors before stripAuditData,
+                // which removes the record strip() judges by.
                 if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
                     RestrictedTaskErrors.strip(sanitized);
-                }
-                // As REST: the compiled system prompt is the agent's configuration, so a
-                // caller without VIEW on the agent gets the snapshot without it.
-                if (resourceAccessGuard != null
-                        && (snapshot.getAgentId() == null || !resourceAccessGuard.hasAccess(snapshot.getAgentId(), AccessLevel.VIEW))) {
                     ConversationMemoryUtilities.stripAuditData(sanitized);
                 }
                 return jsonSerialization.serialize(sanitized);

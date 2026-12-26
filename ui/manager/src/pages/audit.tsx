@@ -38,6 +38,7 @@ import {
   uncoveredCount,
   unknownKeyCount,
   agentSignatureInvalidCount,
+  signatureRemovedCount,
   type AuditEntryStatus,
   type AuditVerificationReport,
 } from "@/lib/api/audit-verify";
@@ -267,7 +268,7 @@ function TaskCard({ entry, t }: { entry: AuditEntry; t: ReturnType<typeof useTra
         )}
 
         {/* Verification outcome for an entry the backend could not prove. */}
-        {(problem === "INVALID" || problem === "AGENT_SIGNATURE_INVALID") && (
+        {(problem === "INVALID" || problem === "AGENT_SIGNATURE_INVALID" || problem === "SIGNATURE_REMOVED") && (
           <span
             className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
             data-testid="entry-verify-invalid"
@@ -276,7 +277,9 @@ function TaskCard({ entry, t }: { entry: AuditEntry; t: ReturnType<typeof useTra
             <ShieldX className="h-3 w-3" />
             {problem === "AGENT_SIGNATURE_INVALID"
               ? t("audit.verify.entryAgentSignatureInvalid", "Agent signature does not match")
-              : t("audit.verify.entryInvalid", "Signature does not match")}
+              : problem === "SIGNATURE_REMOVED"
+                ? t("audit.verify.entrySignatureRemoved", "Signature missing")
+                : t("audit.verify.entryInvalid", "Signature does not match")}
           </span>
         )}
         {problem === "AGENT_KEY_LEGACY" && (
@@ -288,7 +291,7 @@ function TaskCard({ entry, t }: { entry: AuditEntry; t: ReturnType<typeof useTra
             {t("audit.verify.entryLegacyKey", "Legacy agent key")}
           </span>
         )}
-        {problem !== undefined && problem !== "INVALID" && problem !== "AGENT_SIGNATURE_INVALID" && problem !== "AGENT_KEY_LEGACY" && (
+        {problem !== undefined && problem !== "INVALID" && problem !== "SIGNATURE_REMOVED" && problem !== "AGENT_SIGNATURE_INVALID" && problem !== "AGENT_KEY_LEGACY" && (
           <span
             className="inline-flex items-center gap-1 rounded-full bg-warn-500/10 px-2 py-0.5 text-[11px] font-medium text-warn-600 dark:text-warn-400"
             data-testid="entry-verify-unproven"
@@ -1342,9 +1345,10 @@ function IntegrityBanner({
 
   if (verdict === "tampered") {
     const agentSignatures = agentSignatureInvalidCount(report);
+    const removed = signatureRemovedCount(report);
     const disproven = Math.max(
       0,
-      report.invalid - Math.min(report.recoverySkipped, report.invalid) - unknownKeyCount(report) - agentSignatures,
+      report.invalid - Math.min(report.recoverySkipped, report.invalid) - unknownKeyCount(report) - agentSignatures - removed,
     );
     return (
       <div className="flex items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3" data-testid="integrity-banner" data-verdict="tampered" role="alert">
@@ -1360,6 +1364,14 @@ function IntegrityBanner({
               {t("audit.verify.tamperedInvalid", {
                 count: disproven,
                 defaultValue: "{{count}} entry signature(s) do not match their content — the entries were changed after they were written.",
+              })}
+            </p>
+          )}
+          {removed > 0 && (
+            <p className="text-xs text-foreground" data-testid="tampered-signature-removed">
+              {t("audit.verify.tamperedSignatureRemoved", {
+                count: removed,
+                defaultValue: "{{count}} entry(ies) carry no signature although signing was already on when they were written. Either someone removed the signature in the database, or a server ran without the signing key at that time. Check that every server has the same key; if it had, treat these entries as altered.",
               })}
             </p>
           )}

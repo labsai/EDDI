@@ -1596,6 +1596,11 @@ public class AuditLedgerService implements UserErasureParticipant {
         return keyring != null && keyring.signingKey() != null;
     }
 
+    /** See {@link AuditKeyring#signingSince()}. */
+    public Optional<Instant> signingSince() {
+        return keyring != null ? keyring.signingSince() : Optional.empty();
+    }
+
     /**
      * Re-check a stored entry's HMAC against the deployment's verification keys
      * (the signing key and every retired or pinned key, see {@link AuditKeyring}).

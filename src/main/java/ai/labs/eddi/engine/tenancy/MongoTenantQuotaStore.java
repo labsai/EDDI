@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.tenancy;
 
 import static ai.labs.eddi.engine.tenancy.ITenantQuotaStore.accountingUnavailable;
 
+import java.util.HashMap;
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
@@ -93,6 +95,12 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     private static final String FIELD_RESERVED_USD = "reservedUsd";
     private static final String FIELD_RESERVED_SINCE = "reservedSince";
     private static final String FIELD_RESERVED_LAST_AT = "reservedLastAt";
+
+    /** Agents being deployed: {@code [{token, agentId, expiresAt}]}. */
+    private static final String FIELD_AGENT_SLOTS = "agentSlots";
+    private static final String FIELD_SLOT_TOKEN = "token";
+    private static final String FIELD_SLOT_AGENT = "agentId";
+    private static final String FIELD_SLOT_EXPIRES = "expiresAt";
 
     static final String CHARGE_IDS_COLLECTION = "tenant_charge_ids";
     private static final String FIELD_BATCH_IDS = "ids";
@@ -345,16 +353,26 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     @Override
     public List<TenantQuota> listQuotas() {
         List<TenantQuota> result = new ArrayList<>();
-        for (Document doc : quotas.find()) {
-            result.add(toQuota(doc));
+        try {
+            for (Document doc : quotas.find()) {
+                result.add(toQuota(doc));
+            }
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to list quotas: %s", LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return result;
     }
 
     @Override
     public void deleteQuota(String tenantId) {
-        quotas.deleteOne(Filters.eq("tenantId", tenantId));
-        usage.deleteOne(Filters.eq("tenantId", tenantId));
+        try {
+            quotas.deleteOne(Filters.eq("tenantId", tenantId));
+            usage.deleteOne(Filters.eq("tenantId", tenantId));
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to delete quota for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
+        }
     }
 
     // ─── Atomic Usage Operations ───
@@ -817,11 +835,120 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
         }
     }
 
+    // ─── Agent slots ───
+
+    @Override
+    public Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        try {
+            long now = clock.millis();
+            Document before = appendAgentSlot(tenantId, agentId, token, now, now + ttl.toMillis());
+            if (before == null) {
+                try {
+                    ensureUsageDocument(tenantId);
+                } catch (MongoWriteException duplicate) {
+                    // Another node materialised the document first, see tryReserveCost.
+                    if (duplicate.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                        throw duplicate;
+                    }
+                }
+                before = appendAgentSlot(tenantId, agentId, token, now, now + ttl.toMillis());
+            }
+            if (before == null) {
+                throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+            }
+            return unexpiredSlots(before, now);
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to reserve an agent slot for tenant '%s': %s", LogSanitizer.sanitize(tenantId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    private static Map<String, String> unexpiredSlots(Document usageDocument, long now) {
+        Map<String, String> slots = new HashMap<>();
+        for (Document slot : usageDocument.getList(FIELD_AGENT_SLOTS, Document.class, List.of())) {
+            if (slot.get(FIELD_SLOT_EXPIRES, Number.class).longValue() > now) {
+                slots.put(slot.getString(FIELD_SLOT_TOKEN), slot.getString(FIELD_SLOT_AGENT));
+            }
+        }
+        return slots;
+    }
+
+    @Override
+    public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        try {
+            long now = clock.millis();
+            Document before = usage.findOneAndUpdate(
+                    Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId),
+                            Filters.elemMatch(FIELD_AGENT_SLOTS,
+                                    Filters.and(Filters.eq(FIELD_SLOT_TOKEN, token), Filters.gt(FIELD_SLOT_EXPIRES, now)))),
+                    Updates.set(FIELD_AGENT_SLOTS + ".$." + FIELD_SLOT_EXPIRES, now + ttl.toMillis()),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE).projection(Projections.include(FIELD_AGENT_SLOTS)));
+            if (before == null) {
+                return false;
+            }
+            if (unexpiredSlots(before, clock.millis()).containsKey(token)) {
+                return true;
+            }
+            // It lapsed while the call was under way, so another deployment may not have
+            // counted it.
+            releaseAgentSlot(tenantId, token);
+            return false;
+        } catch (MongoException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    @Override
+    public Map<String, String> agentSlots(String tenantId) {
+        try {
+            Document current = usage.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_TENANT_ID, tenantId))
+                    .projection(Projections.include(FIELD_AGENT_SLOTS)).first();
+            return current == null ? Map.of() : unexpiredSlots(current, clock.millis());
+        } catch (MongoException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    /**
+     * One atomic step on the tenant's single usage document: drops the expired
+     * slots, appends this one and returns the document as it was before.
+     */
+    private Document appendAgentSlot(String tenantId, String agentId, String token, long now, long expiresAt) {
+        Document unexpired = new Document("$filter", new Document("input", new Document("$ifNull", List.of("$" + FIELD_AGENT_SLOTS, List.of())))
+                .append("as", "slot")
+                .append("cond", new Document("$gt", List.of("$$slot." + FIELD_SLOT_EXPIRES, now))));
+        // $literal: an id is data, never an expression.
+        Document added = new Document(FIELD_SLOT_TOKEN, new Document("$literal", token))
+                .append(FIELD_SLOT_AGENT, new Document("$literal", agentId))
+                .append(FIELD_SLOT_EXPIRES, new Document("$literal", expiresAt));
+        return usage.findOneAndUpdate(
+                Filters.eq(FIELD_TENANT_ID, tenantId),
+                List.of(new Document("$set", new Document(FIELD_AGENT_SLOTS,
+                        new Document("$concatArrays", List.of(unexpired, List.of(added)))))),
+                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE).projection(Projections.include(FIELD_AGENT_SLOTS)));
+    }
+
+    @Override
+    public void releaseAgentSlot(String tenantId, String token) {
+        try {
+            usage.updateOne(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.pull(FIELD_AGENT_SLOTS, new Document(FIELD_SLOT_TOKEN, token)));
+        } catch (MongoException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
     // ─── Usage Reporting ───
 
     @Override
     public UsageSnapshot getUsage(String tenantId) {
-        Document doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
+        Document doc;
+        try {
+            doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to read usage for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
+        }
         if (doc == null) {
             return UsageSnapshot.empty(tenantId);
         }
@@ -857,13 +984,18 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     @Override
     public void resetUsage(String tenantId) {
         // Not deleted: the document holds the ids of the charges counted so far.
-        usage.updateMany(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.combine(
-                Updates.set(FIELD_CONVERSATIONS_TODAY, 0),
-                Updates.set(FIELD_API_CALLS_THIS_MINUTE, 0),
-                Updates.set(FIELD_MONTHLY_COST, 0.0),
-                Updates.set(FIELD_RESERVED_USD, 0.0),
-                Updates.set(FIELD_RESERVED_SINCE, 0L),
-                Updates.set(FIELD_RESERVED_LAST_AT, 0L)));
+        try {
+            usage.updateMany(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.combine(
+                    Updates.set(FIELD_CONVERSATIONS_TODAY, 0),
+                    Updates.set(FIELD_API_CALLS_THIS_MINUTE, 0),
+                    Updates.set(FIELD_MONTHLY_COST, 0.0),
+                    Updates.set(FIELD_RESERVED_USD, 0.0),
+                    Updates.set(FIELD_RESERVED_SINCE, 0L),
+                    Updates.set(FIELD_RESERVED_LAST_AT, 0L)));
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to reset usage for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
+        }
         LOGGER.infof("Reset usage counters for tenant '%s'", LogSanitizer.sanitize(tenantId));
     }
 

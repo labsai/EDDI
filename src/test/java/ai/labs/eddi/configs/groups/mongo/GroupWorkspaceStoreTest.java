@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.groups.mongo;
 
 import ai.labs.eddi.configs.groups.model.GroupWorkspace;
+import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -12,6 +13,7 @@ import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
@@ -64,6 +66,20 @@ class GroupWorkspaceStoreTest {
         lenient().when(resource.getData()).thenReturn(workspace);
         lenient().when(resource.getId()).thenReturn(id);
         return resource;
+    }
+
+    @Test
+    @DisplayName("the lookup by group id compares for equality instead of matching a pattern")
+    void groupIdIsComparedAsText() throws Exception {
+        when(storage.findResources(any(), anyString(), anyInt(), anyInt())).thenReturn(List.of());
+
+        store.find("group-1");
+
+        var filters = ArgumentCaptor.forClass(IResourceFilter.QueryFilters[].class);
+        verify(storage).findResources(filters.capture(), eq("lastModified"), eq(0), eq(50));
+        var filter = filters.getValue()[0].getQueryFilters().getFirst();
+        assertEquals("group-1", filter.getFilter());
+        assertTrue(filter.isExact());
     }
 
     // =================================================================

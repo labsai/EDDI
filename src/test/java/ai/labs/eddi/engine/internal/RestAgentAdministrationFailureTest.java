@@ -20,7 +20,7 @@ import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
-import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -45,7 +45,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -82,7 +81,7 @@ class RestAgentAdministrationFailureTest {
         IDeploymentStore deploymentStore = mock(IDeploymentStore.class);
         lenient().when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
         TenantQuotaService quota = mock(TenantQuotaService.class);
-        lenient().when(quota.checkAgentQuota(any(), anyInt())).thenReturn(QuotaCheckResult.OK);
+        lenient().when(quota.reserveAgentSlot(any(), any())).thenReturn(AgentSlotReservation.NOT_NEEDED);
         guard = mock(ResourceAccessGuard.class);
         lenient().when(guard.hasAccess(any(), eq(AccessLevel.EDIT))).thenReturn(true);
         admin = new RestAgentAdministration(runtime, agentFactory, mock(IAgentStore.class), deploymentStore, mock(IConversationMemoryStore.class),

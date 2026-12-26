@@ -304,7 +304,8 @@ key. Symptoms to recognise, each with its usual cause:
   anyone verifies, a writer (often the moderator or synthesizer) does not sign.
 - A standing team's backlog task stays PENDING: its agent stopped signing; the
   schedule's fire history names it.
-- Audit verify reports AGENT_SIGNATURE_INVALID: tampering. AGENT_SIGNATURE_MISSING,
+- Audit verify reports AGENT_SIGNATURE_INVALID: tampering. SIGNATURE_REMOVED:
+  tampering too, unless a server ran without the signing key at that time. AGENT_SIGNATURE_MISSING,
   AGENT_KEY_REVOKED and AGENT_KEY_UNAVAILABLE are not: the content is intact.
 When asked to turn signing on, or why a vote or task failed this way, say this,
 read the docs page "agent-signing" for the details, and send the administrator
@@ -2268,11 +2269,3 @@ export function safetyPreambleForScope(scope: OperatorScope, productName?: strin
 export function buildOperatorSystemPrompt(body: string, scope: OperatorScope, productName?: string): string {
   return escapeQuteLiterals(`${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`);
 }
-
-/** Suggested opening questions, shown on the operator screen. */
-export const OPERATOR_STARTER_PROMPTS: readonly string[] = [
-  "operator.starters.whatsDeployed",
-  "operator.starters.recentConversations",
-  "operator.starters.healthCheck",
-  "operator.starters.diagnoseAgent",
-] as const;

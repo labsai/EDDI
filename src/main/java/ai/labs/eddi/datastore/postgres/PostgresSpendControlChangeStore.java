@@ -145,16 +145,29 @@ public class PostgresSpendControlChangeStore implements ISpendControlChangeStore
     }
 
     @Override
-    public boolean compareAndSetStatus(String id, Status expected, SpendControlChange next) {
+    public boolean compareAndSet(SpendControlChange expected, SpendControlChange next) {
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn
-                        .prepareStatement("UPDATE spend_control_changes SET status = ?, document = ? WHERE id = ? AND status = ?")) {
-            ps.setString(1, next.status().name());
-            ps.setString(2, SpendControlChangeJson.write(next));
-            ps.setString(3, id);
-            ps.setString(4, expected.name());
-            return ps.executeUpdate() == 1;
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            String text;
+            try (PreparedStatement ps = conn.prepareStatement("SELECT document FROM spend_control_changes WHERE id = ?")) {
+                ps.setString(1, expected.id());
+                try (ResultSet rs = ps.executeQuery()) {
+                    text = rs.next() ? rs.getString(1) : null;
+                }
+            }
+            if (text == null || !SpendControlChangeJson.holds(text, expected)) {
+                return false;
+            }
+            // The text as it is stored: one an earlier release wrote may be spelled
+            // differently from what this release would write.
+            try (PreparedStatement ps = conn
+                    .prepareStatement("UPDATE spend_control_changes SET status = ?, document = ? WHERE id = ? AND document = ?")) {
+                ps.setString(1, next.status().name());
+                ps.setString(2, SpendControlChangeJson.write(next));
+                ps.setString(3, expected.id());
+                ps.setString(4, text);
+                return ps.executeUpdate() == 1;
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to update a spend-control change", e);
         }

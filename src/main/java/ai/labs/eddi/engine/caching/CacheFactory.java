@@ -162,6 +162,11 @@ public class CacheFactory implements ICacheFactory, ClusterInvalidatingCache.Ann
      * copy while the cluster's shared state is unreachable, under
      * {@code eddi.cluster.degraded.nonces=reject} (the Discord group-thread links
      * do so under either setting).
+     * <p>
+     * {@code slack-event-dedup} is left out on purpose. Its lookup runs after an
+     * admission permit was taken for the event, and a refusal there would leave the
+     * permit held. While the shared state is unreachable a repeated Slack delivery
+     * can therefore be answered once per node.
      */
     public static boolean failsClosed(String cacheName) {
         return "nonce-replay-protection".equals(cacheName) || WEBHOOK_DEDUP.equals(cacheName) || DISCORD_INTERACTION_DEDUP.equals(cacheName)

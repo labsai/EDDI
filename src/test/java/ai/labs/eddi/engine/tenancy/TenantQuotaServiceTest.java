@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
+import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -160,7 +161,7 @@ class TenantQuotaServiceTest {
     void shouldAllowBelowAgentLimit() {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
 
-        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 2).allowed());
+        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 2, 0).allowed());
     }
 
     @Test
@@ -168,11 +169,42 @@ class TenantQuotaServiceTest {
     void shouldDenyAtAgentLimit() {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
 
-        QuotaCheckResult result = quotaService.checkAgentQuota(TENANT_ID, 3);
+        QuotaCheckResult result = quotaService.checkAgentQuota(TENANT_ID, 3, 0);
 
         assertFalse(result.allowed());
-        assertTrue(result.reason().contains("Agent limit (3)"));
+        assertTrue(result.reason().contains("3 of 3 allowed agents"), result.reason());
         assertEquals(1.0, meterRegistry.counter("eddi.tenant.quota.denied", "tenant", TENANT_ID, "type", "agent").count());
+    }
+
+    @Test
+    @DisplayName("checkAgentQuota — agents still being deployed count, and the refusal says so")
+    void agentsBeingDeployedCount() {
+        quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
+
+        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 1, 1).allowed());
+        QuotaCheckResult refused = quotaService.checkAgentQuota(TENANT_ID, 1, 2);
+        assertFalse(refused.allowed());
+        assertTrue(refused.reason().contains("1 of 3 allowed agents are in use and 2 more"), refused.reason());
+        assertTrue(refused.reason().contains("Try again"), refused.reason());
+    }
+
+    @Test
+    @DisplayName("an agent slot is held only under a limit, and an unreachable store refuses it")
+    void agentSlotReservation() {
+        quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, -1, -1, -1.0, true));
+        assertFalse(new TenantQuotaService(quotaStore, meterRegistry, TENANT_ID).reserveAgentSlot(TENANT_ID, "agent-a").isHeld(), "unlimited");
+        // A second service, because the first one keeps the quota it read for a moment.
+        quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
+
+        AgentSlotReservation first = quotaService.reserveAgentSlot(TENANT_ID, "agent-a");
+        assertEquals(List.of("agent-a"), List.copyOf(quotaService.reserveAgentSlot(TENANT_ID, "agent-b").reservedBefore().values()));
+        quotaService.releaseAgentSlot(TENANT_ID, first);
+        assertEquals(List.of("agent-b"), List.copyOf(quotaService.reserveAgentSlot(TENANT_ID, "agent-c").reservedBefore().values()));
+
+        var unreachable = new TenantQuotaService(new UnreachableQuotaStore(), meterRegistry, TENANT_ID);
+        AgentSlotReservation refused = unreachable.reserveAgentSlot(TENANT_ID, "agent-a");
+        assertFalse(refused.check().allowed());
+        assertTrue(refused.check().accountingUnavailable());
     }
 
     @Test
@@ -180,7 +212,7 @@ class TenantQuotaServiceTest {
     void shouldAllowUnlimitedAgents() {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, -1, -1, -1.0, true));
 
-        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 9999).allowed());
+        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 9999, 0).allowed());
     }
 
     @Test
@@ -188,7 +220,7 @@ class TenantQuotaServiceTest {
     void shouldAllowWhenAgentQuotaDisabled() {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 1, -1, -1.0, false));
 
-        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 100).allowed());
+        assertTrue(quotaService.checkAgentQuota(TENANT_ID, 100, 0).allowed());
     }
 
     @Test
@@ -196,7 +228,7 @@ class TenantQuotaServiceTest {
     void shouldNotCountAllowedOnAgentCheck() {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
 
-        quotaService.checkAgentQuota(TENANT_ID, 1);
+        quotaService.checkAgentQuota(TENANT_ID, 1, 0);
 
         // eddi.tenant.quota.allowed counts slot ACQUISITIONS; a read-only gate must
         // not inflate it, or the allowed/denied ratio becomes meaningless.
@@ -706,7 +738,7 @@ class TenantQuotaServiceTest {
         List<QuotaCheckResult> results = List.of(
                 service.acquireConversationSlot(),
                 service.acquireApiCallSlot(),
-                service.checkAgentQuota(TENANT_ID, 0),
+                service.checkAgentQuota(TENANT_ID, 0, 0),
                 service.checkCostBudget(TENANT_ID),
                 service.recordCost(TENANT_ID, 1.0));
 

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.spendcontrol;
 
+import java.util.function.UnaryOperator;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogException;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogService;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogValidator;
@@ -75,6 +76,8 @@ public class SpendControlChangeService {
     public static final Duration PENDING_TTL = Duration.ofDays(7);
     /** Decided proposals are kept this long (the audit ledger keeps the record). */
     public static final Duration RETENTION = Duration.ofDays(90);
+    /** Attempts to write a change that others keep rewriting. */
+    private static final int WRITE_ATTEMPTS = 5;
     public static final int MAX_REASON = 1000;
     public static final int MAX_ENTRIES_PER_WRITE = 50;
     public static final int MAX_LIST = 100;
@@ -425,24 +428,19 @@ public class SpendControlChangeService {
     public SpendControlChange approve(String id, String note, SecurityIdentity approver) {
         String by = requireAdmin(approver, "approve");
         String decisionNote = note(note);
-        SpendControlChange change = requirePending(id);
-        requireNotProposer(change, by);
-        SpendControlChange claimed = change.decided(Status.APPLYING, by, clock.millis(), decisionNote,
-                "approved; the write started — if this stays APPLYING it was interrupted and its outcome is unknown: check the "
-                        + target(change) + " before proposing it again");
-        if (!store.compareAndSetStatus(change.id(), Status.PENDING, claimed)) {
-            throw alreadyDecided(load(id));
-        }
+        SpendControlChange change = decide(requirePending(id), pending -> {
+            requireNotProposer(pending, by);
+            return pending.decided(Status.APPLYING, by, clock.millis(), decisionNote,
+                    "approved; the write started — if this stays APPLYING it was interrupted and its outcome is unknown: check the "
+                            + target(pending) + " before proposing it again");
+        });
         String outcome;
         try {
             outcome = apply(change, by);
         } catch (SpendControlException e) {
             // apply() reports only STALE: the control moved and nothing was written
-            SpendControlChange stale = change.decided(Status.STALE, by, clock.millis(), decisionNote, e.getMessage());
-            store.compareAndSetStatus(change.id(), Status.APPLYING, stale);
-            Map<String, Object> details = decisionDetails(change, decisionNote);
-            details.put("outcome", e.getMessage());
-            audit.record(SpendControlAudit.STALE, by, details);
+            SpendControlChange stale = complete(change, Status.STALE, e.getMessage());
+            audit.record(SpendControlAudit.STALE, stale.decidedBy(), outcomeDetails(stale));
             count(change.kind(), "STALE");
             throw e;
         } catch (RuntimeException e) {
@@ -451,24 +449,66 @@ public class SpendControlChangeService {
             // be false). Only the exception type is kept: its message may quote the store.
             String failure = "the write failed (" + e.getClass().getSimpleName() + "); it may or may not have taken effect — check the "
                     + target(change) + " before proposing it again";
-            SpendControlChange failed = change.decided(Status.FAILED, by, clock.millis(), decisionNote, failure);
-            store.compareAndSetStatus(change.id(), Status.APPLYING, failed);
-            Map<String, Object> details = decisionDetails(change, decisionNote);
-            details.put("outcome", failure);
-            audit.record(SpendControlAudit.FAILED, by, details);
+            SpendControlChange failed = complete(change, Status.FAILED, failure);
+            audit.record(SpendControlAudit.FAILED, failed.decidedBy(), outcomeDetails(failed));
             count(change.kind(), "FAILED");
-            LOGGER.warnf("Spend-control change %s approved by %s failed to apply (%s); outcome unknown", change.id(), sanitize(by),
+            LOGGER.warnf("Spend-control change %s approved by %s failed to apply (%s); outcome unknown", change.id(), sanitize(failed.decidedBy()),
                     e.getClass().getName());
             throw new SpendControlException(500, SpendControlException.APPLY_FAILED, "Spend-control change " + change.id() + ": " + failure);
         }
-        SpendControlChange applied = change.decided(Status.APPLIED, by, clock.millis(), decisionNote, outcome);
-        store.compareAndSetStatus(change.id(), Status.APPLYING, applied);
-        Map<String, Object> details = decisionDetails(change, decisionNote);
-        details.put("outcome", outcome);
-        audit.record(SpendControlAudit.APPROVED, by, details);
+        SpendControlChange applied = complete(change, Status.APPLIED, outcome);
+        audit.record(SpendControlAudit.APPROVED, applied.decidedBy(), outcomeDetails(applied));
         count(change.kind(), "APPROVED");
-        LOGGER.infof("Spend-control change %s approved by %s and applied: %s", change.id(), sanitize(by), outcome);
+        LOGGER.infof("Spend-control change %s approved by %s and applied: %s", change.id(), sanitize(applied.decidedBy()), outcome);
         return applied;
+    }
+
+    /**
+     * Stores the decision on a pending change. A change that was only rewritten
+     * meanwhile and still waits is decided as it is now; one that somebody else
+     * decided answers ALREADY_DECIDED.
+     */
+    private SpendControlChange decide(SpendControlChange pending, UnaryOperator<SpendControlChange> decision) {
+        SpendControlChange current = pending;
+        for (int attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+            SpendControlChange decided = decision.apply(current);
+            if (store.compareAndSet(current, decided)) {
+                return decided;
+            }
+            current = requirePending(pending.id());
+        }
+        throw new SpendControlException(409, SpendControlException.CONFLICT,
+                "Spend-control change " + pending.id() + " kept changing while it was being decided; nothing was applied — try again");
+    }
+
+    /**
+     * Records how an approval ended, on the change as it is stored now: an erasure
+     * that ran since the claim has replaced a name and removed a note, and this
+     * must not put them back.
+     *
+     * @return the change with its result
+     */
+    private SpendControlChange complete(SpendControlChange claimed, Status status, String outcome) {
+        SpendControlChange current = claimed;
+        for (int attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+            SpendControlChange completed = current.decided(status, current.decidedBy(), clock.millis(), current.decisionNote(), outcome);
+            if (store.compareAndSet(current, completed)) {
+                return completed;
+            }
+            Optional<SpendControlChange> latest = store.read(claimed.id());
+            if (latest.isEmpty() || latest.get().status() != Status.APPLYING) {
+                return completed;
+            }
+            current = latest.get();
+        }
+        LOGGER.warnf("The result %s of spend-control change %s could not be recorded; it stays APPLYING", status, claimed.id());
+        return current.decided(status, current.decidedBy(), clock.millis(), current.decisionNote(), outcome);
+    }
+
+    private static Map<String, Object> outcomeDetails(SpendControlChange completed) {
+        Map<String, Object> details = decisionDetails(completed, completed.decisionNote());
+        details.put("outcome", completed.outcome());
+        return details;
     }
 
     private String apply(SpendControlChange change, String by) {
@@ -494,13 +534,10 @@ public class SpendControlChangeService {
     public SpendControlChange reject(String id, String note, SecurityIdentity decider) {
         String by = requireAdmin(decider, "reject");
         String decisionNote = note(note);
-        SpendControlChange change = requirePending(id);
-        SpendControlChange rejected = change.decided(Status.REJECTED, by, clock.millis(), decisionNote, "rejected; nothing was applied");
-        if (!store.compareAndSetStatus(change.id(), Status.PENDING, rejected)) {
-            throw alreadyDecided(load(id));
-        }
-        audit.record(SpendControlAudit.REJECTED, by, decisionDetails(change, decisionNote));
-        count(change.kind(), "REJECTED");
+        SpendControlChange rejected = decide(requirePending(id),
+                pending -> pending.decided(Status.REJECTED, by, clock.millis(), decisionNote, "rejected; nothing was applied"));
+        audit.record(SpendControlAudit.REJECTED, by, decisionDetails(rejected, decisionNote));
+        count(rejected.kind(), "REJECTED");
         return rejected;
     }
 
@@ -510,17 +547,71 @@ public class SpendControlChangeService {
      */
     public SpendControlChange withdraw(String id, String reason, String actor) {
         String why = requireReason(reason);
-        SpendControlChange change = requirePending(id);
-        if (actor == null || !actor.equals(change.proposedBy())) {
-            throw new SpendControlException(404, SpendControlException.NOT_FOUND, "No pending spend-control change " + id + " of yours");
-        }
-        SpendControlChange withdrawn = change.decided(Status.WITHDRAWN, actor, clock.millis(), why, "withdrawn; nothing was applied");
-        if (!store.compareAndSetStatus(change.id(), Status.PENDING, withdrawn)) {
-            throw alreadyDecided(load(id));
-        }
-        audit.record(SpendControlAudit.WITHDRAWN, actor, decisionDetails(change, why));
-        count(change.kind(), "WITHDRAWN");
+        SpendControlChange withdrawn = decide(requirePending(id), pending -> {
+            if (actor == null || !actor.equals(pending.proposedBy())) {
+                throw new SpendControlException(404, SpendControlException.NOT_FOUND, "No pending spend-control change " + id + " of yours");
+            }
+            return pending.decided(Status.WITHDRAWN, actor, clock.millis(), why, "withdrawn; nothing was applied");
+        });
+        audit.record(SpendControlAudit.WITHDRAWN, actor, decisionDetails(withdrawn, why));
+        count(withdrawn.kind(), "WITHDRAWN");
         return withdrawn;
+    }
+
+    /** The changes this person proposed or decided, newest first. */
+    public List<SpendControlChange> changesNaming(String person) {
+        return store.list(null, Integer.MAX_VALUE).stream().filter(change -> names(change, person)).toList();
+    }
+
+    /**
+     * Puts {@code pseudonym} in place of a person whose account is erased and drops
+     * the texts they wrote. A proposal of theirs still waiting for a decision is
+     * withdrawn: the rule that nobody approves their own proposal compares the
+     * proposer's name, so a pending row must not lose it. Somebody else's proposal
+     * that only names them as the last one to save the catalog keeps waiting.
+     *
+     * @return how many changes were rewritten
+     * @throws IllegalStateException
+     *             if a change still names the person, because others kept writing
+     *             to it; a repeated erasure finishes it
+     */
+    public long pseudonymize(String person, String pseudonym) {
+        long rewritten = changesNaming(person).stream().filter(change -> rewriteWithout(change, person, pseudonym)).count();
+        int left = changesNaming(person).size();
+        if (left > 0) {
+            throw new IllegalStateException(left + " spend-control change(s) kept changing meanwhile and still name the person");
+        }
+        return rewritten;
+    }
+
+    private boolean rewriteWithout(SpendControlChange read, String person, String pseudonym) {
+        SpendControlChange change = read;
+        for (int attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+            boolean withdraw = change.status() == Status.PENDING && person.equals(change.proposedBy());
+            SpendControlChange next = change.withoutPerson(person, pseudonym);
+            if (withdraw) {
+                next = next.decided(Status.WITHDRAWN, pseudonym, clock.millis(), null,
+                        "withdrawn because the account that proposed it was erased; nothing was applied");
+            }
+            if (store.compareAndSet(change, next)) {
+                if (withdraw) {
+                    audit.record(SpendControlAudit.WITHDRAWN, pseudonym, decisionDetails(next, null));
+                    count(change.kind(), "WITHDRAWN");
+                }
+                return true;
+            }
+            Optional<SpendControlChange> latest = store.read(read.id());
+            if (latest.isEmpty() || !names(latest.get(), person)) {
+                return false;
+            }
+            change = latest.get();
+        }
+        return false;
+    }
+
+    private static boolean names(SpendControlChange change, String person) {
+        return person.equals(change.proposedBy()) || person.equals(change.decidedBy())
+                || (change.proposedCatalog() != null && person.equals(change.proposedCatalog().updatedBy()));
     }
 
     private SpendControlChange requirePending(String id) {
@@ -554,14 +645,25 @@ public class SpendControlChangeService {
         }
     }
 
-    private SpendControlChange expire(SpendControlChange change) {
-        SpendControlChange expired = change.decided(Status.EXPIRED, "system:expiry", clock.millis(), null,
-                "expired after " + PENDING_TTL.toDays() + " days undecided; nothing was applied");
-        if (store.compareAndSetStatus(change.id(), Status.PENDING, expired)) {
-            count(change.kind(), "EXPIRED");
-            return expired;
+    private SpendControlChange expire(SpendControlChange read) {
+        SpendControlChange change = read;
+        for (int attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+            SpendControlChange expired = change.decided(Status.EXPIRED, "system:expiry", clock.millis(), null,
+                    "expired after " + PENDING_TTL.toDays() + " days undecided; nothing was applied");
+            if (store.compareAndSet(change, expired)) {
+                count(change.kind(), "EXPIRED");
+                return expired;
+            }
+            Optional<SpendControlChange> latest = store.read(read.id());
+            if (latest.isEmpty()) {
+                return expired;
+            }
+            change = latest.get();
+            if (change.status() != Status.PENDING) {
+                return change;
+            }
         }
-        return store.read(change.id()).orElse(expired);
+        return change;
     }
 
     private static SpendControlException alreadyDecided(SpendControlChange change) {

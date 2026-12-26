@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.tenancy;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.time.Duration;
+import java.util.stream.Collectors;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -42,6 +44,8 @@ class TenantUsageCounters {
     private YearMonth costMonth;
     /** The charge ids {@link #addCostOnce} took, with their month. */
     private final Map<String, YearMonth> chargeIds = new HashMap<>();
+    /** Agents being deployed, by reservation token. */
+    private final Map<String, AgentSlot> agentSlots = new HashMap<>();
     private double reservedUsd;
     /** Epoch millis the held total started (0 = nothing held). */
     private long reservedSince;
@@ -71,6 +75,37 @@ class TenantUsageCounters {
         this.minuteWindowStart = now.truncatedTo(ChronoUnit.MINUTES);
         this.dayStart = now.truncatedTo(ChronoUnit.DAYS);
         this.costMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
+    }
+
+    private record AgentSlot(String agentId, Instant expiresAt) {
+    }
+
+    /** The reservations made before this one; see {@link ITenantQuotaStore}. */
+    Map<String, String> reserveAgentSlot(String agentId, String token, Duration ttl) {
+        Map<String, String> earlier = agentSlots();
+        agentSlots.put(token, new AgentSlot(agentId, clock.instant().plus(ttl)));
+        return earlier;
+    }
+
+    /** Extends an unexpired reservation; false when there is none any more. */
+    boolean renewAgentSlot(String token, Duration ttl) {
+        dropExpiredAgentSlots();
+        return agentSlots.computeIfPresent(token, (key, slot) -> new AgentSlot(slot.agentId(), clock.instant().plus(ttl))) != null;
+    }
+
+    /** The unexpired reservations, token to agent id. */
+    Map<String, String> agentSlots() {
+        dropExpiredAgentSlots();
+        return agentSlots.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, slot -> slot.getValue().agentId()));
+    }
+
+    private void dropExpiredAgentSlots() {
+        Instant now = clock.instant();
+        agentSlots.values().removeIf(slot -> !slot.expiresAt().isAfter(now));
+    }
+
+    void releaseAgentSlot(String token) {
+        agentSlots.remove(token);
     }
 
     int getConversationsToday() {

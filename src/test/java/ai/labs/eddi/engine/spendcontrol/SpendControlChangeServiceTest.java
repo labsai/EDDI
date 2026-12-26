@@ -385,6 +385,59 @@ class SpendControlChangeServiceTest {
             assertEquals(1, writes.get());
         }
 
+        /** The erasure lands between the claim and the result of an approval. */
+        private void eraseDuringTheWrite(String... people) {
+            doAnswer(call -> {
+                for (String person : people) {
+                    service.pseudonymize(person, "pseudonym-" + person.length());
+                }
+                if (stored.get().revision() != 4) {
+                    throw new ModelPriceCatalogException(ModelPriceCatalogException.CONFLICT, "changed", List.of(), stored.get().revision());
+                }
+                return stored.get();
+            }).when(catalogService).replace(anyLong(), any(), anyString());
+        }
+
+        @Test
+        @DisplayName("an erasure during an approval is kept by the approval's result")
+        void erasedDuringApproval() {
+            String id = lowerGpt4o().proposal().id();
+            eraseDuringTheWrite("assistant", "alice");
+
+            SpendControlChange applied = service.approve(id, "a note", identity("alice", "eddi-admin"));
+
+            assertEquals(Status.APPLIED, store.read(id).orElseThrow().status());
+            assertEquals(store.read(id).orElseThrow(), applied);
+            assertEquals("pseudonym-9", applied.proposedBy());
+            assertEquals("pseudonym-5", applied.decidedBy());
+            assertFalse(store.rows.toString().contains("alice"), store.rows.toString());
+            assertFalse(store.rows.toString().contains("a note"), store.rows.toString());
+        }
+
+        @Test
+        @DisplayName("an erasure during an approval that turns out stale is kept too")
+        void erasedDuringStaleApproval() {
+            String id = lowerGpt4o().proposal().id();
+            eraseDuringTheWrite("alice");
+            stored.set(stored.get().stamped(9, "now", "carol"));
+
+            assertThrows(SpendControlException.class, () -> service.approve(id, null, identity("alice", "eddi-admin")));
+
+            assertEquals(Status.STALE, store.read(id).orElseThrow().status());
+            assertFalse(store.rows.toString().contains("alice"), store.rows.toString());
+        }
+
+        @Test
+        @DisplayName("a proposal rewritten but still pending is decided all the same")
+        void rewrittenWhilePending() {
+            stored.set(stored.get().stamped(4, "now", "carol"));
+            String approved = lowerGpt4o().proposal().id();
+            store.beforeReplace = () -> service.pseudonymize("carol", "pseudonym");
+
+            assertEquals(Status.APPLIED, service.approve(approved, null, identity("alice", "eddi-admin")).status());
+            assertFalse(store.rows.toString().contains("carol"), store.rows.toString());
+        }
+
         @Test
         @DisplayName("a failed write is FAILED, never back to PENDING, and its error quotes no store text")
         void failedWrite() {
@@ -416,7 +469,7 @@ class SpendControlChangeServiceTest {
             // what a crash between the claim and the result leaves behind
             SpendControlChange applying = pending.decided(Status.APPLYING, "alice", clock.millis(), null,
                     "approved; the write started — if this stays APPLYING it was interrupted and its outcome is unknown");
-            assertTrue(store.compareAndSetStatus(id, Status.PENDING, applying));
+            assertTrue(store.compareAndSet(pending, applying));
 
             assertEquals(SpendControlException.ALREADY_DECIDED,
                     assertThrows(SpendControlException.class, () -> service.approve(id, null, identity("dave", "eddi-admin"))).code());

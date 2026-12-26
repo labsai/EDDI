@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
@@ -70,6 +71,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
 import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
@@ -663,22 +665,33 @@ public class UpgradeExecutor {
                     boolean adoptSourceConfig = workflowAction == DiffAction.UPDATE
                             && isSelected(selectedSourceIds, sourceWf.sourceId());
 
+                    Map<String, WorkflowExtensions.ExtensionRef> targetRefs = targetReferences(wfDiff);
                     // Decided before anything is written: a resource for a step the
                     // source adds may only be created when the adoption that places it
                     // is certain to happen. Deciding it afterwards left the resource
                     // behind, unreferenced, whenever the adoption was then refused.
                     String adoptionBlocker = adoptSourceConfig
-                            ? adoptionBlocker(sourceWf, wfDiff, workflowDiffs, selectedSourceIds)
+                            ? adoptionBlocker(sourceWf, targetRefs, workflowDiffs, selectedSourceIds)
                             : workflowAction == null
                                     ? "the workflow was changed on this instance and is left alone"
                                     : wfDiff.action() == DiffAction.SKIP
                                             ? "the source workflow itself did not change"
                                             : "the workflow was left out of the selection";
 
+                    // Asked before anything is written, like for a new workflow: the store
+                    // refuses such a document only after the resources it names were
+                    // written, which then nothing uses.
+                    String hiddenCredential = hiddenCredentialIn(sourceWf, wfDiff, workflowDiffs, selectedSourceIds, adoptSourceConfig,
+                            adoptionBlocker, targetRefs);
+                    if (hiddenCredential != null) {
+                        outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), hiddenCredential);
+                        continue;
+                    }
+
                     Set<String> createdForAdoption = new HashSet<>();
                     Set<String> deliverableKeys = new LinkedHashSet<>();
                     Map<String, URI> extensionUpdates = processWorkflowExtensions(
-                            sourceWf, wfDiff, workflowDiffs, selectedSourceIds, adoptionBlocker, createdForAdoption,
+                            sourceWf, workflowDiffs, selectedSourceIds, adoptionBlocker, targetRefs, createdForAdoption,
                             deliverableKeys, outcome);
 
                     int failuresBefore = outcome.failures.size();
@@ -1045,6 +1058,90 @@ public class UpgradeExecutor {
     }
 
     /**
+     * Why a matched workflow cannot be written, because a document this run would
+     * store for it carries the marker that stands for a hidden credential (see
+     * {@link RedactionMarkerGuard}); null when none does. Looks at every selected
+     * resource with something to write and a place to go, and at the workflow
+     * document itself: the source's when its steps are adopted, otherwise the one
+     * on this instance, whose references are repointed.
+     */
+    private String hiddenCredentialIn(WorkflowSourceData sourceWf, ResourceDiff wfDiff, Map<String, ResourceDiff> diffMap,
+                                      Set<String> selectedSourceIds, boolean adoptSourceConfig, String adoptionBlocker,
+                                      Map<String, WorkflowExtensions.ExtensionRef> targetRefs) {
+        boolean writesAResource = false;
+        for (Map.Entry<String, ExtensionSourceData> entry : sourceWf.extensions().entrySet()) {
+            ExtensionSourceData extension = entry.getValue();
+            ResourceDiff diff = diffMap.get(extension.sourceId());
+            if (diff == null || !isWritten(diff, selectedSourceIds)
+                    || placementBlocker(entry.getKey(), extension, diff.action(), sourceWf, diffMap, selectedSourceIds, adoptionBlocker,
+                            targetRefs) != null) {
+                continue;
+            }
+            writesAResource = true;
+            List<String> fields = hiddenCredentialsOf(extension, diff);
+            if (!fields.isEmpty()) {
+                return "nothing in this workflow was changed: its " + extension.type() + " '" + extension.name()
+                        + "' has a hidden credential at " + String.join(", ", fields) + HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL;
+            }
+        }
+        if (adoptSourceConfig && adoptionBlocker == null) {
+            List<String> fields = ConfigSecretRedactor.markerPaths(sourceWf.config());
+            return fields.isEmpty()
+                    ? null
+                    : "nothing in this workflow was changed: its steps have a hidden credential at " + String.join(", ", fields)
+                            + HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL;
+        }
+        if (writesAResource) {
+            List<String> fields = hiddenCredentialsOfTarget(wfDiff);
+            if (!fields.isEmpty()) {
+                return "nothing in this workflow was changed: the workflow on this instance has a hidden credential at "
+                        + String.join(", ", fields) + ". Open it here, replace the credential with a ${vault:…} reference or ask an"
+                        + " administrator to do it, and run the upgrade again";
+            }
+        }
+        return null;
+    }
+
+    private static final String HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL = ". Replace it with a ${vault:…} reference in the source, or ask an"
+            + " administrator to export it, and run the upgrade again";
+
+    /** As {@link #resolveConflict} decides, without reporting anything. */
+    private boolean isWritten(ResourceDiff diff, Set<String> selectedSourceIds) {
+        return isSelected(selectedSourceIds, diff.sourceId()) && switch (diff.action()) {
+            case CREATE, UPDATE -> true;
+            case CONFLICT -> selectedSourceIds != null && selectedSourceIds.contains(diff.sourceId());
+            default -> false;
+        };
+    }
+
+    private List<String> hiddenCredentialsOf(ExtensionSourceData extension, ResourceDiff diff) {
+        try {
+            // An update puts this instance's own credential back where it has one.
+            String json = diff.action() == DiffAction.CREATE
+                    ? extension.contentJson()
+                    : restoreRedactedSecrets(extension, extension.contentJson(), diff.targetContent());
+            Object content = jsonSerialization.deserialize(json, resolveExtensionOps(extension.type()).configClass());
+            return RedactionMarkerGuard.isRedactedDocumentType(content) ? ConfigSecretRedactor.markerPaths(content) : List.of();
+        } catch (Exception e) {
+            // Reported where the resource is written, as the error it is.
+            LOGGER.debugf("Could not look for hidden credentials in %s '%s': %s", LogSanitizer.sanitize(extension.type()),
+                    LogSanitizer.sanitize(extension.name()), LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    private List<String> hiddenCredentialsOfTarget(ResourceDiff wfDiff) {
+        try {
+            return ConfigSecretRedactor.markerPaths(RestWorkflowStore.readUnredacted(workflowStore, wfDiff.targetId(), wfDiff.targetVersion()));
+        } catch (Exception e) {
+            // Reported where the workflow is written.
+            LOGGER.debugf("Could not look for hidden credentials in workflow %s: %s", LogSanitizer.sanitize(wfDiff.targetId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
      * For each extension in a matched workflow, update the target extension with
      * the source content.
      *
@@ -1053,6 +1150,8 @@ public class UpgradeExecutor {
      *            a resource for a step the target does not have is then created and
      *            wired in by the adoption; otherwise why they will not, for the
      *            operator
+     * @param targetRefs
+     *            the target workflow's own references
      * @param createdForAdoption
      *            receives the key of every resource created for the adoption to
      *            place — the only references the adoption may add
@@ -1067,10 +1166,10 @@ public class UpgradeExecutor {
      */
     private Map<String, URI> processWorkflowExtensions(
                                                        WorkflowSourceData sourceWf,
-                                                       ResourceDiff wfDiff,
                                                        Map<String, ResourceDiff> diffMap,
                                                        Set<String> selectedSourceIds,
                                                        String adoptionBlocker,
+                                                       Map<String, WorkflowExtensions.ExtensionRef> targetRefs,
                                                        Set<String> createdForAdoption,
                                                        Set<String> deliverableKeys,
                                                        Outcome outcome) {
@@ -1082,9 +1181,6 @@ public class UpgradeExecutor {
         // Source resource id -> where that resource lives on the target now: what a
         // parser document's references are repointed at.
         Map<String, URI> onTargetBySourceId = new HashMap<>();
-        // The target workflow's own references, read once and only if a resource
-        // turns out to be missing from the target.
-        Map<String, WorkflowExtensions.ExtensionRef> targetRefs = null;
 
         for (Map.Entry<String, ExtensionSourceData> entry : parsersLast(sourceWf.extensions())) {
             String extensionKey = entry.getKey();
@@ -1107,19 +1203,13 @@ public class UpgradeExecutor {
             if (action == null) {
                 continue;
             }
-            if (inDocument && (action == DiffAction.CREATE || action == DiffAction.UPDATE)) {
-                // Only its parser document names this dictionary, and that document is
-                // written after it. When the document will not be written this run, a
-                // created dictionary is an orphan the next sync creates again, and an
-                // updated one is a version nothing loads — so neither is written.
-                if (targetRefs == null) {
-                    targetRefs = targetReferences(wfDiff);
-                }
-                String ownerBlocker = documentOwnerBlocker(extensionKey, sourceWf, diffMap, selectedSourceIds,
-                        adoptionBlocker, targetRefs);
-                if (ownerBlocker != null) {
-                    outcome.failed(sourceExt.sourceId(), sourceExt.type(), sourceExt.name(),
-                            "only its parser document names it, and that document is not written this run: " + ownerBlocker);
+            if (action == DiffAction.CREATE || action == DiffAction.UPDATE) {
+                String blocker = placementBlocker(extensionKey, sourceExt, action, sourceWf, diffMap, selectedSourceIds, adoptionBlocker,
+                        targetRefs);
+                if (blocker != null) {
+                    outcome.failed(sourceExt.sourceId(), sourceExt.type(), sourceExt.name(), blocker);
+                    LOGGER.warnf("Skipped %s '%s': %s", LogSanitizer.sanitize(sourceExt.type()), LogSanitizer.sanitize(sourceExt.name()),
+                            LogSanitizer.sanitize(blocker));
                     continue;
                 }
             }
@@ -1175,13 +1265,12 @@ public class UpgradeExecutor {
                         // repointed at it — the one referrer a CREATE needs.
                         created = createExtension(sourceExt, "a parser document names it", outcome);
                     } else {
-                        if (targetRefs == null) {
-                            targetRefs = targetReferences(wfDiff);
-                        }
                         WorkflowExtensions.ExtensionRef targetRef = targetRefs.get(extensionKey);
                         if (targetRef != null) {
-                            created = healDanglingReference(sourceExt, targetRef, outcome);
-                        } else if (adoptionBlocker == null) {
+                            // The target's step names a resource the target no longer has.
+                            created = createExtension(sourceExt, "the target's workflow names " + targetRef.extensionUri()
+                                    + ", which it does not have", outcome);
+                        } else {
                             // A step the source added. The workflow's own row is an UPDATE
                             // whose diff shows the new step — its steps are compared with
                             // the target's references repointed, so the added step is the
@@ -1196,16 +1285,6 @@ public class UpgradeExecutor {
                             if (created != null) {
                                 createdForAdoption.add(extensionKey);
                             }
-                        } else {
-                            // Not created: nothing would place it. The source's steps are not
-                            // being adopted, so the new URI would have no reference, and an
-                            // unreferenced copy is created again by every later sync.
-                            outcome.failed(sourceExt.sourceId(), sourceExt.type(), sourceExt.name(),
-                                    "the source adds a step for this " + sourceExt.type()
-                                            + ", but there is no step to put it in: " + adoptionBlocker);
-                            LOGGER.warnf("Skipped %s '%s': its step cannot be added — %s",
-                                    LogSanitizer.sanitize(sourceExt.type()), LogSanitizer.sanitize(sourceExt.name()),
-                                    LogSanitizer.sanitize(adoptionBlocker));
                         }
                     }
                     if (created != null) {
@@ -1226,6 +1305,42 @@ public class UpgradeExecutor {
         }
 
         return updates;
+    }
+
+    /**
+     * Why a resource this run is to create or update has no place on the target,
+     * and is therefore not written; null when it has one. Writes and reports
+     * nothing, so the check before an upgrade asks it too.
+     */
+    private String placementBlocker(String extensionKey, ExtensionSourceData extension, DiffAction action, WorkflowSourceData sourceWf,
+                                    Map<String, ResourceDiff> diffMap, Set<String> selectedSourceIds, String adoptionBlocker,
+                                    Map<String, WorkflowExtensions.ExtensionRef> targetRefs) {
+        if (WorkflowExtensions.isInDocument(extensionKey)) {
+            // Only its parser document names this dictionary, and that document is
+            // written after it. When the document will not be written this run, a
+            // created dictionary is an orphan the next sync creates again, and an
+            // updated one is a version nothing loads — so neither is written.
+            String ownerBlocker = documentOwnerBlocker(extensionKey, sourceWf, diffMap, selectedSourceIds, adoptionBlocker, targetRefs);
+            return ownerBlocker == null
+                    ? null
+                    : "only its parser document names it, and that document is not written this run: " + ownerBlocker;
+        }
+        if (action != DiffAction.CREATE) {
+            return null;
+        }
+        WorkflowExtensions.ExtensionRef targetRef = targetRefs.get(extensionKey);
+        if (targetRef != null) {
+            try {
+                return danglingRepairBlocker(extension, targetRef);
+            } catch (RuntimeException e) {
+                return Outcome.reasonOf(e);
+            }
+        }
+        // Without the adoption nothing would place it: the new URI would have no
+        // reference, and an unreferenced copy is created again by every later sync.
+        return adoptionBlocker == null
+                ? null
+                : "the source adds a step for this " + extension.type() + ", but there is no step to put it in: " + adoptionBlocker;
     }
 
     /**
@@ -1287,7 +1402,7 @@ public class UpgradeExecutor {
         }
         try {
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions
-                    .scan(workflowStore.readWorkflow(wfDiff.targetId(), wfDiff.targetVersion()))) {
+                    .scan(RestWorkflowStore.readUnredacted(workflowStore, wfDiff.targetId(), wfDiff.targetVersion()))) {
                 refs.put(ref.key(), ref);
             }
         } catch (Exception e) {
@@ -1298,38 +1413,20 @@ public class UpgradeExecutor {
     }
 
     /**
-     * Recreates a resource the target's workflow step names but the target no
-     * longer has, and returns its URI for the step to be repointed at; null, with
-     * the reason recorded, when it cannot.
-     * <p>
-     * The matcher reports such a resource as CREATE, because it could not read the
-     * target's copy; the policy above refuses a CREATE, because there is usually no
-     * step to wire it into. Here there is one. The common way to get here is a
-     * parser document: archives written before parser documents travelled kept the
-     * source's parser id in the step, so every agent promoted that way names a
-     * parser its own instance never had.
-     * <p>
-     * Only a resource the store <em>confirms</em> is missing is recreated. A read
-     * that failed for any other reason — access, a timeout — would otherwise swap a
-     * live resource for a copy and orphan the original.
-     */
-    private URI healDanglingReference(ExtensionSourceData source, WorkflowExtensions.ExtensionRef targetRef,
-                                      Outcome outcome) {
-        String blocker = danglingRepairBlocker(source, targetRef);
-        if (blocker != null) {
-            outcome.failed(source.sourceId(), source.type(), source.name(), blocker);
-            return null;
-        }
-        // The one case this is for — recreate it.
-        return createExtension(source, "the target's workflow names " + targetRef.extensionUri()
-                + ", which it does not have", outcome);
-    }
-
-    /**
      * Why a resource the target's step names cannot be recreated from the source,
      * or null when the store confirms it is gone and it can. Answered without
      * writing anything, so a dictionary that only this resource would name can be
      * decided on before either is written.
+     * <p>
+     * The matcher reports such a resource as CREATE, because it could not read the
+     * target's copy. The common way to get here is a parser document: archives
+     * written before parser documents travelled kept the source's parser id in the
+     * step, so every agent promoted that way names a parser its own instance never
+     * had.
+     * <p>
+     * Only a resource the store <em>confirms</em> is missing is recreated. A read
+     * that failed for any other reason — access, a timeout — would otherwise swap a
+     * live resource for a copy and orphan the original.
      */
     private String danglingRepairBlocker(ExtensionSourceData source, WorkflowExtensions.ExtensionRef targetRef) {
         String couldNotCompare = "the target's " + source.type() + " at " + targetRef.extensionUri()
@@ -1404,7 +1501,7 @@ public class UpgradeExecutor {
                 }
             }
             // The REST stores refuse a document carrying the read-redaction marker; this
-            // direct create must too, for the five types whose reads produce it. A sync
+            // direct create must too, for the types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
             // it would replace a credential with the marker. Recorded as this resource
             // failing, like the check above.
@@ -1550,7 +1647,7 @@ public class UpgradeExecutor {
     /**
      * Holds the configuration class, its stores and the URI pattern for a single
      * extension type. {@code storeClass} is the in-process store, used to confirm a
-     * resource is gone and to recreate it — see {@link #healDanglingReference}.
+     * resource is gone and to recreate it — see {@link #danglingRepairBlocker}.
      * <p>
      * The update call is a typed lambda so that dispatch happens here, in the one
      * table, instead of a second switch on the config class's <em>simple name</em>
@@ -1797,6 +1894,8 @@ public class UpgradeExecutor {
         try {
             WorkflowConfiguration preview = jsonSerialization.deserialize(
                     jsonSerialization.serialize(sourceWf.config()), WorkflowConfiguration.class);
+            // Checked again on what is stored; here so that a refusal leaves no orphans.
+            RedactionMarkerGuard.requireNone(preview);
             Set<String> repointed = new HashSet<>();
             int standIn = 0;
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(preview)) {
@@ -1807,13 +1906,15 @@ public class UpgradeExecutor {
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
             ownerGuard.requireMayBind(preview, repointed);
-            // Every extension's authoring policies too, before the first is created: a
-            // refusal of the third (a restricted LLM config, say) once the first two were
-            // written left those two behind, unreferenced, on every retry. The checks
-            // run again in createExtension on what is actually stored.
+            // Every extension's authoring policies and hidden credentials too, before the
+            // first is created: a refusal of the third (a restricted LLM config, say) once
+            // the first two were written left those two behind, unreferenced, on every
+            // retry. The checks run again in createExtension on what is actually stored.
             for (ExtensionSourceData extension : sourceWf.extensions().values()) {
                 ExtensionStoreOps<Object> ops = resolveExtensionOps(extension.type());
-                requireMayCreate(jsonSerialization.deserialize(extension.contentJson(), ops.configClass()), extension.type());
+                Object content = jsonSerialization.deserialize(extension.contentJson(), ops.configClass());
+                requireMayCreate(content, extension.type());
+                RedactionMarkerGuard.requireNoneIfRedactedType(content);
             }
         } catch (Exception e) {
             outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);
@@ -1859,6 +1960,10 @@ public class UpgradeExecutor {
                 ref.repointTo(created);
             }
 
+            // This create bypasses the REST store, so it repeats its refusal of a
+            // document carrying the read-redaction marker (a sync source read through a
+            // peer credential that is not an administrator's).
+            RedactionMarkerGuard.requireNone(config);
             IWorkflowStore store = CDI.current().select(IWorkflowStore.class).get();
             IResourceId resourceId = store.create(config);
             unwritten = null;
@@ -1916,7 +2021,8 @@ public class UpgradeExecutor {
         // Set while there is a workflow document that the store has not taken.
         WorkflowConfiguration unwritten = null;
         try {
-            WorkflowConfiguration targetConfig = workflowStore.readWorkflow(workflowId, workflowVersion);
+            // Unredacted, because it is written back.
+            WorkflowConfiguration targetConfig = RestWorkflowStore.readUnredacted(workflowStore, workflowId, workflowVersion);
 
             // Where the target currently points, so an adopted source config can be
             // rewritten onto the target's own resources instead of the source
@@ -1973,6 +2079,20 @@ public class UpgradeExecutor {
                 changed = false;
             }
 
+            if (changed && refusedAdoption != null) {
+                // The source's steps were to replace this document, so the check before the
+                // upgrade did not look at it. The store refuses it with a marker in it.
+                List<String> fields = ConfigSecretRedactor.markerPaths(configToWrite);
+                if (!fields.isEmpty()) {
+                    outcome.failed(workflowId, "workflow", sourceWf.name(), "the workflow itself was not changed and still uses the earlier "
+                            + "versions of its resources, because the workflow on this instance has a hidden credential at "
+                            + String.join(", ", fields) + ". These resources were already written, and nothing uses them yet: "
+                            + extensionUpdates.values().stream().map(URI::toString).collect(Collectors.joining(", "))
+                            + ". Open the workflow here, replace the credential with a ${vault:…} reference or ask an administrator to do it, "
+                            + "and run the upgrade again");
+                    return null;
+                }
+            }
             if (changed) {
                 unwritten = configToWrite;
                 Response resp = workflowStore.updateWorkflow(workflowId, workflowVersion, configToWrite);
@@ -2079,12 +2199,11 @@ public class UpgradeExecutor {
      * resource the target already has at that place, or one this run will create
      * because it was served by the source and selected.
      */
-    private String adoptionBlocker(WorkflowSourceData sourceWf, ResourceDiff wfDiff, Map<String, ResourceDiff> diffMap,
-                                   Set<String> selectedSourceIds) {
+    private String adoptionBlocker(WorkflowSourceData sourceWf, Map<String, WorkflowExtensions.ExtensionRef> targetRefs,
+                                   Map<String, ResourceDiff> diffMap, Set<String> selectedSourceIds) {
         if (!hasSteps(sourceWf.config())) {
             return "the source workflow has no steps";
         }
-        Map<String, WorkflowExtensions.ExtensionRef> targetRefs = targetReferences(wfDiff);
         for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(sourceWf.config())) {
             if (targetRefs.containsKey(ref.key())) {
                 continue;

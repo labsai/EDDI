@@ -15,6 +15,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,20 +59,25 @@ class AgentTestRunStoreTest {
     }
 
     @Test
-    void createStoresTheRunWithItsOwnId() throws Exception {
+    void createWritesOnce() throws Exception {
         var generated = resource(RUN_ID, run(null));
         when(storage.newResource(any(AgentTestRun.class))).thenReturn(generated);
-        var captor = ArgumentCaptor.forClass(AgentTestRun.class);
-        var stored = resource(RUN_ID, null);
-        when(storage.newResource(eq(RUN_ID), eq(1), captor.capture())).thenReturn(stored);
 
         assertEquals(RUN_ID, store.create(run(null)));
 
-        assertEquals(RUN_ID, captor.getValue().id());
-        var order = inOrder(storage, generated);
-        order.verify(storage).store(generated);
-        order.verify(generated).getId();
-        verify(storage).store(stored);
+        // One write: a second one could put back a name an erasure replaced in between.
+        verify(storage).store(any(IResourceStorage.IResource.class));
+        verify(storage).store(generated);
+        verify(storage, never()).newResource(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a run is read with its id, although the stored record does not repeat it")
+    void readAddsTheId() throws Exception {
+        var stored = resource(RUN_ID, run(null));
+        when(storage.read(RUN_ID, 1)).thenReturn(stored);
+
+        assertEquals(RUN_ID, store.read(RUN_ID).id());
     }
 
     /**
@@ -159,5 +166,58 @@ class AgentTestRunStoreTest {
 
         verify(storage).removeAllPermanently("cccccccccccccccccccccccc");
         verify(storage).removeAllPermanently("dddddddddddddddddddddddd");
+    }
+
+    @Test
+    @DisplayName("pruning keeps a run whose conversations still have to be deleted")
+    void pruneKeepsARunAwaitingItsCleanup() throws Exception {
+        var id = mock(IResourceStore.IResourceId.class);
+        when(id.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(5), anyInt())).thenReturn(List.of(id));
+        var closed = resource(RUN_ID, run(null).aborted("closed", 2000L));
+        when(storage.read(RUN_ID, 1)).thenReturn(closed);
+
+        assertEquals(0, store.pruneOlderRuns(AGENT_ID, 5));
+
+        verify(storage, never()).removeAllPermanently(anyString());
+    }
+
+    @Test
+    @DisplayName("pruning keeps a run that is still running")
+    void pruneKeepsARunningRun() throws Exception {
+        var id = mock(IResourceStore.IResourceId.class);
+        when(id.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(1), anyInt())).thenReturn(List.of(id));
+        var running = resource(RUN_ID, run(null));
+        when(storage.read(RUN_ID, 1)).thenReturn(running);
+
+        assertEquals(0, store.pruneOlderRuns(AGENT_ID, 1));
+
+        verify(storage, never()).removeAllPermanently(anyString());
+    }
+
+    @Test
+    @DisplayName("pruning keeps a run whose record cannot be read, and goes on with the others")
+    void pruneKeepsAnUnreadableRun() throws Exception {
+        String undecodable = "cccccccccccccccccccccccc";
+        String unreachable = "dddddddddddddddddddddddd";
+        List<IResourceStore.IResourceId> ids = new ArrayList<>();
+        for (String runId : List.of(undecodable, unreachable, RUN_ID)) {
+            var id = mock(IResourceStore.IResourceId.class);
+            when(id.getId()).thenReturn(runId);
+            ids.add(id);
+        }
+        when(storage.findResources(any(), eq("startedAt"), eq(5), anyInt())).thenReturn(ids);
+        var broken = resource(undecodable, null);
+        when(broken.getData()).thenThrow(new IOException("not a run"));
+        when(storage.read(undecodable, 1)).thenReturn(broken);
+        when(storage.read(unreachable, 1)).thenThrow(new IllegalStateException("database down"));
+        var finished = resource(RUN_ID, run(null).aborted("closed", 2000L).withoutPendingCleanup());
+        when(storage.read(RUN_ID, 1)).thenReturn(finished);
+
+        assertEquals(1, store.pruneOlderRuns(AGENT_ID, 5));
+
+        verify(storage).removeAllPermanently(RUN_ID);
+        verify(storage, times(1)).removeAllPermanently(anyString());
     }
 }

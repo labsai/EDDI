@@ -330,7 +330,9 @@ on a copy and take a backup first.
 
 - The migration flags can stay on. Every migration is a no-op once recorded.
 - Once you have checked the result, drop the backups: `*.premigrationbackup` and
-  `properties_migrated_v6`, which still hold the legacy values, credentials included.
+  `properties_migrated_v6`, which still hold the legacy values, credentials included. A GDPR
+  erasure removes a user's documents from `properties_migrated_v6`, but not from the
+  `*.premigrationbackup` collections and not documents that name no user.
 - Rotate the credentials the 5.x deployment used, and clear their stored copies ([section
   7](#7-what-is-not-migrated-automatically)).
 - If this database was already migrated by an earlier 6.x, which copied `userInfo` into memory,
