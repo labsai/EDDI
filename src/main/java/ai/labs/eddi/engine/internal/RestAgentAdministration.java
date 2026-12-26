@@ -209,11 +209,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             boolean shouldWait = waitForCompletion != null && waitForCompletion;
             if (shouldWait) {
                 String deployError = null;
+                boolean timedOut = false;
                 try {
                     deployError = deployFuture.get(30, TimeUnit.SECONDS);
                 } catch (TimeoutException e) {
                     log.warn("Deployment wait timed out for Agent " + sanitize(agentId) + " v" + version);
                     deployError = "Deployment timed out";
+                    timedOut = true;
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
                     // Log full details server-side, expose only safe message to client.
@@ -240,6 +242,10 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 // Return the actual status after waiting
                 IAgent deployed = deployedAgent(environment, agentId, version);
                 Status status = deployed != null ? deployed.getDeploymentStatus() : NOT_FOUND;
+                if (timedOut && status == READY) {
+                    // Reading the agent waits for a deployment under way: it was only slow.
+                    deployError = null;
+                }
                 var responseBody = new LinkedHashMap<String, Object>();
                 responseBody.put("status", status.toString());
                 responseBody.put("agentId", agentId);

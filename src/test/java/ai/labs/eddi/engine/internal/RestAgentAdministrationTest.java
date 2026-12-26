@@ -448,6 +448,12 @@ class RestAgentAdministrationTest {
             var body = (Map<String, Object>) response.getEntity();
             assertNotNull(body.get("status"));
             assertEquals("Deployment timed out", body.get("error"));
+
+            // Slow, but in service when the agent is read: nothing is wrong.
+            when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
+            var ready = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+            assertEquals("READY", ready.get("status"));
+            assertFalse(ready.containsKey("error"), ready.toString());
         }
 
         @Test
