@@ -594,6 +594,8 @@ leave the tags valid.
   with the account and the call) and to the audit ledger (`taskType: vault`,
   `taskId: vault.grant.confirm`): the actor, the secret, the two lists as confirmed, and
   where it came from (`grant/accept`, `accept-stored-grants` or `adopt-master-key`).
+  An edit through `PUT …/grant` is written there too (`taskId: vault.grant.update`), with
+  the actor and both lists before and after: names only, never a value.
 - **A list with an entry that is not text** (`null` or a number, from old data or another
   tool) cannot be verified or confirmed. That secret alone is refused, also inside the
   upgrade period, and marked `grantUnverified`; the listing and every other secret are not
@@ -604,22 +606,33 @@ leave the tags valid.
   shown as `null` too but does not match it, so there send the `PUT` without
   `expectedAllowedAgents` and `expectedAllowedHosts`. An agent list that contains
   `*` means every agent whatever else it holds, and is not affected.
+- **A record with another field that is not text** (its encrypted value, initialisation
+  vector, tag, …) is refused alone as well, whatever `eddi.vault.grant-binding` says, and
+  is listed and marked like the others. There is nothing in it to confirm: store the secret
+  again with its value, description, allowed agents and allowed hosts. A MongoDB document
+  whose key name is not text is listed as `(unreadable name, _id …)` and can only be
+  removed in the database.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
-  is stored but damaged, or does not open with the node's master key), nothing can be
+  is stored but damaged, or does not open with the node's master key; or there is none and
+  the master key check `vault-kek-check` does not open), nothing can be
   verified. Every secret is refused then, with or without a tag, in `auto` and `enforce`
-  alike. The log says so once with `[SECURITY]`, the listing still works and marks the
+  alike. A metadata entry that exists but holds no text counts as damaged, never as
+  missing. The log says so once with `[SECURITY]`, the listing still works and marks the
   secrets, and the confirm calls answer `409` with what to do:
   - a node on the wrong master key: restart it with the right one;
   - a KEK rotation that did not finish: run `rotate-kek` again with the same two keys;
   - otherwise `POST /secretstore/secrets/admin/adopt-master-key?confirm=true` replaces
     the key, tags every grant as it is stored and returns those grants for review. Then
-    restart every other server (see [Lost master key](#lost-master-key)).
-
-  Two states are not that one. While the database does not answer, a secret without a
-  tag is judged as it is on a store without metadata and a tagged one is refused with
-  "try again"; nothing has to be repaired. And a store that keeps no vault metadata at
-  all never had a key: there only a row that carries a tag is refused, or everything
-  under `enforce`.
+    restart every other server (see [Lost master key](#lost-master-key)). If the answer
+    says that no key was replaced, confirm the grants with `accept-stored-grants` as well.
+- **While the database does not answer**, a server that has already loaded the tag key goes
+  on checking with it, so a short failure refuses nothing that was accepted before. A server
+  that could not load the key yet refuses every secret with "try again". Nothing has to be
+  repaired: it ends by itself as soon as the database answers.
+- **A store that by its type keeps no vault metadata** never has a key. MongoDB and
+  PostgreSQL both keep it, so this concerns custom stores only: a row without a tag is handed
+  out unchecked, which the log says once as a warning, and a row that carries a tag is
+  refused; under `enforce` everything is. The same warning is logged once with `off`.
 - **Upgrading.** Nothing to run. The first node that starts with this check records
   when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
@@ -1374,14 +1387,16 @@ When the previous master key is **gone for good**:
      `unresolved` with those that were not. Review the `accepted` ones: nothing could
      check those lists. If that does not reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
      in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
-     Until then a secret it did not reach is refused when grants are enforced; in the
-     default `auto` mode the adoption opens a new acceptance window, in which the first
-     read accepts the lists as they are stored;
+     Until then a secret it did not reach is refused. The adoption opens no new acceptance
+     window and ends one that was still open: from then on a list changed outside EDDI is
+     refused, in `auto` as in `enforce`;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
 3. If the answer says `checksumKeyReset: true`, **restart every other server**. A server
-   reads that key once and keeps it in memory: one that still holds the replaced key
-   refuses the secrets tagged anew, and what is stored through it is refused by the
-   others. If the listing marks a secret after the restarts, confirm it as above.
+   reads that key once and keeps it in memory. One that still holds the replaced key cannot
+   check the secrets tagged anew: it refuses them, or, if it was still inside its own upgrade
+   period, goes on accepting them until its restart. It leaves the shared record and the new
+   tags as they are, but what is stored or edited through it is refused by the others. If the
+   listing marks a secret after the restarts, confirm it as above.
 4. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each tenant in
    `tenantsNeedingReset`, then store the secrets again.
 

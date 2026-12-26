@@ -56,6 +56,11 @@ public class EncryptedSecret {
     private String allowedAgentsTag;
     /** The keyed tag of {@link #allowedHosts}; as {@link #allowedAgentsTag}. */
     private String allowedHostsTag;
+    /**
+     * The stored fields whose value has the wrong type. Not stored: set by the
+     * store when it reads such a row, which is then never handed out.
+     */
+    private List<String> unreadableFields = List.of();
     private Instant createdAt;
     private Instant lastAccessedAt;
     /** When the secret value was last rotated (updated) */
@@ -187,6 +192,14 @@ public class EncryptedSecret {
 
     public void setAllowedHostsTag(String allowedHostsTag) {
         this.allowedHostsTag = allowedHostsTag;
+    }
+
+    public List<String> getUnreadableFields() {
+        return unreadableFields;
+    }
+
+    public void setUnreadableFields(List<String> unreadableFields) {
+        this.unreadableFields = unreadableFields == null ? List.of() : List.copyOf(unreadableFields);
     }
 
     public Instant getCreatedAt() {
