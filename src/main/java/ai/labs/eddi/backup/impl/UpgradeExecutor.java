@@ -1810,13 +1810,15 @@ public class UpgradeExecutor {
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
             ownerGuard.requireMayBind(preview, repointed);
-            // Every extension's authoring policies too, before the first is created: a
-            // refusal of the third (a restricted LLM config, say) once the first two were
-            // written left those two behind, unreferenced, on every retry. The checks
-            // run again in createExtension on what is actually stored.
+            // Every extension's authoring policies and hidden credentials too, before the
+            // first is created: a refusal of the third (a restricted LLM config, say) once
+            // the first two were written left those two behind, unreferenced, on every
+            // retry. The checks run again in createExtension on what is actually stored.
             for (ExtensionSourceData extension : sourceWf.extensions().values()) {
                 ExtensionStoreOps<Object> ops = resolveExtensionOps(extension.type());
-                requireMayCreate(jsonSerialization.deserialize(extension.contentJson(), ops.configClass()), extension.type());
+                Object content = jsonSerialization.deserialize(extension.contentJson(), ops.configClass());
+                requireMayCreate(content, extension.type());
+                RedactionMarkerGuard.requireNoneIfRedactedType(content);
             }
         } catch (Exception e) {
             outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);

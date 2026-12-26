@@ -21,6 +21,8 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.apicalls.IApiCallsStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.parser.IParserStore;
+import ai.labs.eddi.configs.parser.model.ParserConfiguration;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
@@ -453,6 +455,46 @@ class UpgradeExecutorReviewFixesTest {
                 () -> executor.executeUpgrade(source, AGENT_ID, null, null));
 
         verify(ragStore, never()).create(any());
+        verify(wfStore, never()).create(any());
+        assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a new workflow whose parser has a hidden credential is refused before its other extensions are created")
+    void hiddenCredentialInAParserLeavesNoOrphans() throws Exception {
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(new RagConfiguration());
+        var parser = new ParserConfiguration();
+        parser.setConfig(new LinkedHashMap<>(Map.of("apiKey", ConfigSecretRedactor.REDACTED)));
+        when(jsonSerialization.deserialize(eq("{\"parser\":1}"), eq(ParserConfiguration.class))).thenReturn(parser);
+        var ragStore = mock(IRagStore.class);
+        lenient().when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+        var parserStore = mock(IParserStore.class);
+        var wfStore = mock(IWorkflowStore.class);
+        WorkflowConfiguration config = ragWorkflow();
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.parser"));
+        step.setConfig(new LinkedHashMap<>(Map.of("uri", "eddi://ai.labs.parser/parserstore/parsers/223344556677aabbccddeeff?version=1")));
+        config.getWorkflowSteps().add(step);
+        var refs = WorkflowExtensions.scan(config);
+        Map<String, ExtensionSourceData> extensions = new LinkedHashMap<>();
+        extensions.put(refs.get(0).key(), new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}"));
+        extensions.put(refs.get(1).key(), new ExtensionSourceData("src-parser", "Parser", "parser", "eddi://ai.labs.parser", "{\"parser\":1}"));
+        givenAgentWith(new ArrayList<>());
+        when(jsonSerialization.serialize(config)).thenReturn("wf-json");
+        when(jsonSerialization.deserialize("wf-json", WorkflowConfiguration.class))
+                .thenAnswer(inv -> new ObjectMapper().convertValue(config, WorkflowConfiguration.class));
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, config, extensions)));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0),
+                new ResourceDiff("src-parser", "parser", "Parser", DiffAction.CREATE, null, null, null, null, null, 0)));
+
+        UpgradeResult result = withStoresInCdi(Map.of(IRagStore.class, ragStore, IParserStore.class, parserStore, IWorkflowStore.class, wfStore),
+                () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        verify(ragStore, never()).create(any());
+        verify(parserStore, never()).create(any());
         verify(wfStore, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
     }
