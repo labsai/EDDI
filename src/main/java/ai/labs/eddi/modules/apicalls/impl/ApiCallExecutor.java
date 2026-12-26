@@ -59,6 +59,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -2494,11 +2495,15 @@ public class ApiCallExecutor implements IApiCallExecutor {
         try {
             rendered = prePostUtils.templateValues(RenderedPathSegments.mark(template), pathSafeView(templateDataObjects));
         } catch (ITemplatingEngine.TemplateEngineException e) {
-            throw new ITemplatingEngine.TemplateEngineException(RenderedPathSegments.unmark(String.valueOf(e.getMessage())), e.getCause());
+            // Its message can quote the template: the same error, about the text as
+            // written.
+            prePostUtils.templateValues(template, pathSafeView(templateDataObjects));
+            throw new ITemplatingEngine.TemplateEngineException("The request path could not be rendered", null);
         }
         if (rendered == null) {
             return null;
         }
+        rendered = RenderedPathSegments.marksIn(rendered);
         String segment = RenderedPathSegments.substitutedDotSegment(rendered);
         if (segment != null) {
             Set<String> placeholders = RenderedPathSegments.placeholders(template);
@@ -2876,7 +2881,10 @@ public class ApiCallExecutor implements IApiCallExecutor {
             if (value instanceof Collection<?>) {
                 return List.of();
             }
-            return value;
+            return value instanceof Object[] ? List.of() : value;
+        }
+        if (value instanceof Object[] array) {
+            return encodePathValue(Arrays.asList(array), depth, unreserved);
         }
         if (value instanceof Map<?, ?> nested) {
             var copy = new EncodedKeysMap(unreserved);

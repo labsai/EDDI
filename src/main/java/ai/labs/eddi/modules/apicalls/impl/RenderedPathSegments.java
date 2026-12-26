@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import java.security.SecureRandom;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -15,7 +16,7 @@ import java.util.regex.Pattern;
  * <p>
  * The author's own dots and the edges of every expression are {@linkplain #mark
  * marked} in the template, so after rendering it is known what came from a
- * value; {@link #unmark} takes the marks out again.
+ * value ({@link #marksIn}); {@link #unmark} takes the marks out again.
  * <p>
  * How a server reads {@code %2E%2E} or {@code ..%2F} is up to the server: it
  * may decode before it splits the path. So the path is judged after decoding it
@@ -25,17 +26,28 @@ import java.util.regex.Pattern;
  */
 final class RenderedPathSegments {
 
-    // Private-use characters: a value is percent-encoded, so it cannot bring one.
+    // Private-use characters. In a rendered text only marksIn puts them.
     private static final char DOT = '\uE000';
     private static final char ENCODED_DOT = '\uE001';
     private static final char ENCODED_DOT_LOWER_CASE = '\uE002';
     private static final char EDGE = '\uE003';
 
+    /**
+     * Stands before a mark in a template. No value can bring it: it is drawn anew
+     * by every process and never leaves it. One for all templates, so that a marked
+     * template can be cached.
+     */
+    private static final String KEY = "m" + Long.toUnsignedString(new SecureRandom().nextLong(), 36)
+            + Long.toUnsignedString(new SecureRandom().nextLong(), 36) + "m";
+
     /** {@code ${vars:…}} and {@code ${vault:…}}, resolved after rendering. */
     private static final Pattern REFERENCE = Pattern.compile("\\$\\{[^}]*}");
     private static final Pattern ESCAPE = Pattern.compile("%(\uE003*)([0-9A-Fa-f])(\uE003*)([0-9A-Fa-f])");
-    /** Servers drop a {@code ;} parameter, and some what is blank at the end. */
-    private static final Pattern DOT_SEGMENT = Pattern.compile("\uE003*+([.\uE000])\uE003*+([.\uE000])?+[\uE003\\x00-\\x20\\x7F]*+(?:;.*)?",
+    /**
+     * Servers drop a {@code ;} parameter, some what is blank at the end, and some
+     * read a text only up to a NUL.
+     */
+    private static final Pattern DOT_SEGMENT = Pattern.compile("\uE003*+([.\uE000])\uE003*+([.\uE000])?+[\uE003\\x01-\\x20\\x7F]*+(?:[;\\x00].*)?",
             Pattern.DOTALL);
     /** A plain {@code {name}} or {@code {properties.name}}, not a reference. */
     private static final Pattern PLACEHOLDER = Pattern.compile("(?<!\\$)\\{[A-Za-z_][A-Za-z0-9_.-]*}");
@@ -76,6 +88,11 @@ final class RenderedPathSegments {
                 out.append("{|");
                 unparsed = true;
                 i++;
+            } else if (!unparsed && template.startsWith("{!", i)) {
+                int end = template.indexOf("!}", i + 2);
+                end = end < 0 ? template.length() : end + 2;
+                out.append(template, i, end);
+                i = end - 1;
             } else if (c == '{' && !unparsed) {
                 char before = i == 0 ? 0 : template.charAt(i - 1);
                 char next = i + 1 < template.length() ? template.charAt(i + 1) : 0;
@@ -94,9 +111,31 @@ final class RenderedPathSegments {
                 out.append(c);
             }
         }
-        return out.toString();
+        StringBuilder marked = new StringBuilder(out.length() * 2);
+        for (int i = 0; i < out.length(); i++) {
+            char c = out.charAt(i);
+            marked.append(c >= DOT && c <= EDGE ? KEY + (c - DOT) : String.valueOf(c));
+        }
+        return marked.toString();
     }
 
+    /**
+     * The rendered text of a {@linkplain #mark marked} template with its marks as
+     * one character each. The same characters in a value are encoded, so they mark
+     * nothing.
+     */
+    static String marksIn(String rendered) {
+        String text = rendered;
+        for (char mark = DOT; mark <= EDGE; mark++) {
+            text = text.replace(String.valueOf(mark), ApiCallExecutor.encodePathSegment(String.valueOf(mark)));
+        }
+        for (char mark = DOT; mark <= EDGE; mark++) {
+            text = text.replace(KEY + (mark - DOT), String.valueOf(mark));
+        }
+        return text;
+    }
+
+    /** What {@link #marksIn} gave, without the marks. */
     static String unmark(String rendered) {
         return rendered.replace(String.valueOf(DOT), ".").replace(String.valueOf(ENCODED_DOT), "%2E")
                 .replace(String.valueOf(ENCODED_DOT_LOWER_CASE), "%2e").replace(String.valueOf(EDGE), "");
@@ -106,7 +145,7 @@ final class RenderedPathSegments {
      * The first dot segment in the path that a value made or is a part of.
      *
      * @param rendered
-     *            the rendered text of a {@linkplain #mark marked} template
+     *            what {@link #marksIn} gave
      * @return {@code "."} or {@code ".."}, or {@code null} when there is none
      */
     static String substitutedDotSegment(String rendered) {

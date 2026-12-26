@@ -263,6 +263,7 @@ class ApiCallExecutorPathEncodingTest {
         assertEquals("/a/x/1", sentTo(branches, Map.of("id", "1", "up", false)).getRawPath());
         assertEquals("/a/..;v/b", sentTo("/a/..;{id}/b", Map.of("id", "v")).getRawPath());
         assertEquals("/a/%2e%2E/1", sentTo("/a/%2e%2E/{id}", Map.of("id", "1")).getRawPath());
+        assertEquals("/a/../1", sentTo("/a{! it's a note !}/../{id}", Map.of("id", "1")).getRawPath());
         assertEquals("/a/../1", sentTo("/a/{|..|}/{id}", Map.of("id", "1")).getRawPath());
         assertEquals("/a/../../1", sentTo("/a/{#for x in xs}../{/for}{id}", Map.of("id", "1", "xs", List.of("p", "q"))).getRawPath());
     }
@@ -277,6 +278,7 @@ class ApiCallExecutorPathEncodingTest {
         // the author's dots, but the segment reads '..' only because of the value
         refused("/a/..{id}/b", Map.of("id", ""));
         refused("/a/{|..|}/{id}/b", Map.of("id", ".."));
+        refused("/a/{id}/b", Map.of("id", "..\0x"));
         refused("/a/{#for x in xs}../{x}/{/for}b", Map.of("xs", List.of("p", "..")));
         // a default inside the expression counts as its value
         refused("/a/{id ?: '..'}/b", Map.of());
@@ -286,6 +288,10 @@ class ApiCallExecutorPathEncodingTest {
     @Test
     @DisplayName("the characters that mark the author's dots are encoded in a value")
     void markCharactersInAValue() throws Exception {
+        for (String marks : List.of("\uE000\uE000", "\uE001\uE002", "\uE003\uE000")) {
+            String sent = RenderedPathSegments.unmark(RenderedPathSegments.marksIn("/a/x/" + marks + "/b"));
+            assertTrue(sent.startsWith("/a/x/%EE%80%8"), sent + ": also in a text that reached the path as it is");
+        }
         assertEquals("/a/%EE%80%80%EE%80%80/b", sentTo("/a/{id}/b", Map.of("id", "\uE000\uE000")).getRawPath());
     }
 
@@ -294,6 +300,23 @@ class ApiCallExecutorPathEncodingTest {
     void collectionsInThePath() throws Exception {
         assertEquals("/agents/a%2Fb", sentTo("/agents/{#each ids}{it}{/each}", Map.of("ids", Set.of("a/b"))).getRawPath());
         assertEquals("/agents/a%2Fb", sentTo("/agents/{id}", Map.of("id", new StringBuilder("a/b"))).getRawPath());
+        assertEquals("/agents/a%2Fb", sentTo("/agents/{#each ids}{it}{/each}", Map.of("ids", new String[]{"a/b"})).getRawPath());
+    }
+
+    @Test
+    @DisplayName("an error in the path template quotes it as it was written")
+    void templateErrorShowsNoMarks() {
+        String message = messagesOf(assertThrows(Exception.class, () -> sentTo("/a.b/../{#if}/x", Map.of("id", "1"))));
+        assertFalse(message.contains(RenderedPathSegments.mark(".").substring(0, 12)), message);
+        assertTrue(message.contains("/a.b/../{#if}"), message);
+    }
+
+    private static String messagesOf(Throwable e) {
+        StringBuilder all = new StringBuilder();
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            all.append(cause.getMessage()).append('\n');
+        }
+        return all.toString();
     }
 
     @Test

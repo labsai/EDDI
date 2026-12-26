@@ -606,14 +606,15 @@ dangling `\` makes the body invalid JSON and the call is refused. Prefer
 
 A value substituted into `request.path` is percent-encoded, `/`, `?` and `#`
 included, so it is sent as one path segment. This holds for tool arguments,
-properties, context and every other template value, map keys included. A server that decodes `%2F`
+properties, context and every other text in a map or a list, map keys included. Text that an expression reads
+from another object, by a getter for instance, is not encoded; the check below covers it too. A server that decodes `%2F`
 before it routes sees a `/` there.
 
 One kind of value is refused: a segment that contains a value may not read `.` or
 `..` once decoded, because a server resolves such a segment as a step in the
 path. That covers a single value (`{id}`), several values side by side (`{a}{b}`)
 and literal text with a value (`.{a}`). The decoded value is split at `/` and `\`,
-and a `;…` parameter and blanks at the end of a piece are ignored, so `a/../b` and
+and a `;…` parameter, blanks at the end of a piece and what follows a NUL character are ignored, so `a/../b` and
 `..;v=1` are refused too, while `a/b` is sent. Values such as `6.2.0`, `..name` or
 `a..b` are sent as they are, and so is a `.` or `..` segment the author wrote in
 the path, `{#if}` sections included, or an operator wrote in a `${vars:…}` value.
