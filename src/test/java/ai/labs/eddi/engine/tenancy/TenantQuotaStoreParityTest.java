@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -127,6 +128,25 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
         // Expires at once.
         assertTrue(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ZERO), storeName);
         assertFalse(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ofMinutes(20)), storeName);
+        assertEquals(Map.of(), store.agentSlots(tenant), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("agent slots: a reservation that lapses while it is being extended is not brought back")
+    void slotThatLapsesDuringTheRenewal(String storeName) {
+        var clock = new SteppingClock(FIXED_CLOCK.instant());
+        ITenantQuotaStore store = "mongo".equals(storeName)
+                ? new MongoTenantQuotaStore(getDatabase(), clock)
+                : new PostgresTenantQuotaStore(PostgresTestBase.createDataSourceInstance(), clock);
+        String tenant = freshTenant(storeName);
+        String token = storeName + "-late";
+        store.reserveAgentSlot(tenant, "agent-a", token, Duration.ofMinutes(10));
+
+        clock.step = Duration.ofMinutes(11);
+        assertFalse(store.renewAgentSlot(tenant, token, Duration.ofMinutes(60)), storeName);
+        clock.step = Duration.ZERO;
+
         assertEquals(Map.of(), store.agentSlots(tenant), storeName);
     }
 
@@ -376,6 +396,8 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
     /** A clock the test can step forward; the stores read it on every call. */
     private static final class SteppingClock extends Clock {
         private Instant now;
+        /** How far the clock moves on after every look at it. */
+        private Duration step = Duration.ZERO;
 
         SteppingClock(Instant start) {
             this.now = start;
@@ -397,7 +419,9 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
 
         @Override
         public Instant instant() {
-            return now;
+            Instant seen = now;
+            now = now.plus(step);
+            return seen;
         }
     }
 

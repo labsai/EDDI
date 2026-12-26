@@ -983,17 +983,36 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
     public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
         ensureSchema();
         long now = clock.millis();
+        long heldUntil;
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement(
-                        "UPDATE tenant_agent_reservations SET expires_at = ? WHERE token = ? AND tenant_id = ? AND expires_at > ?")) {
-            ps.setLong(1, now + ttl.toMillis());
-            ps.setString(2, token);
-            ps.setString(3, tenantId);
-            ps.setLong(4, now);
-            return ps.executeUpdate() == 1;
+                PreparedStatement ps = conn.prepareStatement("""
+                        WITH held AS (
+                            SELECT token, expires_at FROM tenant_agent_reservations
+                            WHERE token = ? AND tenant_id = ? AND expires_at > ? FOR UPDATE
+                        )
+                        UPDATE tenant_agent_reservations r SET expires_at = ? FROM held
+                        WHERE r.token = held.token RETURNING held.expires_at
+                        """)) {
+            ps.setString(1, token);
+            ps.setString(2, tenantId);
+            ps.setLong(3, now);
+            ps.setLong(4, now + ttl.toMillis());
+            try (ResultSet before = ps.executeQuery()) {
+                if (!before.next()) {
+                    return false;
+                }
+                heldUntil = before.getLong(1);
+            }
         } catch (SQLException e) {
             throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
         }
+        if (heldUntil > clock.millis()) {
+            return true;
+        }
+        // It lapsed while the call was under way, so another deployment may not have
+        // counted it.
+        releaseAgentSlot(tenantId, token);
+        return false;
     }
 
     @Override

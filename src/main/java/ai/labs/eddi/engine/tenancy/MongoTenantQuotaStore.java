@@ -868,11 +868,22 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
         try {
             long now = clock.millis();
-            return usage.updateOne(
+            Document before = usage.findOneAndUpdate(
                     Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId),
                             Filters.elemMatch(FIELD_AGENT_SLOTS,
                                     Filters.and(Filters.eq(FIELD_SLOT_TOKEN, token), Filters.gt(FIELD_SLOT_EXPIRES, now)))),
-                    Updates.set(FIELD_AGENT_SLOTS + ".$." + FIELD_SLOT_EXPIRES, now + ttl.toMillis())).getMatchedCount() == 1;
+                    Updates.set(FIELD_AGENT_SLOTS + ".$." + FIELD_SLOT_EXPIRES, now + ttl.toMillis()),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE).projection(Projections.include(FIELD_AGENT_SLOTS)));
+            if (before == null) {
+                return false;
+            }
+            if (unexpiredSlots(before, clock.millis()).containsKey(token)) {
+                return true;
+            }
+            // It lapsed while the call was under way, so another deployment may not have
+            // counted it.
+            releaseAgentSlot(tenantId, token);
+            return false;
         } catch (MongoException e) {
             throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
         }
