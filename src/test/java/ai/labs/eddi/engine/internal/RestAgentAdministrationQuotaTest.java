@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import java.time.ZoneOffset;
 import ai.labs.eddi.engine.model.DeploymentFailure;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
@@ -59,6 +61,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
@@ -66,6 +69,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -309,6 +313,110 @@ class RestAgentAdministrationQuotaTest {
 
         private void deploy(int i) {
             admin.deployAgent(Deployment.Environment.production, agent(i), 1, true, false);
+        }
+
+        /** Whether agent 0 serves on this node. */
+        private final AtomicBoolean serving = new AtomicBoolean();
+
+        /**
+         * Agent 0 serves on this node, but the database did not take its record.
+         *
+         * @return whether the database takes records, false at first
+         */
+        private AtomicBoolean servesUnrecorded() throws Exception {
+            runDeploymentsInline();
+            var recording = new AtomicBoolean();
+            IAgent agent = liveAgent(agent(0));
+            when(agent.getAgentVersion()).thenReturn(1);
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenAnswer(call -> serving.get() ? List.of(agent) : List.of());
+            doAnswer(call -> {
+                // The factory puts the agent into service before it is recorded.
+                serving.set(true);
+                if (!recording.get()) {
+                    throw new IllegalStateException("database down");
+                }
+                return recorded.add(call.getArgument(1));
+            }).when(deploymentStore).setDeploymentInfo(any(), any(), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
+            deploy(0);
+            assertEquals(List.of(agent(0)), List.copyOf(places()));
+            return recording;
+        }
+
+        /** What another node finds reserved. */
+        private Collection<String> places() {
+            return quotaStore.agentSlots(TENANT).values();
+        }
+
+        @Test
+        @DisplayName("an agent that serves although its deployment could not be recorded keeps its place until it is")
+        void servingUnrecordedKeepsItsPlace() throws Exception {
+            AtomicBoolean recording = servesUnrecorded();
+            assertEquals(Set.of(), recorded);
+
+            for (int minute = 0; minute < 30; minute++) {
+                now.set(now.get().plus(Duration.ofMinutes(1)));
+                quotas.renewHeldAgentSlots();
+                admin.unrecordedDeployments.retryAll();
+            }
+            assertEquals(List.of(agent(0)), List.copyOf(places()), "still kept");
+            verify(agentFactory, never()).undeployAgent(any(), any(), any());
+
+            recording.set(true);
+            admin.unrecordedDeployments.retryAll();
+            assertEquals(Set.of(agent(0)), recorded);
+            assertTrue(places().isEmpty(), "counted by its record now");
+        }
+
+        @Test
+        @DisplayName("an agent that no longer serves is not recorded afterwards, and its place is free")
+        void undeployedMeanwhileIsNotRecorded() throws Exception {
+            AtomicBoolean recording = servesUnrecorded();
+            serving.set(false);
+            recording.set(true);
+
+            admin.unrecordedDeployments.retryAll();
+
+            assertEquals(Set.of(), recorded);
+            assertTrue(places().isEmpty());
+        }
+
+        @Test
+        @DisplayName("an undeploy frees the place, and the record is not tried again")
+        void undeployEndsIt() throws Exception {
+            AtomicBoolean recording = servesUnrecorded();
+            recording.set(true);
+
+            admin.undeployAgent(Deployment.Environment.production, agent(0), 1, true, false);
+            assertTrue(places().isEmpty());
+            admin.unrecordedDeployments.retryAll();
+
+            assertEquals(Set.of(), recorded);
+        }
+
+        @Test
+        @DisplayName("a second deploy that is recorded frees the place")
+        void deployedAgain() throws Exception {
+            AtomicBoolean recording = servesUnrecorded();
+            recording.set(true);
+
+            deploy(0);
+
+            assertEquals(Set.of(agent(0)), recorded);
+            assertTrue(places().isEmpty());
+        }
+
+        @Test
+        @DisplayName("the record is tried a limited number of times, and the place is kept after that")
+        void attemptsAreLimited() throws Exception {
+            servesUnrecorded();
+            clearInvocations(deploymentStore);
+
+            for (int i = 0; i < UnrecordedDeployments.MAX_ATTEMPTS + 5; i++) {
+                admin.unrecordedDeployments.retryAll();
+            }
+
+            verify(deploymentStore, times(UnrecordedDeployments.MAX_ATTEMPTS)).setDeploymentInfo(any(), any(), any(), any());
+            assertEquals(List.of(agent(0)), List.copyOf(places()));
         }
 
         @Test
