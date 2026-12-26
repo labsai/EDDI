@@ -446,6 +446,9 @@ is one of its `allowedMoves`, and the person who [decides a tie](group-human-dec
 and linked accounts**, also when nobody is ever asked, unless that person is the starter. To keep them, leave
 out the move or choose another tie policy. People who approve a phase or a tool call are not named in the
 group's configuration (it is a role) and do not make a discussion shared, as in a 1:1 chat.
+Editing the group does not change this for a discussion that already runs on phases of its own (a paused one, or one
+whose facilitator inserted a vote): the person who decides a tie there, and somebody the discussion is waiting for, still
+count. A changed `escalateTo` applies from the next time the discussion goes on.
 
 | The starter's own | In a shared discussion | What still works |
 | --- | --- | --- |
@@ -454,7 +457,7 @@ group's configuration (it is a role) and do not make a discussion shared, as in 
 | Document library cards | Not loaded | — |
 | Linked accounts (`PER_USER` [connections](connections.md)) | Refused with a message that names the reason | `SERVICE` connections |
 | Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
-| Check-backs (`schedule_followup`) | Not booked | Listing and cancelling |
+| Check-backs (`schedule_followup`, `list_followups`, `cancel_followup`) | Not booked. Those booked in another conversation are not listed (the answer says that there may be some) and cannot be cancelled here | Listing and cancelling what was booked from this same conversation |
 | Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
 | Other teams' numbers (`read_team_scorecard`, the budget proposal tools): read with the starter's right to view them | Left out, and the answer says so | The discussion's own group |
 
@@ -495,9 +498,11 @@ the member's next turn after somebody joined runs in a fresh one: with the discu
 first turn, but without the member's own earlier notes. Follow-up questions after the discussion follow the same rule.
 Every turn stored in the conversation must have been this discussion's and have run while other people already read it;
 a conversation stored by a version that did not record this counts as not shared. The earlier conversation stays on the
-discussion (`memberConversationIds`, key `<agentId>:<conversationId>`, its spend in `memberCosts` under the same key),
+discussion (`memberConversationIds`, key `<member key>:<conversationId>`, its spend in `memberCosts` under the same key;
+the member key is the agent id, or the engine's own key for a role such as the facilitator, `__facilitator`),
 so the cost ceiling and the team budget still count it, and closing, deleting or erasing covers it. A turn that is
-running while somebody joins is finished. A discussion shared from the start, or read by its starter alone, keeps one
+running while somebody joins is finished. One that waits on a gated tool call at that moment is not resumed: it is
+skipped, and the member's next turn is a fresh one. A discussion shared from the start, or read by its starter alone, keeps one
 conversation per member.
 
 **No self-continuation.** A conversation the discussion handed work to does not
@@ -548,7 +553,10 @@ arithmetic, roster, entry counts, capped excerpts, *never the full transcript*
   I6's pending-input machinery whole; the answer records as a peer-visible
   `FOLLOW_UP` and the discussion resumes. While the move is allowed, that person
   counts as a [reader of the discussion](#discussions-other-people-take-part-in)
-  from its start.
+  from its start. While the group runs as a GROUP member of another discussion
+  the move is **not offered**, and refused if chosen anyway: a nested discussion
+  cannot pause, so nobody is asked and the facilitator goes on with another
+  move. The same group started on its own, or by `delegate_to_group`, keeps it.
 
 **Bounds and honesty.** The consult itself is a real LLM turn (counted, cost
 on the I1 ledger, skipped once either budget is gone). Executed non-CONTINUE
