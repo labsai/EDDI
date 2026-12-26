@@ -24,6 +24,7 @@ A set of checks that were made too late, or not for every way in, each with the 
 - **A Teams user id carries the bot:** `teams:<appId>:<tenantId>:<aadObjectId>`.
 - **A document index checks the earlier versions of other knowledge bases** for one that reads its location unfiltered.
 - **A webhook's signing secret is measured only for an administrator's save.**
+- **The Manager loads the Platform Operator's prompt on demand.** The prompt text and the list of earlier default lines are no longer part of every page's first load, only of the operator page and of provisioning; whether an upgrade is due is still known at once.
 
 ### After upgrading
 
