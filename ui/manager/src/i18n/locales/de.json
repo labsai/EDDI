@@ -2538,6 +2538,8 @@
     "grantValueUntouched": "Der Secret-Wert wird nicht geändert und muss nicht erneut eingegeben werden. Es ändert sich nur, wer ihn verwenden darf und wohin er gesendet werden darf.",
     "allowedHostsTightened": "Dies schränkt ein, wohin das Secret gesendet werden darf. Ein bereitgestellter Agent, eine Wissensdatenbank oder eine MCP/A2A-Konfiguration, die es an einen anderen Host sendet, funktioniert beim nächsten Aufruf nicht mehr – das wird nicht vorab geprüft.",
     "allowedHostsAcknowledge": "Ich habe geprüft, dass alles, was dieses Secret verwendet, es nur an diese Hosts sendet.",
+    "allowedHostsLeftOut": "Einige gespeicherte Ziele konnten nicht gelesen werden und wurden weggelassen. Fügen Sie die Hosts hinzu, an die dieses Secret gesendet werden darf.",
+    "allowedHostsAnyChosen": "Keine Einschränkung: Dieses Secret darf an jeden Host gesendet werden.",
     "grantOnlyTheseAgents": "Nur diese Agenten",
     "grantAllHint": "Jeder Agent in diesem Tenant darf dieses Secret referenzieren. Schränke die Liste ein, um zu begrenzen, was eine einzelne kompromittierte Konfiguration erreichen kann.",
     "grantAddAgent": "Agent hinzufügen",

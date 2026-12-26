@@ -2580,6 +2580,8 @@
     "grantValueUntouched": "The secret value is not changed and does not need to be re-entered. Only who may use it, and where it may be sent, changes.",
     "allowedHostsTightened": "This restricts where the secret may be sent. A deployed agent, knowledge base or MCP/A2A configuration that sends it to any other host stops working at its next call — this is not checked in advance.",
     "allowedHostsAcknowledge": "I have checked that everything using this secret sends it only to these hosts.",
+    "allowedHostsLeftOut": "Some stored destinations could not be read and were left out. Add the hosts this secret may be sent to.",
+    "allowedHostsAnyChosen": "No restriction: this secret may be sent to any host.",
     "grantOnlyTheseAgents": "Only these agents",
     "grantAllHint": "Every agent in this tenant may reference this secret. Narrow it to limit what a single leaked configuration can reach.",
     "grantAddAgent": "Add an agent",
