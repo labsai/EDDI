@@ -212,7 +212,7 @@ describe("OversightPage", () => {
       );
       renderOversight("/manage/oversight?tab=autonomy");
       const note = await screen.findByTestId(`oversight-category-card-${NOTES_CATEGORY}-suspension`);
-      expect(note).toHaveTextContent("permanent from agent version 4");
+      expect(note).toHaveTextContent("From agent version 4");
       expect(note).toHaveTextContent("older version stay protected");
       expect(screen.getByTestId(`oversight-category-card-${NOTES_CATEGORY}-lift`)).toBeInTheDocument();
     });
