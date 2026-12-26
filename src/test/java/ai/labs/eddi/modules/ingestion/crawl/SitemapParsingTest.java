@@ -317,6 +317,17 @@ class SitemapParsingTest {
             assertEquals(List.of(BASE + "/a"), WebCrawler.parseSitemap(body, null, BASE + "/sitemap.xml").pageUrls());
         }
 
+        @ParameterizedTest(name = "{0}")
+        @DisplayName("a byte-order mark names the charset, of XML and of a plain list")
+        @ValueSource(strings = {"UTF-8", "UTF-16BE", "UTF-16LE", "UTF-32BE", "UTF-32LE"})
+        void byteOrderMarks(String charset) throws IOException {
+            for (String body : List.of(urlset(BASE + "/a"), BASE + "/a\n")) {
+                Sitemap sitemap = WebCrawler.parseSitemap(("\uFEFF" + body).getBytes(Charset.forName(charset)), null, BASE + "/sitemap.xml");
+                assertEquals(List.of(BASE + "/a"), sitemap.pageUrls(), body);
+                assertTrue(sitemap.complete(), body);
+            }
+        }
+
         @Test
         @DisplayName("UTF-16 with a byte-order mark")
         void utf16() throws IOException {

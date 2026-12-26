@@ -60,7 +60,8 @@ record XmlCharset(int start, Charset charset, boolean byteWise) {
         return new XmlCharset(0, charset, StandardCharsets.UTF_8.equals(charset) || isSingleByte(charset));
     }
 
-    private static XmlCharset marked(byte[] body) {
+    /** The charset a byte-order mark names; null without one. */
+    static XmlCharset marked(byte[] body) {
         if (startsWith(body, 0xEF, 0xBB, 0xBF)) {
             return new XmlCharset(3, StandardCharsets.UTF_8, true);
         }

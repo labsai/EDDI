@@ -1053,19 +1053,19 @@ public class WebCrawler {
     private static boolean looksLikeXml(byte[] bytes) {
         for (byte value : bytes) {
             int b = value & 0xff;
-            // Skip a UTF-8 byte-order mark and leading whitespace.
-            if (b == 0xef || b == 0xbb || b == 0xbf || b == ' ' || b == '\t' || b == '\r' || b == '\n') {
+            // Skip a byte-order mark, the zero bytes of UTF-16 and UTF-32, and whitespace.
+            if (b == 0xef || b == 0xbb || b == 0xbf || b == 0xfe || b == 0xff || b == 0 || b == ' ' || b == '\t' || b == '\r' || b == '\n') {
                 continue;
             }
-            // '<', or the first byte of a UTF-16 byte-order mark.
-            return b == '<' || b == 0xfe || b == 0xff;
+            return b == '<';
         }
         return false;
     }
 
     private static List<String> textSitemapUrls(byte[] bytes, String declaredCharset) throws IOException {
-        Charset charset = StandardCharsets.UTF_8;
-        if (declaredCharset != null) {
+        XmlCharset marked = XmlCharset.marked(bytes);
+        Charset charset = marked == null ? StandardCharsets.UTF_8 : marked.charset();
+        if (marked == null && declaredCharset != null) {
             try {
                 charset = Charset.forName(declaredCharset);
             } catch (RuntimeException e) {
