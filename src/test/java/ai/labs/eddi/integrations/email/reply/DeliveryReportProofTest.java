@@ -46,11 +46,37 @@ class DeliveryReportProofTest {
     }
 
     private static boolean believed(String from, boolean authenticated, Map<String, String> extra) {
+        return believed(from, authenticated, extra, FAILED);
+    }
+
+    private static boolean believed(String from, boolean authenticated, Map<String, String> extra, String failed) {
         var authentication = new MailAuthentication(
                 authenticated ? MailAuthentication.Verdict.ALIGNED_PASS : MailAuthentication.Verdict.FAIL, "x.example");
         var report = new InboundMail("<r@x.example>", false, null, null, from == null ? null : new MailAddress(from, null), null, null, null, "s",
                 null, "", null, false, false, null, null, null, authentication, null, 0);
-        return DeliveryReportProof.of(report, settings(extra)).test(FAILED);
+        return DeliveryReportProof.of(report, settings(extra)).test(failed);
+    }
+
+    @ParameterizedTest(name = "{0} about {1}: {2}")
+    @DisplayName("below a provider's domain each name is an organisation of its own")
+    @CsvSource({"postmaster@supplier.onmicrosoft.com, a@supplier.onmicrosoft.com, true",
+            "postmaster@other.onmicrosoft.com, a@supplier.onmicrosoft.com, false",
+            "postmaster@other.onmicrosoft.com, a@supplier.com, false", "postmaster@contoso.onmicrosoft.com, a@supplier.com, true",
+            "postmaster@Contoso.OnMicrosoft.com, a@supplier.com, true", "mailer-daemon@other.mailgun.org, a@supplier.mailgun.org, false",
+            "mailer-daemon@supplier.mailgun.org, a@supplier.mailgun.org, true", "mailer-daemon@u1.sendgrid.net, a@supplier.com, false",
+            "mailer-daemon@sendgrid.net, a@supplier.com, true", "mailer-daemon@smtp.sendgrid.net, a@supplier.com, false"})
+    void sharedDomains(String from, String failed, boolean expected) {
+        assertEquals(expected,
+                believed(from, true, Map.of("trustedBounceDomains", "contoso.onmicrosoft.com", "smtpHost", "smtp.sendgrid.net"), failed));
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @DisplayName("where anybody can open a mailbox, only the provider's own names are its mail system")
+    @CsvSource({"microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@outlook.com, false",
+            "microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@hotmail.co.uk, false",
+            "postmaster@outlook.com, true", "mailer-daemon@outlook.com, true", "postmaster@hotmail.co.uk, true"})
+    void mailboxServices(String from, boolean expected) {
+        assertEquals(expected, believed(from, true, Map.of(), "someone@" + from.substring(from.indexOf('@') + 1)));
     }
 
     @ParameterizedTest(name = "{0}: {1}")

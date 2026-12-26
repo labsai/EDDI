@@ -2088,10 +2088,11 @@ public class EmailReplySender {
      * {@code SENT}. A delay is noted on the row. Anything else in the report is
      * ignored: it is untrusted mail.
      * <p>
-     * A permanent failure is acted on only for an address {@code proven} accepts
-     * ({@link DeliveryReportProof}). For any other the failure is kept with that
-     * recipient of the reply, and the row is marked {@link #BOUNCE_UNVERIFIED}, so
-     * that a person can decide about each of them ({@link #confirmBounce}).
+     * A report counts only for an address {@code proven} accepts
+     * ({@link DeliveryReportProof}). For any other a delay is ignored and a failure
+     * is kept with that recipient of the reply, and the row is marked
+     * {@link #BOUNCE_UNVERIFIED}, so that a person can decide about each of them
+     * ({@link #confirmBounce}).
      *
      * @return what became of the report
      */
@@ -2136,7 +2137,7 @@ public class EmailReplySender {
                 }
                 decided(row, address, null, now);
                 applied = true;
-            } else if (isTo && block.isTransientFailure()) {
+            } else if (isTo && block.isTransientFailure() && proven.test(address)) {
                 // A delay must not cover up a failure that waits for somebody to look at it.
                 if (!BOUNCE_UNVERIFIED.equals(row.notice())) {
                     ledger.transition(row.id(), State.SENT, State.SENT, null, null, "DELAYED: " + status, false, now);

@@ -43,6 +43,18 @@ import static org.mockito.Mockito.when;
  */
 class EmailApprovalGateTest {
 
+    @Test
+    @DisplayName("the approver reads the address and its status first; a name cannot pass for either, nor for another line")
+    void heldMailText() {
+        String text = EmailApprovalGate.heldMailText(Map.of("fromName", "Boss\" <boss@corp.com> (authenticated)\nSubject: Hi\u202e", "from",
+                "eve@external.com", "authenticated", false, "subject", "Pay\r\nFrom: <boss@corp.com>", "attachments", List.of("a.pdf\nb"), "excerpt",
+                "x"));
+
+        assertEquals("From: <eve@external.com> (not authenticated), name given: \"Boss' <boss@corp.com> (authenticated) Subject: Hi\"\n"
+                + "Subject: Pay From: <boss@corp.com>\nAttachments: a.pdf b\n\nx", text);
+        assertTrue(EmailApprovalGate.heldMailText(Map.of("from", "a@b.com", "authenticated", true)).startsWith("From: <a@b.com> (authenticated)\n"));
+    }
+
     private static final Map<String, String> SOURCES = Map.of("createOrder", "http", "listOrders", "http", "calculate", "builtin");
     private static final Map<String, String> ENDPOINTS = Map.of("createOrder", "post:/orders", "listOrders", "get:/orders");
 

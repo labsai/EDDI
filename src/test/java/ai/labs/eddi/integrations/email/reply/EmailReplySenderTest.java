@@ -1841,6 +1841,18 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a delay that nothing proves leaves the reply as it is")
+        void unprovenDelay() {
+            LedgerEntry reply = sentReply();
+            String before = ledger.findById(reply.id()).orElseThrow().lastError();
+
+            assertEquals(ReportOutcome.IGNORED, sender.applyDeliveryReport(INTEGRATION, new DeliveryReport("delivery-status", null, reply.messageId(),
+                    List.of(new DeliveryReport.Recipient(SENDER, "delayed", "4.4.7", null))), any -> false, NOW));
+
+            assertEquals(before, ledger.findById(reply.id()).orElseThrow().lastError());
+        }
+
+        @Test
         @DisplayName("an administrator confirms it: the address is suppressed and the reply failed, once")
         void confirmedBounce() {
             LedgerEntry reply = sentReply();

@@ -208,6 +208,48 @@ class EmailInboundProcessorTest {
     }
 
     @Nested
+    @DisplayName("an unexpected error while a mail is processed")
+    class UnexpectedErrors {
+        final EmailTestMail bad = EmailTestMail.mail();
+
+        private Disposition process(EmailTestMail mail, int uid, Instant now) {
+            return processor.process(context(Map.of()), mail.polled(uid), now);
+        }
+
+        @Test
+        @DisplayName("concerns that mail only: it is tried again a few times, further apart, and then refused")
+        void refusedInTheEnd() {
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x"));
+            Instant now = Instant.now();
+
+            for (int attempt = 1; attempt < EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now.plusSeconds(1)), "not due yet");
+                verify(authenticator, times(attempt)).authenticate(any(), any(), any(), any());
+                now = now.plus(Duration.ofHours(1));
+            }
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+
+            LedgerEntry refused = ledger.findByClaimedMessageId(INTEGRATION, bad.messageId(), 10).getFirst();
+            assertEquals(State.REFUSED, refused.state());
+            assertEquals("failed:IllegalStateException", refused.lastError());
+            assertEquals(Disposition.SETTLED, process(bad, 1, now.plusSeconds(60)));
+        }
+
+        @Test
+        @DisplayName("does not count against a mail that is processed the next time")
+        void processedTheNextTime() {
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x")).thenAnswer(invocation -> verdict);
+            Instant now = Instant.now();
+
+            assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 2, now), "another mail is not held up");
+            assertEquals(Disposition.SETTLED, process(bad, 1, now.plus(Duration.ofHours(1))));
+            assertEquals(State.TURN_SUBMITTED, row(bad).state());
+        }
+    }
+
+    @Nested
     @DisplayName("a Message-ID belongs to the mail that is proven to carry it")
     class MessageIdOwnership {
         final EmailTestMail genuine = EmailTestMail.mail();

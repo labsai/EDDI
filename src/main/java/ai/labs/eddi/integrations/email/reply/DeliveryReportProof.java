@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -28,12 +29,28 @@ import java.util.regex.Pattern;
  * <li>that sender's domain belongs with the address's own domain, with the
  * integration's mailbox or its SMTP provider, or is one of the
  * {@code trustedBounceDomains}. Domains are compared by their organisational
- * domain.</li>
+ * domain; below a provider's domain, where each customer has a name of its own
+ * ({@code contoso.onmicrosoft.com}), the whole name must be the same.</li>
  * </ul>
  */
 public final class DeliveryReportProof {
 
-    private static final Pattern MAIL_SYSTEM = Pattern.compile("mailer-daemon|postmaster|microsoftexchange[0-9a-f]{32}");
+    private static final Pattern MAIL_SYSTEM = Pattern.compile("mailer-daemon|postmaster|(?<exchange>microsoftexchange[0-9a-f]{32})");
+
+    /**
+     * Providers that give each customer a name below one domain that the public
+     * suffix list does not have: two such names are two organisations.
+     */
+    private static final Set<String> SHARED_DOMAINS = Set.of("onmicrosoft.com", "onmicrosoft.us", "onmicrosoft.de", "onmschina.cn", "mailgun.org",
+            "sendgrid.net", "sparkpostmail.com", "mandrillapp.com", "mtasv.net", "mailersend.net", "mlsender.net", "hubspotemail.net");
+
+    /**
+     * Services where anybody can open a mailbox, by the first part of their domain.
+     * No Exchange server of an organisation writes from there, and the long name of
+     * one could be anybody's address.
+     */
+    private static final Set<String> MAILBOX_SERVICES = Set.of("outlook", "hotmail", "live", "msn", "gmail", "googlemail", "yahoo", "ymail", "aol",
+            "icloud", "me", "mac", "gmx", "web", "mail", "proton", "protonmail", "zoho", "yandex");
 
     /**
      * Providers whose reports carry another domain than their mail server's name.
@@ -53,26 +70,35 @@ public final class DeliveryReportProof {
         MailAddress from = report.from();
         String address = from == null ? null : from.address();
         int at = address == null ? -1 : address.lastIndexOf('@');
-        if (!report.authentication().isAuthenticated() || at <= 0
-                || !MAIL_SYSTEM.matcher(address.substring(0, at).toLowerCase(Locale.ROOT)).matches()) {
+        if (!report.authentication().isAuthenticated() || at <= 0) {
             return failed -> false;
         }
         String reporting = organisation(address.substring(at + 1));
+        Matcher sender = MAIL_SYSTEM.matcher(address.substring(0, at).toLowerCase(Locale.ROOT));
+        if (reporting.isEmpty() || !sender.matches()
+                || sender.group("exchange") != null && MAILBOX_SERVICES.contains(reporting.split("\\.")[0])) {
+            return failed -> false;
+        }
         Set<String> trusted = new LinkedHashSet<>();
         settings.trustedBounceDomains().forEach(domain -> trusted.add(organisation(domain)));
         trusted.add(organisation(domainOf(settings.address())));
-        String provider = organisation(settings.smtpHost());
+        String provider = organizationalDomain(settings.smtpHost());
         trusted.add(provider);
         trusted.addAll(PROVIDER_DOMAINS.getOrDefault(provider, List.of()));
-        return failed -> !reporting.isEmpty() && (trusted.contains(reporting) || reporting.equals(organisation(domainOf(failed))));
+        return failed -> trusted.contains(reporting) || reporting.equals(organisation(domainOf(failed)));
     }
 
     private static String domainOf(String address) {
         return address == null ? null : address.substring(address.lastIndexOf('@') + 1);
     }
 
-    /** The organisational domain, or an empty string for none. */
+    /** What identifies the organisation behind a domain, or an empty string. */
     private static String organisation(String domain) {
+        String organisation = organizationalDomain(domain);
+        return SHARED_DOMAINS.contains(organisation) ? domain.strip().toLowerCase(Locale.ROOT) : organisation;
+    }
+
+    private static String organizationalDomain(String domain) {
         if (domain == null || domain.isBlank()) {
             return "";
         }

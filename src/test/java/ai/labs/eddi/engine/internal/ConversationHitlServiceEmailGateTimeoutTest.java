@@ -169,7 +169,7 @@ class ConversationHitlServiceEmailGateTimeoutTest {
         assertEquals(2, items.size(), "the designer's blocks stay");
         assertEquals(EmailApprovalGate.HELD_MAIL_SOURCE, items.get(0).getSource());
         String text = items.get(0).getText();
-        assertTrue(text.contains("Alice <alice@example.com> (authenticated)"), text);
+        assertTrue(text.contains("From: <alice@example.com> (authenticated), name given: \"Alice\"\n"), text);
         assertTrue(text.contains("Subject: Refund order 7"), text);
         assertTrue(text.contains("Attachments: receipt.pdf"), text);
         assertTrue(text.contains("Please refund order 7."), text);

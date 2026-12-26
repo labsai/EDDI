@@ -69,6 +69,8 @@ import ai.labs.eddi.integrations.email.reply.EmailReplySender.ReportOutcome;
 import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.MeterRegistry;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -197,6 +199,16 @@ public class EmailInboundProcessor {
     /** Claims before a mail whose turn keeps failing to start is refused. */
     static final int MAX_ATTEMPTS = 5;
 
+    /** How often processing a mail ended in an unexpected error. */
+    private record Failures(int attempts, Instant nextAttempt) {
+    }
+
+    /**
+     * By the place of the mail. Kept by this node only: another one, or this one
+     * after a restart, starts to count again.
+     */
+    private final Cache<String, Failures> failures = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofDays(1)).build();
+
     /** How long a temporary authentication result may defer a mail. */
     static final Duration MAX_TEMPORARY_DEFERRAL = Duration.ofDays(1);
 
@@ -287,8 +299,49 @@ public class EmailInboundProcessor {
         return strandedAfter;
     }
 
-    /** Processes one message. Never throws for anything a mail can cause. */
+    /**
+     * Processes one message. An unexpected error concerns that mail only: it is
+     * tried again, {@value #MAX_ATTEMPTS} times in all, and then refused as
+     * {@code failed:<exception>}, so the mailbox goes on. Throws only when the
+     * ledger, which has to record that, cannot be used either.
+     */
     public Disposition process(IntegrationContext ctx, MailboxMessage message, Instant now) {
+        String place = message.ledgerRowId() != null ? message.ledgerRowId() : message.sourceRef();
+        String key = place == null ? null : ctx.integrationId() + "\n" + place;
+        Failures before = key == null ? null : failures.getIfPresent(key);
+        if (before != null && before.nextAttempt().isAfter(now)) {
+            count(ctx, EmailMetrics.DEFERRED);
+            return Disposition.DEFERRED;
+        }
+        try {
+            return processOnce(ctx, message, now);
+        } catch (RuntimeException e) {
+            if (key == null) {
+                throw e;
+            }
+            return failed(ctx, message, key, before == null ? 1 : before.attempts() + 1, e, now);
+        }
+    }
+
+    /** What an unexpected error means for the mail it happened to. */
+    private Disposition failed(IntegrationContext ctx, MailboxMessage message, String key, int attempt, RuntimeException cause, Instant now) {
+        String envelopeId = MessageIds.parseFirst(message.envelopeMessageId()).orElse(null);
+        LedgerEntry row = ownRow(ctx.integrationId(), message, envelopeId).orElse(null);
+        if (row != null && dispositionOf(row, now) == Disposition.SETTLED) {
+            return Disposition.SETTLED;
+        }
+        LOGGER.errorf(cause, "Email integration %s: processing a mail failed unexpectedly (attempt %d)", sanitize(ctx.integrationId()), attempt);
+        String reason = "failed:" + cause.getClass().getSimpleName();
+        if (attempt >= MAX_ATTEMPTS) {
+            failures.invalidate(key);
+            return refuseUnread(ctx, row, null, envelopeId, message, reason, EmailMetrics.FAILED, now);
+        }
+        failures.put(key, new Failures(attempt, now.plus(RETRY_SHORT.multipliedBy(attempt))));
+        count(ctx, EmailMetrics.FAILED);
+        return Disposition.DEFERRED;
+    }
+
+    private Disposition processOnce(IntegrationContext ctx, MailboxMessage message, Instant now) {
         String id = ctx.integrationId();
         EmailChannelSettings settings = ctx.settings();
 
