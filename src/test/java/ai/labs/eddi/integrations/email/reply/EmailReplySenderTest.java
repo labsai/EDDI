@@ -33,6 +33,7 @@ import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerQuery;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.ReplyRecipient;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
@@ -67,6 +68,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.integrations.email.reply.EmailReplyTestSupport.CONVERSATION;
 import static ai.labs.eddi.integrations.email.reply.EmailReplyTestSupport.INTEGRATION;
@@ -874,14 +876,100 @@ class EmailReplySenderTest {
                     row.messageId(), List.of(new DeliveryReport.Recipient(COLLEAGUE, "failed", "5.1.1", null))), any -> false, NOW));
 
             assertFalse(suppressions.isSuppressed(INTEGRATION, COLLEAGUE));
-            String reason = ledger.findById(row.id()).orElseThrow().lastError();
-            assertTrue(reason.startsWith("BOUNCE_UNVERIFIED: 5.1.1 copy "), reason);
-            assertFalse(reason.contains(COLLEAGUE), "the reason names the copy without its address");
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
+            assertEquals(List.of(COLLEAGUE), pendingAddresses(row));
 
-            assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), NOW));
+            assertTrue(sender.confirmBounce(INTEGRATION, row.id(), SENDER, NOW).isEmpty(), "nothing is reported about the To");
+            assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
             assertTrue(suppressions.isSuppressed(INTEGRATION, COLLEAGUE));
             assertFalse(suppressions.isSuppressed(INTEGRATION, SENDER));
-            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state(), "the To received it");
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.SENT, after.state(), "the To received it");
+            assertEquals("CC_BOUNCED: 5.1.1", after.lastError());
+            assertNull(after.notice());
+            assertFalse(ledger.hasSentReply(CONVERSATION, COLLEAGUE));
+        }
+
+        private List<String> pendingAddresses(LedgerEntry row) {
+            return ledger.findPendingBounces(List.of(row.id())).stream().map(ReplyRecipient::address).sorted().toList();
+        }
+
+        private DeliveryReport failed(LedgerEntry row, String... addresses) {
+            return new DeliveryReport("delivery-status", null, row.messageId(),
+                    Stream.of(addresses).map(address -> new DeliveryReport.Recipient(address, "failed", "5.1.1", null)).toList());
+        }
+
+        @Test
+        @DisplayName("one report about several copies leaves one decision for each; confirming one leaves the others")
+        void unprovenBounceOfSeveralCopies() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            double before = unverifiedCount();
+
+            for (int i = 0; i < 3; i++) {
+                assertEquals(ReportOutcome.UNVERIFIED,
+                        sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE, OTHER), any -> false, NOW));
+            }
+
+            assertEquals(Stream.of(COLLEAGUE, OTHER).sorted().toList(), pendingAddresses(row));
+            assertEquals(before + 2, unverifiedCount(), "counted once for each recipient, not for each report");
+            assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
+            assertEquals(List.of(OTHER), pendingAddresses(row));
+            assertFalse(suppressions.isSuppressed(INTEGRATION, OTHER));
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError(), "one still waits");
+            assertTrue(sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW).isEmpty(), "decided already");
+            assertFalse(suppressions.isSuppressed(INTEGRATION, OTHER), "a repeated click never stops another address");
+
+            assertEquals(Optional.of(OTHER), sender.confirmBounce(INTEGRATION, row.id(), OTHER, NOW));
+            assertEquals("CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
+        }
+
+        @Test
+        @DisplayName("a proven failure of the To does not hide the unproven one of a copy, whichever report comes first")
+        void unprovenCopyBesideAProvenTo() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+
+            assertEquals(ReportOutcome.UNVERIFIED,
+                    sender.applyDeliveryReport(INTEGRATION, failed(row, SENDER, COLLEAGUE), SENDER::equals, NOW));
+
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals(State.FAILED, after.state());
+            assertEquals("BOUNCED: 5.1.1", after.lastError());
+            assertEquals(List.of(COLLEAGUE), pendingAddresses(row));
+            var listed = ledger.findByIntegration(INTEGRATION, new LedgerQuery(null, null, null, "BOUNCE_UNVERIFIED", null, null,
+                    10, null, false));
+            assertEquals(List.of(row.id()), listed.rows().stream().map(LedgerEntry::id).toList(), "the mail log's filter finds it");
+
+            // A later one about the other copy joins it.
+            sender.applyDeliveryReport(INTEGRATION, failed(row, OTHER), any -> false, NOW);
+            assertEquals(Stream.of(COLLEAGUE, OTHER).sorted().toList(), pendingAddresses(row));
+
+            assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
+            assertTrue(suppressions.isSuppressed(INTEGRATION, COLLEAGUE));
+            sender.applyDeliveryReport(INTEGRATION, failed(row, OTHER), any -> true, NOW);
+            assertTrue(pendingAddresses(row).isEmpty(), "a proven report decides it too");
+            after = ledger.findById(row.id()).orElseThrow();
+            assertEquals("BOUNCED: 5.1.1", after.lastError());
+            assertNull(after.notice());
+        }
+
+        @Test
+        @DisplayName("nothing waits for an address mail is stopped to already")
+        void unprovenBounceOfAStoppedAddress() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            suppressions.suppress(INTEGRATION, COLLEAGUE, "manual", NOW);
+
+            assertEquals(ReportOutcome.APPLIED, sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW));
+            assertTrue(pendingAddresses(row).isEmpty());
+        }
+
+        private double unverifiedCount() {
+            return registry.find("eddi.email.outbound").tag("outcome", "bounce_unverified").counters().stream().mapToDouble(c -> c.count()).sum();
         }
 
         @Test
@@ -1562,15 +1650,17 @@ class EmailReplySenderTest {
         @DisplayName("an administrator confirms it: the address is suppressed and the reply failed, once")
         void confirmedBounce() {
             LedgerEntry reply = sentReply();
-            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), NOW).isEmpty(), "nothing to confirm yet");
+            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), SENDER, NOW).isEmpty(), "nothing to confirm yet");
             unproven(reply, SENDER);
 
-            assertTrue(sender.confirmBounce("ffffffffffffffffffffffff", reply.id(), NOW).isEmpty(), "another integration's row");
-            assertEquals(Optional.of(SENDER), sender.confirmBounce(INTEGRATION, reply.id(), NOW));
+            assertTrue(sender.confirmBounce("ffffffffffffffffffffffff", reply.id(), SENDER, NOW).isEmpty(), "another integration's row");
+            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), null, NOW).isEmpty(), "no recipient named");
+            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), "eve@external.com", NOW).isEmpty(), "not the one reported");
+            assertEquals(Optional.of(SENDER), sender.confirmBounce(INTEGRATION, reply.id(), SENDER, NOW));
 
             assertTrue(suppressions.isSuppressed(INTEGRATION, SENDER));
             assertEquals(State.FAILED, ledger.findById(reply.id()).orElseThrow().state());
-            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), NOW).isEmpty());
+            assertTrue(sender.confirmBounce(INTEGRATION, reply.id(), SENDER, NOW).isEmpty());
         }
 
         @Test

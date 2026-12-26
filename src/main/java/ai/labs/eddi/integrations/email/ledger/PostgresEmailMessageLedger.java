@@ -70,6 +70,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 position INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP NOT NULL,
                 expires_at TIMESTAMP NOT NULL,
+                pending_bounce VARCHAR(16),
                 PRIMARY KEY (row_id, address)
             )
             """;
@@ -138,6 +139,10 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             {"submitted_at", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMP"},
             {"claimed_message_id", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS claimed_message_id VARCHAR(512)"},
             {"notice", "ALTER TABLE email_message_ledger ADD COLUMN IF NOT EXISTS notice VARCHAR(128)"}};
+
+    /** The same for the recipients table. */
+    private static final String[][] ADDED_RECIPIENT_COLUMNS = {
+            {"pending_bounce", "ALTER TABLE email_reply_recipients ADD COLUMN IF NOT EXISTS pending_bounce VARCHAR(16)"}};
 
     private static final String[] INDEXES = {"CREATE INDEX IF NOT EXISTS idx_email_ledger_due ON email_message_ledger (state, next_attempt_at)",
             "CREATE INDEX IF NOT EXISTS idx_email_ledger_recipient ON email_message_ledger (recipient)",
@@ -236,6 +241,11 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 }
                 if (!PostgresLateIndexes.exists(connection, RECIPIENTS_TABLE)) {
                     statement.execute(CREATE_RECIPIENTS_TABLE);
+                }
+                for (String[] column : ADDED_RECIPIENT_COLUMNS) {
+                    if (!PostgresLateIndexes.hasColumn(connection, RECIPIENTS_TABLE, column[0])) {
+                        statement.execute(column[1]);
+                    }
                 }
                 for (String index : RECIPIENT_INDEXES) {
                     if (!PostgresLateIndexes.hasIndex(connection, RECIPIENTS_TABLE, indexName(index))) {
@@ -520,6 +530,22 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
                 }
             }
             return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the email ledger", e);
+        }
+    }
+
+    @Override
+    public boolean hasAcceptedMail(String integrationId, String messageId) {
+        String sql = "SELECT 1 FROM " + TABLE + " WHERE claimed_message_id = ? AND integration_id = ? AND direction = 'IN' "
+                + "AND (state IN ('DONE', 'TURN_SUBMITTED') OR last_error = ?) LIMIT 1";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, messageId);
+            statement.setString(2, integrationId);
+            statement.setString(3, REASON_NOT_ADDRESSED);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the email ledger", e);
         }
@@ -869,8 +895,10 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public List<ReplyRecipient> findReplyRecipients(String rowId) {
-        return queryRecipients("SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at FROM " + RECIPIENTS_TABLE
-                + " WHERE row_id = ? ORDER BY CASE role WHEN 'TO' THEN 0 ELSE 1 END, position", rowId);
+        return queryRecipients(
+                "SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at, pending_bounce FROM " + RECIPIENTS_TABLE
+                        + " WHERE row_id = ? ORDER BY CASE role WHEN 'TO' THEN 0 ELSE 1 END, position",
+                rowId);
     }
 
     @Override
@@ -905,26 +933,72 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean notePendingBounce(String rowId, String address, String status) {
+        String sql = "UPDATE " + RECIPIENTS_TABLE + " SET pending_bounce = ? WHERE row_id = ? AND address = ? AND pending_bounce IS NULL";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, IEmailMessageLedger.cap(status, MAX_PENDING_BOUNCE));
+            statement.setString(2, rowId);
+            statement.setString(3, address);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to note a report on a recipient of an email reply", e);
+        }
+    }
+
+    @Override
+    public boolean clearPendingBounce(String rowId, String address) {
+        String sql = "UPDATE " + RECIPIENTS_TABLE + " SET pending_bounce = NULL WHERE row_id = ? AND address = ? AND pending_bounce IS NOT NULL";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, rowId);
+            statement.setString(2, address);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to clear a report on a recipient of an email reply", e);
+        }
+    }
+
+    @Override
+    public List<ReplyRecipient> findPendingBounces(Collection<String> rowIds) {
+        if (rowIds == null || rowIds.isEmpty()) {
+            return List.of();
+        }
+        String sql = "SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at, pending_bounce FROM "
+                + RECIPIENTS_TABLE + " WHERE row_id = ANY (?) AND pending_bounce IS NOT NULL ORDER BY row_id, position";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("varchar", rowIds.toArray()));
+            return readRecipients(statement);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the recipients of email replies", e);
+        }
+    }
+
+    @Override
     public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
-        return queryRecipients("SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at FROM " + RECIPIENTS_TABLE
-                + " WHERE address = ? ORDER BY created_at, row_id", address);
+        return queryRecipients(
+                "SELECT row_id, integration_id, conversation_id, address, role, created_at, expires_at, pending_bounce FROM " + RECIPIENTS_TABLE
+                        + " WHERE address = ? ORDER BY created_at, row_id",
+                address);
     }
 
     private List<ReplyRecipient> queryRecipients(String sql, String parameter) {
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, parameter);
-            List<ReplyRecipient> result = new ArrayList<>();
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    result.add(new ReplyRecipient(rows.getString("row_id"), rows.getString("integration_id"), rows.getString("conversation_id"),
-                            rows.getString("address"), RecipientRole.valueOf(rows.getString("role")), instant(rows.getTimestamp("created_at")),
-                            instant(rows.getTimestamp("expires_at"))));
-                }
-            }
-            return result;
+            return readRecipients(statement);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the recipients of email replies", e);
         }
+    }
+
+    private static List<ReplyRecipient> readRecipients(PreparedStatement statement) throws SQLException {
+        List<ReplyRecipient> result = new ArrayList<>();
+        try (ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                result.add(new ReplyRecipient(rows.getString("row_id"), rows.getString("integration_id"), rows.getString("conversation_id"),
+                        rows.getString("address"), RecipientRole.valueOf(rows.getString("role")), instant(rows.getTimestamp("created_at")),
+                        instant(rows.getTimestamp("expires_at")), rows.getString("pending_bounce")));
+            }
+        }
+        return result;
     }
 
     @Override
@@ -1100,9 +1174,10 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             // The whole category (LedgerQuery#inCategory), never a prefix of the text.
             // starts_with, not LIKE: reasons contain '_', which LIKE reads as a wildcard
             // (and not LEFT(n), which counts characters where Java counts UTF-16 units).
-            sql.append(" AND (last_error = ? OR starts_with(last_error, ?))");
+            sql.append(" AND (last_error = ? OR starts_with(last_error, ?) OR notice = ?)");
             parameters.add(query.reasonCategory());
             parameters.add(query.reasonCategory() + ":");
+            parameters.add(query.reasonCategory());
         }
         if (query.since() != null) {
             sql.append(" AND created_at >= ?");

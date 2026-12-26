@@ -136,9 +136,18 @@ public interface IEmailMessageLedger {
      *            when it was written
      * @param expiresAt
      *            when retention removes it (the row's own)
+     * @param pendingBounce
+     *            the status code of a report that this address failed for good,
+     *            while nothing proves who wrote it and nobody has decided about it;
+     *            else null
      */
     record ReplyRecipient(String rowId, String integrationId, String conversationId, String address, RecipientRole role, Instant createdAt,
-            Instant expiresAt) {
+            Instant expiresAt, String pendingBounce) {
+        public ReplyRecipient(String rowId, String integrationId, String conversationId, String address, RecipientRole role, Instant createdAt,
+                Instant expiresAt) {
+            this(rowId, integrationId, conversationId, address, role, createdAt, expiresAt, null);
+        }
+
         public ReplyRecipient {
             Objects.requireNonNull(rowId, "rowId");
             Objects.requireNonNull(integrationId, "integrationId");
@@ -618,6 +627,18 @@ public interface IEmailMessageLedger {
     List<LedgerEntry> findByClaimedMessageId(String integrationId, String messageId, int limit);
 
     /**
+     * The {@code lastError} of an accepted mail that EDDI was not asked into.
+     */
+    String REASON_NOT_ADDRESSED = "not_addressed";
+
+    /**
+     * Whether a mail that names {@code messageId} as its own was accepted: it ran,
+     * or was left alone as {@link #REASON_NOT_ADDRESSED}. However many refused
+     * mails name the same id.
+     */
+    boolean hasAcceptedMail(String integrationId, String messageId);
+
+    /**
      * Keys an inbound row on {@code messageId}, once the mail is proven to carry it
      * itself. Only a {@link State#RECEIVED} row that nobody reviewed or approved is
      * changed, and only while no other row holds that Message-ID.
@@ -865,6 +886,34 @@ public interface IEmailMessageLedger {
      * @return how many entries changed
      */
     long markReplyRecipientBounced(String rowId, String address);
+
+    /**
+     * The most of {@link ReplyRecipient#pendingBounce()} a store keeps (the
+     * PostgreSQL column width).
+     */
+    int MAX_PENDING_BOUNCE = 16;
+
+    /**
+     * Notes on the entry of {@code address} on {@code rowId} that a report nothing
+     * proves calls it undeliverable. One note per recipient: a second report leaves
+     * the first one's status.
+     *
+     * @return whether this call noted it; false when it was noted before or the row
+     *         has no such recipient
+     */
+    boolean notePendingBounce(String rowId, String address, String status);
+
+    /**
+     * Removes that note.
+     *
+     * @return whether there was one
+     */
+    boolean clearPendingBounce(String rowId, String address);
+
+    /**
+     * The recipients of {@code rowIds} that carry such a note, in written order.
+     */
+    List<ReplyRecipient> findPendingBounces(Collection<String> rowIds);
 
     /**
      * Every reply recipient entry of {@code address} (normalised), for GDPR export.
@@ -1144,11 +1193,20 @@ public interface IEmailMessageLedger {
             return lastError != null && (lastError.equals(category) || lastError.startsWith(category + ":"));
         }
 
+        /**
+         * Whether the row is in {@code category} by its reason, or by its
+         * {@link LedgerEntry#notice()}: a reply that failed for its {@code To} can
+         * still wait for a decision about a copy.
+         */
+        private static boolean inCategory(LedgerEntry row, String category) {
+            return inCategory(row.lastError(), category) || category.equals(row.notice());
+        }
+
         /** Whether {@code row} passes this filter (cursor and integration aside). */
         public boolean matches(LedgerEntry row) {
             return (direction == null || row.direction() == direction) && (kind == null || row.kind() == kind)
                     && (state == null || row.state() == state)
-                    && (reasonCategory == null || inCategory(row.lastError(), reasonCategory))
+                    && (reasonCategory == null || inCategory(row, reasonCategory))
                     && (since == null || !row.createdAt().isBefore(since)) && (until == null || row.createdAt().isBefore(until))
                     && (includeMarkers || !isBookkeeping(row));
         }

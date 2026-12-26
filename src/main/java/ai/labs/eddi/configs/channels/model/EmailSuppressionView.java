@@ -29,9 +29,10 @@ public record EmailSuppressionView(String addressHash, String domain, String rea
     }
 
     /**
-     * The body of {@code POST …/email-suppressions}: a reply in the mail log whose
-     * unproven delivery report is right, or the address itself. The row wins when
-     * both are given.
+     * The body of {@code POST …/email-suppressions}: the address to stop mail to.
+     * With {@code logRowId}, a reply in the mail log, only when an unproven
+     * delivery report on that reply names that address and nobody has decided about
+     * it yet.
      */
     public record SuppressRequest(String logRowId, String address) {
     }

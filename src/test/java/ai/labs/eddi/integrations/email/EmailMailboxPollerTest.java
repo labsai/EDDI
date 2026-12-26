@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -126,15 +127,17 @@ class EmailMailboxPollerTest {
     }
 
     @Test
-    @DisplayName("while the daily limit of all senders is reached the mailbox is not opened; its mail waits")
+    @DisplayName("while the daily limit of all senders is reached the mailbox is still read: what starts no turn is processed")
     void dailyLimitWaits() {
         initialise(9);
         transport.add(10, Instant.now());
+        transport.add(11, Instant.now());
+        dispositions.put(10L, Disposition.DEFERRED);
         when(processor.dailyTurnsUsedUp(any(), any())).thenReturn(true);
 
         assertFalse(poller.poll(ID).failed());
 
-        assertTrue(events.isEmpty());
+        assertEquals(List.of("ledger:10", "ledger:11", "mark:11"), events);
         assertEquals(9, state.read(ID).orElseThrow().lastUid());
     }
 
@@ -463,6 +466,31 @@ class EmailMailboxPollerTest {
         transport.byMessageId.put("<rel@x.com>", new MailTransport.FoundMessage(held, now, "imap:EDDI/Held:1:7"));
         poller.poll(ID);
         verify(processor).process(any(), argThat(m -> m != null && "<rel@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("a handed-back mail runs only as itself: by its content or its place, never another mail with its Message-ID")
+    void resubmissionChecksTheMail() {
+        initialise(0);
+        Instant now = Instant.now();
+        byte[] own = EmailTestMail.mail().bytes();
+        byte[] other = EmailTestMail.mail().body("other").bytes();
+        var back = new LedgerEntry("row-own", ID, Kind.TRIGGER, Direction.IN, "sha256:key", "conv-1", "imap:INBOX:1:7", "in:own", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "resubmit", now, now, now.plus(Duration.ofDays(30))).ofMail("<own@x.com>",
+                        new MailTransport.FoundMessage(own, now, "x").sha256());
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(back));
+
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(other, now, "imap:INBOX:1:9"));
+        poller.poll(ID);
+        verify(processor).resubmissionLost(any(), eq(back), any());
+        verify(processor, never()).process(any(), argThat(m -> m != null && "<own@x.com>".equals(m.envelopeMessageId())), any());
+
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(own, now, "imap:Done:1:3"));
+        poller.poll(ID);
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(other, now, "imap:INBOX:1:7"));
+        poller.poll(ID);
+        verify(processor, times(2)).process(any(), argThat(m -> m != null && "<own@x.com>".equals(m.envelopeMessageId())), any());
+        verify(processor).resubmissionLost(any(), any(), any());
     }
 
     @Test

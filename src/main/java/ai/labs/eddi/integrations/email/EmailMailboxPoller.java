@@ -195,9 +195,6 @@ public class EmailMailboxPoller {
             return new PollReport(false, "The daily cost budget is used up; mail waits for the next UTC day.");
         }
         var context = new IntegrationContext(id, integration.configuration(), settings, directory.otherAddresses(id));
-        if (processor.dailyTurnsUsedUp(context, started)) {
-            return new PollReport(false, "maxTurnsPerDay is reached; mail waits for the next UTC day.");
-        }
         try (MailboxSession session = transport.open(id, settings)) {
             boolean sameFolder = state.isPresent() && settings.folder().equals(state.get().folder());
             Instant since;
@@ -346,10 +343,9 @@ public class EmailMailboxPoller {
                 processor.resubmissionTooLarge(context, row, Instant.now());
                 continue;
             }
-            if (found.isEmpty()
-                    || EmailReviewState.isReleased(row.review()) && !found.get().sha256().equalsIgnoreCase(String.valueOf(row.contentHash()))) {
-                // A released mail runs only as the mail that was reviewed: another mail
-                // carrying its Message-ID is not it.
+            if (found.isEmpty() || !isMailOf(row, found.get())) {
+                // Another mail that carries the Message-ID is not it: it never runs under
+                // this row.
                 processor.resubmissionLost(context, row, Instant.now());
                 continue;
             }
@@ -362,6 +358,23 @@ public class EmailMailboxPoller {
             done++;
         }
         return new int[]{done, held};
+    }
+
+    /**
+     * Whether {@code found} is the mail {@code row} was written for. A Message-ID
+     * is the sender's to choose, so the content decides. A released mail runs only
+     * as the mail that was reviewed. For any other the place it was first seen at
+     * will do as well: a mailbox never gives that place to a second mail, and some
+     * servers write a mail out differently on a second fetch. A row of an earlier
+     * release has no content hash; the processor compares its sender.
+     */
+    private static boolean isMailOf(LedgerEntry row, MailTransport.FoundMessage found) {
+        boolean released = EmailReviewState.isReleased(row.review());
+        if (row.contentHash() == null) {
+            return !released;
+        }
+        return found.sha256().equalsIgnoreCase(row.contentHash())
+                || !released && row.sourceRef() != null && row.sourceRef().equals(found.sourceRef());
     }
 
     /** A message found again, as the processor reads one. */

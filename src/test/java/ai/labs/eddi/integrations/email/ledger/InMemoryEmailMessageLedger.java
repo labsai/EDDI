@@ -194,6 +194,13 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean hasAcceptedMail(String integrationId, String messageId) {
+        return rows.values().stream().anyMatch(r -> r.integrationId().equals(integrationId) && r.direction() == Direction.IN
+                && messageId.equals(r.claimedMessageId())
+                && (r.state() == State.DONE || r.state() == State.TURN_SUBMITTED || REASON_NOT_ADDRESSED.equals(r.lastError())));
+    }
+
+    @Override
     public synchronized boolean rekeyMessage(String id, String messageId, Instant now) {
         LedgerEntry r = rows.get(id);
         if (r == null || r.state() != State.RECEIVED || r.direction() != Direction.IN || r.review() != null || r.approvalState() != null
@@ -374,8 +381,31 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
             return 0;
         }
         recipients.put(key, new ReplyRecipient(found.rowId(), found.integrationId(), found.conversationId(), found.address(),
-                RecipientRole.BOUNCED, found.createdAt(), found.expiresAt()));
+                RecipientRole.BOUNCED, found.createdAt(), found.expiresAt(), found.pendingBounce()));
         return 1;
+    }
+
+    @Override
+    public synchronized boolean notePendingBounce(String rowId, String address, String status) {
+        ReplyRecipient found = recipients.get(rowId + "\n" + address);
+        return found != null && found.pendingBounce() == null && setPending(found, IEmailMessageLedger.cap(status, MAX_PENDING_BOUNCE));
+    }
+
+    @Override
+    public synchronized boolean clearPendingBounce(String rowId, String address) {
+        ReplyRecipient found = recipients.get(rowId + "\n" + address);
+        return found != null && found.pendingBounce() != null && setPending(found, null);
+    }
+
+    private boolean setPending(ReplyRecipient r, String status) {
+        recipients.put(r.rowId() + "\n" + r.address(), new ReplyRecipient(r.rowId(), r.integrationId(), r.conversationId(), r.address(), r.role(),
+                r.createdAt(), r.expiresAt(), status));
+        return true;
+    }
+
+    @Override
+    public synchronized List<ReplyRecipient> findPendingBounces(Collection<String> rowIds) {
+        return recipients.values().stream().filter(r -> rowIds.contains(r.rowId()) && r.pendingBounce() != null).toList();
     }
 
     @Override

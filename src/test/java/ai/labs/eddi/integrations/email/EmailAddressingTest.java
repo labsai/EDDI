@@ -162,6 +162,22 @@ class EmailAddressingTest {
     }
 
     @Test
+    @DisplayName("a parent that was accepted stays known, however many refused mails name its Message-ID after it")
+    void acceptedParentBehindRefusedMail() {
+        Instant now = Instant.now();
+        for (int i = 0; i <= 25; i++) {
+            ledger.insertIfAbsent(new LedgerEntry("m" + i, INTEGRATION, Kind.TRIGGER, Direction.IN, "sha256:" + i, null, null, "k-m" + i,
+                    "bob@supplier.com", i == 0 ? State.DONE : State.REFUSED, 0, null, null, null, i == 0 ? null : "unauthenticated:fail",
+                    now.plusSeconds(i), now, now.plus(Duration.ofDays(30))).ofMail("<parent@supplier.com>", "h" + i));
+        }
+
+        assertEquals(new Addressing(false, Why.NONE),
+                evaluate(mail("<parent@supplier.com>", List.of("carol@supplier.com", "invoices@contoso.com"), List.of()), List.of()));
+        assertEquals(new Addressing(true, Why.TO_NEW),
+                evaluate(mail("<another@supplier.com>", List.of("carol@supplier.com", "invoices@contoso.com"), List.of()), List.of()));
+    }
+
+    @Test
     @DisplayName("retention edge: a parent whose ledger row expired looks new, so a reply-all to it counts as addressed")
     void retentionEdge() {
         Instant past = Instant.now().minus(Duration.ofDays(40));

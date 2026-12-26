@@ -16,7 +16,6 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
-import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -180,10 +179,6 @@ public final class EmailAddressing {
      */
     private static boolean known(String integrationId, String messageId, IEmailMessageLedger ledger) {
         return ledger.findByMessage(integrationId, Direction.IN, messageId).isPresent()
-                || ledger.findByClaimedMessageId(integrationId, messageId, 20).stream()
-                        .anyMatch(row -> row.state() == State.DONE || row.state() == State.TURN_SUBMITTED || NOT_ADDRESSED.equals(row.lastError()));
+                || ledger.hasAcceptedMail(integrationId, messageId);
     }
-
-    /** Why a mail EDDI was not asked into is left alone. */
-    static final String NOT_ADDRESSED = "not_addressed";
 }

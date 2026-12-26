@@ -303,6 +303,11 @@ public class EmailInboundProcessor {
                 return known;
             }
             row = ledger.findById(row.id()).orElse(row);
+            if (REASON_DAILY_LIMIT.equals(row.lastError()) && dailyTurnsUsedUp(ctx, now)) {
+                // It was read before and would start a turn: no need to fetch it again.
+                return defer(ctx, row, now.plus(RETRY_BUDGET), REASON_DAILY_LIMIT, EmailMetrics.THROTTLED, now);
+            }
+            clearRoleNotice(row, now);
         }
 
         // 2. Size, from RFC822.SIZE, before fetching.
@@ -360,6 +365,10 @@ public class EmailInboundProcessor {
             Optional<LedgerEntry> known = ledger.findByMessage(id, Direction.IN, contentKey);
             if (known.isEmpty() && namedId != null) {
                 known = ledger.findByMessage(id, Direction.IN, namedId).filter(holder -> isSameMail(holder, sender, rawHash));
+                if (known.isPresent() && settings.requireAuthentication() && !authentication.isAuthenticated()
+                        && !rawHash.equalsIgnoreCase(known.get().contentHash())) {
+                    return refuseUnprovenCopy(ctx, message, envelopeId, namedId, rawHash, sender, authentication, now);
+                }
             }
             LedgerEntry fresh = null;
             if (known.isEmpty()) {
@@ -616,6 +625,7 @@ public class EmailInboundProcessor {
         // valid wherever somebody delivers it, so its author need not have meant this
         // mailbox. A send-out answer is bound to the mail it answers instead.
         EmailAddressing.OwnAddresses own = EmailAddressing.OwnAddresses.of(settings, ctx.integration());
+        String withheldRole = null;
         if (answer == null && authenticated && !EmailAddressing.namesIntegration(parsed, own, settings.acceptedRecipients())) {
             if (settings.requireSignedRecipient()) {
                 return refuse(ctx, row, REASON_NOT_A_RECIPIENT, EmailMetrics.BLOCKED, now);
@@ -623,12 +633,7 @@ public class EmailInboundProcessor {
             EmailSenderRoleResolver.Resolved plain = EmailSenderRoleResolver.withoutExtraRights(ctx.integration().getEmailControl(), role,
                     settings.maxTurnsPerSenderPerDay());
             if (plain != role) {
-                String notice = NOTICE_ROLE_WITHHELD + ":" + role.role();
-                if (!notice.equals(row.notice())) {
-                    ledger.setNotice(row.id(), notice, now);
-                    LOGGER.infof("Email integration %s: mail %s runs without the extra rights of role %s, because neither its signed To nor its "
-                            + "signed Cc names this integration", sanitize(id), row.id(), sanitize(role.role()));
-                }
+                withheldRole = role.role();
                 role = plain;
             }
         }
@@ -641,7 +646,7 @@ public class EmailInboundProcessor {
                 EmailTargetRouting.mentionHandles(ctx.integration()));
         Addressing addressing = EmailAddressing.evaluate(id, parsed, own, ledger, mentions);
         if (answer == null && settings.actWhen() == EmailChannelSettings.ActWhen.ADDRESSED && !addressing.addressed()) {
-            return refuse(ctx, row, "not_addressed", EmailMetrics.NOT_ADDRESSED, now);
+            return refuse(ctx, row, IEmailMessageLedger.REASON_NOT_ADDRESSED, EmailMetrics.NOT_ADDRESSED, now);
         }
 
         // 8. Route. Whether this sender may reach the target is decided in step 12,
@@ -901,8 +906,9 @@ public class EmailInboundProcessor {
             return Disposition.STOP;
         }
         if (dailyTurnsUsedUp(ctx, now)) {
-            defer(ctx, row, now.plus(RETRY_BUDGET), REASON_DAILY_LIMIT, EmailMetrics.THROTTLED, now);
-            return Disposition.STOP;
+            // The poll goes on: only mail that would start a turn waits. A delivery report
+            // or a self-test behind this one is settled above, without a turn.
+            return defer(ctx, row, now.plus(RETRY_BUDGET), REASON_DAILY_LIMIT, EmailMetrics.THROTTLED, now);
         }
         if (role.maxTurnsPerSenderPerDay() > 0
                 && ledger.countInboundTurns(id, sender, startOfUtcDay(now)) >= role.maxTurnsPerSenderPerDay()) {
@@ -1023,6 +1029,7 @@ public class EmailInboundProcessor {
                         ? EmailApprovalNotes.REPLY_REVIEW_UNSUPPORTED
                         : "group_discussion";
                 ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, groupNote, false, now);
+                noteWithheldRole(id, row, withheldRole, now);
                 count(ctx, EmailMetrics.PROCESSED);
                 LOGGER.infof("Email integration %s: mail %s started group discussion %s", sanitize(id), row.id(), sanitize(discussion.getId()));
                 return Disposition.SETTLED;
@@ -1075,6 +1082,7 @@ public class EmailInboundProcessor {
             // running twice, while the engine still remembers the first.
             inputData.setIdempotencyKey(row.idempotencyKey());
             submit(ctx, row, conversationId, costBefore, inputData);
+            noteWithheldRole(id, row, withheldRole, now);
             count(ctx, EmailMetrics.PROCESSED);
             LOGGER.infof("Email integration %s: mail %s submitted to conversation %s", sanitize(id), row.id(), sanitize(conversationId));
             return Disposition.SETTLED;
@@ -2850,7 +2858,65 @@ public class EmailInboundProcessor {
      */
     private void release(LedgerEntry row, Instant until, String reason, Instant now) {
         ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, until, reason, false, now);
+        ledger.findById(row.id()).ifPresent(current -> clearRoleNotice(current, now));
     }
+
+    /**
+     * Notes on a mail that was just submitted that it runs without what its
+     * sender's role adds. Never throws: the mail runs, and a failure here must not
+     * make it run again.
+     */
+    private void noteWithheldRole(String integrationId, LedgerEntry row, String role, Instant now) {
+        if (role == null) {
+            return;
+        }
+        LOGGER.infof("Email integration %s: mail %s runs without the extra rights of role %s, because neither its signed To nor its signed Cc "
+                + "names this integration", sanitize(integrationId), row.id(), sanitize(role));
+        try {
+            ledger.setNotice(row.id(), NOTICE_ROLE_WITHHELD + ":" + role, now);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email integration %s: that could not be noted on mail %s: %s", sanitize(integrationId), row.id(), e.getMessage());
+        }
+    }
+
+    /**
+     * Drops what an earlier attempt said about the sender's role: it says how the
+     * mail ran, and this mail has not run. Any other notice stays.
+     */
+    private void clearRoleNotice(LedgerEntry row, Instant now) {
+        if (row.state() == State.RECEIVED && row.notice() != null && row.notice().startsWith(NOTICE_ROLE_WITHHELD + ":")) {
+            ledger.setNotice(row.id(), null, now);
+        }
+    }
+
+    /**
+     * Refuses a mail that names the Message-ID of one received before but is not
+     * proven to be it: other bytes, and nothing says who sent them. It gets a row
+     * of its own, as it would have had it arrived first, so the mail log shows both
+     * under that id; the other row is left alone. Only {@link #MAX_UNPROVEN_COPIES}
+     * mails are recorded for one Message-ID.
+     */
+    private Disposition refuseUnprovenCopy(IntegrationContext ctx, MailboxMessage message, String envelopeId, String namedId, String rawHash,
+                                           String sender, MailAuthentication authentication, Instant now) {
+        String id = ctx.integrationId();
+        String contentKey = CONTENT_KEY_PREFIX + rawHash;
+        String reason = "unauthenticated:" + verdictId(authentication);
+        LedgerEntry copy = new LedgerEntry(UUID.randomUUID().toString(), id, Kind.TRIGGER, Direction.IN, contentKey, null, message.sourceRef(),
+                sourceKey(id, message, envelopeId, contentKey), sender, State.REFUSED, 0, null, null, null, reason, now, now, now.plus(retention))
+                .ofMail(namedId, rawHash);
+        if (ledger.findByClaimedMessageId(id, namedId, MAX_UNPROVEN_COPIES).size() < MAX_UNPROVEN_COPIES && ledger.insertIfAbsent(copy)) {
+            count(ctx, EmailMetrics.UNAUTHENTICATED);
+            audit(ctx, copy, reason, sender, "refused");
+            LOGGER.infof("Email integration %s: mail %s refused (%s); it names the Message-ID of a mail received before", sanitize(id), copy.id(),
+                    reason);
+        } else {
+            count(ctx, EmailMetrics.DUPLICATE);
+        }
+        return Disposition.SETTLED;
+    }
+
+    /** Mails recorded at most that name one Message-ID, the proven one included. */
+    static final int MAX_UNPROVEN_COPIES = 20;
 
     private void finish(LedgerEntry row, State terminal, String reason, Instant now) {
         if (!ledger.transition(row.id(), State.RECEIVED, terminal, null, null, reason, false, now)) {

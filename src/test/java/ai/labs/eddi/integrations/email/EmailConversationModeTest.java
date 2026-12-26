@@ -393,6 +393,20 @@ class EmailConversationModeTest {
     }
 
     @Test
+    @DisplayName("a bounce report is applied while the daily turn limit is reached; only mail that would start a turn waits")
+    void bounceUnderTheDailyLimit() throws Exception {
+        var limited = context(Map.of("maxTurnsPerDay", "1"));
+        processor.process(limited, EmailTestMail.mail().polled(1), Instant.now());
+        complete(0, "First answer.");
+
+        assertEquals(Disposition.DEFERRED, processor.process(limited, EmailTestMail.mail().polled(2), Instant.now()));
+        assertEquals(Disposition.SETTLED, processor.process(limited, dsn(replyId(0), ALICE, 3), Instant.now()));
+
+        assertTrue(suppressions.isSuppressed(INTEGRATION, ALICE));
+        assertEquals(1, inputs.size());
+    }
+
+    @Test
     @DisplayName("a bounce report nothing proves is refused under its own reason, suppresses nobody and is noted on the reply")
     void unprovenBounceIsNoted() throws Exception {
         processor.process(context(Map.of()), EmailTestMail.mail().polled(1), Instant.now());

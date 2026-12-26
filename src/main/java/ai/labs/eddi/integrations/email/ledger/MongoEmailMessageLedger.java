@@ -162,6 +162,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     static final String R_ADDRESS = "address";
     static final String R_ROLE = "role";
     static final String R_POSITION = "position";
+    /** A report nothing proves says that this address failed: its status code. */
+    static final String R_PENDING = "pendingBounce";
 
     private final MongoCollection<Document> rows;
     private final MongoCollection<Document> recipients;
@@ -355,6 +357,15 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
             result.add(toEntry(document));
         }
         return result;
+    }
+
+    @Override
+    public boolean hasAcceptedMail(String integrationId, String messageId) {
+        return rows
+                .find(Filters.and(Filters.eq(F_CLAIMED_ID, messageId), Filters.eq(F_INTEGRATION, integrationId),
+                        Filters.eq(F_DIRECTION, Direction.IN.name()),
+                        Filters.or(Filters.in(F_STATE, State.DONE.name(), State.TURN_SUBMITTED.name()), Filters.eq(F_ERROR, REASON_NOT_ADDRESSED))))
+                .projection(Projections.include(F_ID)).first() != null;
     }
 
     @Override
@@ -632,6 +643,31 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean notePendingBounce(String rowId, String address, String status) {
+        return recipients.updateOne(Filters.and(Filters.eq(R_ROW, rowId), Filters.eq(R_ADDRESS, address), Filters.eq(R_PENDING, null)),
+                Updates.set(R_PENDING, IEmailMessageLedger.cap(status, MAX_PENDING_BOUNCE))).getModifiedCount() == 1;
+    }
+
+    @Override
+    public boolean clearPendingBounce(String rowId, String address) {
+        return recipients.updateOne(Filters.and(Filters.eq(R_ROW, rowId), Filters.eq(R_ADDRESS, address), Filters.ne(R_PENDING, null)),
+                Updates.unset(R_PENDING)).getModifiedCount() == 1;
+    }
+
+    @Override
+    public List<ReplyRecipient> findPendingBounces(Collection<String> rowIds) {
+        if (rowIds == null || rowIds.isEmpty()) {
+            return List.of();
+        }
+        List<ReplyRecipient> result = new ArrayList<>();
+        for (Document document : recipients.find(Filters.and(Filters.in(R_ROW, rowIds), Filters.ne(R_PENDING, null)))
+                .sort(Sorts.ascending(R_ROW, R_POSITION))) {
+            result.add(toRecipient(document));
+        }
+        return result;
+    }
+
+    @Override
     public List<ReplyRecipient> findReplyRecipientsByAddress(String address) {
         List<ReplyRecipient> result = new ArrayList<>();
         for (Document document : recipients.find(Filters.eq(R_ADDRESS, address))) {
@@ -643,7 +679,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     private static ReplyRecipient toRecipient(Document document) {
         return new ReplyRecipient(document.getString(R_ROW), document.getString(F_INTEGRATION), document.getString(F_CONVERSATION),
                 document.getString(R_ADDRESS), RecipientRole.valueOf(document.getString(R_ROLE)), instant(document.getDate(F_CREATED)),
-                instant(document.getDate(F_EXPIRES)));
+                instant(document.getDate(F_EXPIRES)), document.getString(R_PENDING));
     }
 
     @Override
@@ -750,7 +786,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         if (query.reasonCategory() != null) {
             // The whole category (LedgerQuery#inCategory), never a prefix of the text.
             filters.add(Filters.or(Filters.eq(F_ERROR, query.reasonCategory()),
-                    Filters.regex(F_ERROR, "^" + Pattern.quote(query.reasonCategory() + ":"))));
+                    Filters.regex(F_ERROR, "^" + Pattern.quote(query.reasonCategory() + ":")), Filters.eq(F_NOTICE, query.reasonCategory())));
         }
         if (query.since() != null) {
             filters.add(Filters.gte(F_CREATED, ceilToMillis(query.since())));

@@ -582,6 +582,79 @@ interface EmailMessageLedgerContract {
     }
 
     @Test
+    @DisplayName("whether a mail was accepted is asked of all that name its Message-ID, however many were refused since")
+    default void hasAcceptedMail() {
+        LedgerEntry[] accepted = {inbound("int-1", "sha256:ran", "alice@example.com", NOW).ofMail("<ran@example.com>", "a"),
+                inbound("int-1", "sha256:submitted", "alice@example.com", NOW).ofMail("<submitted@example.com>", "b"),
+                inbound("int-1", "sha256:copied", "alice@example.com", NOW).ofMail("<copied@example.com>", "c"),
+                inbound("int-1", "sha256:waiting", "alice@example.com", NOW).ofMail("<waiting@example.com>", "d")};
+        for (LedgerEntry row : accepted) {
+            ledger().insertIfAbsent(row);
+        }
+        ledger().transition(accepted[0].id(), State.RECEIVED, State.DONE, null, null, null, false, NOW);
+        ledger().transition(accepted[1].id(), State.RECEIVED, State.TURN_SUBMITTED, null, null, null, false, NOW);
+        ledger().transition(accepted[2].id(), State.RECEIVED, State.REFUSED, null, null, "not_addressed", false, NOW);
+        for (int i = 0; i < 25; i++) {
+            for (String id : List.of("<ran@example.com>", "<submitted@example.com>", "<copied@example.com>", "<refused@example.com>")) {
+                LedgerEntry refused = inbound("int-1", "sha256:" + i + id, "alice@example.com", NOW.plusSeconds(i + 1)).ofMail(id, "r" + i);
+                ledger().insertIfAbsent(refused);
+                ledger().transition(refused.id(), State.RECEIVED, State.REFUSED, null, null, "unauthenticated:fail", false, NOW);
+            }
+        }
+
+        assertTrue(ledger().hasAcceptedMail("int-1", "<ran@example.com>"));
+        assertTrue(ledger().hasAcceptedMail("int-1", "<submitted@example.com>"));
+        assertTrue(ledger().hasAcceptedMail("int-1", "<copied@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<refused@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<waiting@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<unknown@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-2", "<ran@example.com>"), "another integration's mail");
+        assertEquals(20, ledger().findByClaimedMessageId("int-1", "<ran@example.com>", 20).stream().filter(r -> r.state() == State.REFUSED).count(),
+                "the mail log's lookup still shows the refused ones");
+    }
+
+    @Test
+    @DisplayName("a report nothing proves is noted once per recipient of a reply, whatever the row's state, until somebody decides")
+    default void pendingBounces() {
+        LedgerEntry sent = reply("int-1", "conv-7", "reply:pb1", "alice@example.com", State.SENT, NOW);
+        LedgerEntry other = reply("int-1", "conv-8", "reply:pb2", "dave@example.com", State.SENT, NOW.minusSeconds(1));
+        ledger().insertIfAbsent(sent);
+        ledger().insertIfAbsent(other);
+        ledger().addReplyRecipients(recipientsOf(sent, "alice@example.com", "bob@example.com", "carol@example.com"));
+        ledger().addReplyRecipients(recipientsOf(other, "dave@example.com"));
+        assertTrue(ledger().findPendingBounces(List.of(sent.id(), other.id())).isEmpty());
+        assertTrue(ledger().findPendingBounces(List.of()).isEmpty());
+
+        assertTrue(ledger().notePendingBounce(sent.id(), "bob@example.com", "5.1.1"));
+        assertFalse(ledger().notePendingBounce(sent.id(), "bob@example.com", "5.2.2"), "noted before");
+        assertTrue(ledger().notePendingBounce(sent.id(), "carol@example.com", "5.7.1" + "x".repeat(40)));
+        assertFalse(ledger().notePendingBounce(sent.id(), "eve@example.com", "5.1.1"), "no recipient of that reply");
+        assertTrue(ledger().notePendingBounce(other.id(), "dave@example.com", "5.1.1"));
+        ledger().transition(sent.id(), State.SENT, State.FAILED, null, null, "BOUNCED: 5.1.1", false, NOW);
+        ledger().markReplyRecipientBounced(sent.id(), "carol@example.com");
+
+        List<ReplyRecipient> pending = ledger().findPendingBounces(List.of(sent.id()));
+        assertEquals(List.of("bob@example.com", "carol@example.com"), pending.stream().map(ReplyRecipient::address).toList());
+        assertEquals("5.1.1", pending.get(0).pendingBounce());
+        assertEquals(IEmailMessageLedger.MAX_PENDING_BOUNCE, pending.get(1).pendingBounce().length());
+        assertEquals(3, ledger().findPendingBounces(List.of(sent.id(), other.id())).size());
+
+        assertTrue(ledger().clearPendingBounce(sent.id(), "bob@example.com"));
+        assertFalse(ledger().clearPendingBounce(sent.id(), "bob@example.com"));
+        assertEquals(List.of("carol@example.com"),
+                ledger().findPendingBounces(List.of(sent.id())).stream().map(ReplyRecipient::address).toList());
+
+        // A failed row that still waits for a decision is found by the reason too.
+        ledger().setNotice(sent.id(), "BOUNCE_UNVERIFIED", NOW);
+        ledger().transition(other.id(), State.SENT, State.SENT, null, null, "BOUNCE_UNVERIFIED: 5.1.1", false, NOW);
+        assertEquals(List.of(sent.id(), other.id()), ledger().findByIntegration("int-1", new IEmailMessageLedger.LedgerQuery(null, null, null,
+                "BOUNCE_UNVERIFIED", null, null, 10, null, false)).rows().stream().map(LedgerEntry::id).toList());
+        ledger().setNotice(sent.id(), null, NOW);
+        assertEquals(1, ledger().findByIntegration("int-1", new IEmailMessageLedger.LedgerQuery(null, null, null, "BOUNCE_UNVERIFIED", null, null,
+                10, null, false)).rows().size());
+    }
+
+    @Test
     @DisplayName("a notice stays with the row until the mail is done")
     default void noticeSurvivesTheOutcome() {
         LedgerEntry row = inbound("int-1", "<n1@example.com>", "alice@example.com", NOW);

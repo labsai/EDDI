@@ -211,17 +211,18 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
-    @DisplayName("mail to an address is stopped by its mail log row or by the address; a row with nothing to confirm is a 404")
+    @DisplayName("mail to an address is stopped by the address, or as a mail log row reports it; a row with nothing to confirm about it is a 404")
     void suppress() throws Exception {
         when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
-        when(support.suppress(ID, "row-1", null)).thenReturn(Optional.of("alice@example.com"));
-        when(support.suppress(ID, "row-2", null)).thenReturn(Optional.empty());
+        when(support.suppress(ID, "row-1", "alice@example.com")).thenReturn(Optional.of("alice@example.com"));
+        when(support.suppress(ID, "row-2", "alice@example.com")).thenReturn(Optional.empty());
 
-        var stopped = sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", null));
+        var stopped = sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", "alice@example.com"));
 
         assertEquals("example.com", stopped.domain());
         assertEquals(IEmailSuppressionStore.hash("alice@example.com"), stopped.addressHash());
-        assertThrows(NotFoundException.class, () -> sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-2", null)));
+        assertThrows(NotFoundException.class,
+                () -> sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-2", "alice@example.com")));
     }
 
     @Test
@@ -244,10 +245,13 @@ class RestChannelIntegrationStoreEmailTest {
                 "SEND: relay answered 401 for Authorization: Bearer hunter2secretTokenValue0123456789", Instant.parse("2026-11-17T10:00:00Z"),
                 Instant.parse("2026-11-17T10:00:01Z"), Instant.parse("2026-12-17T10:00:00Z"));
 
-        EmailLogView view = RestChannelIntegrationStore.logView(row);
+        EmailLogView view = RestChannelIntegrationStore.logView(row,
+                List.of(new IEmailMessageLedger.ReplyRecipient("row-2", ID, null, "carol@example.com", IEmailMessageLedger.RecipientRole.CC,
+                        row.createdAt(), row.expiresAt(), "5.1.1")));
 
         assertFalse(view.reason().contains("hunter2secret"), view.reason());
         assertEquals("SEND", view.reasonCategory());
+        assertEquals(List.of(new EmailLogView.Undelivered("carol@example.com", "5.1.1")), view.undelivered());
     }
 
     @Test

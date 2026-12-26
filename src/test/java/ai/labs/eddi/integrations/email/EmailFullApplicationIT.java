@@ -400,6 +400,7 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
         Response log = given().get("/channelstore/channels/" + conversationId + "/email-log?direction=OUT&reason=BOUNCE_UNVERIFIED&limit=10");
         assertEquals(200, log.statusCode(), log.asString());
         assertTrue(log.jsonPath().getList("rows.id").contains(reply.id()), log.asString());
+        assertEquals(List.of(frank), log.jsonPath().getList("rows.find { it.id == '" + reply.id() + "' }.undelivered.address"), log.asString());
 
         // Mail to the address goes on until somebody decides.
         String second = "<" + UUID.randomUUID() + "@" + SENDER_DOMAIN + ">";
@@ -408,12 +409,16 @@ public class EmailFullApplicationIT extends BaseIntegrationIT {
         awaitMail(frank, 2);
 
         String path = "/channelstore/channels/" + conversationId + "/email-suppressions";
-        Response stopped = given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id())).post(path);
+        assertEquals(400, given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id())).post(path).statusCode(), "which address?");
+        assertEquals(404, given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id(), "address", "other@" + SENDER_DOMAIN)).post(path)
+                .statusCode(), "nothing is reported about that one");
+        Map<String, String> confirmed = Map.of("logRowId", reply.id(), "address", frank);
+        Response stopped = given().contentType(ContentType.JSON).body(confirmed).post(path);
         assertEquals(200, stopped.statusCode(), stopped.asString());
         assertFalse(stopped.asString().contains(frank), "a hash, not the address: " + stopped.asString());
         assertEquals(before + 1, suppressions().size());
         assertEquals(State.FAILED, ledger.findByMessage(conversationId, Direction.OUT, eddiId).orElseThrow().state());
-        assertEquals(404, given().contentType(ContentType.JSON).body(Map.of("logRowId", reply.id())).post(path).statusCode(), "decided already");
+        assertEquals(404, given().contentType(ContentType.JSON).body(confirmed).post(path).statusCode(), "decided already");
 
         String third = "<" + UUID.randomUUID() + "@" + SENDER_DOMAIN + ">";
         supportUser.deliver(parse(signed(mail(frank, SUPPORT, "A third question", "Dear team hello once more", third, List.of()))));
