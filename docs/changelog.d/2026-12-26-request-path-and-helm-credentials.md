@@ -53,8 +53,8 @@
 
 ### What changed
 
-- An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens`. They were shown as `<REDACTED>`.
-- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`). Values that look like a secret by themselves stay masked under any name.
+- An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens` that holds no other credential word. They were shown as `<REDACTED>`.
+- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`), a `…Url` too, because such addresses often carry a login or a signature, and so does one with letters outside ASCII. Values that look like a secret by themselves stay masked under any name.
 - This holds in every approval view, because all of them show the same copy, and in the redacted JSON bodies of API calls. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
 - `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
 - See [pauseDetails shape](../hitl.md#pausedetails-shape).

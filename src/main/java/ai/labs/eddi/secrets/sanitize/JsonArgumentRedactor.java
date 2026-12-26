@@ -83,14 +83,18 @@ public final class JsonArgumentRedactor {
      * name nobody thought of masks its value.
      */
     private static final Pattern ABOUT_SOMETHING_ELSE = Pattern.compile("s?(?:address|contract|symbol|standard|network|chain|decimal|amount|"
-            + "balance|supply|holder|owner|name|type|kind|count|limit|budget|usage|price|cost|length|policy|expiry|expiration|url|izer|less|ary|"
+            + "balance|supply|holder|owner|name|type|kind|count|limit|budget|usage|price|cost|length|policy|expiry|expiration|izer|less|ary|"
             + "aries)s?+(?:address|name|type|symbol|count|limit|amount|\\d)*+");
 
     private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
 
-    /** {@code max_tokens}, {@code totalTokens}: a number there is a count. */
+    /**
+     * {@code max_tokens}, {@code totalTokens}: a number there is a count, unless
+     * the name holds another credential word.
+     */
     private static final Pattern TOKEN_COUNT = Pattern.compile(
-            "(?:max|min|total|num|number|count|prompt|completion|input|output|cache|reasoning|thinking|context|used|remaining).*tokens");
+            "(?:max|min|total|num|number|count|prompt|completion|input|output|cache|reasoning|thinking|context|used|remaining)"
+                    + "(?:(?!apikey|token|secret|password|authorization).)*+tokens");
 
     private JsonArgumentRedactor() {
     }
@@ -195,6 +199,9 @@ public final class JsonArgumentRedactor {
         for (String word : CREDENTIAL_WORDS) {
             int start = plain.lastIndexOf(word);
             end = start < 0 ? end : Math.max(end, start + word.length());
+        }
+        if (end >= 0 && !name.chars().allMatch(c -> c < 0x80)) {
+            return true; // the words around the credential cannot be read for sure
         }
         return end >= 0 && !ABOUT_SOMETHING_ELSE.matcher(plain.substring(end)).matches()
                 && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
