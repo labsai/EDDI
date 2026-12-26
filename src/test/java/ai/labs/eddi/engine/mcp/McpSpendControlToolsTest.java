@@ -177,9 +177,9 @@ class McpSpendControlToolsTest {
                 mine.expiresAtMillis(), null, null, null, null, "h");
         when(store.read("other")).thenReturn(Optional.of(othersChange));
         assertEquals("NOT_FOUND", json(admin.withdrawSpendControlChange("other", "r")).get("errorCode").asText());
-        verify(store, never()).compareAndSetStatus(eq("other"), any(), any());
+        verify(store, never()).compareAndSet(any(), any());
 
-        when(store.compareAndSetStatus(eq(id), eq(SpendControlChange.Status.PENDING), any())).thenReturn(true);
+        when(store.compareAndSet(any(), any())).thenReturn(true);
         assertEquals("WITHDRAWN", json(admin.withdrawSpendControlChange(id, "not needed")).get("status").asText());
 
         assertTrue(json(admin.listSpendControlChanges("applying", null)).has("changes"));

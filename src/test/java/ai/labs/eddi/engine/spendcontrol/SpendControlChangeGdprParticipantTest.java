@@ -26,7 +26,6 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +43,7 @@ class SpendControlChangeGdprParticipantTest {
                 mock(SpendControlAudit.class), new SimpleMeterRegistry(), true, Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC));
         var pseudonymizer = mock(GdprPseudonymizer.class);
         when(pseudonymizer.pseudonymFor("alice")).thenReturn(PSEUDONYM);
+        when(pseudonymizer.pseudonymFor("bob")).thenReturn("gdpr-erased:k1:other");
         participant = new SpendControlChangeGdprParticipant(service, pseudonymizer);
     }
 
@@ -86,11 +86,41 @@ class SpendControlChangeGdprParticipantTest {
     }
 
     @Test
-    @DisplayName("a change being applied right now fails the step, so the erasure is repeated")
+    @DisplayName("a proposal of somebody else stays pending when the person only saved the catalog before it")
+    void earlierUpdaterOnly() {
+        store.create(new SpendControlChange("others", Kind.MODEL_PRICES, Status.PENDING, null, 1L, null,
+                new ModelPriceCatalog(1, null, null, "alice", List.of()), null, List.of("price up"), List.of(), "reason", "bob", "mcp", NOW - 10,
+                NOW + 10_000, null, null, null, null, "hash"));
+
+        assertEquals(1, participant.erase("alice"));
+
+        SpendControlChange change = store.read("others").orElseThrow();
+        assertEquals(Status.PENDING, change.status());
+        assertEquals("bob", change.proposedBy());
+        assertEquals("reason", change.reason());
+        assertEquals(PSEUDONYM, change.proposedCatalog().updatedBy());
+    }
+
+    @Test
+    @DisplayName("two erasures of one change at the same moment replace both names")
+    void concurrentErasures() {
+        holds("both", Status.APPLIED, "alice", "bob", NOW - 5);
+        store.beforeReplace = () -> participant.erase("alice");
+
+        participant.erase("bob");
+
+        assertFalse(store.rows.toString().contains("alice"), store.rows.toString());
+        assertFalse(store.rows.toString().contains("bob"), store.rows.toString());
+    }
+
+    @Test
+    @DisplayName("a change being applied right now is rewritten too")
     void beingDecided() {
         holds("running", Status.APPLYING, "bob", "alice", NOW - 5);
 
-        assertThrows(IllegalStateException.class, () -> participant.erase("alice"));
+        assertEquals(1, participant.erase("alice"));
+        assertEquals(Status.APPLYING, store.read("running").orElseThrow().status());
+        assertFalse(store.rows.toString().contains("alice"));
     }
 
     @Test
