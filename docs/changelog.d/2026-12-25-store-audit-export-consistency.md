@@ -32,7 +32,11 @@
   Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
 - **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it
   names, before it creates any of its resources. An upgrade does the same for a workflow that exists already: nothing
-  in that workflow is changed, and the refusal names the field and what to do. The other workflows are upgraded.
+  in that workflow is changed, and the refusal names the field and what to do. The other workflows are upgraded. A
+  resource that is not written anyway, because the workflow has no step for it, does not hold the workflow back, and
+  neither does a credential this instance has its own value for. If the source's steps cannot be applied after all,
+  because a new resource could not be created, a workflow stored here with a hidden credential stays as it is; the
+  report names the resources that were already written.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.
 - Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.

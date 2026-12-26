@@ -57,6 +57,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -532,6 +533,129 @@ class UpgradeExecutorReviewFixesTest {
         assertTrue(result.failures().isEmpty(), "got: " + result.failures());
         verify(llmStore).updateLlm(eq(LLM_ID), eq(1), any());
         verify(workflowStore).updateWorkflow(eq(WF_ID), eq(1), any());
+    }
+
+    /**
+     * Upgrades a matched workflow whose source changes the LLM config and adds a
+     * knowledge base.
+     */
+    private UpgradeResult upgradeWithAddedStep(RagConfiguration added, WorkflowConfiguration targetConfig, Set<String> selected, IRagStore ragStore)
+            throws Exception {
+        givenAgentWith(List.of(workflowUri(WF_ID)));
+        when(workflowStore.readWorkflow(WF_ID, 1)).thenReturn(targetConfig);
+        lenient().when(workflowStore.updateWorkflow(anyString(), eq(1), any())).thenAnswer(call -> {
+            RedactionMarkerGuard.requireNone(call.getArgument(2));
+            return Response.ok().build();
+        });
+        when(jsonSerialization.deserialize(eq("{\"rag\":1}"), eq(RagConfiguration.class))).thenReturn(added);
+        WorkflowConfiguration sourceConfig = llmWorkflow("eeff112233445566aabbccdd");
+        sourceConfig.getWorkflowSteps().addAll(ragWorkflow().getWorkflowSteps());
+        var refs = WorkflowExtensions.scan(sourceConfig);
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, sourceConfig, Map.of(
+                refs.get(0).key(), new ExtensionSourceData("src-llm", "LLM", "langchain", "eddi://ai.labs.llm", "{\"model\":\"gpt-4\"}"),
+                refs.get(1).key(), new ExtensionSourceData("src-rag", "KB", "rag", "eddi://ai.labs.rag", "{\"rag\":1}")))));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.UPDATE, WF_ID, 1, "position", null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.UPDATE, LLM_ID, 1, "type", "{}", "{}", 0),
+                new ResourceDiff("src-rag", "rag", "KB", DiffAction.CREATE, null, null, null, null, null, 0)));
+        return withStoresInCdi(Map.of(IRagStore.class, ragStore), () -> executor.executeUpgrade(source, AGENT_ID, selected, null));
+    }
+
+    private static RagConfiguration ragWithHiddenCredential() {
+        var rag = new RagConfiguration();
+        rag.setEmbeddingParameters(new LinkedHashMap<>(Map.of("apiKey", ConfigSecretRedactor.REDACTED)));
+        return rag;
+    }
+
+    private static WorkflowConfiguration storedWithHiddenCredential() {
+        WorkflowConfiguration config = llmWorkflow(LLM_ID);
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", ConfigSecretRedactor.REDACTED);
+        return config;
+    }
+
+    @Test
+    @DisplayName("a hidden credential in an added resource that has no step to go to does not hold the workflow back")
+    void unplaceableExtensionDoesNotHoldTheWorkflowBack() throws Exception {
+        var ragStore = mock(IRagStore.class);
+
+        // The workflow is left out, so its new step is not added.
+        UpgradeResult result = upgradeWithAddedStep(ragWithHiddenCredential(), llmWorkflow(LLM_ID), Set.of("src-llm", "src-rag"), ragStore);
+
+        verify(llmStore).updateLlm(eq(LLM_ID), eq(1), any());
+        verify(workflowStore).updateWorkflow(eq(WF_ID), eq(1), any());
+        verify(ragStore, never()).create(any());
+        assertEquals(1, result.failures().size(), "got: " + result.failures());
+        assertTrue(result.failures().getFirst().reason().contains("no step to put it in"), "got: " + result.failures());
+    }
+
+    @Test
+    @DisplayName("a hidden credential in an added resource that gets a step holds the workflow back")
+    void placeableExtensionHoldsTheWorkflowBack() throws Exception {
+        var ragStore = mock(IRagStore.class);
+
+        UpgradeResult result = upgradeWithAddedStep(ragWithHiddenCredential(), llmWorkflow(LLM_ID), null, ragStore);
+
+        verify(ragStore, never()).create(any());
+        assertNothingWritten(result);
+    }
+
+    @Test
+    @DisplayName("steps from the source replace a stored workflow with a hidden credential")
+    void adoptedStepsReplaceAStoredHiddenCredential() throws Exception {
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.create(any())).thenReturn(resourceIdAt("ff112233445566aabbccddee", 1));
+
+        UpgradeResult result = upgradeWithAddedStep(new RagConfiguration(), storedWithHiddenCredential(), null, ragStore);
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        verify(workflowStore).updateWorkflow(eq(WF_ID), eq(1), any());
+    }
+
+    @Test
+    @DisplayName("when an added resource cannot be created, a stored workflow with a hidden credential is left alone, and the report says so")
+    void storedHiddenCredentialIsNotWrittenBack() throws Exception {
+        var ragStore = mock(IRagStore.class);
+        when(ragStore.create(any())).thenThrow(new IllegalStateException("database down"));
+
+        UpgradeResult result = upgradeWithAddedStep(new RagConfiguration(), storedWithHiddenCredential(), null, ragStore);
+
+        verify(workflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+        verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), any());
+        String reason = result.failures().getLast().reason();
+        assertTrue(reason.contains("the workflow itself was not changed"), reason);
+        assertTrue(reason.contains("apiKey"), reason);
+        assertTrue(reason.contains(LLM_ID + "?version=2"), reason);
+        assertTrue(reason.contains("run the upgrade again"), reason);
+    }
+
+    @Test
+    @DisplayName("a hidden credential that this instance has a value for does not hold the workflow back")
+    void credentialKnownHereDoesNotHoldTheWorkflowBack() throws Exception {
+        var mapper = new ObjectMapper();
+        when(jsonSerialization.deserialize(anyString())).thenAnswer(call -> mapper.readValue(call.<String>getArgument(0), Object.class));
+        when(jsonSerialization.serialize(any())).thenAnswer(call -> mapper.writeValueAsString(call.getArgument(0)));
+        when(jsonSerialization.deserialize(anyString(), eq(LlmConfiguration.class)))
+                .thenAnswer(call -> mapper.readValue(call.<String>getArgument(0), LlmConfiguration.class));
+        String llm = "{\"tasks\":[{\"id\":\"t\",\"parameters\":{\"apiKey\":\"%s\"}}]}";
+        givenAgentWith(List.of(workflowUri(WF_ID)));
+        when(workflowStore.readWorkflow(WF_ID, 1)).thenReturn(llmWorkflow(LLM_ID));
+        when(workflowStore.updateWorkflow(anyString(), eq(1), any())).thenReturn(Response.ok().build());
+        WorkflowConfiguration sourceConfig = llmWorkflow("eeff112233445566aabbccdd");
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, sourceConfig,
+                Map.of(WorkflowExtensions.scan(sourceConfig).getFirst().key(), new ExtensionSourceData("src-llm", "LLM", "langchain",
+                        "eddi://ai.labs.llm", llm.formatted(ConfigSecretRedactor.REDACTED))))));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", DiffAction.SKIP, WF_ID, 1, "position", null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.UPDATE, LLM_ID, 1, "type", null, llm.formatted("${vault:here}"), 0)));
+
+        UpgradeResult result = withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        var stored = ArgumentCaptor.forClass(LlmConfiguration.class);
+        verify(llmStore).updateLlm(eq(LLM_ID), eq(1), stored.capture());
+        assertEquals("${vault:here}", stored.getValue().tasks().getFirst().getParameters().get("apiKey"));
     }
 
     @Test
