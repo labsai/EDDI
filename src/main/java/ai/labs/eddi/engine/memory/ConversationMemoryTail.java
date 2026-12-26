@@ -30,10 +30,13 @@ import java.util.List;
  * spend (inside {@link #conversationCost()}) are carried</li>
  * <li>{@code hitlPendingToolCalls}: possibly without the resume machinery —
  * {@code chatTranscriptJson}, {@code gatingAssistantMessageJson},
- * {@code traceSoFar}, {@code fingerprint} and each call's {@code argumentsRaw}.
- * No read surface serves those (the simple projection copies an allow-list
- * without them, and the approver projection nulls them), and the frozen
- * transcript is often the largest field of a paused document</li>
+ * {@code traceSoFar}, {@code fingerprint} and {@code planNonce}. No read
+ * surface serves those (the simple projection copies an allow-list without
+ * them, and the approver projection nulls them), and the frozen transcript is
+ * often the largest field of a paused document. Each call's
+ * {@code argumentsRaw} is here, because what an approver is shown is derived
+ * from it ({@link ai.labs.eddi.engine.hitl.HitlToolCallPreview}); it is never
+ * served</li>
  * </ul>
  * A store that has no cheaper read may hand back the full snapshot through
  * {@link #ofFullSnapshot} — every consumer therefore reads only the LAST
