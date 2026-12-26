@@ -933,9 +933,10 @@ author marks existed are refused too, unless
 **What remains.** An approval vouches for the documents as they were saved. An
 approved agent whose other call takes its target from a `${vars:…}` value or a
 prompt snippet still follows a later change to that value by anyone who may edit
-it. And for an agent called by another agent, the calling agent's other workflows
-are judged by the `${caller:token}` rule, which counts only workflows that run a
-caller-token configuration. The rule for one's own account trusts the person to
+it. The same holds for an MCP server's or A2A peer's `apiKey` in an approved
+document: only an administrator may store a variable that holds a connection, but
+the variable the key names may be pointed at such a variable by its editors. The
+connection's `baseUrlAllowlist` applies as always. The rule for one's own account trusts the person to
 have looked at what they save: someone who saves a copy of another person's agent
 and chats with it uses their own account in it.
 
