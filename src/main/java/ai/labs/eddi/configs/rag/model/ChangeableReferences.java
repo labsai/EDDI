@@ -15,18 +15,20 @@ import java.util.regex.Pattern;
 public final class ChangeableReferences {
 
     /**
-     * References that only an administrator or a connection's owner can repoint.
+     * References that only an administrator or a connection's owner can repoint, as
+     * their resolvers read them ({@code SecretReference},
+     * {@code ConnectionReference}) in a value that is no template.
      */
-    private static final Pattern CREDENTIAL_REFERENCE = Pattern
-            .compile("\\$\\{\\s*(?:vault|eddivault|connection)\\s*:[^}$]*}");
+    private static final Pattern CREDENTIAL_REFERENCE = Pattern.compile("\\$\\{(?:vault|eddivault|connection):[^}$]+}");
 
     /**
-     * The same as a template sees them, with or without the leading {@code $}, and
-     * the caller's own token: all resolved after templating, by their owners' own
-     * rules.
+     * The same in a template, with or without the leading {@code $}, and the
+     * caller's own identity: all resolved after templating, by their owners' own
+     * rules. Only a plain name: with a blank or an operator the template engine
+     * reads an expression, whose value the conversation can decide.
      */
     private static final Pattern RESOLVED_REFERENCE = Pattern
-            .compile("\\$?\\{\\s*(?:vault|eddivault|connection|caller)\\s*:[^}$]*}");
+            .compile("\\$?\\{(?:(?:vault|eddivault|connection):[\\p{L}\\p{N}_./@-]+|caller:(?:token|userId))}");
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{(?=[^\\s\"'{}])");
 
@@ -54,6 +56,6 @@ public final class ChangeableReferences {
      * are not: what they resolve to is their owner's to change.
      */
     public static boolean isFilledIn(String value) {
-        return value != null && PLACEHOLDER.matcher(RESOLVED_REFERENCE.matcher(value).replaceAll("")).find();
+        return value != null && PLACEHOLDER.matcher(RESOLVED_REFERENCE.matcher(value).replaceAll("x")).find();
     }
 }

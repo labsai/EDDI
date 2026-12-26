@@ -394,6 +394,11 @@ class AgentChainReaderTest {
         chain.put(LLM, 1, llmWith("baseUrl", "https://{properties.host}/v1"));
         assertEquals("baseUrl", chain.read(1).obstacle().setting());
 
+        for (String expression : List.of("{vault : context.url}", "{vault:x ? context.url : ''}", "${connection:crm ?: context.url}")) {
+            chain.put(LLM, 1, llmWith("baseUrl", expression));
+            assertEquals("baseUrl", chain.read(1).obstacle().setting(), expression);
+        }
+
         chain.put(LLM, 1, llm(parameters()));
         chain.put(API, 1, apiCalls("https://{context.host}"));
         var obstacle = chain.read(1).obstacle();

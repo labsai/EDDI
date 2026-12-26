@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.configs.rag.approvals;
 
-import ai.labs.eddi.configs.rag.approvals.NamedValue.Kind;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
 import ai.labs.eddi.modules.llm.impl.LlmTask;
