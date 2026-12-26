@@ -4099,7 +4099,7 @@
     "humanPrincipalIdHint": "L'identité autorisée à soumettre les interventions de ce membre — la discussion se met en pause et attend lorsque c'est à son tour de parler.",
     "humanPrincipalIdPlaceholder": "Identifiant de connexion/principal de l'utilisateur",
     "humanTurnSettingsHint": "La discussion se met en pause et attend lorsque c'est le tour d'un membre humain de parler. Choisissez ce qui se passe s'il ne répond pas à temps.",
-    "humanSharedDiscussionHint": "Lorsqu'un membre humain autre que la personne qui lance la discussion y participe, les agents n'y utilisent ni la bibliothèque de documents personnelle, ni les souvenirs personnels, ni les comptes liés de cette personne. Les fichiers partagés dans la discussion et les souvenirs de groupe restent disponibles.",
+    "humanSharedDiscussionHint": "Lorsqu'un membre humain autre que la personne qui lance la discussion y participe, les agents n'y utilisent ni la bibliothèque de documents personnelle, ni les souvenirs personnels, ni les comptes liés de cette personne. Les fichiers partagés dans la discussion et les souvenirs de groupe restent disponibles. Il en va de même lorsque le groupe désigne une autre personne pour trancher une égalité de vote ou pour répondre aux escalades du facilitateur.",
     "humanTurnSettingsTitle": "Paramètres du tour des membres humains",
     "humanTurnTimeoutInvalid": "Saisissez un nombre supérieur à zéro.",
     "humanTurnTimeoutLabel": "Délai par tour",

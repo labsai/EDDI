@@ -3857,7 +3857,7 @@
     "humanPrincipalId": "Principal ID",
     "humanPrincipalIdPlaceholder": "The user's login/principal id",
     "humanTurnSettingsHint": "The discussion pauses and waits when it's a human member's turn to speak. Choose what happens if they don't respond in time.",
-    "humanSharedDiscussionHint": "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work.",
+    "humanSharedDiscussionHint": "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work. The same applies when the group names somebody else to decide a tied vote or to answer the facilitator's escalations.",
     "humanPrincipalIdHint": "The identity that may submit this member's turns — the discussion pauses and waits for them when it's their turn to speak.",
     "modelPlaceholder": "e.g. {{model}}",
     "stepTemplate": "Preset",

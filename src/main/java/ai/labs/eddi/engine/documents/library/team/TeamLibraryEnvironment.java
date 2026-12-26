@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
@@ -167,9 +168,10 @@ public class TeamLibraryEnvironment {
 
     /**
      * Whether somebody other than the discussion's starter reads it: a HUMAN member
-     * who is not the starter, or a roster that cannot be read. What such a turn
-     * produces is not for the starter alone, so nothing that is the starter's own
-     * may go into it.
+     * who is not the starter, somebody else the group names to break a tie or to
+     * answer a facilitator's escalation, or a roster that cannot be read. What such
+     * a turn produces is not for the starter alone, so nothing that is the
+     * starter's own may go into it.
      */
     public static boolean sharedWithOtherHumans(GroupFacts group) {
         return group != null && (group.rosterUnreadable() || (group.humanMemberIds() != null
@@ -314,12 +316,13 @@ public class TeamLibraryEnvironment {
      * those its group configuration declares (the principal ids in
      * {@code agentId}), as it is stored now and as the running discussion was
      * started with, those recruited into it at runtime, and those recorded as
-     * having been asked for a turn — and, for a discussion started from another one
-     * (a nested sub-group, a delegation), the same of every discussion up that
-     * chain together with its starter, since the result goes back there. A
-     * configuration or a discussion up the chain that cannot be read marks the
-     * roster unreadable: the discussion is then treated as having a member outside
-     * the team.
+     * having been asked for a turn —, the people that configuration names to be
+     * asked without being members ({@link GroupGapsValidation#peopleWhoMayBeAsked})
+     * and, for a discussion started from another one (a nested sub-group, a
+     * delegation), the same of every discussion up that chain together with its
+     * starter, since the result goes back there. A configuration or a discussion up
+     * the chain that cannot be read marks the roster unreadable: the discussion is
+     * then treated as having a member outside the team.
      */
     private Roster roster(String groupConversationId, GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
@@ -354,7 +357,8 @@ public class TeamLibraryEnvironment {
     }
 
     /**
-     * Adds the HUMAN members of one discussion to {@code humans}.
+     * Adds the people who read one discussion besides its starter to
+     * {@code humans}.
      *
      * @return whether its group configuration could not be read
      */
@@ -370,7 +374,7 @@ public class TeamLibraryEnvironment {
             if (config == null) {
                 unreadable = true;
             } else {
-                addHumans(humans, config.getMembers());
+                addConfigured(humans, config);
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
@@ -383,11 +387,20 @@ public class TeamLibraryEnvironment {
             liveDiscussions.get().get(groupConversationId).ifPresent(running -> {
                 addJoined(humans, running);
                 if (running.getGoverningConfig() != null) {
-                    addHumans(humans, running.getGoverningConfig().getMembers());
+                    addConfigured(humans, running.getGoverningConfig());
                 }
             });
         }
         return unreadable;
+    }
+
+    /**
+     * The HUMAN members a configuration declares, and the people it names who may
+     * be asked about the discussion without being members.
+     */
+    private static void addConfigured(Set<String> humans, AgentGroupConfiguration config) {
+        addHumans(humans, config.getMembers());
+        humans.addAll(GroupGapsValidation.peopleWhoMayBeAsked(config));
     }
 
     private static void addJoined(Set<String> humans, GroupConversation discussion) {

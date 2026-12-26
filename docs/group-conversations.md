@@ -435,9 +435,17 @@ roster like any agent, but their turn **pauses the discussion**
 A member agent's conversation belongs to the person who started the discussion. As long as that person is the
 only human in it, the agent works for them as in a private chat. Once **another person reads the discussion**
 — the group has a HUMAN member who is not the starter (configured, recruited at runtime, or recorded as asked
-for a turn), or its roster cannot be read — whatever the agent says is read by that person, and what that
-person writes is part of the agent's prompt. From then on a member's turn uses nothing that is the starter's
-own:
+for a turn), it names somebody else who may be asked about the discussion (next paragraph), or its roster
+cannot be read — whatever the agent says is read by that person, and what that person writes is part of the
+agent's prompt. From then on a member's turn uses nothing that is the starter's own (table below).
+
+**People the group names without making them members** count from the start of the discussion, because the
+question they are asked is written from what was said: the facilitator's `escalateTo` while `ESCALATE_HUMAN`
+is one of its `allowedMoves`, and the person who [decides a tie](group-human-decisions.md) of a
+`HUMAN_DECIDES` vote. So **a group with such a person runs without the starter's personal memories, library
+and linked accounts**, also when nobody is ever asked, unless that person is the starter. To keep them, leave
+out the move or choose another tie policy. People who approve a phase or a tool call are not named in the
+group's configuration (it is a role) and do not make a discussion shared, as in a 1:1 chat.
 
 | The starter's own | In a shared discussion | What still works |
 | --- | --- | --- |
@@ -522,7 +530,9 @@ arithmetic, roster, entry counts, capped excerpts, *never the full transcript*
 - `ESCALATE_HUMAN` — pauses the discussion (`AWAITING_HUMAN_INPUT`) for the
   configured `escalateTo` principal with the facilitator's question, riding
   I6's pending-input machinery whole; the answer records as a peer-visible
-  `FOLLOW_UP` and the discussion resumes.
+  `FOLLOW_UP` and the discussion resumes. While the move is allowed, that person
+  counts as a [reader of the discussion](#discussions-other-people-take-part-in)
+  from its start.
 
 **Bounds and honesty.** The consult itself is a real LLM turn (counted, cost
 on the I1 ledger, skipped once either budget is gone). Executed non-CONTINUE

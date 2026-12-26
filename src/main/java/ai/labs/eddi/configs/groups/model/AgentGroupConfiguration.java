@@ -1168,7 +1168,12 @@ public class AgentGroupConfiguration {
      *            they are recorded, not budgeted
      * @param escalateTo
      *            principal id that {@link FacilitatorMove#ESCALATE_HUMAN} pauses
-     *            for — required at save time when that move is allowed
+     *            for — required at save time when that move is allowed. They are
+     *            shown a question written from the transcript, so while the move is
+     *            allowed the discussion counts as one other people read from its
+     *            start, unless they started it themselves: its member agents then
+     *            use nothing that is the starter's own (personal memories, library,
+     *            linked accounts)
      */
     public record FacilitatorConfig(boolean enabled, String agentId, List<FacilitatorMove> allowedMoves,
             FacilitatorCheckpoint checkAfter, int maxMovesPerDiscussion, String escalateTo) {

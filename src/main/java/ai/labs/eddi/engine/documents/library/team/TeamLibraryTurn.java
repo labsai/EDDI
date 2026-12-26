@@ -60,7 +60,9 @@ public final class TeamLibraryTurn {
      * @param groupSpaceId
      *            the space the group configuration is filed in, or {@code null}
      * @param humanMemberIds
-     *            the HUMAN members' user ids; {@code null} counts as none
+     *            the user ids of the HUMAN members and of the people the group
+     *            names to be asked (tie-break decider, escalation); {@code null}
+     *            counts as none
      * @param cadenceRun
      *            whether the discussion is a standing team's cadence run
      * @param rosterUnreadable

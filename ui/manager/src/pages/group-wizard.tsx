@@ -1757,7 +1757,7 @@ function MembersStep({
           <p className="mt-1 text-xs text-muted-foreground" data-testid="human-shared-discussion-hint">
             {t(
               "groupWizard.humanSharedDiscussionHint",
-              "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work.",
+              "When a human member other than the person who starts the discussion takes part, the agents do not use the starter's personal document library, personal memories or linked accounts there. Files shared into the discussion and group memories still work. The same applies when the group names somebody else to decide a tied vote or to answer the facilitator's escalations.",
             )}
           </p>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">

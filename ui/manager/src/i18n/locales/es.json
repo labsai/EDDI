@@ -4099,7 +4099,7 @@
     "humanPrincipalIdHint": "La identidad que puede enviar los turnos de este miembro — la discusión se pausa y espera cuando le toca hablar.",
     "humanPrincipalIdPlaceholder": "ID de inicio de sesión/principal del usuario",
     "humanTurnSettingsHint": "La discusión se pausa y espera cuando le toca hablar a un miembro humano. Elija qué ocurre si no responde a tiempo.",
-    "humanSharedDiscussionHint": "Cuando participa un miembro humano distinto de quien inicia la discusión, los agentes no usan allí la biblioteca de documentos personal, los recuerdos personales ni las cuentas vinculadas de quien la inició. Los archivos compartidos en la discusión y los recuerdos del grupo siguen funcionando.",
+    "humanSharedDiscussionHint": "Cuando participa un miembro humano distinto de quien inicia la discusión, los agentes no usan allí la biblioteca de documentos personal, los recuerdos personales ni las cuentas vinculadas de quien la inició. Los archivos compartidos en la discusión y los recuerdos del grupo siguen funcionando. Lo mismo ocurre cuando el grupo designa a otra persona para decidir un empate en una votación o para responder a los escalamientos del facilitador.",
     "humanTurnSettingsTitle": "Configuración del turno de miembros humanos",
     "humanTurnTimeoutInvalid": "Introduce un número mayor que cero.",
     "humanTurnTimeoutLabel": "Tiempo de espera por turno",

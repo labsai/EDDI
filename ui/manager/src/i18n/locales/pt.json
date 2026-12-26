@@ -4099,7 +4099,7 @@
     "humanPrincipalIdHint": "A identidade que pode enviar as intervenções deste membro — a discussão pausa e aguarda quando chega a sua vez de falar.",
     "humanPrincipalIdPlaceholder": "ID de login/principal do utilizador",
     "humanTurnSettingsHint": "A discussão pausa e aguarda quando chega a vez de um membro humano falar. Escolha o que acontece se não responderem a tempo.",
-    "humanSharedDiscussionHint": "Quando participa um membro humano que não é a pessoa que inicia a discussão, os agentes não usam ali a biblioteca de documentos pessoal, as memórias pessoais nem as contas vinculadas de quem a iniciou. Os arquivos compartilhados na discussão e as memórias do grupo continuam funcionando.",
+    "humanSharedDiscussionHint": "Quando participa um membro humano que não é a pessoa que inicia a discussão, os agentes não usam ali a biblioteca de documentos pessoal, as memórias pessoais nem as contas vinculadas de quem a iniciou. Os arquivos compartilhados na discussão e as memórias do grupo continuam funcionando. O mesmo vale quando o grupo designa outra pessoa para decidir um empate na votação ou para responder às escalações do facilitador.",
     "humanTurnSettingsTitle": "Definições da vez do membro humano",
     "humanTurnTimeoutInvalid": "Informe um número maior que zero.",
     "humanTurnTimeoutLabel": "Tempo limite do turno",

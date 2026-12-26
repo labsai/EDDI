@@ -11,9 +11,18 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorMove;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TiePolicy;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.VoteConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
@@ -184,6 +193,65 @@ class TeamLibraryEnvironmentTest {
         discussion.getDynamicMembers().add(new GroupMember("dave", "Dave", 3, null, MemberType.HUMAN));
         discussion.setHumanMemberIds(List.of("erin"));
         assertEquals(List.of("dave", "erin"), env.group(GC).orElseThrow().humanMemberIds());
+    }
+
+    private static FacilitatorConfig facilitator(boolean enabled, FacilitatorMove move, String escalateTo) {
+        return new FacilitatorConfig(enabled, "facilitator-1", List.of(FacilitatorMove.CONTINUE, move), null, 3, escalateTo);
+    }
+
+    private static DiscussionPhase vote(TiePolicy tiePolicy, HumanTieBreakConfig tieBreak) {
+        return new DiscussionPhase("Vote", PhaseType.VOTE, "ALL", TurnOrder.PARALLEL, ContextScope.NONE, false, null, 1, false, null, false,
+                new VoteConfig(null, null, null, 0.5, null, false, tiePolicy, tieBreak), null);
+    }
+
+    @Test
+    void whoeverTheFacilitatorMayEscalateTo_readsFromTheStart() throws Exception {
+        var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        when(groups.read(GROUP, 1)).thenReturn(config);
+
+        config.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        assertEquals(List.of("erin"), env.group(GC).orElseThrow().humanMemberIds(), "nobody has been asked yet");
+        assertTrue(env.isShared(GC));
+
+        config.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "alice"));
+        assertFalse(env.isShared(GC), "the starter answers their own discussion's questions");
+        config.setFacilitator(facilitator(true, FacilitatorMove.CALL_VOTE, "erin"));
+        assertFalse(env.isShared(GC), "a move that is not allowed asks nobody");
+        config.setFacilitator(facilitator(false, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        assertFalse(env.isShared(GC), "a facilitator that is off asks nobody");
+    }
+
+    @Test
+    void whoeverDecidesATie_readsFromTheStart() throws Exception {
+        var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        when(groups.read(GROUP, 1)).thenReturn(config);
+
+        config.setPhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("erin", null, null))));
+        assertEquals(List.of("erin"), env.group(GC).orElseThrow().humanMemberIds());
+        assertTrue(env.isShared(GC));
+
+        config.setPhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("alice", null, null))));
+        assertFalse(env.isShared(GC), "the starter decides");
+        config.setPhases(List.of(vote(TiePolicy.NO_DECISION, new HumanTieBreakConfig("erin", null, null))));
+        assertFalse(env.isShared(GC), "nobody is asked under another tie policy");
+    }
+
+    @Test
+    void thePeopleARunningDiscussionWasStartedWith_countAfterTheStoredGroupDroppedThem() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        var running = new GroupConversation();
+        running.setId(GC);
+        registry.register(running);
+        assertFalse(env.isShared(GC));
+
+        var governing = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        governing.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        governing.setPhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("frank", null, null))));
+        running.setGoverningConfig(governing);
+        assertEquals(List.of("erin", "frank"), env.group(GC).orElseThrow().humanMemberIds());
+        assertTrue(env.isShared(GC));
     }
 
     @Test

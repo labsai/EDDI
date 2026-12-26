@@ -3800,7 +3800,7 @@
     "humanPrincipalIdHint": "Die Identität, die die Beiträge dieses Mitglieds einreichen darf — die Diskussion pausiert und wartet, wenn es an der Reihe ist.",
     "humanPrincipalIdPlaceholder": "Login-/Principal-ID des Benutzers",
     "humanTurnSettingsHint": "Die Diskussion pausiert und wartet, wenn ein menschliches Mitglied an der Reihe ist. Legen Sie fest, was passiert, wenn keine rechtzeitige Antwort erfolgt.",
-    "humanSharedDiscussionHint": "Nimmt ein menschliches Mitglied teil, das die Diskussion nicht selbst gestartet hat, verwenden die Agenten dort weder die persönliche Dokumentenbibliothek noch die persönlichen Erinnerungen oder verknüpften Konten der startenden Person. In die Diskussion geteilte Dateien und Gruppenerinnerungen funktionieren weiterhin.",
+    "humanSharedDiscussionHint": "Nimmt ein menschliches Mitglied teil, das die Diskussion nicht selbst gestartet hat, verwenden die Agenten dort weder die persönliche Dokumentenbibliothek noch die persönlichen Erinnerungen oder verknüpften Konten der startenden Person. In die Diskussion geteilte Dateien und Gruppenerinnerungen funktionieren weiterhin. Dasselbe gilt, wenn die Gruppe eine andere Person benennt, die bei Stimmengleichheit entscheidet oder Rückfragen des Facilitators beantwortet.",
     "humanTurnSettingsTitle": "Einstellungen für Züge menschlicher Mitglieder",
     "humanTurnTimeoutInvalid": "Gib eine Zahl größer als null ein.",
     "humanTurnTimeoutLabel": "Timeout pro Beitrag",

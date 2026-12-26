@@ -6,6 +6,8 @@ package ai.labs.eddi.configs.groups.validation;
 
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorConfig;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.FacilitatorMove;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
@@ -21,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Save-time rules for the group capabilities that put a human where the engine
@@ -152,5 +155,38 @@ public final class GroupGapsValidation {
                         .filter(m -> m.memberType() == MemberType.HUMAN && m.agentId() != null && !m.agentId().isBlank())
                         .toList();
         return humans.size() == 1 ? humans.getFirst().agentId() : null;
+    }
+
+    /**
+     * The people the configuration names as somebody who may be asked about a
+     * discussion without being a member of it: the facilitator's
+     * {@code escalateTo}, while {@code ESCALATE_HUMAN} is a move it may make, and
+     * whoever decides a tie of a {@code HUMAN_DECIDES} vote
+     * ({@link #resolveDecider}). Either is shown a question written from the
+     * transcript, so they count as readers of the discussion from its start. Only
+     * explicit phases are read: no preset style expands to that tie policy.
+     */
+    public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config) {
+        var people = new LinkedHashSet<String>();
+        if (config == null) {
+            return people;
+        }
+        FacilitatorConfig facilitator = config.getFacilitator();
+        if (facilitator != null && facilitator.enabled() && facilitator.allowedMoves().contains(FacilitatorMove.ESCALATE_HUMAN)
+                && facilitator.escalateTo() != null && !facilitator.escalateTo().isBlank()) {
+            people.add(facilitator.escalateTo());
+        }
+        if (config.getPhases() != null) {
+            for (DiscussionPhase phase : config.getPhases()) {
+                if (phase != null && phase.type() == PhaseType.VOTE && phase.voteConfig() != null
+                        && phase.voteConfig().tiePolicy() == TiePolicy.HUMAN_DECIDES) {
+                    String decider = resolveDecider(phase.voteConfig().humanTieBreak(), config);
+                    if (decider != null) {
+                        people.add(decider);
+                    }
+                }
+            }
+        }
+        return people;
     }
 }
