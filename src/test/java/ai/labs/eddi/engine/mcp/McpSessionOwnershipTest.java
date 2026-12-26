@@ -46,7 +46,7 @@ class McpSessionOwnershipTest {
     @BeforeEach
     void setUp() {
         meters = new SimpleMeterRegistry();
-        ownership = new McpSessionOwnership(true, true, "/mcp", Duration.ofMinutes(30), meters);
+        ownership = new McpSessionOwnership(true, true, "/mcp", "/", Duration.ofMinutes(30), meters);
     }
 
     /** One request, with the response it would get. */
@@ -312,6 +312,44 @@ class McpSessionOwnershipTest {
     }
 
     @Test
+    @DisplayName("under an HTTP root path the endpoint is checked all the same: another account is refused, the owner is served")
+    void endpointBelowAnHttpRootPath() {
+        ownership = new McpSessionOwnership(true, true, "mcp/", "/eddi/", Duration.ofMinutes(30), meters);
+        Exchange opening = new Exchange(HttpMethod.POST, "/eddi/mcp", "alice", null);
+        ownership.handle(opening.context);
+        opening.answerWithSession(SESSION);
+
+        Exchange foreign = new Exchange(HttpMethod.POST, "/eddi/mcp", "mallory", SESSION);
+        ownership.handle(foreign.context);
+        foreign.assertNotFound();
+
+        Exchange foreignLegacy = new Exchange(HttpMethod.POST, "/eddi/mcp/messages/" + SESSION, "mallory", null);
+        ownership.handle(foreignLegacy.context);
+        foreignLegacy.assertNotFound();
+
+        Exchange own = new Exchange(HttpMethod.POST, "/eddi/mcp", "alice", SESSION);
+        ownership.handle(own.context);
+        own.assertPassedOn();
+
+        // The owner's termination on the prefixed root ends the record.
+        Exchange end = new Exchange(HttpMethod.DELETE, "/eddi/mcp", "alice", SESSION);
+        ownership.handle(end.context);
+        end.answerWithStatus(200);
+        Exchange after = new Exchange(HttpMethod.POST, "/eddi/mcp", "alice", SESSION);
+        ownership.handle(after.context);
+        after.assertNotFound();
+
+        // The unprefixed spelling is not a way around it, and other paths pass.
+        open("alice", "another-session");
+        Exchange unprefixed = new Exchange(HttpMethod.POST, "/mcp", "mallory", "another-session");
+        ownership.handle(unprefixed.context);
+        unprefixed.assertNotFound();
+        Exchange elsewhere = new Exchange(HttpMethod.POST, "/eddi/mcpx", "mallory", "another-session");
+        ownership.handle(elsewhere.context);
+        elsewhere.assertPassedOn();
+    }
+
+    @Test
     @DisplayName("paths outside the MCP endpoint are not looked at")
     void otherPathsPass() {
         Exchange other = new Exchange(HttpMethod.POST, "/mcpx", "mallory", SESSION);
@@ -328,8 +366,8 @@ class McpSessionOwnershipTest {
     void registeredOnlyWhenItCanTellCallersApart() {
         Filters filters = mock(Filters.class);
 
-        new McpSessionOwnership(false, true, "/mcp", Duration.ofMinutes(30), meters).register(filters);
-        new McpSessionOwnership(true, false, "/mcp", Duration.ofMinutes(30), meters).register(filters);
+        new McpSessionOwnership(false, true, "/mcp", "/", Duration.ofMinutes(30), meters).register(filters);
+        new McpSessionOwnership(true, false, "/mcp", "/", Duration.ofMinutes(30), meters).register(filters);
         verify(filters, never()).register(any(), anyInt());
 
         ownership.register(filters);

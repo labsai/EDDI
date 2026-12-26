@@ -21,6 +21,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -83,7 +84,9 @@ public class McpSessionOwnership {
     private static final String NOT_FOUND_BODY = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"Session not found\"},\"id\":null}";
 
     private final boolean active;
+    /** The MCP endpoint's path as configured, and the same below the HTTP root. */
     private final String rootPath;
+    private final String prefixedRootPath;
     private final String messagesPrefix;
     private final Cache<String, String> owners;
     private final Counter refused;
@@ -92,15 +95,48 @@ public class McpSessionOwnership {
     public McpSessionOwnership(@ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled,
             @ConfigProperty(name = "eddi.mcp.bind-sessions-to-caller", defaultValue = "true") boolean bindSessions,
             @ConfigProperty(name = "quarkus.mcp.server.http.root-path", defaultValue = "/mcp") String rootPath,
+            @ConfigProperty(name = "quarkus.http.root-path", defaultValue = "/") String httpRootPath,
             @ConfigProperty(name = "quarkus.mcp.server.connection-idle-timeout", defaultValue = "30m") Duration idleTimeout,
             MeterRegistry meterRegistry) {
         this.active = authorizationEnabled && bindSessions;
-        String root = rootPath == null || rootPath.isBlank() ? "/mcp" : rootPath.strip();
-        this.rootPath = root.length() > 1 && root.endsWith("/") ? root.substring(0, root.length() - 1) : root;
+        this.rootPath = segmentPath(rootPath, "/mcp");
+        // The router sees the whole path, so under quarkus.http.root-path=/eddi the
+        // endpoint is /eddi/mcp. Both spellings are matched: a request that reaches
+        // the endpoint by either must not pass unchecked.
+        String httpRoot = segmentPath(httpRootPath, "");
+        this.prefixedRootPath = httpRoot.isEmpty() ? this.rootPath : httpRoot + this.rootPath;
         this.messagesPrefix = this.rootPath + "/messages/";
         Duration keep = (idleTimeout == null || idleTimeout.isNegative() || idleTimeout.isZero() ? Duration.ofMinutes(30) : idleTimeout).plus(MARGIN);
         this.owners = Caffeine.newBuilder().expireAfterAccess(keep).maximumSize(MAX_SESSIONS).build();
         this.refused = meterRegistry.counter(REFUSED_METRIC);
+    }
+
+    /** {@code path} with one leading slash and no trailing one; "" for "/". */
+    private static String segmentPath(String path, String fallback) {
+        String value = path == null || path.isBlank() ? fallback : path.strip();
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value.isEmpty() || value.startsWith("/") ? value : "/" + value;
+    }
+
+    /**
+     * The request path as the MCP endpoint's own path ({@code /mcp…}), with the
+     * HTTP root taken off; null when the request is not for the endpoint.
+     */
+    String endpointPath(String path) {
+        if (path == null) {
+            return null;
+        }
+        for (String root : List.of(prefixedRootPath, rootPath)) {
+            if (path.equals(root)) {
+                return rootPath;
+            }
+            if (path.startsWith(root + "/")) {
+                return rootPath + path.substring(root.length());
+            }
+        }
+        return null;
     }
 
     void register(@Observes Filters filters) {
@@ -110,13 +146,13 @@ public class McpSessionOwnership {
     }
 
     void handle(RoutingContext context) {
-        String path = context.normalizedPath();
-        if (path == null || !(path.equals(rootPath) || path.startsWith(rootPath + "/"))) {
+        String path = endpointPath(context.normalizedPath());
+        if (path == null) {
             context.next();
             return;
         }
         if (context.user() instanceof QuarkusHttpUser user) {
-            proceed(context, principalOf(user.getSecurityIdentity()));
+            proceed(context, path, principalOf(user.getSecurityIdentity()));
             return;
         }
         // No identity on the request yet: authentication is lazy, or the request is
@@ -125,21 +161,22 @@ public class McpSessionOwnership {
         QuarkusHttpUser.getSecurityIdentity(context, null).subscribe().with(identity -> {
             if (identity == null && context.request().getHeader("Authorization") != null) {
                 // Credentials that nothing has resolved: not an owner, and not anonymous.
-                proceed(context, null);
+                proceed(context, path, null);
             } else {
-                proceed(context, principalOf(identity));
+                proceed(context, path, principalOf(identity));
             }
         }, context::fail);
     }
 
     /**
+     * @param path
+     *            the request path as {@link #endpointPath} gives it
      * @param caller
      *            the principal name, {@link #ANONYMOUS} for an unsigned request, or
      *            null when the request carries credentials nobody resolved: such a
      *            request owns nothing and opens nothing this filter records
      */
-    private void proceed(RoutingContext context, String caller) {
-        String path = context.normalizedPath();
+    private void proceed(RoutingContext context, String path, String caller) {
         String session = context.request().getHeader(SESSION_HEADER);
         boolean named = session != null && !session.isBlank();
         // The old transport names its session in the path. Checked whenever the path
