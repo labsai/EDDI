@@ -2337,8 +2337,9 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   or a server address is listed as the model or host it stands for.
 - **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
   `{vars[context.x]}`, or everything a template is given: `{this}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
-  (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; and one
-  with a part that cannot be read. The answer
+  (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; one that names a configuration in
+  another form than `eddi://<type>/<store>/<kind>/<id>?version=<version>` (more than one version, or a workflow that is
+  not written as one); and one with a part that cannot be read. The length of a reference makes no difference. The answer
   (`400`) names the configuration and says what to change.
 - **Within one question** the values the prompts were rendered with and the current ones both have to be approved
   before anything is searched. A variable or snippet that is changed after that, while the same question is still being

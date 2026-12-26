@@ -11,9 +11,13 @@ import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Destination;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.utils.RestUtilities;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -265,6 +269,114 @@ class AgentChainReaderTest {
         chain.documents.remove(WORKFLOW + "#1");
         assertThrows(ChainUnreadableException.class, () -> chain.digest(1));
         assertThrows(ChainUnreadableException.class, () -> chain.digest(9));
+    }
+
+    @Test
+    @DisplayName("a stored approval stays valid: the digest of an ordinary agent is what it always was")
+    void theDigestOfAnOrdinaryAgentIsFixed() {
+        assertEquals("v1:1aefad3e5691713cf1ad532da3870aae3df7cf5b4d2fd5d7fcf840357561d297", chain.digest(1));
+    }
+
+    /** The second version of the workflow asks a model on another server. */
+    private void aSecondWorkflowVersion() {
+        chain.put(LLM, 2, llmWith("baseUrl", "https://elsewhere.example.com/v1"));
+        chain.put(WORKFLOW, 2, workflow(2, 1, 1));
+    }
+
+    private static final Destination ELSEWHERE = new Destination("MODEL", "openai / small", "elsewhere.example.com");
+
+    @Test
+    @DisplayName("a reference is followed however long it is")
+    void aLongReferenceIsFollowed() {
+        aSecondWorkflowVersion();
+        String ordinary = chain.digest(1);
+        chain.put(WORKFLOW, 1, workflowOver("eddi://ai.labs.llm/llmstore/llms/" + LLM + "?version=1&note=" + "x".repeat(5_000)));
+        assertEquals(ordinary, chain.digest(1));
+        chain.put(WORKFLOW, 1, workflowOver("eddi://ai.labs.llm/llmstore/llms/" + LLM + "?version=2&note=" + "x".repeat(5_000)));
+        assertNotEquals(ordinary, chain.digest(1));
+        assertTrue(chain.read(1).destinations().contains(ELSEWHERE));
+
+        AgentConfiguration agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(URI.create(uri("ai.labs.workflow", WORKFLOW, 2) + "&note=" + "x".repeat(5_000))));
+        chain.put(AGENT, 1, agent);
+        assertTrue(chain.read(1).destinations().contains(ELSEWHERE));
+    }
+
+    private static WorkflowConfiguration workflowOver(String llm) {
+        WorkflowConfiguration workflow = workflow(1, 1, 1);
+        workflow.getWorkflowSteps().getLast().setConfig(new HashMap<>(Map.of("uri", llm)));
+        return workflow;
+    }
+
+    /** What the chain names, or why it cannot be approved; never neither. */
+    private boolean isRefused() {
+        try {
+            return chain.read(1).obstacle() != null;
+        } catch (ChainUnreadableException e) {
+            return true;
+        }
+    }
+
+    @ParameterizedTest
+    @DisplayName("what a step's reference runs is listed, or the agent cannot be approved")
+    @ValueSource(strings = {"eddi://ai.labs.llm/llmstore/llms/ID?version=2", "  eddi://ai.labs.llm/llmstore/llms/ID?version=2\n",
+            "EDDI://ai.labs.llm/llmstore/llms/ID?version=2", "other://ai.labs.llm/llmstore/llms/ID?version=2",
+            "//ai.labs.llm/llmstore/llms/ID?version=2", "eddi://user@ai.labs.llm:8080/llmstore/llms/ID?version=2",
+            "eddi://ai.labs.llm/a/b/c/d/ID?version=2", "eddi://ai.labs.llm/llmstore/llms/ID?version=02",
+            "eddi://ai.labs.llm/llmstore/llms/ID?version=1&version=2", "eddi://ai.labs.llm/llmstore/llms/ID?version=2&x=http://y/z/ID",
+            "eddi://ai.labs.llm/llmstore/llms/OTHER?version=2&x=/ID", "eddi://ai.labs.llm/llmstore/llms/ID?note=1&version=2",
+            "eddi://ai.labs.llm/llmstore/llms/ID", "eddi://ai.labs.llm/llmstore/llms/ID/", "eddi://ai.labs.llm/llmstore/llms/ID?version=-1"})
+    void followsWhatTheEngineRuns(String spelling) {
+        aSecondWorkflowVersion();
+        String text = spelling.replace("ID", LLM).replace("OTHER", RULES);
+        IResourceStore.IResourceId engine = RestUtilities.extractResourceId(URI.create(text.trim()));
+        assertEquals(LLM, engine.getId(), "the engine runs it, so the case says something");
+        chain.put(WORKFLOW, 1, workflowOver(text));
+
+        assertTrue(isRefused() || engine.getVersion() == 2 && chain.read(1).destinations().contains(ELSEWHERE), text);
+    }
+
+    @ParameterizedTest
+    @DisplayName("an agent's workflow counts as a workflow whatever its reference looks like, or the agent cannot be approved")
+    @ValueSource(strings = {"/workflowstore/workflows/ID?version=2", "eddi://ai.labs.package/packagestore/packages/ID?version=2",
+            "eddi://ai.labs.llm/workflowstore/workflows/ID?version=2", "eddi:///workflowstore/workflows/ID?version=2",
+            "//ai.labs.workflow/workflowstore/workflows/ID?version=2", "eddi://ai.labs.workflow/workflowstore/workflows/ID?version=2&version=1",
+            "eddi://ai.labs.workflow/workflowstore/workflows/ID?version=1&version=2",
+            "eddi://ai.labs.workflow/workflowstore/workflows/OTHER?version=2&x=/ID"})
+    void theWorkflowsAreFollowedToo(String spelling) {
+        aSecondWorkflowVersion();
+        URI reference = URI.create(spelling.replace("ID", WORKFLOW).replace("OTHER", RULES));
+        assertEquals(WORKFLOW, RestUtilities.extractResourceId(reference).getId());
+        AgentConfiguration agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(reference));
+        chain.put(AGENT, 1, agent);
+
+        assertTrue(isRefused() || chain.read(1).destinations().contains(ELSEWHERE), spelling);
+    }
+
+    @Test
+    @DisplayName("a reference that cannot be followed is said with the part that holds it, without quoting it")
+    void saysWhereAnUnusableReferenceIs() {
+        chain.put(WORKFLOW, 1, workflowOver("eddi://ai.labs.llm/llmstore/llms/" + LLM + "?version=1&version=2"));
+        String message = assertThrows(ChainUnreadableException.class, () -> chain.digest(1)).getMessage();
+        assertTrue(message.contains("ai.labs.workflow " + WORKFLOW + " version 1"), message);
+        assertFalse(message.contains(LLM), message);
+
+        AgentConfiguration agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(URI.create("/workflowstore/workflows/" + WORKFLOW + "?version=1")));
+        chain.put(AGENT, 1, agent);
+        message = assertThrows(ChainUnreadableException.class, () -> chain.digest(1)).getMessage();
+        assertTrue(message.contains("ai.labs.agent " + AGENT + " version 1"), message);
+    }
+
+    @Test
+    @DisplayName("text that only mentions such an address is text")
+    void textIsNoReference() {
+        for (String text : List.of("See eddi://ai.labs.llm/llmstore/llms/" + LLM + "?version=1&version=2 for more", "https://ai.labs.llm/docs",
+                "https://example.com/ai.labs.llm//" + LLM, "x//ai.labs.llm ".repeat(500))) {
+            chain.put(LLM, 1, llmWith("systemMessage", text));
+            assertNull(chain.read(1).obstacle(), text);
+        }
     }
 
     @Test

@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -232,8 +233,10 @@ public class AgentChainReader {
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException | RuntimeException e) {
             throw unreadable(new Part(AGENT, agentId, version), e);
         }
-        String content = walk.digestOf(agent);
         Document document = new Document(AGENT, agentId, version, agent, false);
+        requireWorkflows(document);
+        requireClearReferences(document);
+        String content = walk.digestOf(agent);
         List<Document> all = new ArrayList<>();
         all.add(document);
         all.addAll(walk.documents.values());
@@ -475,11 +478,15 @@ public class AgentChainReader {
 
     /**
      * The configuration a text names, or null. As the engine decides it: by host
-     * and id, whatever the scheme.
+     * and id, whatever the scheme and the length.
+     *
+     * @throws IllegalArgumentException
+     *             when it names one, but not clearly which. Does not happen in a
+     *             document that {@link #requireClearReferences} has passed
      */
     private static Reference referenceIn(String text) {
         String trimmed = text.trim();
-        if (trimmed.length() > 1_000 || !trimmed.contains("//") || !trimmed.toLowerCase(Locale.ROOT).contains("ai.labs.")) {
+        if (!trimmed.contains("//") || !trimmed.toLowerCase(Locale.ROOT).contains("ai.labs.")) {
             return null;
         }
         URI uri;
@@ -493,15 +500,63 @@ public class AgentChainReader {
         if (type == null) {
             return null;
         }
-        IResourceStore.IResourceId id;
-        try {
-            id = RestUtilities.extractResourceId(uri);
-        } catch (IllegalArgumentException e) {
-            throw new ChainUnreadableException("it names a configuration by an unusable reference", e);
+        IResourceStore.IResourceId named = RestUtilities.extractResourceId(uri);
+        String id = named == null ? null : named.getId();
+        // The engine takes the id and the version from the whole text in one place
+        // (RestUtilities) and from the path and the query in others (WorkflowTraversal,
+        // RagContextProvider). A reference counts only when all of them read the same.
+        String inPath = lastSegmentOf(uri.getPath());
+        if (id == null && !RestUtilities.isValidId(inPath)) {
+            return null;
         }
-        return id == null || id.getId() == null || id.getId().isBlank()
-                ? null
-                : new Reference(type, host, id.getId(), id.getVersion() == null ? 0 : id.getVersion());
+        if (!inPath.equals(id) || versionsIn(uri.getQuery()) > 1) {
+            throw new IllegalArgumentException("more than one id or version");
+        }
+        return new Reference(type, host, id, named.getVersion() == null ? 0 : named.getVersion());
+    }
+
+    private static String lastSegmentOf(String path) {
+        String text = path == null ? "" : path;
+        String trimmed = text.endsWith("/") ? text.substring(0, text.length() - 1) : text;
+        return trimmed.substring(trimmed.lastIndexOf('/') + 1);
+    }
+
+    private static long versionsIn(String query) {
+        return query == null ? 0 : Arrays.stream(query.split("&")).filter(parameter -> parameter.startsWith("version=")).count();
+    }
+
+    /**
+     * The engine runs whatever an agent lists as a workflow by its id alone; here
+     * it has to say that it is one.
+     */
+    private static void requireWorkflows(Document agent) {
+        if (!(agent.tree() instanceof Map<?, ?> map) || !(map.get("workflows") instanceof List<?> workflows)) {
+            return;
+        }
+        for (Object workflow : workflows) {
+            try {
+                Reference reference = workflow instanceof String text ? referenceIn(text) : null;
+                if (reference == null || !WORKFLOW.equals(reference.type())) {
+                    throw unclear(agent, null);
+                }
+            } catch (IllegalArgumentException e) {
+                throw unclear(agent, e);
+            }
+        }
+    }
+
+    private static void requireClearReferences(Document document) {
+        try {
+            withoutVersions(document.tree());
+        } catch (IllegalArgumentException e) {
+            throw unclear(document, e);
+        }
+    }
+
+    /** Without quoting it: an address can carry a credential. */
+    private static ChainUnreadableException unclear(Document document, Exception cause) {
+        return new ChainUnreadableException(document.type() + " " + document.id() + " version " + document.version()
+                + " names a configuration in another form than eddi://<type>/<store>/<kind>/<id>?version=<version>", cause);
     }
 
     private int currentVersionOf(Reference reference) {
@@ -522,19 +577,23 @@ public class AgentChainReader {
     }
 
     private Document load(Reference reference, int version) {
-        Object content;
+        Document document;
         try {
-            content = WORKFLOW.equals(reference.type())
+            Object content = WORKFLOW.equals(reference.type())
                     ? workflowStore.get().read(reference.id(), version)
                     : resourceClientLibrary.get().getResource(uriOf(reference, version), Object.class);
             boolean byId = content instanceof RagConfiguration knowledgeBase && KnowledgeBaseAudience.isOwnerOnly(knowledgeBase);
             Object tree = tree(content, WORKFLOW.equals(reference.type()) ? WRITER_FIELDS : Set.of());
-            return new Document(reference.type(), reference.id(), version, tree, byId);
+            document = new Document(reference.type(), reference.id(), version, tree, byId);
         } catch (Exception e) {
             // Exception, not the declared ones: the library rethrows the stores' checked
             // exceptions undeclared.
             throw unreadable(new Part(reference.type(), reference.id(), version), e);
         }
+        if (!document.byId()) {
+            requireClearReferences(document);
+        }
+        return document;
     }
 
     private static URI uriOf(Reference reference, int version) {
@@ -654,7 +713,10 @@ public class AgentChainReader {
             case String text -> {
                 Reference reference = referenceIn(text);
                 yield reference == null || reference.version() > 0
-                        || documents.stream().anyMatch(document -> document.byId() && document.id().equals(reference.id())) ? null : reference;
+                        || RAG.equals(reference.type())
+                                && documents.stream().anyMatch(document -> document.byId() && document.id().equals(reference.id()))
+                                        ? null
+                                        : reference;
             }
             case null, default -> null;
         };
