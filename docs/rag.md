@@ -2240,6 +2240,8 @@ files in somebody else's drive are not read.
 - **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
   administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
   conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
+- **Only an agent its owner approved answers from it**, see
+  [below](#approving-an-agent-for-a-personal-knowledge-base).
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
   Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
   editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
@@ -2302,6 +2304,41 @@ Avoid it by letting running ingestions finish before the erasure.
 - the size of a real library's delta pages;
 - that the narrower grant breaks permission inheritance on the library, as Microsoft's selected
   permissions page says.
+
+##### Approving an agent for a personal knowledge base
+
+The agent decides what happens to the text it finds: which model reads it, and which tools are offered next to it.
+Whoever may edit the agent, or a workflow it runs, decides that. So the owner looks at an agent once and approves it.
+Until then the knowledge base is not searched, the model is told why, and everything else in the agent works.
+
+- **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
+  versions), whether each is approved, waiting, or changed since the last approval, what changed, and the models and
+  servers it names. *Approve* and *Take back* count from the next question on. Deploying an agent that uses your own
+  knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
+- **Over REST:**
+
+| Request | What it does | Who |
+| --- | --- | --- |
+| `GET /ragstore/rags/{id}/approvals` | The agents and the state of each | The owner, an administrator |
+| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version | The owner only |
+| `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
+
+- **You are not asked again for something that did not change.** An approval holds for every version of the agent whose
+  configuration, workflows and their configurations are the same: raising a version number, a new description, or a
+  change of the knowledge base itself needs no new approval. A changed prompt, model, address, tool, workflow step or
+  other knowledge base does. A deployment, its preflight and an agent save name a missing approval
+  `KNOWLEDGE_BASE_NEEDS_APPROVAL`.
+- **What cannot be approved.** A version that uses `${vars:…}`, `{vars.…}` or `{snippets.…}` anywhere, because others
+  can change those without a new version; one that fills in a model setting or a server address during the conversation
+  (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; and one
+  with a part that cannot be read. The answer
+  (`400`) names the configuration. Write the value out, then approve the new version.
+- **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
+  change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
+  agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
+  Approve agents whose tools you would hand the documents to.
+- Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
+  GDPR erasure of its owner, and are in the owner's data export.
 
 ### Ingestion source endpoints
 
