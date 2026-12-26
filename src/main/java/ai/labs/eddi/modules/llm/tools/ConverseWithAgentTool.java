@@ -854,8 +854,14 @@ public class ConverseWithAgentTool {
             // waited: the message goes to a new conversation instead. Before the answers
             // about a pause or an ended conversation below: when that state comes from a
             // turn outside the discussion, it is not this caller's to be told about.
-            if (skipped.get() && tookATurnFromOutside(continuation, convId, agentId)) {
-                return CONTINUE_IN_NEW_CONVERSATION;
+            if (skipped.get()) {
+                OutsideTurn outside = turnFromOutside(continuation, convId, agentId);
+                if (outside == OutsideTurn.YES) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
+                if (outside == OutsideTurn.UNKNOWN) {
+                    return NOT_DELIVERED_UNCHECKED.formatted(convId) + notDelivered(filesNote);
+                }
             }
             if (snapshot != null
                     && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
@@ -905,9 +911,15 @@ public class ConverseWithAgentTool {
                     conversationId, agentId);
             // Paused by a turn from outside the discussion: that approval is not this
             // caller's to be told about, and the message goes to a new conversation.
-            if (tookATurnFromOutside(continuation, conversationId, agentId)) {
+            OutsideTurn outside = turnFromOutside(continuation, conversationId, agentId);
+            if (outside == OutsideTurn.YES) {
                 return CONTINUE_IN_NEW_CONVERSATION;
             }
+            if (outside == OutsideTurn.UNKNOWN) {
+                return NOT_DELIVERED_UNCHECKED.formatted(conversationId) + notDelivered(filesNote);
+            }
+            // Never a continuation (refused above), so the conversation ended here is
+            // always one this call started.
             if (scope != null && scope.newConversationsOnly() && conversationId != null) {
                 // A consultation paused while it started: nobody can continue it by id, so it
                 // is ended and refused like one that paused on its message turn.
@@ -959,8 +971,14 @@ public class ConverseWithAgentTool {
             return CONTINUE_IN_NEW_CONVERSATION;
         } catch (Exception e) {
             // Ended by a turn from outside the discussion: the same, a new conversation.
-            if (e instanceof IConversationService.ConversationEndedException && tookATurnFromOutside(continuation, conversationId, agentId)) {
-                return CONTINUE_IN_NEW_CONVERSATION;
+            if (e instanceof IConversationService.ConversationEndedException) {
+                OutsideTurn outside = turnFromOutside(continuation, conversationId, agentId);
+                if (outside == OutsideTurn.YES) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
+                if (outside == OutsideTurn.UNKNOWN) {
+                    return NOT_DELIVERED_UNCHECKED.formatted(conversationId) + notDelivered(filesNote);
+                }
             }
             LOGGER.errorf("[CONVERSE] Error conversing with agent '%s': %s", agentId, e.getMessage());
             return "❌ Error conversing with agent '%s': %s".formatted(agentId, e.getMessage());
@@ -1077,13 +1095,38 @@ public class ConverseWithAgentTool {
         return true;
     }
 
+    /** The answer of {@link #turnFromOutside}. */
+    private enum OutsideTurn {
+        NO, YES, UNKNOWN
+    }
+
+    /**
+     * The answer for {@link OutsideTurn#UNKNOWN}: nothing about the conversation's
+     * state, which may come from a turn outside the discussion.
+     */
+    private static final String NOT_DELIVERED_UNCHECKED = "⚠️ The message was not delivered to agent conversation %s: whether that conversation "
+            + "can be continued from this discussion could not be checked just now. Try again shortly, or leave out the conversationId to "
+            + "use a new conversation.";
+
     /**
      * Whether a conversation this call was to continue from a discussion other
      * people take part in now holds a turn that was not handed over from it. Asked
      * when the conversation did not take the message, before its state is reported.
+     * Decided on one read; {@link OutsideTurn#UNKNOWN} when that read fails or does
+     * not show the bound user's conversation with this agent.
      */
-    private boolean tookATurnFromOutside(boolean continuation, String conversationId, String agentId) {
-        return continuation && sharedDiscussion.getAsBoolean() && checkOwnedByBoundUser(conversationId, agentId).startFresh();
+    private OutsideTurn turnFromOutside(boolean continuation, String conversationId, String agentId) {
+        if (!continuation || !sharedDiscussion.getAsBoolean()) {
+            return OutsideTurn.NO;
+        }
+        ConversationMemorySnapshot current = targetSnapshot(conversationId);
+        if (current == null || userId == null || userId.isBlank() || !userId.equals(current.getUserId())
+                || !agentId.equals(current.getAgentId())) {
+            LOGGER.warnf("[CONVERSE] Conversation '%s' did not take the message, and whether it can be continued from this discussion "
+                    + "could not be checked", sanitize(conversationId));
+            return OutsideTurn.UNKNOWN;
+        }
+        return DiscussionAudience.everyTurnHandedOverFrom(current, discussionChain.get()) ? OutsideTurn.NO : OutsideTurn.YES;
     }
 
     /**

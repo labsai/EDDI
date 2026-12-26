@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import java.util.HashMap;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
@@ -28,6 +30,8 @@ import ai.labs.eddi.engine.model.InputData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -538,5 +542,114 @@ class ConverseWithAgentToolDepthPropagationTest {
         assertTrue(paused.toLowerCase().contains("approval"), paused);
         assertFalse(paused.contains("is not continued from here"), paused);
         verify(conversationService, never()).startConversation(any(), anyString(), any(), any());
+    }
+
+    /** What the second read of a conversation can find that settles nothing. */
+    enum Unverifiable {
+        STORE_DOWN, NOT_FOUND, NO_CONVERSATION, OTHER_OWNER, OTHER_AGENT
+    }
+
+    /**
+     * {@code conv-ours} passes the check before the message; the read after it
+     * finds {@code then}.
+     */
+    private void ownershipThenUnverifiable(Unverifiable then) throws Exception {
+        var other = ownConversation("gc-1");
+        if (then == Unverifiable.OTHER_OWNER) {
+            other.setUserId("user-2");
+        } else {
+            other.setAgentId("agent-c");
+        }
+        var stubbed = when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
+        switch (then) {
+            case STORE_DOWN -> stubbed.thenThrow(new IllegalStateException("db-node-7 is down"));
+            case NOT_FOUND -> stubbed.thenThrow(new IResourceStore.ResourceNotFoundException("db-node-7 has no such row"));
+            case NO_CONVERSATION -> stubbed.thenReturn(null);
+            case OTHER_OWNER, OTHER_AGENT -> stubbed.thenReturn(other);
+        }
+    }
+
+    private void assertNeutralAndNotDelivered(String answer) throws Exception {
+        assertTrue(answer.contains("message was not delivered"), answer);
+        assertTrue(answer.contains("could not be checked"), answer);
+        for (String told : List.of("PAUSED", "pproval", "wire_transfer", "no longer active", "ENDED", "busy", "db-node-7",
+                "is not continued from here")) {
+            assertFalse(answer.contains(told), told + ": " + answer);
+        }
+        verify(conversationService, never()).startConversation(any(), anyString(), any(), any());
+        verify(conversationService, never()).endConversation(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Unverifiable.class)
+    @DisplayName("skipped, and whether a turn from outside is behind it cannot be checked: neither a pause nor an end nor a busy turn is reported")
+    void aSkippedTurnThatCannotBeCheckedIsAnsweredNeutrally(Unverifiable then) throws Exception {
+        for (ConversationState state : List.of(ConversationState.AWAITING_HUMAN, ConversationState.ENDED, ConversationState.IN_PROGRESS)) {
+            reset(conversationService);
+            ownershipThenUnverifiable(then);
+            doAnswer(invocation -> {
+                IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+                var call = new PendingToolCallBatch.PendingToolCall();
+                call.setToolName("wire_transfer");
+                var batch = new PendingToolCallBatch();
+                batch.setCalls(List.of(call));
+                var skipped = new SimpleConversationMemorySnapshot();
+                skipped.setConversationState(state);
+                skipped.setHitlPauseType("TOOL_CALL");
+                skipped.setHitlPendingToolCalls(batch);
+                handler.onSkipped(skipped);
+                return null;
+            }).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+            assertNeutralAndNotDelivered(toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours"));
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Unverifiable.class)
+    @DisplayName("...and the same when the message is refused at once because the conversation is paused or ended")
+    void aSynchronousRefusalThatCannotBeCheckedIsAnsweredNeutrally(Unverifiable then) throws Exception {
+        for (Exception refusal : List.of(new IConversationService.ConversationAwaitingApprovalException("PAUSED"),
+                new IConversationService.ConversationEndedException("ENDED by its user"))) {
+            reset(conversationService);
+            ownershipThenUnverifiable(then);
+            doThrow(refusal).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(),
+                    anyBoolean(), any());
+
+            assertNeutralAndNotDelivered(toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours"));
+        }
+    }
+
+    @Test
+    @DisplayName("outside a shared discussion nothing is read again: a pause is reported although the conversation cannot be read")
+    void aPauseOutsideASharedDiscussionNeedsNoSecondRead() throws Exception {
+        ownershipThenUnverifiable(Unverifiable.STORE_DOWN);
+        doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService).say(any(), anyString(),
+                eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(answer.contains("PAUSED_FOR_APPROVAL"), answer);
+    }
+
+    @Test
+    @DisplayName("a scoped consultation continues nothing by id, so the paused conversation it ends is always the one this call started")
+    void aScopedConsultationEndsOnlyTheConversationItStarted() throws Exception {
+        when(conversationService.getConversationMemorySnapshot(anyString())).thenThrow(new IllegalStateException("db-node-7 is down"));
+        doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService).say(any(), anyString(),
+                anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        var scope = new ConverseWithAgentTool.CallerScope("consult", "owner", Set.of("agent-b"), true);
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0, null, null, null, null, null, scope)
+                .continueOnlyHandedOverWhen(() -> true, () -> Set.of("gc-1"));
+
+        String continued = tool.converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(continued.contains("always starts a new conversation"), continued);
+        verify(conversationService, never()).endConversation(any(), any(), any());
+
+        String started = tool.converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(started.contains("needs a human approval"), started);
+        verify(conversationService).endConversation("conv-b", "system:consult", "consult_needs_approval");
     }
 }

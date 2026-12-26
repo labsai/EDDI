@@ -472,7 +472,9 @@ into the discussion. The message then goes to a new conversation with the same a
 and names the new conversation, so the work goes on. The check is made again when the conversation's own turn
 comes up, so a message the starter sends into it in the meantime is seen as well. That also holds when that
 message left the conversation waiting for an approval or ended: the agent is not shown the state of a turn it has
-no part in, and files it named go to the new conversation.
+no part in, and files it named go to the new conversation. If it cannot be checked at that moment whose turn it
+was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
+`conversationId`.
 
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
 read once when a turn starts and again whenever a tool acts on personal data or a `PER_USER` credential is about
