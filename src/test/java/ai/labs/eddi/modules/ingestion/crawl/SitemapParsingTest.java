@@ -8,9 +8,12 @@ import ai.labs.eddi.modules.ingestion.crawl.WebCrawler.Sitemap;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -19,6 +22,7 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -256,11 +260,15 @@ class SitemapParsingTest {
             Sitemap sitemap = parse(head + filler + tail);
             assertEquals(List.of(BASE + "/first"), sitemap.pageUrls());
             assertFalse(sitemap.complete(), "the pages past the cut were never read, so none may be taken for removed");
-            assertTrue(WebCrawler.parsedLength((head + filler + tail).getBytes(StandardCharsets.UTF_8)) < (head + filler).length());
+            assertTrue(parsedLength((head + filler + tail).getBytes(StandardCharsets.UTF_8)) < (head + filler).length());
 
             Sitemap whole = parse(head + "<a/>".repeat(WebCrawler.MAX_SITEMAP_TAGS - 20) + tail);
             assertEquals(List.of(BASE + "/first", BASE + "/last"), whole.pageUrls());
             assertTrue(whole.complete());
+        }
+
+        private static int parsedLength(byte[] xml) throws IOException {
+            return WebCrawler.parsedLength(xml, XmlCharset.of(xml, null));
         }
 
         @Test
@@ -268,10 +276,10 @@ class SitemapParsingTest {
         void attributeCap() throws IOException {
             byte[] attributes = ("<urlset><url" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "/></urlset>")
                     .getBytes(StandardCharsets.UTF_8);
-            assertEquals("<urlset>".length(), WebCrawler.parsedLength(attributes));
+            assertEquals("<urlset>".length(), parsedLength(attributes));
 
             byte[] words = ("<urlset>" + " a".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1) + "</urlset>").getBytes(StandardCharsets.UTF_8);
-            assertEquals(words.length, WebCrawler.parsedLength(words));
+            assertEquals(words.length, parsedLength(words));
         }
 
         @Test
@@ -317,6 +325,45 @@ class SitemapParsingTest {
             Sitemap sitemap = WebCrawler.parseSitemap(body, null, BASE + "/sitemap.xml");
             assertEquals(List.of(BASE + "/a"), sitemap.pageUrls());
             assertTrue(sitemap.complete(), "the closing tag is found in the declared encoding");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"IBM037", "IBM1047", "IBM500"})
+        @DisplayName("a charset that is not compatible with ASCII is refused with the reason, however it is declared")
+        void notAsciiCompatible(String charset) {
+            byte[] declaration = ("<?xml version=\"1.0\" encoding=\"" + charset + "\"?>").getBytes(StandardCharsets.US_ASCII);
+            byte[] rest = ("<urlset>" + "<x/>".repeat(1000) + "</urlset>").getBytes(Charset.forName(charset));
+            byte[] body = Arrays.copyOf(declaration, declaration.length + rest.length);
+            System.arraycopy(rest, 0, body, declaration.length, rest.length);
+
+            for (byte[] sent : List.of(body, gzipped(body))) {
+                var refused = assertThrows(IOException.class, () -> WebCrawler.parseSitemap(sent, null, BASE + "/sitemap.xml"));
+                assertTrue(refused.getMessage().contains(charset) && refused.getMessage().contains("ASCII"), refused.getMessage());
+            }
+            assertThrows(IOException.class, () -> WebCrawler.parseSitemap("<urlset/>".getBytes(StandardCharsets.UTF_8), charset, BASE + "/s.xml"));
+        }
+
+        private static byte[] gzipped(byte[] body) {
+            try {
+                return gzip(body);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+
+        @Test
+        @DisplayName("the mark at the start decides, then the header, then the declaration; what each leaves open is UTF-8")
+        void whichCharset() throws IOException {
+            byte[] latin1 = urlset(BASE + "/\u00fcber").replace("UTF-8", "ISO-8859-1").getBytes(StandardCharsets.ISO_8859_1);
+            byte[] utf8 = urlset(BASE + "/\u00fcber").replace("UTF-8", "utf-16").getBytes(StandardCharsets.UTF_8);
+            byte[] utf16 = urlset(BASE + "/\u00fcber").getBytes(StandardCharsets.UTF_16LE);
+
+            for (Sitemap sitemap : List.of(WebCrawler.parseSitemap(latin1, null, BASE), WebCrawler.parseSitemap(latin1, "no-such-charset", BASE),
+                    WebCrawler.parseSitemap(utf8, null, BASE), WebCrawler.parseSitemap(utf8, "UTF-8", BASE),
+                    WebCrawler.parseSitemap(withUtf8Bom(utf8), "ISO-8859-1", BASE), WebCrawler.parseSitemap(utf16, "UTF-16LE", BASE))) {
+                assertEquals(List.of(BASE + "/\u00fcber"), sitemap.pageUrls());
+                assertTrue(sitemap.complete());
+            }
         }
 
         @Test

@@ -10,9 +10,9 @@ package ai.labs.eddi.modules.ingestion.crawl;
  * CDATA section or a quoted attribute value is not counted.
  * <p>
  * It follows the lenient parser the body goes to afterwards, and where the two
- * could disagree it counts more, never less. A body in an encoding with control
- * bytes (UTF-16) is not read that closely: every separator counts there. Linear
- * in the length.
+ * could disagree it counts more, never less. A body with control bytes, or in a
+ * charset where a byte may be half a character (UTF-16, Shift_JIS), is not read
+ * that closely: every separator counts there. Linear in the length.
  *
  * @param length
  *            how many bytes stay within both limits: all, or those before the
@@ -24,26 +24,28 @@ package ai.labs.eddi.modules.ingestion.crawl;
  */
 record XmlStructure(int length, int tags, int attributes) {
 
-    static XmlStructure count(byte[] bytes, int maxTags, int maxAttributes) {
-        return new Counter(bytes, maxTags, maxAttributes).count();
+    static XmlStructure count(byte[] bytes, XmlCharset charset, int maxTags, int maxAttributes) {
+        return new Counter(bytes, charset.byteWise(), maxTags, maxAttributes).count();
     }
 
     private static final class Counter {
         private final byte[] bytes;
+        private final boolean byteWise;
         private final int maxTags;
         private final int maxAttributes;
         private int tags;
         private int attributes;
         private int at;
 
-        private Counter(byte[] bytes, int maxTags, int maxAttributes) {
+        private Counter(byte[] bytes, boolean byteWise, int maxTags, int maxAttributes) {
             this.bytes = bytes;
+            this.byteWise = byteWise;
             this.maxTags = maxTags;
             this.maxAttributes = maxAttributes;
         }
 
         private XmlStructure count() {
-            if (hasControlBytes()) {
+            if (!byteWise || hasControlBytes()) {
                 return roughly();
             }
             while (at < bytes.length) {

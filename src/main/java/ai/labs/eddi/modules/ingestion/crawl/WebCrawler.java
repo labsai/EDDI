@@ -886,17 +886,20 @@ public class WebCrawler {
     static Sitemap parseSitemap(byte[] body, String declaredCharset, String sitemapUrl) throws IOException {
         boolean gzipped = isGzip(body);
         byte[] bytes = gzipped ? gunzip(body) : body;
+        // A charset from the HTTP header describes the compressed bytes, not what is
+        // inside them.
+        String declared = gzipped ? null : declaredCharset;
         // Reaching a cap means the sitemap may list more than was read.
         boolean decompressionCapped = gzipped && bytes.length >= MAX_DECOMPRESSED_SITEMAP_BYTES;
         if (!looksLikeXml(bytes)) {
-            List<String> lines = textSitemapUrls(bytes, bytes == body ? declaredCharset : null);
+            List<String> lines = textSitemapUrls(bytes, declared);
             return new Sitemap(lines, List.of(), !decompressionCapped && lines.size() < MAX_SITEMAP_URLS);
         }
-        int parsed = parsedLength(bytes);
-        // A charset from the HTTP header describes the compressed bytes, not what is
-        // inside them; the XML declaration is authoritative for those.
-        Document xml = Jsoup.parse(new ByteArrayInputStream(bytes, 0, parsed), bytes == body ? declaredCharset : null,
-                sitemapUrl, Parser.xmlParser());
+        // Decided once: the tags are counted in the charset the parser reads.
+        XmlCharset charset = XmlCharset.of(bytes, declared);
+        int parsed = parsedLength(bytes, charset);
+        Document xml = Parser.xmlParser().parseInput(
+                new InputStreamReader(new ByteArrayInputStream(bytes, charset.start(), parsed - charset.start()), charset.charset()), sitemapUrl);
         Set<String> found = new LinkedHashSet<>();
         String root = rootName(xml);
         switch (root) {
@@ -917,7 +920,7 @@ public class WebCrawler {
         // What was not parsed may list more pages: only a sitemap read to its end
         // may say which pages are gone.
         boolean complete = !decompressionCapped && parsed == bytes.length && urls.size() < MAX_SITEMAP_URLS
-                && (!SITEMAP_ROOTS.contains(root) || endsWithClosingRoot(bytes, xml.charset(), root));
+                && (!SITEMAP_ROOTS.contains(root) || endsWithClosingRoot(bytes, charset.charset(), root));
         return "sitemapindex".equals(root) ? new Sitemap(List.of(), urls, complete) : new Sitemap(urls, List.of(), complete);
     }
 
@@ -927,8 +930,8 @@ public class WebCrawler {
      * {@link #MAX_SITEMAP_ATTRIBUTES}. Counted on the bytes, so nothing is built
      * before the limit is known.
      */
-    static int parsedLength(byte[] bytes) {
-        return XmlStructure.count(bytes, MAX_SITEMAP_TAGS, MAX_SITEMAP_ATTRIBUTES).length();
+    static int parsedLength(byte[] bytes, XmlCharset charset) {
+        return XmlStructure.count(bytes, charset, MAX_SITEMAP_TAGS, MAX_SITEMAP_ATTRIBUTES).length();
     }
 
     /** The document elements of the forms read as sitemaps. */

@@ -18,7 +18,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
@@ -27,8 +30,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XmlStructureTest {
 
+    private static final XmlCharset UTF_8 = new XmlCharset(0, StandardCharsets.UTF_8, true);
+
     private static XmlStructure count(byte[] bytes) {
-        return XmlStructure.count(bytes, Integer.MAX_VALUE, Integer.MAX_VALUE);
+        return count(bytes, UTF_8);
+    }
+
+    private static XmlStructure count(byte[] bytes, XmlCharset charset) {
+        return XmlStructure.count(bytes, charset, Integer.MAX_VALUE, Integer.MAX_VALUE);
     }
 
     @ParameterizedTest
@@ -57,9 +66,23 @@ class XmlStructureTest {
             "-", "!", "[", "]", "name", "name", "name"};
 
     @Test
-    @DisplayName("every byte the parser separates attributes at is counted as a separator, whatever the charset")
+    @DisplayName("every byte the parser separates attributes at is counted as a separator, in every charset that is read")
     void everySeparator() throws IOException {
-        for (String charset : List.of("UTF-8", "ISO-8859-1", "windows-1252")) {
+        List<String> read = new ArrayList<>();
+        for (String name : Charset.availableCharsets().keySet()) {
+            byte[] declaration = ("<?xml version='1.0' encoding='" + name + "'?>").getBytes(StandardCharsets.US_ASCII);
+            try {
+                if (XmlCharset.of(declaration, null).charset().name().equals(name)) {
+                    read.add(name);
+                }
+            } catch (IOException e) {
+                assertTrue(e.getMessage().contains(name), e.getMessage());
+            }
+        }
+        assertTrue(read.containsAll(List.of("UTF-8", "ISO-8859-1", "windows-1252", "Shift_JIS", "GB18030", "Big5", "EUC-KR")), read.toString());
+        assertTrue(read.stream().noneMatch(name -> List.of("IBM037", "IBM1047", "IBM500", "x-IBM1364").contains(name)), read.toString());
+        for (String charset : read) {
+            XmlCharset decided = XmlCharset.of(new byte[0], charset);
             for (int value = 0; value < 256; value++) {
                 if (value == '<' || value == '>') {
                     continue;
@@ -73,12 +96,24 @@ class XmlStructureTest {
                     for (Element element : Jsoup.parse(new ByteArrayInputStream(body), charset, "", Parser.xmlParser()).getAllElements()) {
                         built += element instanceof Document ? 0 : element.attributes().size();
                     }
-                    int counted = count(body).attributes();
+                    int counted = count(body, decided).attributes();
                     assertTrue(counted >= built, xml + " with byte " + value + " in " + charset + ": " + counted + " of " + built);
                 }
             }
         }
         assertEquals(3, count("<r\fa\fb\fc/>".getBytes(StandardCharsets.UTF_8)).attributes());
+    }
+
+    @Test
+    @DisplayName("where a byte may be half a character, a section is not taken to end at such a byte")
+    void halfCharacters() throws IOException {
+        // 0x83 0x5D is one character in Shift_JIS; its second byte is that of ']'.
+        byte[] xml = "<r><![CDATA[ \u0083]]> <!-- ]]><a/><a/><a/></r>".getBytes(StandardCharsets.ISO_8859_1);
+        XmlCharset charset = XmlCharset.of(xml, "Shift_JIS");
+        Document parsed = Parser.xmlParser().parseInput(new InputStreamReader(new ByteArrayInputStream(xml), charset.charset()), "");
+
+        assertEquals(3, parsed.getElementsByTag("a").size());
+        assertTrue(count(xml, charset).tags() >= 4, count(xml, charset).toString());
     }
 
     @Test
@@ -101,8 +136,8 @@ class XmlStructureTest {
                     built[1] += node.attributes().size();
                 }
             }, parsed);
-            for (byte[] body : new byte[][]{xml.toString().getBytes(StandardCharsets.UTF_8), xml.toString().getBytes(StandardCharsets.UTF_16)}) {
-                XmlStructure counted = count(body);
+            for (Charset charset : List.of(StandardCharsets.UTF_8, StandardCharsets.UTF_16)) {
+                XmlStructure counted = count(xml.toString().getBytes(charset), new XmlCharset(0, charset, charset == StandardCharsets.UTF_8));
                 assertTrue(counted.tags() >= built[0], () -> "tags: " + counted + " but built " + built[0] + ": " + xml);
                 assertTrue(counted.attributes() >= built[1], () -> "attributes: " + counted + " but built " + built[1] + ": " + xml);
             }
