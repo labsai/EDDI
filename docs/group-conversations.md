@@ -456,6 +456,7 @@ group's configuration (it is a role) and do not make a discussion shared, as in 
 | Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
 | Check-backs (`schedule_followup`) | Not booked | Listing and cancelling |
 | Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
+| Other teams' numbers (`read_team_scorecard`, the budget proposal tools): read with the starter's right to view them | Left out, and the answer says so | The discussion's own group |
 
 The agent is told about it in its system prompt (a short "Shared discussion" paragraph, added only when the
 agent has a library or memory tools) and in the answer of every refused call, so it can say plainly that

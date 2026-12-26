@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentity;
@@ -215,17 +216,21 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
      * budget oversees, then the designer's extra groups. The membership check on
      * the live discussion is the same as every other group-bound tool: a
      * client-suppliable {@code groupConversationId} authorizes nothing by itself.
+     * While other people read the discussion the turn answers into, the scope is
+     * the own group alone, see {@link AgentOpsScope}; a conversation such a
+     * discussion handed work to is no member and has none.
      */
     AgentOpsScope scope(ToolAssemblyContext ctx, CallerIdentity caller, boolean withOversight) {
         Set<String> groups = new LinkedHashSet<>();
+        String ownGroupId = null;
         String callerConversationId = ctx.memory() != null ? ctx.memory().getConversationId() : null;
         if (ctx.groupConversationId() != null && liveDiscussionRegistry != null) {
             var live = liveDiscussionRegistry.getForMember(ctx.groupConversationId(), callerConversationId);
             if (live.isPresent() && live.get().getGroupId() != null) {
-                String own = live.get().getGroupId();
-                groups.add(own);
+                ownGroupId = live.get().getGroupId();
+                groups.add(ownGroupId);
                 if (withOversight) {
-                    groups.addAll(oversightTeams(own));
+                    groups.addAll(oversightTeams(ownGroupId));
                 }
             }
         }
@@ -235,7 +240,13 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
             }
         }
         String userId = ctx.userId();
-        return new AgentOpsScope(List.copyOf(groups), groupId -> mayView(groupId, userId, caller));
+        return new AgentOpsScope(List.copyOf(groups), groupId -> mayView(groupId, userId, caller), ownGroupId,
+                () -> readByOtherPeople(ctx.memory()));
+    }
+
+    /** As the turn recorded it at its start, or as it is now. */
+    private boolean readByOtherPeople(IConversationMemory memory) {
+        return Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)) || TeamLibraryEnvironment.sharedNow(teamEnvironment(), memory);
     }
 
     private List<String> oversightTeams(String groupId) {

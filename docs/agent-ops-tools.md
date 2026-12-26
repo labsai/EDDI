@@ -52,6 +52,14 @@ not inside a discussion). The discussion membership is checked, not just the id 
 the REST budget and workspace reads use (`ResourceAccessGuard`). A team outside the scope and a team the user may not
 view get the same answer, so the tool cannot be used to probe for group ids. A check that errors is a "no".
 
+**In a discussion other people read** (see
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in)) only the
+discussion's own group is reported: the teams it oversees and those in `agentOps.scorecard.groupIds` are read with the
+right of the person who started the discussion, which says nothing about the others. The answer then carries
+`otherTeams`, a sentence that other teams are not shown here, so the agent can say so and suggest a private chat. A
+conversation such a discussion hands work to is not a member of it and gets no team at all. The budget proposal tools
+use the same scope. In a private chat, and in a discussion only its starter reads, nothing changes.
+
 Each section is read on its own: a store that is down shows `"status": "unavailable"` for that section rather than a
 zero, and the others still answer. At most 10 teams are returned per call.
 
