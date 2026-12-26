@@ -120,9 +120,10 @@ final class OpenXmlPackage {
 
     /**
      * Reads the parts at their usual names and, when the file's relationships lead
-     * to others, walks it again for exactly the parts {@code index} names. Every
-     * walk has the limits of
-     * {@link #read(byte[], Predicate, Predicate, ExtractionLimits)}.
+     * to others, walks it again for exactly the parts {@code index} names. The
+     * limits of {@link #read(byte[], Predicate, Predicate, ExtractionLimits)} hold
+     * for each walk, so such a file may cost up to {@value #MAX_PASSES} times as
+     * much.
      */
     static OpenXmlPackage read(byte[] content, Predicate<String> usual, Predicate<String> usualMetadata, Index index, ExtractionLimits limits) {
         OpenXmlPackage archive = read(content, usual, usualMetadata, limits);

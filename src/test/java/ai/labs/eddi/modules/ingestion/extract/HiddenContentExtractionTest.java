@@ -843,6 +843,18 @@ class HiddenContentExtractionTest {
         }
 
         @Test
+        @DisplayName("what an uploaded page shows only when it cannot play a video is left out")
+        void fallbackContent() {
+            byte[] file = "<html><body><main><p>Shown.</p><video src=\"a.mp4\"><p>FALLBACK</p></video></main></body></html>"
+                    .getBytes(StandardCharsets.UTF_8);
+
+            String text = extractor.extract(file, VISIBLE_ONLY);
+
+            assertTrue(text.contains("Shown."), text);
+            assertFalse(text.contains("FALLBACK"), text);
+        }
+
+        @Test
         @DisplayName("inline visibility:hidden is left out, with its descendants, except one that says visibility:visible")
         void inlineVisibilityIsHonoured() {
             byte[] file = ("<html><body><main><p>Shown first.</p>"

@@ -12,7 +12,6 @@ import javax.xml.stream.XMLStreamReader;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -59,9 +58,8 @@ public class WordTextExtractor implements DocumentTextExtractor {
         Deque<Run> runs = new ArrayDeque<>();
         // The open paragraphs; one in a text box stands inside another.
         Deque<Paragraph> paragraphs = new ArrayDeque<>();
-        // The style of each open table, empty while it names none; null for a text box,
-        // whose text is not the table's.
-        Deque<Optional<String>> tableStyles = new ArrayDeque<>();
+        // The open tables, and the text boxes, whose text is not the table's.
+        Deque<Table> tables = new ArrayDeque<>();
         // Properties count only in the w:rPr or w:pPr of the run or paragraph itself:
         // not those of the paragraph mark, nor the ones from before a tracked revision
         // (w:rPrChange, w:pPrChange).
@@ -85,7 +83,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         case "r" -> {
                             if (isTextRun(xml)) {
                                 String paragraphStyle = paragraphs.isEmpty() ? null : paragraphs.peek().style;
-                                String tableStyle = tableStyles.isEmpty() ? null : tableStyles.peek().orElse(null);
+                                String tableStyle = tables.isEmpty() ? null : tables.peek().style;
                                 runs.push(new Run(depth, hidden(runs), paragraphStyle, tableStyle, styles));
                             }
                         }
@@ -130,13 +128,13 @@ public class WordTextExtractor implements DocumentTextExtractor {
                                 }
                             }
                         }
-                        case "tbl" -> tableStyles.push(Optional.of(""));
-                        case "txbxContent" -> tableStyles.push(Optional.empty());
+                        case "tbl" -> tables.push(new Table(depth, ""));
+                        case "txbxContent" -> tables.push(new Table(depth, null));
                         case "tblStyle" -> {
+                            // In the table's own w:tblPr, not in a w:tblPrChange.
                             String style = OpenXmlPackage.attribute(xml, "val");
-                            if (style != null && !tableStyles.isEmpty() && tableStyles.peek().isPresent()) {
-                                tableStyles.pop();
-                                tableStyles.push(Optional.of(style));
+                            if (style != null && !tables.isEmpty() && depth == tables.peek().depth + 2) {
+                                tables.peek().style = style;
                             }
                         }
                         default -> {
@@ -162,7 +160,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                         }
                         case "tbl", "txbxContent" -> {
                             if (isWordprocessing(xml)) {
-                                tableStyles.poll();
+                                tables.poll();
                             }
                         }
                         case "p" -> {
@@ -261,6 +259,19 @@ public class WordTextExtractor implements DocumentTextExtractor {
 
         private Paragraph(int depth) {
             this.depth = depth;
+        }
+    }
+
+    /**
+     * An open table and its style, empty while it names none; null for a text box.
+     */
+    private static final class Table {
+        private final int depth;
+        private String style;
+
+        private Table(int depth, String style) {
+            this.depth = depth;
+            this.style = style;
         }
     }
 

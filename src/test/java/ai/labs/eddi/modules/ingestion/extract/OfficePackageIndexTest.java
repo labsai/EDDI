@@ -197,10 +197,14 @@ class OfficePackageIndexTest {
         void tableStyle() {
             String styles = "<w:style w:type=\"table\" w:styleId=\"T\"><w:rPr><w:vanish/></w:rPr></w:style>"
                     + "<w:style w:type=\"paragraph\" w:styleId=\"Shown\"><w:rPr><w:vanish w:val=\"0\"/></w:rPr></w:style>";
-            String text = withStyles(styles, "<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/></w:tblPr><w:tr><w:tc>" + p("GONE")
-                    + "<w:p><w:pPr><w:pStyle w:val=\"Shown\"/></w:pPr>" + r("", "Says so") + "</w:p><w:p><w:r><w:pict><v:textbox><w:txbxContent>"
-                    + p("Box") + "</w:txbxContent></v:textbox></w:pict></w:r></w:p></w:tc></w:tr></w:tbl><w:tbl><w:tr><w:tc>" + p("Plain table")
-                    + "</w:tc></w:tr></w:tbl>" + p("After"));
+            String text = withStyles(styles,
+                    "<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/><w:tblPrChange><w:tblPr><w:tblStyle w:val=\"Old\"/></w:tblPr></w:tblPrChange></w:tblPr><w:tr><w:tc>"
+                            + p("GONE")
+                            + "<w:p><w:pPr><w:pStyle w:val=\"Shown\"/></w:pPr>" + r("", "Says so")
+                            + "</w:p><w:p><w:r><w:pict><v:textbox><w:txbxContent>"
+                            + p("Box") + "</w:txbxContent></v:textbox></w:pict></w:r></w:p></w:tc></w:tr></w:tbl><w:tbl><w:tr><w:tc>"
+                            + p("Plain table")
+                            + "</w:tc></w:tr></w:tbl>" + p("After"));
 
             assertFalse(text.contains("GONE"), text);
             for (String kept : List.of("Says so", "Plain table", "After")) {
@@ -244,6 +248,15 @@ class OfficePackageIndexTest {
                     "pages/opening.xml", text("First"))), LIMITS);
 
             assertEquals("## Slide 1\n\nFirst\n\n## Slide 2\n\nSecond", text.strip());
+        }
+
+        @Test
+        @DisplayName("an index that cannot be read is no reason to read slides it may not list")
+        void unreadableIndex() {
+            Map<String, String> file = parts("ppt/slides/slide1.xml", text("UNLISTED"), "ppt/presentation.xml", presentation("a"),
+                    "ppt/_rels/presentation.xml.rels", "<Relationships><broken");
+
+            assertThrows(UnreadableDocumentException.class, () -> extractor.extract(OfficeFixtures.zip(file), LIMITS));
         }
 
         @Test

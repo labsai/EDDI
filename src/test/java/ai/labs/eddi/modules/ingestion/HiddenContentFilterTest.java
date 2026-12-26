@@ -287,6 +287,7 @@ class HiddenContentFilterTest {
                 "<div style=\"clip-path:inset(50px)\">KEPT</div>",
                 "<div style=\"clip-path:circle(50%)\">KEPT</div>",
                 "<div style=\"clip-path:circle(at left)\">KEPT</div>",
+                "<div style=\"clip-path:circle()\">KEPT</div>",
                 "<div style=\"clip-path:polygon(0 0,100% 0,100% 90%,0 100%)\">KEPT</div>",
                 "<div style=\"clip-path:url(#wave)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50%);clip-path:none\">KEPT</div>",
@@ -416,6 +417,8 @@ class HiddenContentFilterTest {
                         + "-webkit-text-fill-color:transparent\">KEPT</h1>",
                 "<h1 style=\"background-image:linear-gradient(to right, red, blue);background-clip:text;color:transparent\"><b>KEPT</b></h1>",
                 "<h1 style=\"background:linear-gradient(red, blue) text;color:transparent\">KEPT</h1>",
+                "<h1 style=\"background-image:linear-gradient(,red);background-clip:text;color:transparent\">KEPT</h1>",
+                "<h1 style=\"background-image:linear-gradient();background-clip:text;color:transparent\">KEPT</h1>",
                 "<h1 style=\"background:url(foil.png);background-clip:text;color:transparent\">KEPT</h1>"})
         @DisplayName("an override or a contrasting colour keeps the text, in both modes")
         void kept(String html) {

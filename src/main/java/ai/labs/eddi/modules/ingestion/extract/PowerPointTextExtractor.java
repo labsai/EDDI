@@ -124,7 +124,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                 }
                 return List.copyOf(ordered);
             } catch (XMLStreamException e) {
-                // Falling back to part order beats refusing a deck we can read.
+                throw new UnreadableDocumentException("This presentation's slide index could not be read.", e);
             }
         }
         return archive.parts().keySet().stream()
