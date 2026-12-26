@@ -56,16 +56,23 @@ the cascade actually finished:
 > `failedSteps` and an empty `outstanding`.
 >
 > `outstanding` names data of this person that is still stored although no step
-> failed, one sentence per item: the vectors of their personal knowledge base when
-> the vault grant of the store's secret did not allow the removal. The answer is
-> **207** with `complete: false` then too. The rest of the cascade has run, the
-> removal is on record, and EDDI makes it by itself once what the item names is
-> done (an administrator opens the grant). The erasure need not be repeated;
-> report it as fulfilled when the knowledge base is no longer listed in the
-> `reviewItems` of an erasure or an `outstanding` item's removal is in the server
-> log. The record of the removal carries a keyed token of the person, not their id,
-> so an erasure repeated meanwhile names the same item and answers `207` again. A
-> removal recorded before this link existed is in `reviewItems` only.
+> failed, one sentence per item: content of their personal knowledge base whose
+> removal is on record and not made yet. The answer is **207** with
+> `complete: false` then too, and the rest of the cascade has run. Each item says
+> what it waits for:
+>
+> | The item says | What to do |
+> | --- | --- |
+> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`); EDDI then removes the vectors by itself |
+> | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
+> | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed |
+>
+> The erasure need not be repeated for the removal to happen; repeat it to see
+> whether anything is left, and report it as fulfilled when `outstanding` is empty.
+> Every removal owed for a personal knowledge base is recorded with a keyed token of
+> its owner, never their id, whoever records it and when: also one that an ingestion
+> run records after the erasure, for a write it could not take back. A removal
+> recorded before this link existed is in `reviewItems` only.
 >
 > A step can fail for one part of the data while another part is owed: it is then in
 > `failedSteps`, and what is owed is in `outstanding` as well. Re-run the erasure.
@@ -93,9 +100,9 @@ the cascade actually finished:
 > the audit ledger holds only the number of items (`reviewItemsCount`). See
 > [Documents added to a team's library](#documents-added-to-a-teams-library).
 > A second kind of line names a knowledge base whose vectors are still in its vector store because the
-> store secret's grant did not allow their removal. The removals on record name no person, so such a line may
+> store secret's grant did not allow their removal, or because whoever deleted it may not open the store. The removals on record name no person, so such a line may
 > belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
-> to do (open the grant, and the removal is made by itself).
+> to do (open the grant, and the removal is made by itself; or repeat the permanent delete as an administrator).
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
@@ -1372,7 +1379,7 @@ should name them and the measure that bounds each one.
 
 | Data | Why it is out of scope | What bounds it |
 | --- | --- | --- |
-| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record under a keyed token of the person, never their id, and made as soon as an administrator opens the grant. That erasure answers `207` and names the knowledge base in `outstanding`, and so does a repeated one until the vectors are gone; every erasure lists it in `reviewItems` until the removal is made. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
+| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record under a keyed token of the person, never their id, and made as soon as an administrator opens the grant. That erasure answers `207` and names the knowledge base in `outstanding`, and so does a repeated one until the vectors are gone; every erasure lists it in `reviewItems` until the removal is made. The same holds after a permanent delete whose caller may not open the store: what is left is on record until an administrator repeats that delete. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |

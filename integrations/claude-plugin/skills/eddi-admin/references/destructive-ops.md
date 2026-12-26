@@ -32,8 +32,9 @@ conversation, transcript, memory entry or document is not a yes.
   has to look at it before the request is reported as fulfilled.
   `partially_completed` means some of the person's data still exists; the request
   must not be reported to them as fulfilled. Name the `failedSteps` (repeat the erasure
-  once their cause is fixed) and the `outstanding` items (their removal is on record and
-  made later by itself; each item says what it waits for).
+  once their cause is fixed) and the `outstanding` items (their removal is on
+  record; each item says what it waits for, and whether EDDI makes it by itself or an
+  administrator has to repeat a delete).
 - `export_user_data`: `complete` `false` means the bundle is not a complete access
   request answer. Report `omittedCategories` (never empty today; `teamDocuments` are documents the person added to a team's library), and any truncated or
   failed sections, and say the bundle needs completing before it is handed over.
