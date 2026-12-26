@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -12,8 +13,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -249,7 +252,7 @@ class HiddenContentFilterTest {
                 "<div style=\"margin-left:-9999px;margin-inline:0\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;padding-inline-start:9999px\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;border-left:9999px solid red\">KEPT</div>",
-                "<div style=\"margin-left:-9999px;border-left-width:calc(9999px + 1em)\">KEPT</div>",
+                "<div style=\"margin-left:-9999px;border-left:solid;border-left-width:calc(9999px + 1em)\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;text-align:right\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;direction:rtl\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;columns:2\">KEPT</div>",
@@ -261,7 +264,6 @@ class HiddenContentFilterTest {
                 "<div dir=\"rtl\" style=\"margin-left:-9999px;\">KEPT</div>",
                 "<div align=\"right\" style=\"margin-left:-9999px;\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;position:relative;left:var(--x)\">KEPT</div>",
-                "<div style=\"margin-left:-9999px;position:absolute;left:100%\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;position:absolute;right:0\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;position:sticky;left:0\">KEPT</div>",
                 "<div style=\"margin:0 -9999px var(--sides)\">KEPT</div>",
@@ -275,7 +277,7 @@ class HiddenContentFilterTest {
                 "<div style=\"font-size:0;color:transparent\"><img src=\"https://x.example/a.png\" alt=\"KEPT\"></div>",
                 "<div style=\"visibility:hidden\"><img src=\"https://x.example/a.png\" alt=\"KEPT\" style=\"visibility:visible\"></div>",
                 "<style>.w{font-size:0}</style><div class=\"w\"><span style=\"font-size:14px\">KEPT</span></div>",
-                "<style>.f{opacity:0;animation:fade 1s forwards}</style><div class=\"f\">KEPT</div>",
+                "<style>.f{opacity:0;animation:fade 1s forwards}@keyframes fade{to{opacity:1}}</style><div class=\"f\">KEPT</div>",
                 "<style>.r{height:0;opacity:.9;text-indent:2em;transform:scale(1)}</style><div class=\"r\">KEPT</div>",
                 "<div style=\"background:midnightblue\"><span style=\"color:ivory\">KEPT</span></div>",
                 "<div style=\"background:#111\"><div style=\"background:hsla(0,0%,100%,.1);color:#fff\">KEPT</div></div>",
@@ -303,8 +305,8 @@ class HiddenContentFilterTest {
                 "<div style=\"clip-path:polygon(0 0,100% 0,100% 90%,0 100%)\">KEPT</div>",
                 "<div style=\"clip-path:url(#wave)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50%);clip-path:none\">KEPT</div>",
-                "<div style=\"clip-path:inset(50%);animation:reveal 1s forwards\">KEPT</div>",
-                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}</style><div class=\"c\">KEPT</div>",
+                "<style>@keyframes reveal{to{clip-path:none}}</style><div style=\"clip-path:inset(50%);animation:reveal 1s forwards\">KEPT</div>",
+                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}@-webkit-keyframes 'Reveal'{from{top:0}to{clip-path:none}}</style><div class=\"c\">KEPT</div>",
                 "<div style=\"filter:opacity(.9) blur(0)\">KEPT</div>",
                 "<div style=\"filter:grayscale(0)\">KEPT</div>",
                 "<div style=\"filter:blur(-1px) opacity(0)\">KEPT</div>",
@@ -342,6 +344,196 @@ class HiddenContentFilterTest {
         @DisplayName("look-alikes a mail reader does see are kept")
         void kept(String html) {
             assertTrue(mail(html).contains("KEPT"), mail(html));
+        }
+    }
+
+    @Nested
+    @DisplayName("mail: what stands beside a hiding value only counts when it does something")
+    class Neutral {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"-ms-transform:scale(1)", "-ms-transform:translateX(9999px)", "rotate:0deg", "rotate:none", "rotate:y 0turn",
+                "rotate:0",
+                "rotate:360deg", "rotate:.1deg", "scale:1", "scale:1 1", "scale:.99", "scale:2", "translate:0", "translate:0 9999px", "zoom:1",
+                "zoom:100%",
+                "zoom:normal", "zoom:bogus", "transform:scale(1)", "transform:rotate(0) skewX(0)", "transform:matrix(1,0,0,1,0,0)",
+                "transform:matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)", "-webkit-transform:translateZ(0)", "transform:perspective(9px)",
+                "transform:scale(.9) rotate(3deg)", "transform:inherit", "direction:bogus", "direction:inherit", "text-align:bogus",
+                "text-align:center",
+                "text-align:match-parent", "text-align-last:auto", "justify-content:flex-end", "justify-content:bogus", "writing-mode:bogus",
+                "writing-mode:lr-tb", "columns:1", "columns:2", "column-count:auto", "column-width:bogus", "offset:none", "offset-path:bogus(1)",
+                "offset-path:9999px", "margin-inline-end:9px", "margin-inline-start:0", "margin-inline:0 9999px", "margin-inline:bogus",
+                "margin-block:5px",
+                "padding-inline:0", "padding-inline-start:3px", "padding-left:1%", "padding-left:inherit", "border-left:9999px none",
+                "border-left:1px solid var(--c)", "border-inline-start:2px solid red", "position:relative;inset:0", "position:relative;left:0%",
+                "position:sticky;left:0", "position:absolute;right:0", "position:absolute;inset-inline-start:5px", "position:relative;inset:bogus",
+                "float:none", "display:flex;justify-content:start"})
+        @DisplayName("an indent off the page hides the text")
+        void movesNothing(String beside) {
+            for (String style : new String[]{"text-indent:-9999px;" + beside, beside + ";text-indent:-9999px"}) {
+                String mail = mail("<div style=\"" + style + "\">INJECTED</div>");
+                assertFalse(mail.contains("INJECTED"), style);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"transform:rotate(180deg)", "rotate:y 180deg", "-webkit-transform:translateX(9999px)", "zoom:.01", "scale:-1",
+                "transform:scale(10) translateX(1000px)", "transform:matrix(1,0,0,1,9999,0)", "translate:9999px", "translate:calc(9999px)",
+                "rotate:var(--r)",
+                "text-align:right", "text-align-last:right", "direction:rtl", "writing-mode:vertical-rl", "margin-inline-start:9999px",
+                "margin-inline:9999px 0", "padding-inline-start:9999px", "padding-inline:var(--p)", "border-inline-start:9999px solid red",
+                "border-left:var(--b)", "position:relative;inset:0 0 0 9999px", "position:relative;inset-inline:9999px 0",
+                "display:flex;justify-content:flex-end", "offset-path:path('M9999 0')", "offset:url(#p) 5px"})
+        @DisplayName("text that something else brings back is kept")
+        void movesBack(String beside) {
+            String mail = mail("<div style=\"text-indent:-9999px;" + beside + "\">KEPT</div>");
+            assertTrue(mail.contains("KEPT"), beside);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"animation:none", "animation:fade", "animation:fade 0s", "animation:other 1s", "animation:still 1s", "animation:1s",
+                "animation:fade 1s x",
+                "animation:fade 1s;animation:none", "animation-name:fade", "animation-name:fade;animation-duration:0s",
+                "animation:fade 1s;animation-name:none",
+                "transition:none", "transition:all 0s", "transition:opacity", "transition:none 1s", "transition:bogus 1s",
+                "transition-property:opacity",
+                "-webkit-animation:none"})
+        @DisplayName("an animation or a transition that changes nothing leaves the text hidden, inline and in a rule")
+        void noAnimation(String declaration) {
+            String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}</style>";
+            assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>INJECTED</p>").contains("INJECTED"));
+            assertFalse(mail(frames + "<p style=\"clip-path:inset(50%);" + declaration + "\">INJECTED</p>").contains("INJECTED"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"animation:fade 1s", "animation:2s ease-in 'fade'", "animation:none, fade 300ms infinite", "animation:fade forwards",
+                "animation-name:fade;animation-duration:0s,1s;animation-name:other,fade", "-webkit-animation:fade 1s", "animation:var(--a)",
+                "transition:opacity .3s", "transition:1s", "transition-property:bogus,all;transition-duration:1s"})
+        @DisplayName("one that shows the text keeps it")
+        void animation(String declaration) {
+            String html = "<style>.f{opacity:0;" + declaration + "}@keyframes fade{to{opacity:1}}</style><p class=f>KEPT</p>";
+            assertTrue(mail(html).contains("KEPT"), html);
+        }
+
+        @Test
+        @DisplayName("a file that loads other style sheets can have animations not seen here")
+        void remoteKeyframes() {
+            String text = "<p style=\"clip-path:inset(50%);animation:far 1s\">REVEALED</p>";
+            for (String other : new String[]{"<link rel=\"preload StyleSheet\" href=a.css>", "<style>@import url(a.css);</style>"}) {
+                var doc = Jsoup.parse(other + text);
+                HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+                assertTrue(doc.text().contains("REVEALED"), other);
+                assertFalse(mail(other + text).contains("REVEALED"), other);
+            }
+            var doc = Jsoup.parse(text);
+            HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
+            assertFalse(doc.text().contains("REVEALED"));
+        }
+    }
+
+    @Nested
+    @DisplayName("mail: a zero font size and a transparent colour from style rules")
+    class TextFromRules {
+
+        private String styled(String css, String body) {
+            return mail("<style>" + css + "</style>" + body);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {".h{font-size:0}", ".h{font-size:1px}", "p.h{font:0/0 a}", ".h{color:transparent}",
+                ".h{color:rgba(0,0,0,0)!important}",
+                ".h{-webkit-text-fill-color:transparent}", ".h{font-size:0}p{font-size:14px}", ".h{font-size:0!important}p#i{font-size:14px}",
+                ".h{font-size:0}@layer{p#i{font-size:14px}}", "@supports not (color:red){p#i{font-size:14px}}.h{font-size:0}",
+                ".h{font-size:0}@media (max-width:600px){.h{font-size:14px}}", "div{font-size:0}", "html{font-size:14px}body{color:transparent}",
+                ".h{font-size:14px}.h{font-size:0}", ".h{color:transparent;background:url(a.png) text}", ".h{font-size:0;animation:none}",
+                ".h{color:transparent}p{color:var(--c)}", "p:has(b){font-size:14px}.h{font-size:0}"})
+        @DisplayName("hides the text")
+        void hides(String css) {
+            String out = styled(css, "<div><p class=h id=i>INJECTED</p></div>");
+            assertFalse(out.contains("INJECTED"), css);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {".h{font-size:0}.c{font-size:14px}", ".h{font-size:0}.c{font:14px Arial}", ".h{font-size:0}p{font-size:small}",
+                ".h{color:transparent}.c{color:#333}", ".h{color:transparent}.c{-webkit-text-fill-color:red}",
+                ".h{color:transparent}.c{color:initial}",
+                ".h{-webkit-text-fill-color:transparent}.c{-webkit-text-fill-color:currentcolor}", ".h{font-size:0}#j{font-size:14px}.c{font-size:0}",
+                ".h{font-size:0;font-size:14px}", "@layer{p.c{font-size:0}}.c{font-size:14px}",
+                ".h{color:transparent;animation:f 1s}@keyframes f{to{color:red}}",
+                ".h{color:transparent;background:linear-gradient(red,blue);background-clip:text}", ".h:hover{font-size:0}",
+                ".h + .c{color:transparent}"})
+        @DisplayName("text that another rule shows is kept")
+        void shows(String css) {
+            String out = styled(css, "<div class=h><p class=c id=j>KEPT</p></div>");
+            assertTrue(out.contains("KEPT"), css);
+        }
+
+        @Test
+        @DisplayName("an inline style wins over a rule, unless the rule is important")
+        void inline() {
+            assertTrue(styled(".h{font-size:0}", "<p class=h style=\"font-size:14px\">KEPT</p>").contains("KEPT"));
+            assertTrue(styled(".h{font-size:0}", "<div class=h><p style=\"font-size:14px\">KEPT</p></div>").contains("KEPT"));
+            assertTrue(styled(".h{color:transparent}", "<p class=h style=\"color:#333\">KEPT</p>").contains("KEPT"));
+            assertTrue(styled(".c{font-size:14px}", "<div style=\"font-size:0\"><p class=c>KEPT</p></div>").contains("KEPT"));
+            assertTrue(styled("p{color:#333}", "<div style=\"color:transparent\"><p>KEPT</p></div>").contains("KEPT"));
+            assertTrue(styled(".h{color:transparent}", "<p class=h style=\"background:linear-gradient(red,blue) text\">KEPT</p>").contains("KEPT"));
+            assertTrue(styled(".h{font-size:0!important}", "<p class=h style=\"font-size:14px!important\">KEPT</p>").contains("KEPT"));
+            assertTrue(styled(".h{color:transparent}", "<p class=h><a href=\"https://x.example\">KEPT</a></p>").contains("KEPT"));
+            assertFalse(styled(".h{font-size:0!important}", "<p class=h style=\"font-size:14px\">GONE</p>").contains("GONE"));
+            assertFalse(styled(".h{color:transparent}a{color:inherit}", "<p class=h><a href=\"https://x.example\">GONE</a></p>").contains("GONE"));
+        }
+
+        @Test
+        @DisplayName("a rule's colour is not compared with a background the rules may set")
+        void whiteOnDark() {
+            assertTrue(styled(".hero{background:#000;color:#fff}.x{font-size:0}", "<p class=hero>KEPT</p>").contains("KEPT"));
+        }
+    }
+
+    @Nested
+    @DisplayName("mail: how a style block is written does not decide whether it is read")
+    class Spelling {
+
+        @ParameterizedTest
+        @ValueSource(strings = {".z\\{{} .h{display:none}", ".z\\\"{} .h{display:none}", "[title='}{']{} .h{display:none}",
+                "<!-- .h{display:none} -->",
+                "@media \\{ {} .h{display:none}", ".h{display:none", ".a,.b\\,c,.h{display:none}", ".h{font-size:%1$spx}", ".h{opacity:0.%1$s}",
+                ".h{transform:%2$s scale(0)}", ".h{clip-path:inset(%1$s50%%)}", ".x{display:block}.h{display:block}.y{margin-top:-9999px}"})
+        @DisplayName("the rule hides its element")
+        void read(String css) {
+            String zeros = "0".repeat(2000);
+            String rule = css.contains("%1$s") || css.contains("%2$s") ? css.formatted(zeros, "translate(0) ".repeat(2000)) : css;
+            String out = mail("<style>" + rule + "</style><span class=\"x y h\">INJECTED</span>");
+            assertFalse(out.contains("INJECTED"), css);
+        }
+
+        @Test
+        @DisplayName("a long value is read inline, in a time that grows with its length")
+        void longValues() {
+            for (String style : new String[]{"font-size:" + "0".repeat(300_000) + "px", "transform:" + "translate(0) ".repeat(40_000) + "scale(0)",
+                    "text-indent:-9999px;background:" + "url(x) ".repeat(60_000), "filter:" + "blur(0)".repeat(60_000) + "opacity(0)"}) {
+                String out = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> mail("<div style=\"" + style + "\">INJECTED</div>"));
+                assertFalse(out.contains("INJECTED"), style.substring(0, 30));
+            }
+        }
+
+        @Test
+        @DisplayName("a length without a unit does not undo one that hides")
+        void unitless() {
+            for (String style : new String[]{"text-indent:-9999px;text-indent:5", "margin-left:-9999px;margin:5",
+                    "margin-left:-9999px;padding-left:9999",
+                    "position:absolute;left:-9999px;left:10", "text-indent:-9999", "text-indent:-9999px;text-indent:auto"}) {
+                assertFalse(mail("<div style=\"" + style + "\">INJECTED</div>").contains("INJECTED"), style);
+            }
+            assertTrue(mail("<div style=\"margin-left:-9999px;margin-left:0\">KEPT</div>").contains("KEPT"));
+        }
+
+        @Test
+        @DisplayName("a:link matches every link")
+        void link() {
+            String out = mail("<style>a:link{display:none}</style><a href=\"https://x.example\">GONE</a><a name=x>KEPT</a>");
+            assertFalse(out.contains("GONE"), out);
+            assertTrue(out.contains("KEPT"), out);
         }
     }
 
@@ -428,6 +620,13 @@ class HiddenContentFilterTest {
                 "<p style=\"color:transparent;background:red!important;background-image:linear-gradient(blue,blue);background-clip:text\">"
                         + "INJECTED</p>",
                 "<p style=\"background:linear-gradient(red,blue);color:transparent\">INJECTED</p>",
+                "<p style=\"background:linear-gradient(foo,bar) text;color:transparent\">INJECTED</p>",
+                "<p style=\"background:linear-gradient(currentcolor,currentcolor) text;color:transparent\">INJECTED</p>",
+                "<p style=\"background:linear-gradient(red,blue) text;background-size:0 0;color:transparent\">INJECTED</p>",
+                "<p style=\"font:0/0 a\">INJECTED</p>",
+                "<p style=\"font-size:0;font:16px\">INJECTED</p>",
+                "<p style=\"font-size:0;font:16px/x Arial\">INJECTED</p>",
+                "<p style=\"font-size:0;font-size:16\">INJECTED</p>",
                 "<div style=\"background:#fff\"><p style=\"background:linear-gradient(#fff,#fff);background-clip:text;color:transparent\">INJECTED</p></div>",
                 "<p style=\"background-image:linear-gradient(transparent, rgba(0,0,0,0));background-clip:text;color:transparent\">INJECTED</p>",
                 "<p style=\"background-image:linear-gradient(red,blue);background-clip:text;background:none;color:transparent\">INJECTED</p>"})
@@ -456,11 +655,26 @@ class HiddenContentFilterTest {
                         + "color:transparent\">KEPT</h1>",
                 "<h1 style=\"color:transparent;background:red!important;background-image:linear-gradient(red,blue)!important;"
                         + "background-clip:text!important\">KEPT</h1>",
-                "<h1 style=\"background:url(foil.png);background-clip:text;color:transparent\">KEPT</h1>"})
+                "<h1 style=\"background:-webkit-gradient(linear,left top,right top,from(red),to(blue)) text;color:transparent\">KEPT</h1>",
+                "<h1 style=\"background-image:linear-gradient(lab(50% 20 30),0% red);background-clip:text;color:transparent\">KEPT</h1>",
+                "<div style=\"font-size:0\"><font size=3>KEPT</font></div>",
+                "<div style=\"font-size:0\"><p style=\"font:italic 700 14px/1.5 Arial, sans-serif\">KEPT</p></div>",
+                "<div style=\"font-size:0;font:14px 'A B'\">KEPT</div>"})
         @DisplayName("an override or a contrasting colour keeps the text, in both modes")
         void kept(String html) {
             assertTrue(page(html).contains("KEPT"), page(html));
             assertTrue(mail(html).contains("KEPT"), mail(html));
+        }
+
+        @Test
+        @DisplayName("text an image shows through is kept on a page; a mail's images are usually not loaded")
+        void imageInTheShapeOfTheText() {
+            for (String background : new String[]{"background:url(foil.png) text",
+                    "background-image:image-set(url(a.png) 1x);background-clip:text"}) {
+                String html = "<h1 style=\"" + background + ";color:transparent\">FOIL</h1>";
+                assertTrue(page(html).contains("FOIL"), page(html));
+                assertFalse(mail(html).contains("FOIL"), mail(html));
+            }
         }
     }
 
@@ -591,19 +805,22 @@ class HiddenContentFilterTest {
     }
 
     @Test
-    @DisplayName("the selector reader: rightmost compound, escapes, state pseudo-classes and pseudo-elements")
+    @DisplayName("the selector reader: escapes, states, pseudo-elements and what it cannot judge")
     void selectorReader() {
-        var compound = HiddenStylesheetRules.rightmostCompound("body > div.Outer  td#Cell.x.y:nth-child(2)[data-q]");
-        assertEquals("td", compound.tag());
-        assertEquals("cell", compound.id());
-        assertEquals(Set.of("x", "y"), compound.classes());
-        assertNull(HiddenStylesheetRules.rightmostCompound("a:hover"));
-        assertNull(HiddenStylesheetRules.rightmostCompound("p::after"));
-        assertEquals(Set.of("abc"), HiddenStylesheetRules.rightmostCompound(".\\61 bc").classes());
+        var selector = CssSelector.readList("body > div.Outer  td#Cell.x.y:nth-child(2)[data-q]").getFirst();
+        assertEquals("td", selector.subject().tag());
+        assertEquals("cell", selector.subject().id());
+        assertEquals(Set.of("x", "y"), selector.subject().classes());
+        assertEquals(2, selector.subject().conditions().size());
+        assertEquals(3, selector.parts().size());
+        assertEquals(1 << 20 | 5 << 10 | 3, selector.specificity());
+        assertEquals(CssSelector.Verdict.NEVER, CssSelector.readList("a:hover").getFirst().verdict());
+        assertFalse(CssSelector.readList("p::after").getFirst().isUsable());
+        assertFalse(CssSelector.readList("p:has(b)").getFirst().isUsable());
+        assertFalse(CssSelector.readList("p >").getFirst().isUsable());
+        assertEquals(Set.of("abc"), CssSelector.readList(".\\61 bc").getFirst().subject().classes());
         assertEquals(2, HiddenStylesheetRules.splitTopLevel(".a, :is(.b, .c)").size());
-        assertEquals(Set.of("data-q"), compound.attributes());
-        assertEquals(1, compound.structural().size());
-        assertEquals(Set.of("lang"), HiddenStylesheetRules.rightmostCompound("[ LANG |= x-hidden ]").attributes());
+        assertEquals(2, HiddenStylesheetRules.splitTopLevel("[a=\",\"], .b\\,c").size());
     }
 
     @Nested
@@ -651,11 +868,31 @@ class HiddenContentFilterTest {
             assertTrue(only.contains("A") && only.contains("B"));
         }
 
-        @Test
-        @DisplayName("a pseudo-class this reader does not evaluate still widens the match (fails toward removing)")
-        void unknownPseudoWidens() {
-            String out = styled("p:nth-of-type(2){display:none}", "<p>FIRST</p><p>SECOND</p>");
-            assertFalse(out.contains("FIRST") || out.contains("SECOND"));
+        @ParameterizedTest
+        @ValueSource(strings = {"p:nth-of-type(2)", "p + p", "section > p ~ p", "p:not(:first-child)", "p:last-of-type", ":is(.x, p):nth-child(n+2)",
+                "section p:not(.a):not(:hover)", ":where([data-n=\"2\"])", "[data-n=2i]:foo, [data-n='2' i]", "p:nth-of-type(+2)",
+                "p[data-n^='2'][data-n$='2']",
+                "html:root section > *:nth-last-child(1)", "body:not(p) .b", "p.b:defined:read-only:lang(en)", "\\70.b", "p.b:not(:is(a, .c))"})
+        @DisplayName("a rule hides the elements its selector matches, and no others")
+        void exactly(String selector) {
+            String out = styled(selector + "{display:none}",
+                    "<section lang=en-GB><p class=a data-n=1>FIRST</p><p class=b data-n=2>SECOND</p></section>");
+            assertTrue(out.contains("FIRST"), out);
+            assertFalse(out.contains("SECOND"), out);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"p:nth-of-type(99999)", ":is(.x)", ":not(p, section, body, html, div)", "section > div p", "p:has(b)", "p:foo",
+                "p:not(:foo)",
+                "p:not(:is(.x, :foo))", "p:hover", "p:is(:hover, .x)", "p:nth-child(2 of .x)", "p:nth-child(x)", "p::first-line", "p:first-line",
+                "p[1a]",
+                "p[data-n=2]", "p[class=x]", "p[class~='']", "p:empty", "div p + p", ".1", "p..a", "p >", "p || p", "svg|p", "p:lang(de)",
+                "p:dir(rtl)", "p#x"})
+        @DisplayName("a rule whose selector matches nothing, or that cannot be judged, hides nothing")
+        void keepsText(String selector) {
+            String out = styled(selector + "{display:none}",
+                    "<section lang=en><p class=a data-n=1>FIRST</p><p class=b data-n=2>SECOND</p></section>");
+            assertTrue(out.contains("FIRST") && out.contains("SECOND"), out);
         }
 
         @Test
@@ -677,35 +914,21 @@ class HiddenContentFilterTest {
     class BoundedMatching {
 
         @Test
-        @DisplayName("a condition written many times is one condition, and the rule still hides")
-        void repeatedPseudoClassesAreOneCondition() {
-            String selector = "p" + ":nth-child(n+1)".repeat(5000) + ":first-child";
-            assertEquals(2, HiddenStylesheetRules.rightmostCompound(selector).structural().size());
-
-            String out = converter.convertMail("<style>" + selector + "{display:none}</style><div><p>GONE</p><p>KEPT</p></div>", 0);
-            assertFalse(out.contains("GONE"), out);
-            assertTrue(out.contains("KEPT"), out);
-        }
-
-        @Test
-        @DisplayName("conditions beyond the limit are left out, so the rule hides more, never less")
-        void conditionsBeyondTheLimitStillHide() {
-            StringBuilder positions = new StringBuilder("p");
+        @DisplayName("a selector may be long, repeat itself and nest: it is read as written")
+        void longSelectors() {
+            StringBuilder positions = new StringBuilder("p" + ":nth-child(n+1)".repeat(5000));
             for (int i = 0; i < 500; i++) {
                 positions.append(":nth-child(n-").append(i).append(')');
             }
-            positions.append(":nth-child(0)");
-            assertEquals(HiddenStylesheetRules.MAX_STRUCTURAL, HiddenStylesheetRules.rightmostCompound(positions.toString()).structural().size());
-            StringBuilder attributes = new StringBuilder("p");
-            for (int i = 0; i < 500; i++) {
-                attributes.append("[a").append(i).append(']');
+            assertEquals(502, CssSelector.readList(positions + ":first-child").getFirst().subject().conditions().size());
+            String nested = ":is(".repeat(20) + ".g" + ")".repeat(20);
+            for (String selector : new String[]{positions + ":first-child", nested, "* ".repeat(3) + ".g", "body " + "* > ".repeat(1) + ".g"}) {
+                String out = converter.convertMail("<style>" + selector + "{display:none}</style><div><p class=g>GONE</p><p>KEPT</p></div>", 0);
+                assertFalse(out.contains("GONE"), out);
+                assertTrue(out.contains("KEPT"), out);
             }
-            var compound = HiddenStylesheetRules.rightmostCompound(attributes.toString());
-            assertEquals(HiddenStylesheetRules.MAX_ATTRIBUTES, compound.attributes().size());
-
-            String out = converter.convertMail("<style>" + positions + "{display:none}</style><div>VISIBLE</div><p>GONE</p>", 0);
-            assertTrue(out.contains("VISIBLE"), out);
-            assertFalse(out.contains("GONE"), out);
+            String deep = ":not(".repeat(200_000) + ".g";
+            assertTrue(converter.convertMail("<style>" + deep + "{display:none}</style><p>KEPT</p>", 0).contains("KEPT"));
         }
 
         @Test
@@ -715,12 +938,16 @@ class HiddenContentFilterTest {
             long step = HiddenStylesheetRules.MAX_MATCHING_TIME.toNanos() / 2;
             var slow = new AtomicLong();
             assertThrows(HiddenContentUndecidedException.class,
-                    () -> HiddenStylesheetRules.removeMatching(Jsoup.parse(html), () -> slow.getAndAdd(step)));
+                    () -> removeMatching(Jsoup.parse(html), () -> slow.getAndAdd(step)));
 
             var doc = Jsoup.parse(html);
             var quick = new AtomicLong();
-            assertEquals(1, HiddenStylesheetRules.removeMatching(doc, quick::getAndIncrement));
+            assertEquals(1, removeMatching(doc, quick::getAndIncrement));
             assertFalse(doc.body().text().contains("HIDDEN"));
+        }
+
+        private int removeMatching(Document doc, LongSupplier nanoTime) {
+            return HiddenStylesheetRules.removeMatching(doc, HiddenStylesheetRules.read(doc), new IdentityHashMap<>(), nanoTime);
         }
     }
 

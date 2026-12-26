@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
-import org.jsoup.nodes.Comment;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
@@ -12,11 +11,11 @@ import org.jsoup.select.NodeFilter;
 import org.jsoup.select.NodeTraversor;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,29 +25,28 @@ import java.util.stream.Collectors;
 
 /**
  * The {@code <style>}-block half of the mail hidden-content pass: elements a
- * rule hides: {@code display:none}, {@code visibility:hidden},
+ * rule hides ({@code display:none}, {@code visibility:hidden},
  * {@code mso-hide:all}, and what {@link HiddenContentFilter#hidesElement} reads
- * in an inline style.
+ * in an inline style), and the font size and transparent colour the rules give
+ * the others.
  * <p>
- * Two properties matter more than precision, because the style block is written
- * by whoever sent the mail:
+ * Two properties matter, because the style block is written by whoever sent the
+ * mail:
  * <ul>
- * <li><b>Linear.</b> The CSS is read by one forward scan ({@code indexOf}, no
- * backtracking regex), and elements are matched in one pass against an index of
- * the rules — never one document search per rule.</li>
- * <li><b>Never a bypass.</b> Nothing is truncated or capped in a way that would
- * let a rule placed "after the limit" go unread. Where exactness would cost
- * more than linear time, the match <em>over</em>-approximates: a rule is
- * matched by its rightmost compound selector alone (ancestors ignored;
- * attribute filters by the attribute's presence; {@code :empty}, {@code :root}
- * and the {@code -child} positions exactly, other pseudo-classes ignored), and
- * an element that more than {@link #MAX_CANDIDATES} rules could apply to is
- * treated as hidden, and conditions of one compound beyond
- * {@link #MAX_STRUCTURAL} and {@link #MAX_ATTRIBUTES} are left out. All of
- * these can only remove more than a browser would hide, never less. A document
- * that still takes longer than {@link #MAX_MATCHING_TIME} is refused, not
- * passed on unread.</li>
+ * <li><b>Linear reading.</b> The CSS is read by one forward scan
+ * ({@code indexOf}, no backtracking regex), and elements are matched in one
+ * pass against an index of the rules, never one document search per rule.</li>
+ * <li><b>A rule applies to what it names.</b> {@link CssSelector} matches as a
+ * browser does, and a selector it cannot judge applies to nothing. Nothing is
+ * capped in a way that would let a rule placed "after the limit" go unread: an
+ * element that more than {@link #MAX_CANDIDATES} hiding rules could apply to is
+ * treated as hidden, and a document that takes longer than
+ * {@link #MAX_MATCHING_TIME} is refused, not passed on unread.</li>
  * </ul>
+ * An element is hidden when any rule that matches it hides it, whatever another
+ * rule says. The font size and the colour follow the cascade, because wrappers
+ * with a zero font size are common and their children set their own.
+ * <p>
  * Rules inside an at-block that holds on every screen are read as if written at
  * the top level, however deeply such blocks nest: {@code @layer},
  * {@code @supports} (whatever it tests), and {@code @media} with no query or a
@@ -75,16 +73,7 @@ final class HiddenStylesheetRules {
      * real e-mail has a handful of hiding rules; an element hundreds of them could
      * apply to only exists in a stylesheet built to make matching expensive.
      */
-    static final int MAX_CANDIDATES = 64;
-
-    /**
-     * How many different structural pseudo-classes of one compound are evaluated,
-     * and how many attribute names. Conditions beyond that are left out, so the
-     * rule matches more elements, never fewer. No stylesheet written for readers
-     * comes near either.
-     */
-    static final int MAX_STRUCTURAL = 8;
-    static final int MAX_ATTRIBUTES = 16;
+    static final int MAX_CANDIDATES = 1000;
 
     /**
      * How long matching one document against its style blocks may take. Ordinary
@@ -95,154 +84,210 @@ final class HiddenStylesheetRules {
     /** The clock is read once per this many elements. */
     private static final int ELEMENTS_PER_CLOCK_READ = 256;
 
-    private static final Set<String> STATE_PSEUDO_CLASSES = Set.of("hover", "focus", "active", "visited", "focus-within",
-            "focus-visible", "target", "checked", "link", "any-link");
+    /** What the rules can say about an element that they do not hide. */
+    private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
+            "background-clip", "background-size", "display", "position");
 
     private HiddenStylesheetRules() {
     }
 
-    /**
-     * Where an element sits among its parent's element children: {@code index}
-     * counts from 1, {@code total} is the number of element siblings including
-     * itself, {@code empty} is CSS {@code :empty}. Determined once during the one
-     * traversal, so evaluating them is O(1).
-     */
-    record Position(int index, int total, boolean empty) {
+    /** A value the rules give a property of one element. */
+    record Declared(String value, boolean important) {
     }
 
     /**
-     * A structural pseudo-class this reader evaluates exactly, all as {@code an+b}
-     * positions: {@code :first-child} is {@code NTH 0 1}, {@code :last-child}
-     * {@code NTH_LAST 0 1}.
+     * The {@code @keyframes} of a document that change something the checks read;
+     * {@code complete} is false when there can be others.
      */
-    record Structural(Kind kind, int a, int b) {
-        enum Kind {
-            NTH, NTH_LAST, EMPTY, ROOT
-        }
-
-        boolean matches(Element element, Position position) {
-            return switch (kind) {
-                case NTH -> isNth(position.index());
-                case NTH_LAST -> isNth(position.total() - position.index() + 1);
-                case EMPTY -> position.empty();
-                case ROOT -> element.parent() == null || element.parent() instanceof Document;
-            };
-        }
-
-        private boolean isNth(int index) {
-            if (a == 0) {
-                return index == b;
-            }
-            int offset = index - b;
-            return offset % a == 0 && offset / a >= 0;
+    record Keyframes(Set<String> names, boolean complete) {
+        boolean reveal(String name) {
+            return !complete || names.contains(name);
         }
     }
 
     /**
-     * One compound selector: an optional tag, an optional id, classes, the names of
-     * the attributes its attribute filters test, and the structural pseudo-classes
-     * this reader evaluates. All lower-case.
-     * <p>
-     * An attribute filter is matched by the attribute's presence alone (its value
-     * test is ignored, which widens the match). Pseudo-classes outside
-     * {@link Structural} are ignored, as before. Without the presence test, a reset
-     * rule such as {@code [hidden]{display:none}} — common in mail templates —
-     * reduced to "every element", matched {@code <body>} and emptied the mail.
-     */
-    record Compound(String tag, String id, Set<String> classes, Set<String> attributes, List<Structural> structural) {
-        Compound(String tag, String id, Set<String> classes) {
-            this(tag, id, classes, Set.of(), List.of());
-        }
-
-        boolean matches(Element element, Set<String> ownClasses, Position position) {
-            if (tag != null && !tag.equals(element.normalName())) {
-                return false;
-            }
-            if (id != null && !id.equals(element.id().toLowerCase(Locale.ROOT))) {
-                return false;
-            }
-            if (!classes.isEmpty() && !ownClasses.containsAll(classes)) {
-                return false;
-            }
-            for (String attribute : attributes) {
-                if (!element.hasAttr(attribute)) {
-                    return false;
-                }
-            }
-            for (Structural pseudo : structural) {
-                if (!pseudo.matches(element, position)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
-    /**
-     * What a hiding rule matches, and which
+     * One selector of a rule that hides, and which
      * {@linkplain HiddenContentFilter#DISPLAY_KINDS kinds} of element it hides: a
      * vertical margin, for one, does not move an inline element.
      */
-    record Rule(Compound compound, Set<String> displayKinds) {
+    private record HidingRule(CssSelector selector, Set<String> displayKinds) implements Rule {
     }
 
-    /** Hiding rules indexed by the most specific thing they name. */
-    static final class Index {
-        final Map<String, List<Rule>> byId = new HashMap<>();
-        final Map<String, List<Rule>> byClass = new HashMap<>();
-        final Map<String, List<Rule>> byTag = new HashMap<>();
-        final List<Rule> universal = new ArrayList<>();
+    /**
+     * One selector of a rule that sets {@link #TEXT_PROPERTIES}; {@code order} is
+     * its place among all rules.
+     */
+    private record TextRule(CssSelector selector, Map<String, Declared> declarations, boolean layered, int order) implements Rule {
 
-        void add(Rule rule) {
-            Compound compound = rule.compound();
-            if (compound.id() != null) {
-                byId.computeIfAbsent(compound.id(), k -> new ArrayList<>()).add(rule);
-            } else if (!compound.classes().isEmpty()) {
-                byClass.computeIfAbsent(compound.classes().iterator().next(), k -> new ArrayList<>()).add(rule);
-            } else if (compound.tag() != null) {
-                byTag.computeIfAbsent(compound.tag(), k -> new ArrayList<>()).add(rule);
-            } else {
-                universal.add(rule);
+        /** Whether its {@code property} wins over that of {@code other}. */
+        boolean beats(TextRule other, String property) {
+            boolean important = declarations.get(property).important();
+            if (important != other.declarations.get(property).important()) {
+                return important;
             }
+            if (layered != other.layered) {
+                // Outside a layer wins, unless the declarations are important.
+                return layered == important;
+            }
+            return selector.specificity() != other.selector.specificity()
+                    ? selector.specificity() > other.selector.specificity()
+                    : order >= other.order;
+        }
+    }
+
+    private interface Rule {
+        CssSelector selector();
+    }
+
+    /** Rules indexed by the most specific thing they name. */
+    private static final class Index<R extends Rule> {
+        private final Map<String, List<R>> byId = new HashMap<>();
+        private final Map<String, List<R>> byClass = new HashMap<>();
+        private final Map<String, List<R>> byTag = new HashMap<>();
+        private final List<R> universal = new ArrayList<>();
+
+        void add(R rule) {
+            CssSelector.Compound subject = rule.selector().subject();
+            List<R> list = universal;
+            if (subject.id() != null) {
+                list = byId.computeIfAbsent(subject.id(), k -> new ArrayList<>());
+            } else if (!subject.classes().isEmpty()) {
+                list = byClass.computeIfAbsent(subject.classes().iterator().next(), k -> new ArrayList<>());
+            } else if (subject.tag() != null) {
+                list = byTag.computeIfAbsent(subject.tag(), k -> new ArrayList<>());
+            }
+            list.add(rule);
         }
 
         boolean isEmpty() {
             return byId.isEmpty() && byClass.isEmpty() && byTag.isEmpty() && universal.isEmpty();
         }
 
-        boolean hides(Element element, Position position) {
-            List<List<Rule>> candidates = new ArrayList<>();
-            int count = 0;
-            Set<String> ownClasses = new HashSet<>();
-            for (String name : element.classNames()) {
-                ownClasses.add(name.toLowerCase(Locale.ROOT));
+        /** The rules that could apply to {@code element}. */
+        List<List<R>> candidates(Element element, CssSelector.Matching matching) {
+            List<List<R>> candidates = new ArrayList<>();
+            candidates.add(universal);
+            candidates.add(byTag.getOrDefault(element.normalName(), List.of()));
+            if (!element.id().isEmpty()) {
+                candidates.add(byId.getOrDefault(element.id().toLowerCase(Locale.ROOT), List.of()));
             }
-            String id = element.id();
-            if (!id.isEmpty()) {
-                count += collect(byId.get(id.toLowerCase(Locale.ROOT)), candidates);
+            for (String name : byClass.isEmpty() ? Set.<String>of() : matching.classes(element)) {
+                candidates.add(byClass.getOrDefault(name, List.of()));
             }
-            for (String name : ownClasses) {
-                count += collect(byClass.get(name), candidates);
-                if (count > MAX_CANDIDATES) {
-                    return true;
+            return candidates;
+        }
+    }
+
+    /** A {@link TextRule} whose selectors are read only when they are needed. */
+    private record Unread(String selectors, Map<String, Declared> declarations, boolean layered, int order) {
+    }
+
+    /** A rule that waits for all {@code @keyframes} to be read. */
+    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, boolean supports,
+            int order) {
+    }
+
+    /** What the style blocks of one document say. */
+    static final class Sheet {
+        private final Index<HidingRule> hiding = new Index<>();
+        private final Index<TextRule> text = new Index<>();
+        private final List<Unread> textRules = new ArrayList<>();
+        /** Whether a hiding rule hides some kinds of element only. */
+        private boolean dependsOnDisplay;
+        /** Whether a rule or an inline style makes text tiny or transparent. */
+        private boolean hidesText;
+        private final Set<String> keyframes = new HashSet<>();
+        private boolean imports;
+        private final List<Animated> animated = new ArrayList<>();
+        /** The at-blocks that are open, and how many of them are of these kinds. */
+        private final Deque<String> blocks = new ArrayDeque<>();
+        private int layers;
+        private int supports;
+        private int order;
+
+        /** {@code remote} says that other style sheets can hold more of them. */
+        Keyframes keyframes(boolean remote) {
+            return new Keyframes(keyframes, !remote);
+        }
+
+        boolean imports() {
+            return imports;
+        }
+
+        private void enter(String keyword) {
+            blocks.push(keyword);
+            count(keyword, 1);
+        }
+
+        /** At a closing brace, which can also be a stray one. */
+        private void leave() {
+            if (!blocks.isEmpty()) {
+                count(blocks.pop(), -1);
+            }
+        }
+
+        private void count(String keyword, int by) {
+            layers += keyword.equals("layer") ? by : 0;
+            supports += keyword.equals("supports") ? by : 0;
+        }
+
+        private void add(String selectors, Map<String, String> declarations, Set<String> important) {
+            boolean layered = layers > 0;
+            boolean supports = this.supports > 0;
+            order++;
+            if (declarations.containsKey("animation") || declarations.containsKey("animation-name")) {
+                animated.add(new Animated(selectors, declarations, important, layered, supports, order));
+            } else {
+                add(selectors, declarations, important, layered, supports, order);
+            }
+        }
+
+        private void add(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, boolean supports, int place) {
+            Map<String, Declared> text = textDeclarations(declarations, important, supports, keyframes(false));
+            Set<String> hidden = hiddenKinds(declarations, keyframes(false));
+            if (!text.isEmpty()) {
+                textRules.add(new Unread(selectors, text, layered, place));
+                hidesText = hidesText || text.entrySet().stream().anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue().value()));
+            }
+            if (hidden.isEmpty()) {
+                return;
+            }
+            dependsOnDisplay |= hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
+            for (CssSelector selector : CssSelector.readList(selectors)) {
+                if (!selector.isUsable()) {
+                    continue;
                 }
+                hiding.add(new HidingRule(selector, hidden));
             }
-            count += collect(byTag.get(element.normalName()), candidates);
-            count += collect(universal, candidates);
-            if (count > MAX_CANDIDATES) {
+        }
+
+        private void finish() {
+            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layered(), rule.supports(), rule.order()));
+            if (!hidesText && !dependsOnDisplay) {
+                return;
+            }
+            for (Unread rule : textRules) {
+                CssSelector.readList(rule.selectors()).stream().filter(CssSelector::isUsable)
+                        .forEach(selector -> text.add(new TextRule(selector, rule.declarations(), rule.layered(), rule.order())));
+            }
+        }
+
+        private boolean hides(Element element, CssSelector.Matching matching) {
+            List<List<HidingRule>> candidates = hiding.candidates(element, matching);
+            if (candidates.stream().mapToInt(List::size).sum() > MAX_CANDIDATES) {
                 return true;
             }
             // Read once per element, and only when a matching rule asks for it.
             String kind = null;
-            for (List<Rule> list : candidates) {
-                for (Rule rule : list) {
-                    if (!rule.compound().matches(element, ownClasses, position)) {
+            for (List<HidingRule> rules : candidates) {
+                for (HidingRule rule : rules) {
+                    if (kind != null && !rule.displayKinds().contains(kind) || !rule.selector().matches(element, matching)) {
                         continue;
                     }
                     if (rule.displayKinds().containsAll(HiddenContentFilter.DISPLAY_KINDS)) {
                         return true;
                     }
-                    kind = kind == null ? HiddenContentFilter.displayKind(element) : kind;
+                    kind = kind == null ? HiddenContentFilter.displayKind(element, cascaded(element, matching)) : kind;
                     if (rule.displayKinds().contains(kind)) {
                         return true;
                     }
@@ -251,54 +296,86 @@ final class HiddenStylesheetRules {
             return false;
         }
 
-        private static int collect(List<Rule> list, List<List<Rule>> into) {
-            if (list == null || list.isEmpty()) {
-                return 0;
+        /** The {@link #TEXT_PROPERTIES} the rules give {@code element}. */
+        private Map<String, Declared> cascaded(Element element, CssSelector.Matching matching) {
+            Map<String, TextRule> winners = new HashMap<>();
+            for (List<TextRule> rules : text.candidates(element, matching)) {
+                for (TextRule rule : rules) {
+                    if (rule.selector().matches(element, matching)) {
+                        rule.declarations().keySet()
+                                .forEach(property -> winners.merge(property, rule, (a, b) -> b.beats(a, property) ? b : a));
+                    }
+                }
             }
-            into.add(list);
-            return list.size();
+            Map<String, Declared> values = new HashMap<>();
+            winners.forEach((property, rule) -> values.put(property, rule.declarations().get(property)));
+            return values;
         }
     }
 
-    /** Removes the elements the document's own style blocks hide. */
-    static int removeMatching(Document doc) {
-        return removeMatching(doc, System::nanoTime);
+    /** Reads the style blocks of {@code doc}. */
+    static Sheet read(Document doc) {
+        Sheet sheet = new Sheet();
+        for (Element style : doc.select("style")) {
+            readRules(style.data(), sheet);
+            while (!sheet.blocks.isEmpty()) {
+                // Closed at the end of the style block, as in CSS.
+                sheet.leave();
+            }
+        }
+        // A rule can show what an inline style around it hides, and the reverse.
+        sheet.hidesText |= !sheet.textRules.isEmpty() && doc.select("[style]").stream()
+                .flatMap(element -> HiddenContentFilter.declarations(element.attr("style")).entrySet().stream())
+                .anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue()));
+        sheet.finish();
+        return sheet;
     }
 
     /**
-     * As {@link #removeMatching(Document)}, reading the time from {@code nanoTime}.
+     * Removes the elements the rules hide.
+     *
+     * @param text
+     *            receives, per element left, what the rules say about its text;
+     *            stays empty when nothing makes text tiny or transparent
+     */
+    static int removeMatching(Document doc, Sheet sheet, Map<Element, Map<String, Declared>> text) {
+        return removeMatching(doc, sheet, text, System::nanoTime);
+    }
+
+    /**
+     * The same, reading the time from {@code nanoTime}.
      *
      * @throws HiddenContentUndecidedException
      *             when matching takes longer than {@link #MAX_MATCHING_TIME}. The
      *             document is not returned as if nothing in it were hidden.
      */
-    static int removeMatching(Document doc, LongSupplier nanoTime) {
-        long started = nanoTime.getAsLong();
-        Index index = new Index();
-        for (Element style : doc.select("style")) {
-            readRules(style.data(), index);
-        }
-        if (index.isEmpty()) {
+    static int removeMatching(Document doc, Sheet sheet, Map<Element, Map<String, Declared>> text, LongSupplier nanoTime) {
+        if (sheet.hiding.isEmpty() && !sheet.hidesText) {
             return 0;
         }
+        var matching = new CssSelector.Matching(nanoTime, MAX_MATCHING_TIME);
         List<Element> hidden = new ArrayList<>();
-        // Element children seen so far, per parent: the position of each element in
-        // O(1), in document order. A hidden element is counted too, so its later
-        // siblings keep their real positions.
-        Map<Element, int[]> seen = new IdentityHashMap<>();
         int[] visited = new int[1];
+        // Removed only at the end, so that every element keeps its place meanwhile.
         NodeTraversor.filter(new NodeFilter() {
             @Override
             public FilterResult head(Node node, int depth) {
-                if (node instanceof Element element) {
-                    if (visited[0]++ % ELEMENTS_PER_CLOCK_READ == 0 && nanoTime.getAsLong() - started > MAX_MATCHING_TIME.toNanos()) {
-                        throw new HiddenContentUndecidedException("Matching the document against its style blocks took longer than "
-                                + MAX_MATCHING_TIME.toSeconds() + " seconds.");
+                if (node.nameIs("head")) {
+                    return FilterResult.SKIP_ENTIRELY;
+                }
+                if (node instanceof Element element && !(node instanceof Document)) {
+                    if (visited[0]++ % ELEMENTS_PER_CLOCK_READ == 0) {
+                        matching.checkTime();
                     }
-                    Position position = position(element, seen);
-                    if (index.hides(element, position)) {
-                        hidden.add(element);
+                    if (sheet.hides(element, matching)) {
+                        hidden.add(element.nameIs("html") ? doc.body() : element);
                         return FilterResult.SKIP_ENTIRELY;
+                    }
+                    if (sheet.hidesText) {
+                        Map<String, Declared> declared = sheet.cascaded(element, matching);
+                        if (!declared.isEmpty()) {
+                            text.put(element, declared);
+                        }
                     }
                 }
                 return FilterResult.CONTINUE;
@@ -308,40 +385,18 @@ final class HiddenStylesheetRules {
             public FilterResult tail(Node node, int depth) {
                 return FilterResult.CONTINUE;
             }
-        }, doc.body() == null ? doc : doc.body());
+        }, doc);
         HtmlNodes.removeAll(hidden);
         return hidden.size();
     }
 
-    private static Position position(Element element, Map<Element, int[]> seen) {
-        Element parent = element.parent();
-        if (parent == null) {
-            return new Position(1, 1, isEmpty(element));
-        }
-        // The first child of a parent seen here is normally its first element child
-        // (an O(1) lookup); only the traversal root may start mid-list.
-        int[] count = seen.computeIfAbsent(parent, p -> new int[]{element.elementSiblingIndex()});
-        count[0]++;
-        return new Position(count[0], parent.childrenSize(), isEmpty(element));
-    }
-
-    /** CSS {@code :empty}: no child nodes but comments. */
-    private static boolean isEmpty(Element element) {
-        for (Node child : element.childNodes()) {
-            if (!(child instanceof Comment)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /**
      * Reads every rule of a style block that applies on a screen in one forward
-     * pass and indexes the selectors of those that hide. Comments are skipped,
-     * at-statements skipped to their {@code ;}, and at-blocks either entered or
-     * skipped whole (nested braces counted) — see {@link #readAtRule}.
+     * pass and hands them to {@code sheet}. Comments are skipped, at-statements
+     * skipped to their {@code ;}, and at-blocks either entered or skipped whole
+     * (nested braces counted) — see {@link #readAtRule}.
      */
-    static void readRules(String css, Index index) {
+    private static void readRules(String css, Sheet sheet) {
         int length = css.length();
         int i = 0;
         while (i < length) {
@@ -350,11 +405,17 @@ final class HiddenStylesheetRules {
                 int end = css.indexOf("*/", i + 2);
                 i = end < 0 ? length : end + 2;
             } else if (c == '@') {
-                i = readAtRule(css, i);
-            } else if (c == '}' || Character.isWhitespace(c) || c == ';') {
+                i = readAtRule(css, i, sheet);
+            } else if (c == '}') {
+                sheet.leave();
                 i++;
+            } else if (Character.isWhitespace(c) || c == ';') {
+                i++;
+            } else if (css.startsWith("<!--", i) || css.startsWith("-->", i)) {
+                // Around the rules of older mail, and skipped by CSS.
+                i += c == '<' ? 4 : 3;
             } else {
-                i = readRule(css, i, index);
+                i = readRule(css, i, sheet);
             }
         }
     }
@@ -367,10 +428,11 @@ final class HiddenStylesheetRules {
      * top-level ones, and its closing brace is skipped like a stray one, so nested
      * blocks cost no recursion and no second pass.
      */
-    private static int readAtRule(String css, int start) {
+    private static int readAtRule(String css, int start, Sheet sheet) {
         int length = css.length();
         int[] keywordEnd = new int[1];
         String keyword = readName(css, start + 1, keywordEnd);
+        sheet.imports |= keyword.equals("import");
         int i = keywordEnd[0];
         while (i < length) {
             char c = css.charAt(i);
@@ -383,12 +445,24 @@ final class HiddenStylesheetRules {
                 i = skipParentheses(css, i);
                 continue;
             }
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
             if (c == ';') {
                 return i + 1;
             }
             if (c == '{') {
                 String prelude = stripComments(css.substring(keywordEnd[0], i));
-                return appliesOnScreen(keyword, prelude) ? i + 1 : skipBlock(css, i);
+                if (appliesOnScreen(keyword, prelude)) {
+                    sheet.enter(keyword);
+                    return i + 1;
+                }
+                int close = skipBlock(css, i);
+                if (keyword.equals("keyframes") || keyword.equals("-webkit-keyframes")) {
+                    readKeyframes(keyframesName(prelude.strip()), inside(css, i, close), sheet);
+                }
+                return close;
             }
             if (c == '/' && i + 1 < length && css.charAt(i + 1) == '*') {
                 int end = css.indexOf("*/", i + 2);
@@ -398,6 +472,25 @@ final class HiddenStylesheetRules {
             i++;
         }
         return length;
+    }
+
+    private static String keyframesName(String prelude) {
+        boolean quoted = !prelude.isEmpty() && (prelude.charAt(0) == '"' || prelude.charAt(0) == '\'');
+        return quoted ? unescapedString(prelude.substring(1, Math.max(1, prelude.length() - 1))) : readName(prelude, 0, new int[1]);
+    }
+
+    /** Of several with one name, the last one counts. */
+    private static void readKeyframes(String name, String frames, Sheet sheet) {
+        sheet.keyframes.remove(name);
+        for (int open = frames.indexOf('{'); open >= 0; open = frames.indexOf('{', open)) {
+            int close = skipBlock(frames, open);
+            Map<String, String> declared = HiddenContentFilter.declarations(inside(frames, open, close));
+            if (declared.keySet().stream().anyMatch(HiddenContentFilter.REVEALING::contains)) {
+                sheet.keyframes.add(name);
+                return;
+            }
+            open = close;
+        }
     }
 
     /**
@@ -494,12 +587,18 @@ final class HiddenStylesheetRules {
         return length;
     }
 
+    /** What is between a block's braces; the last one can be missing. */
+    private static String inside(String css, int open, int close) {
+        int end = close == css.length() && css.charAt(close - 1) != '}' ? close : close - 1;
+        return css.substring(open + 1, Math.max(open + 1, end));
+    }
+
     /**
      * The index after the parenthesised part that opens at {@code open}, nested
      * parentheses, strings and escapes honoured; the end of {@code css} when it is
      * never closed, as in CSS.
      */
-    private static int skipParentheses(String css, int open) {
+    static int skipParentheses(String css, int open) {
         int depth = 0;
         int i = open;
         while (i < css.length()) {
@@ -542,7 +641,7 @@ final class HiddenStylesheetRules {
      * returns the index after it. Each character is visited once: the selector runs
      * to the first {@code {}, the declarations to the first {@code }}.
      */
-    private static int readRule(String css, int start, Index index) {
+    private static int readRule(String css, int start, Sheet sheet) {
         int length = css.length();
         StringBuilder selectors = new StringBuilder();
         int i = start;
@@ -560,6 +659,12 @@ final class HiddenStylesheetRules {
                 i = end < 0 ? length : end + 2;
                 continue;
             }
+            if (c == '\\' && i + 1 < length) {
+                // An escaped brace or quote is part of a name.
+                selectors.append(c).append(css.charAt(i + 1));
+                i += 2;
+                continue;
+            }
             if (c == '}') {
                 // A stray close brace: what came before it was not a selector.
                 selectors.setLength(0);
@@ -572,42 +677,59 @@ final class HiddenStylesheetRules {
             return length;
         }
         int close = skipBlock(css, i);
-        String body = css.substring(i + 1, Math.max(i + 1, close - 1));
+        String body = inside(css, i, close);
         // declarations() removes the comments itself, outside strings.
-        Map<String, String> declarations = HiddenContentFilter.declarations(body);
-        Set<String> hidden = hiddenKinds(declarations);
-        if (!hidden.isEmpty()) {
-            for (String selector : splitTopLevel(selectors.toString())) {
-                Compound compound = rightmostCompound(selector);
-                if (compound != null) {
-                    index.add(new Rule(compound, hidden));
-                }
-            }
-        }
+        Set<String> important = new HashSet<>();
+        sheet.add(selectors.toString(), HiddenContentFilter.declarations(body, important), important);
         return close;
     }
 
     /**
      * Which kinds of element a rule hides. The ways other than {@code display},
      * {@code visibility} and {@code mso-hide} are often only where an animation
-     * starts, so they do not count beside one. A zero font size is left alone: it
-     * is common on wrappers whose children set their own.
+     * starts, so they do not count beside one.
      */
-    private static Set<String> hiddenKinds(Map<String, String> declarations) {
+    private static Set<String> hiddenKinds(Map<String, String> declarations, Keyframes keyframes) {
         if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
                 || "all".equals(declarations.get("mso-hide"))) {
             return HiddenContentFilter.DISPLAY_KINDS;
         }
-        if (declarations.containsKey("animation") || declarations.containsKey("animation-name") || declarations.containsKey("transition")) {
+        if (HiddenContentFilter.animates(declarations, keyframes) || HiddenContentFilter.changesGradually(declarations)) {
             return Set.of();
         }
         if (declarations.containsKey("display")) {
-            return HiddenContentFilter.hidesElement(declarations) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
+            return HiddenContentFilter.hidesElement(declarations, keyframes) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
         }
         return HiddenContentFilter.DISPLAY_KINDS.stream().filter(kind -> {
-            declarations.put("display", kind);
-            return HiddenContentFilter.hidesElement(declarations);
+            Map<String, String> asKind = new HashMap<>(declarations);
+            asKind.put("display", kind);
+            return HiddenContentFilter.hidesElement(asKind, keyframes);
         }).collect(Collectors.toSet());
+    }
+
+    /**
+     * The {@link #TEXT_PROPERTIES} of a rule. A tiny or transparent value does not
+     * count beside an animation, and one that shows text not in {@code @supports},
+     * which may not hold.
+     */
+    private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important, boolean supports,
+                                                          Keyframes keyframes) {
+        Map<String, String> read = new HashMap<>(declarations);
+        String background = declarations.get("background");
+        if (background != null) {
+            read.putIfAbsent("background-image", background);
+            read.putIfAbsent("background-clip", HiddenContentFilter.clipOf(background));
+        }
+        boolean animates = HiddenContentFilter.animates(declarations, keyframes);
+        Map<String, Declared> text = new HashMap<>();
+        read.forEach((property, value) -> {
+            boolean dropped = HiddenContentFilter.hidesText(property, value) ? animates : supports;
+            if (TEXT_PROPERTIES.contains(property) && !dropped) {
+                boolean first = important.contains(property) || !declarations.containsKey(property) && important.contains("background");
+                text.put(property, new Declared(value, first));
+            }
+        });
+        return text;
     }
 
     private static String stripComments(String css) {
@@ -629,13 +751,24 @@ final class HiddenStylesheetRules {
         return out.toString();
     }
 
-    /** Splits a selector list on commas outside parentheses and brackets. */
+    /**
+     * Splits a list on the commas outside parentheses, brackets and strings that
+     * are not escaped.
+     */
     static List<String> splitTopLevel(String selectors) {
         List<String> parts = new ArrayList<>();
         int depth = 0;
         int from = 0;
         for (int i = 0; i < selectors.length(); i++) {
             char c = selectors.charAt(i);
+            if (c == '\\') {
+                i++;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                i = HiddenContentFilter.skipString(selectors, i) - 1;
+                continue;
+            }
             if (c == '(' || c == '[') {
                 depth++;
             } else if ((c == ')' || c == ']') && depth > 0) {
@@ -650,185 +783,10 @@ final class HiddenStylesheetRules {
     }
 
     /**
-     * The rightmost compound of a complex selector, reduced to tag, id, classes,
-     * attribute names and the structural pseudo-classes in {@link Structural}, or
-     * null when the rule does not hide the element in its resting state (a state
-     * pseudo-class) or hides generated content only.
-     */
-    static Compound rightmostCompound(String selector) {
-        String trimmed = selector.strip();
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        int depth = 0;
-        int start = 0;
-        for (int i = 0; i < trimmed.length(); i++) {
-            char c = trimmed.charAt(i);
-            if (c == '\\') {
-                // An escape, including the one space that may end a hex escape, is
-                // part of a name, not a combinator.
-                int j = i + 1;
-                while (j < trimmed.length() && j - i <= 6 && Character.digit(trimmed.charAt(j), 16) >= 0) {
-                    j++;
-                }
-                i = j > i + 1 ? (j < trimmed.length() && Character.isWhitespace(trimmed.charAt(j)) ? j : j - 1) : i + 1;
-                continue;
-            }
-            if (c == '(' || c == '[') {
-                depth++;
-            } else if ((c == ')' || c == ']') && depth > 0) {
-                depth--;
-            } else if (depth == 0 && (Character.isWhitespace(c) || c == '>' || c == '+' || c == '~')) {
-                start = i + 1;
-            }
-        }
-        String compound = trimmed.substring(start);
-        if (compound.isEmpty()) {
-            return null;
-        }
-        String tag = null;
-        String id = null;
-        Set<String> classes = new LinkedHashSet<>();
-        Set<String> attributes = new LinkedHashSet<>();
-        // A set: a condition written twice is one condition.
-        Set<Structural> structural = new LinkedHashSet<>();
-        int i = 0;
-        if (compound.charAt(0) == '*') {
-            i = 1;
-        } else if (isNameStart(compound.charAt(0))) {
-            int[] end = new int[1];
-            tag = readName(compound, 0, end);
-            i = end[0];
-        }
-        while (i < compound.length()) {
-            char c = compound.charAt(i);
-            if (c == '.' || c == '#') {
-                int[] end = new int[1];
-                String name = readName(compound, i + 1, end);
-                if (name.isEmpty()) {
-                    return null;
-                }
-                if (c == '.') {
-                    classes.add(name);
-                } else {
-                    id = name;
-                }
-                i = end[0];
-            } else if (c == '[') {
-                // Matched by the attribute's presence; the value test is ignored,
-                // which only widens the match.
-                int close = skipBalanced(compound, i, '[', ']');
-                String attribute = attributeName(compound.substring(i + 1, Math.max(i + 1, close - 1)));
-                if (attribute != null && attributes.size() < MAX_ATTRIBUTES) {
-                    attributes.add(attribute);
-                }
-                i = close;
-            } else if (c == ':') {
-                if (i + 1 < compound.length() && compound.charAt(i + 1) == ':') {
-                    return null;
-                }
-                int[] end = new int[1];
-                String pseudo = readName(compound, i + 1, end);
-                if (STATE_PSEUDO_CLASSES.contains(pseudo)) {
-                    return null;
-                }
-                i = end[0];
-                String argument = null;
-                if (i < compound.length() && compound.charAt(i) == '(') {
-                    int close = skipBalanced(compound, i, '(', ')');
-                    argument = compound.substring(i + 1, Math.max(i + 1, close - 1));
-                    i = close;
-                }
-                // Anything else is ignored: that widens the match, never narrows it.
-                for (Structural condition : structural(pseudo, argument)) {
-                    if (structural.size() < MAX_STRUCTURAL) {
-                        structural.add(condition);
-                    }
-                }
-            } else {
-                // Something this reader does not know: match more, not less.
-                i++;
-            }
-        }
-        return new Compound(tag, id, Set.copyOf(classes), Set.copyOf(attributes), List.copyOf(structural));
-    }
-
-    /** The attribute name of an attribute filter's contents, lower-cased. */
-    private static String attributeName(String filter) {
-        int start = 0;
-        while (start < filter.length() && Character.isWhitespace(filter.charAt(start))) {
-            start++;
-        }
-        int end = start;
-        while (end < filter.length() && "=~|^$*]".indexOf(filter.charAt(end)) < 0 && !Character.isWhitespace(filter.charAt(end))) {
-            end++;
-        }
-        return end > start ? filter.substring(start, end).toLowerCase(Locale.ROOT) : null;
-    }
-
-    /**
-     * The structural pseudo-classes evaluated exactly; an unknown one, or an
-     * {@code an+b} that does not parse (such as {@code 2 of .x}), yields nothing
-     * and is ignored.
-     */
-    private static List<Structural> structural(String pseudo, String argument) {
-        return switch (pseudo) {
-            case "empty" -> List.of(new Structural(Structural.Kind.EMPTY, 0, 0));
-            case "root" -> List.of(new Structural(Structural.Kind.ROOT, 0, 0));
-            case "first-child" -> List.of(new Structural(Structural.Kind.NTH, 0, 1));
-            case "last-child" -> List.of(new Structural(Structural.Kind.NTH_LAST, 0, 1));
-            case "only-child" -> List.of(new Structural(Structural.Kind.NTH, 0, 1), new Structural(Structural.Kind.NTH_LAST, 0, 1));
-            case "nth-child" -> nth(Structural.Kind.NTH, argument);
-            case "nth-last-child" -> nth(Structural.Kind.NTH_LAST, argument);
-            default -> List.of();
-        };
-    }
-
-    /**
-     * {@code odd}, {@code even}, {@code b}, {@code an}, {@code an+b}, {@code -n+b}.
-     */
-    static List<Structural> nth(Structural.Kind kind, String argument) {
-        if (argument == null) {
-            return List.of();
-        }
-        String expression = argument.replace(" ", "").toLowerCase(Locale.ROOT);
-        if ("odd".equals(expression)) {
-            return List.of(new Structural(kind, 2, 1));
-        }
-        if ("even".equals(expression)) {
-            return List.of(new Structural(kind, 2, 0));
-        }
-        if (expression.isEmpty() || expression.length() > 20) {
-            return List.of();
-        }
-        try {
-            int n = expression.indexOf('n');
-            if (n < 0) {
-                return List.of(new Structural(kind, 0, Integer.parseInt(expression)));
-            }
-            String coefficient = expression.substring(0, n);
-            int a = switch (coefficient) {
-                case "", "+" -> 1;
-                case "-" -> -1;
-                default -> Integer.parseInt(coefficient);
-            };
-            String rest = expression.substring(n + 1);
-            int b = rest.isEmpty() ? 0 : Integer.parseInt(rest.startsWith("+") ? rest.substring(1) : rest);
-            return List.of(new Structural(kind, a, b));
-        } catch (NumberFormatException e) {
-            return List.of();
-        }
-    }
-
-    private static boolean isNameStart(char c) {
-        return Character.isLetter(c) || c == '_' || c == '-' || c == '\\' || c > 0x7F;
-    }
-
-    /**
      * A CSS identifier from {@code from}, lower-cased, with escapes decoded
      * ({@code \61} is {@code a}) so an escaped class name cannot slip past.
      */
-    private static String readName(String text, int from, int[] end) {
+    static String readName(String text, int from, int[] end) {
         StringBuilder name = new StringBuilder();
         int i = from;
         while (i < text.length()) {
@@ -860,16 +818,22 @@ final class HiddenStylesheetRules {
         return name.toString().toLowerCase(Locale.ROOT);
     }
 
-    private static int skipBalanced(String text, int open, char opening, char closing) {
-        int depth = 0;
-        for (int i = open; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c == opening) {
-                depth++;
-            } else if (c == closing && --depth == 0) {
-                return i + 1;
+    /**
+     * The text of a CSS string without its quotes, escapes decoded, lower-cased.
+     */
+    static String unescapedString(String text) {
+        StringBuilder out = new StringBuilder();
+        int[] end = new int[1];
+        int i = 0;
+        while (i < text.length()) {
+            if (text.charAt(i) == '\\') {
+                // One escape and the name characters after it.
+                out.append(readName(text, i, end));
+                i = Math.max(end[0], i + 1);
+            } else {
+                out.append(text.charAt(i++));
             }
         }
-        return text.length();
+        return out.toString().toLowerCase(Locale.ROOT);
     }
 }

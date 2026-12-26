@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.modules.ingestion.HiddenStylesheetRules.Declared;
+import ai.labs.eddi.modules.ingestion.HiddenStylesheetRules.Keyframes;
+import ai.labs.eddi.modules.ingestion.HiddenStylesheetRules.Sheet;
 import org.jsoup.nodes.Comment;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -16,6 +19,7 @@ import org.jsoup.select.NodeVisitor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,12 +28,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Removes HTML content a reader never sees, so it never reaches a model.
@@ -81,6 +87,9 @@ import java.util.stream.Collectors;
  * elements matched by a rule that hides them in one of these ways or with
  * {@code visibility:hidden} in a {@code <style>} block outside {@code @media}
  * ({@link HiddenStylesheetRules});</li>
+ * <li>a tiny font size or a transparent colour that such a rule sets, unless
+ * the element's own style or a stronger rule sets another; a remote picture
+ * behind transparent text does not show it;</li>
  * <li>inherited {@code visibility:hidden};</li>
  * <li>the background every mail client renders on — white, with black text — is
  * assumed where none is stated, so white text with no background counts as
@@ -121,9 +130,9 @@ public final class HiddenContentFilter {
 
     private static final double FAR_TRANSLATION_PX = -9000;
 
-    /** Prefixed spellings of properties read here. */
-    private static final Map<String, String> ALIASES = Map.of("-webkit-clip-path", "clip-path", "-webkit-filter", "filter",
-            "-webkit-background-clip", "background-clip");
+    /** The properties read here that browsers also take with {@code -webkit-}. */
+    private static final Set<String> PREFIXED = Set.of("clip-path", "filter", "background-clip", "background-size", "transform", "animation",
+            "animation-name", "animation-duration", "animation-fill-mode", "transition", "transition-property", "transition-duration");
 
     /** The colours CSS names, each followed by its hex value. */
     private static final Map<String, Rgb> NAMED_COLOURS = namedColours(
@@ -220,11 +229,8 @@ public final class HiddenContentFilter {
     private static final Pattern NUMBER_OR_PERCENTAGE = Pattern.compile("^" + NUMBER + "%?$");
     private static final Pattern HUE = Pattern.compile("^" + NUMBER + "(?:deg|grad|rad|turn)?$");
 
-    /**
-     * Longest inline style value read; longer ones are not CSS anyone wrote by
-     * hand.
-     */
-    private static final int MAX_VALUE_LENGTH = 200;
+    /** Longest value read. Every check reads a value in one pass. */
+    private static final int MAX_VALUE_LENGTH = 1_000_000;
 
     private HiddenContentFilter() {
     }
@@ -246,13 +252,17 @@ public final class HiddenContentFilter {
      */
     public static int removeHidden(Document doc, Mode mode) {
         int removed = removeComments(doc);
-        if (mode == Mode.MAIL) {
-            removed += HiddenStylesheetRules.removeMatching(doc);
+        Map<Element, Map<String, Declared>> rules = new IdentityHashMap<>();
+        if (mode != Mode.PAGE) {
+            Sheet sheet = HiddenStylesheetRules.read(doc);
+            // Mail is shown without what it would have to fetch.
+            boolean remote = mode == Mode.VISIBLE && (sheet.imports() || !doc.select("link[rel~=(?i)stylesheet]").isEmpty());
+            if (mode == Mode.MAIL) {
+                removed += HiddenStylesheetRules.removeMatching(doc, sheet, rules);
+            }
+            removed += removeHiddenElements(doc, sheet.keyframes(remote));
         }
-        if (mode == Mode.MAIL || mode == Mode.VISIBLE) {
-            removed += removeHiddenElements(doc);
-        }
-        removed += removeInvisibleText(doc, mode);
+        removed += removeInvisibleText(doc, mode, rules);
         return removed;
     }
 
@@ -271,12 +281,12 @@ public final class HiddenContentFilter {
      * One pass that does not descend into a subtree already found hidden, so a
      * descendant is neither re-checked nor counted twice.
      */
-    private static int removeHiddenElements(Document doc) {
+    private static int removeHiddenElements(Document doc, Keyframes keyframes) {
         List<Element> hidden = new ArrayList<>();
         NodeTraversor.filter(new NodeFilter() {
             @Override
             public FilterResult head(Node node, int depth) {
-                if (node instanceof Element element && isHiddenElement(element)) {
+                if (node instanceof Element element && isHiddenElement(element, keyframes)) {
                     hidden.add(element);
                     return FilterResult.SKIP_ENTIRELY;
                 }
@@ -292,7 +302,7 @@ public final class HiddenContentFilter {
         return hidden.size();
     }
 
-    static boolean isHiddenElement(Element element) {
+    private static boolean isHiddenElement(Element element, Keyframes keyframes) {
         if (element.hasAttr("hidden")) {
             return true;
         }
@@ -304,14 +314,15 @@ public final class HiddenContentFilter {
         }
         Map<String, String> style = declarations(element.attr("style"));
         // Attributes that say what these properties say; a declaration wins over them.
-        if (element.hasAttr("dir")) {
-            style.putIfAbsent("direction", element.attr("dir").toLowerCase(Locale.ROOT));
+        if (element.attr("dir").equalsIgnoreCase("rtl")) {
+            style.putIfAbsent("direction", "rtl");
         }
-        if (element.hasAttr("align")) {
-            style.putIfAbsent("text-align", element.attr("align").toLowerCase(Locale.ROOT));
+        String align = element.attr("align").toLowerCase(Locale.ROOT);
+        if (align.equals("middle") || align.equals("center") || align.equals("right")) {
+            style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
         style.putIfAbsent("display", defaultDisplay(element));
-        return hidesElement(style);
+        return hidesElement(style, keyframes);
     }
 
     /** Elements jsoup calls blocks and browsers show inline. */
@@ -323,11 +334,25 @@ public final class HiddenContentFilter {
      */
     static final Set<String> DISPLAY_KINDS = Set.of("block", "inline", "table-cell");
 
-    /** The kind of {@code element} by its own {@code style} and its name. */
-    static String displayKind(Element element) {
-        Map<String, String> style = declarations(element.attr("style"));
+    /**
+     * The kind of {@code element} by its own {@code style}, what {@code rules} give
+     * it, and its name.
+     */
+    static String displayKind(Element element, Map<String, Declared> rules) {
+        Set<String> important = new HashSet<>();
+        Map<String, String> style = declarations(element.attr("style"), important);
+        for (String property : List.of("display", "position")) {
+            if (wins(rules.get(property), property, style, important)) {
+                style.put(property, rules.get(property).value());
+            }
+        }
         style.putIfAbsent("display", defaultDisplay(element));
         return hasBox(style) ? "block" : "inline".equals(style.get("display")) ? "inline" : "table-cell";
+    }
+
+    /** Whether a rule's value wins over the element's own {@code style}. */
+    private static boolean wins(Declared rule, String property, Map<String, String> style, Set<String> important) {
+        return rule != null && (!style.containsKey(property) || rule.important() && !important.contains(property));
     }
 
     private static final Set<String> TABLE_PARTS = Set.of("tr", "td", "th", "tbody", "thead", "tfoot");
@@ -352,12 +377,23 @@ public final class HiddenContentFilter {
     }
 
     /**
+     * The properties besides {@code display} of which one at least takes part in
+     * hiding an element.
+     */
+    private static final Set<String> HIDING = Set.of("opacity", "overflow", "overflow-x", "overflow-y", "clip", "transform", "translate", "scale",
+            "margin-left", "margin-inline", "margin-inline-start", "margin-top", "margin-block", "margin-block-start", "text-indent", "clip-path",
+            "filter", "content-visibility", "position");
+
+    /**
      * Whether these declarations hide an element with everything in it, whatever
      * its descendants declare.
      */
-    static boolean hidesElement(Map<String, String> style) {
+    static boolean hidesElement(Map<String, String> style, Keyframes keyframes) {
         if ("none".equals(style.get("display")) || "all".equals(style.get("mso-hide"))) {
             return true;
+        }
+        if (Collections.disjoint(style.keySet(), HIDING)) {
+            return false;
         }
         Double opacity = number(style.get("opacity"));
         if (opacity != null && opacity <= 0.05) {
@@ -375,8 +411,8 @@ public final class HiddenContentFilter {
         if (startsOffScreen(style) || endsAboveThePage(style)) {
             return true;
         }
-        if (!style.containsKey("animation") && !style.containsKey("animation-name") && (clippedToNothing(style.get("clip-path"))
-                || filteredToNothing(style.get("filter")) || "hidden".equals(style.get("content-visibility")) && hasBox(style))) {
+        if ((clippedToNothing(style.get("clip-path")) || filteredToNothing(style.get("filter"))
+                || "hidden".equals(style.get("content-visibility")) && hasBox(style)) && !animates(style, keyframes)) {
             return true;
         }
         String position = style.get("position");
@@ -391,23 +427,104 @@ public final class HiddenContentFilter {
         return false;
     }
 
+    /** Changing one of these can show what a declaration hides. */
+    static final Set<String> REVEALING = Set.of("all", "opacity", "clip", "clip-path", "filter", "transform", "translate", "scale", "rotate",
+            "left", "top", "right", "bottom", "inset", "margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top",
+            "text-indent", "width", "max-width", "height", "max-height", "overflow", "position", "display", "visibility", "content-visibility",
+            "font-size", "color", "-webkit-text-fill-color", "background", "background-color", "background-image", "offset-path");
+
+    /** Words of an animation or a transition that are not a name. */
+    private static final Set<String> ANIMATION_WORDS = Set.of("none", "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start",
+            "step-end", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "forwards", "backwards", "both", "running", "paused",
+            "auto", "allow-discrete");
+
+    private static final Pattern TIME = Pattern.compile("^(" + NUMBER + ")m?s$");
+
+    /**
+     * One layer of an {@code animation} or a {@code transition}: the names in it,
+     * its times, and whether it keeps its last frame.
+     */
+    private record Layer(List<String> names, List<String> times, boolean fills, boolean none) {
+        boolean lasts() {
+            return !times.isEmpty() && !times.get(0).startsWith("-") && !isZero(TIME.matcher(times.get(0)).replaceAll("$1"));
+        }
+    }
+
+    private static List<Layer> layers(String value) {
+        return HiddenStylesheetRules.splitTopLevel(value).stream().map(layer -> {
+            List<String> items = items(cssTrim(layer));
+            List<String> times = items.stream().filter(item -> TIME.matcher(item).matches()).toList();
+            List<String> names = items.stream()
+                    .filter(item -> !item.isEmpty() && !times.contains(item) && !ANIMATION_WORDS.contains(item) && item.indexOf('(') < 0
+                            && number(item) == null)
+                    .map(name -> name.replace("\"", "").replace("'", "")).toList();
+            return new Layer(names, times, items.contains("forwards") || items.contains("both"),
+                    items.contains("none"));
+        }).toList();
+    }
+
+    /**
+     * Whether an animation runs that can change what the checks read: one with a
+     * name that has {@code @keyframes}, and with a duration or a last frame that
+     * stays.
+     */
+    static boolean animates(Map<String, String> style, Keyframes keyframes) {
+        return runs(style, "animation", "animation-name", "none", keyframes::reveal);
+    }
+
+    /** The same of a transition: it names a property the checks read. */
+    static boolean changesGradually(Map<String, String> style) {
+        return runs(style, "transition", "transition-property", "all", REVEALING::contains);
+    }
+
+    private static boolean runs(Map<String, String> style, String shorthand, String nameProperty, String unnamed, Predicate<String> counts) {
+        String durations = style.get(shorthand + "-duration");
+        String fill = style.get(shorthand + "-fill-mode");
+        String names = style.get(nameProperty);
+        if (!style.containsKey(shorthand) && durations == null && fill == null) {
+            // Nothing lasts, whatever is named.
+            return false;
+        }
+        String all = style.getOrDefault(shorthand, "none");
+        if (holdsVariable(all + durations + fill + names)) {
+            return true;
+        }
+        List<Layer> layers = layers(all);
+        List<Layer> named = names == null ? layers : layers(names);
+        List<Layer> timed = durations == null ? layers : layers(durations);
+        List<Layer> filled = fill == null ? layers : layers(fill);
+        for (int i = 0; i < named.size(); i++) {
+            Layer layer = named.get(i);
+            Layer time = timed.get(i % timed.size());
+            String name = !layer.names().isEmpty() ? layer.names().get(0) : layer.none() ? "none" : unnamed;
+            boolean runs = time.lasts() || filled.get(i % filled.size()).fills();
+            if (runs && !name.equals("none") && counts.test(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The two opposite sides that place a box along one axis. */
     private enum Axis {
-        HORIZONTAL("left", "right", Set.of("inset", "inset-inline", "inset-inline-start", "inset-inline-end"), "translatex", "translatey"), VERTICAL(
-                "top", "bottom", Set.of("inset", "inset-block", "inset-block-start", "inset-block-end"), "translatey", "translatex");
+        HORIZONTAL("left", "right", "inline", 3, 1, "x"), VERTICAL("top", "bottom", "block", 0, 2, "y");
 
         final String start;
         final String end;
-        final Set<String> logicalOffsets;
-        final String translate;
-        final String otherTranslate;
+        /** What the logical properties call it. */
+        final String logical;
+        /** The places of the two sides in {@link #SIDES}. */
+        final int startSide;
+        final int endSide;
+        final String letter;
 
-        Axis(String start, String end, Set<String> logicalOffsets, String translate, String otherTranslate) {
+        Axis(String start, String end, String logical, int startSide, int endSide, String letter) {
             this.start = start;
             this.end = end;
-            this.logicalOffsets = logicalOffsets;
-            this.translate = translate;
-            this.otherTranslate = otherTranslate;
+            this.logical = logical;
+            this.startSide = startSide;
+            this.endSide = endSide;
+            this.letter = letter;
         }
     }
 
@@ -416,20 +533,20 @@ public final class HiddenContentFilter {
      * only when everything else that places the text is known, and all of it
      * together leaves it there. A left padding brings it back, the usual way to
      * stretch a background over the full width, and so may a border, an offset or a
-     * translation. What only the browser can tell keeps the text.
+     * translation. What only the browser can tell keeps the text; what moves
+     * nothing, such as {@code rotate:0deg}, does not.
      */
     private static boolean startsOffScreen(Map<String, String> style) {
-        Double margin = "auto".equals(style.get("margin-left")) ? Double.valueOf(0) : shift(style, "margin-left");
-        Double indent = shift(style, "text-indent");
+        Double margin = firstSide(style, "margin", Axis.HORIZONTAL);
+        Double indent = style.containsKey("text-indent") ? estimate(style.get("text-indent")) : Double.valueOf(0);
         if (margin == null || indent == null
                 || margin > OFF_SCREEN_PX && indent > OFF_SCREEN_PX && !translatedFar(style, Axis.HORIZONTAL)) {
             return false;
         }
-        if (margin <= OFF_SCREEN_PX && floats(style)) {
-            // Beside other content, where such a margin makes columns.
-            return false;
-        }
-        return !placedOtherwise(style, LOGICAL_SIDES, PLACING) && staysOff(margin + indent, style, Axis.HORIZONTAL);
+        boolean shifted = margin <= OFF_SCREEN_PX;
+        // Beside other content such a margin makes columns, and it widens the box, so
+        // that columns inside it reach the page.
+        return !(shifted && (floats(style) || hasColumns(style))) && staysOff(margin + indent, shifted, style, Axis.HORIZONTAL);
     }
 
     /**
@@ -437,35 +554,39 @@ public final class HiddenContentFilter {
      * element without a box has none.
      */
     private static boolean endsAboveThePage(Map<String, String> style) {
-        Double margin = "auto".equals(style.get("margin-top")) || !hasBox(style) ? Double.valueOf(0) : shift(style, "margin-top");
+        Double margin = hasBox(style) ? firstSide(style, "margin", Axis.VERTICAL) : Double.valueOf(0);
         if (margin == null || margin > OFF_SCREEN_PX && !translatedFar(style, Axis.VERTICAL) || floats(style)) {
             return false;
         }
-        return !placedOtherwise(style, LOGICAL_BLOCK_SIDES, PLACING_VERTICALLY) && staysOff(margin, style, Axis.VERTICAL);
+        return staysOff(margin, margin <= OFF_SCREEN_PX, style, Axis.VERTICAL);
     }
 
-    private static boolean placedOtherwise(Map<String, String> style, Set<String> logicalSides, Set<String> placing) {
-        return logicalSides.stream().anyMatch(style::containsKey)
-                || placing.stream().anyMatch(property -> !PLACES_NOTHING.contains(style.getOrDefault(property, "none")));
-    }
-
-    private static boolean staysOff(double start, Map<String, String> style, Axis axis) {
-        double sum = start;
-        for (Double part : Arrays.asList(shift(style, "padding-" + axis.start), borderWidth(style, axis), offset(style, axis),
-                translation(style, axis))) {
+    /**
+     * {@code start} is where the text begins by its margin and its indent, and
+     * {@code shifted} says that the margin takes the whole box off the page.
+     */
+    private static boolean staysOff(double start, boolean shifted, Map<String, String> style, Axis axis) {
+        Motion motion = motion(style, axis);
+        if (motion == null) {
+            return false;
+        }
+        double sum = start + motion.by();
+        for (Double part : Arrays.asList(firstSide(style, "padding", axis), borderWidth(style, axis), offset(style, axis, shifted))) {
             if (part == null) {
                 return false;
             }
             sum += part;
         }
-        return sum <= OFF_SCREEN_PX;
+        double share = motion.share() * textShare(style, axis);
+        // Shrunk or turned about its middle, the text also moves by part of the box.
+        return sum * share <= (share < 1 ? 2 * OFF_SCREEN_PX : OFF_SCREEN_PX);
     }
 
     /** Whether a translation alone is as good as off the page. */
     private static boolean translatedFar(Map<String, String> style, Axis axis) {
         // An inline element is not moved by a transform.
-        Double moved = "inline".equals(style.get("display")) && !hasBox(style) ? null : translation(style, axis);
-        return moved != null && moved <= FAR_TRANSLATION_PX;
+        Motion motion = "inline".equals(style.get("display")) && !hasBox(style) ? null : motion(style, axis);
+        return motion != null && motion.by() <= FAR_TRANSLATION_PX;
     }
 
     /** {@code inherit} and the like are only known to the browser. */
@@ -475,51 +596,89 @@ public final class HiddenContentFilter {
 
     private static final Set<String> NO_FLOAT = Set.of("none", "initial", "unset");
 
-    /** Set the same sides as {@code margin-top} and {@code padding-top}. */
-    private static final Set<String> LOGICAL_BLOCK_SIDES = Set.of("margin-block", "margin-block-start", "margin-block-end", "padding-block",
-            "padding-block-start", "padding-block-end");
-
-    /** What can move a box up or down in a way not computed here. */
-    private static final Set<String> PLACING_VERTICALLY = Set.of("writing-mode", "translate", "rotate", "scale", "zoom", "offset", "offset-path",
-            "-webkit-transform", "-ms-transform");
-
-    /** Set the same sides as {@code margin-left} and {@code padding-left}. */
-    private static final Set<String> LOGICAL_SIDES = Set.of("margin-inline", "margin-inline-start", "margin-inline-end", "padding-inline",
-            "padding-inline-start", "padding-inline-end");
-
-    /** Properties that can move text sideways in a way not computed here. */
-    private static final Set<String> PLACING = Set.of("direction", "text-align", "text-align-last", "justify-content", "writing-mode", "columns",
-            "column-count", "column-width", "translate", "rotate", "scale", "zoom", "offset", "offset-path", "-webkit-transform",
-            "-ms-transform");
-
-    /** The values with which none of them does. */
-    private static final Set<String> PLACES_NOTHING = Set.of("none", "normal", "auto", "initial", "ltr", "left", "start", "justify", "flex-start",
-            "horizontal-tb", "0", "1");
-
-    /** A length in pixels, 0 when not declared, {@code null} when not known. */
-    private static Double shift(Map<String, String> style, String property) {
-        String declared = style.get(property);
-        return declared == null ? Double.valueOf(0) : pixels(declared);
+    /** Whether the content is set in more than one column. */
+    private static boolean hasColumns(Map<String, String> style) {
+        return Stream.of("columns", "column-count", "column-width").map(style::get)
+                .anyMatch(value -> value != null && !GLOBAL_KEYWORDS.contains(value)
+                        && items(value).stream().anyMatch(item -> !item.equals("auto") && !item.equals("1")));
     }
 
-    /** The widest border declared for the axis' first side, or for all of them. */
+    /** How wide the page is taken to be at most when something is placed on it. */
+    private static final double PAGE_PX = 2000;
+
+    /** The same at least, when a percentage takes something off it. */
+    private static final double SMALL_PAGE_PX = 300;
+
+    /**
+     * A length in pixels, one that is not set as 0, {@code null} when it is not
+     * known. A percentage is of the width of the page, and taken to bring text back
+     * rather further, and to take it away rather less far, than it does.
+     */
+    private static Double estimate(String value) {
+        if (value.equals("auto") || GLOBAL_KEYWORDS.contains(value)) {
+            return 0d;
+        }
+        Length length = length(value);
+        if (length != null && length.unit().equals("%")) {
+            return length.amount() / 100 * (length.amount() < 0 ? SMALL_PAGE_PX : PAGE_PX);
+        }
+        return pixels(value);
+    }
+
+    /**
+     * The margin or padding on an axis' first side. Which of the physical and the
+     * logical spelling counts depends on their order, so it is the larger one.
+     */
+    private static Double firstSide(Map<String, String> style, String property, Axis axis) {
+        return furthest(Stream.of(style.get(property + "-" + axis.start), first(style.get(property + "-" + axis.logical)),
+                style.get(property + "-" + axis.logical + "-start")), 0);
+    }
+
+    private static String first(String sides) {
+        return sides == null ? null : items(sides).get(0);
+    }
+
+    /**
+     * The largest of the values declared, {@code otherwise} when none is, and
+     * {@code null} when one is not known.
+     */
+    private static Double furthest(Stream<String> values, double otherwise) {
+        Double largest = null;
+        for (String value : values.filter(Objects::nonNull).toList()) {
+            Double amount = estimate(value);
+            if (amount == null) {
+                return null;
+            }
+            largest = largest == null ? amount : Double.valueOf(Math.max(largest, amount));
+        }
+        return largest == null ? Double.valueOf(otherwise) : largest;
+    }
+
+    private static final Set<String> BORDER_STYLES = Set.of("solid", "dotted", "dashed", "double", "groove", "ridge", "inset", "outset");
+
+    /**
+     * The widest border declared for the axis' first side, or for all of them; one
+     * without a style has no width.
+     */
     private static Double borderWidth(Map<String, String> style, Axis axis) {
         double widest = 0;
-        for (String property : List.of("border", "border-width", "border-" + axis.start, "border-" + axis.start + "-width")) {
-            String declared = style.get(property);
-            if (declared == null) {
-                continue;
-            }
-            for (String item : items(declared)) {
-                Double width = pixels(item);
-                if (width != null) {
-                    widest = Math.max(widest, width);
-                } else if (computed(item, MATH_FUNCTIONS) == null) {
-                    return null;
+        boolean known = true;
+        boolean drawn = false;
+        for (String side : List.of("border", "border-" + axis.start, "border-" + axis.logical, "border-" + axis.logical + "-start")) {
+            for (String property : List.of(side, side + "-width", side + "-style")) {
+                String declared = style.get(property);
+                if (declared == null) {
+                    continue;
                 }
+                List<String> items = items(declared);
+                List<Double> widths = items.stream().map(HiddenContentFilter::pixels).filter(Objects::nonNull).toList();
+                widest = widths.stream().reduce(widest, Math::max);
+                // Beside a width, a variable is the colour or the style.
+                known &= !widths.isEmpty() || items.stream().noneMatch(item -> computed(item, MATH_FUNCTIONS) == null);
+                drawn |= items.stream().anyMatch(item -> BORDER_STYLES.contains(item) || holdsVariable(item));
             }
         }
-        return widest;
+        return !drawn ? Double.valueOf(0) : known ? Double.valueOf(widest) : null;
     }
 
     /**
@@ -529,63 +688,220 @@ public final class HiddenContentFilter {
      * Which of the two counts when both are set depends on the direction of the
      * text around the element, so it is the one that moves further.
      */
-    private static Double offset(Map<String, String> style, Axis axis) {
+    private static Double offset(Map<String, String> style, Axis axis, boolean shifted) {
         String position = style.getOrDefault("position", "static");
-        if ("static".equals(position)) {
+        if ("static".equals(position) || GLOBAL_KEYWORDS.contains(position)) {
             return 0d;
         }
-        if (axis.logicalOffsets.stream().anyMatch(style::containsKey)) {
-            return null;
-        }
-        boolean left = !"auto".equals(style.getOrDefault(axis.start, "auto"));
-        boolean right = !"auto".equals(style.getOrDefault(axis.end, "auto"));
-        if (!left && !right) {
+        List<String> starts = offsets(style, axis, axis.start, axis.startSide, "-start");
+        List<String> ends = offsets(style, axis, axis.end, axis.endSide, "-end");
+        if (starts.isEmpty() && ends.isEmpty()) {
             return 0d;
         }
-        boolean relative = "relative".equals(position);
-        if (!relative && !(left && ("absolute".equals(position) || "fixed".equals(position)))) {
+        // A percentage of the height is one of something not known here.
+        if (axis == Axis.VERTICAL && Stream.concat(starts.stream(), ends.stream()).anyMatch(side -> side.endsWith("%") && !isZero(side))) {
             return null;
         }
-        Double byLeft = left ? pixels(style.get(axis.start)) : Double.valueOf(Double.NEGATIVE_INFINITY);
-        Double byRight = right ? pixels(style.get(axis.end)) : Double.valueOf(Double.POSITIVE_INFINITY);
-        return byLeft == null || byRight == null ? null : Double.valueOf(Math.max(byLeft, -byRight));
+        Double byStart = furthest(starts.stream(), Double.NEGATIVE_INFINITY);
+        Double byEnd = furthest(ends.stream().map(HiddenContentFilter::negated), Double.NEGATIVE_INFINITY);
+        if (byStart == null || byEnd == null) {
+            return null;
+        }
+        return switch (position) {
+            case "relative" -> Double.valueOf(Math.max(byStart, byEnd));
+            // It moves the box no further than to that place on the page.
+            case "sticky" -> shifted ? null : Double.valueOf(Math.max(0, byStart));
+            case "absolute", "fixed" -> {
+                if (starts.isEmpty()) {
+                    yield shifted ? null : Double.valueOf(PAGE_PX + byEnd);
+                }
+                yield Double.valueOf(Math.max(byStart, byEnd));
+            }
+            default -> null;
+        };
+    }
+
+    /** The values set for one side, in every spelling. */
+    private static List<String> offsets(Map<String, String> style, Axis axis, String side, int place, String logicalSide) {
+        String inset = style.get("inset");
+        String logical = style.get("inset-" + axis.logical);
+        List<String> pair = logical == null ? List.of() : items(logical);
+        return Stream.of(style.get(side), inset == null ? null : side(inset, place),
+                pair.isEmpty() ? null : logicalSide.equals("-start") ? pair.get(0) : pair.get(pair.size() - 1),
+                style.get("inset-" + axis.logical + logicalSide))
+                .filter(value -> value != null && !value.equals("auto") && !GLOBAL_KEYWORDS.contains(value)).toList();
+    }
+
+    private static String negated(String length) {
+        return length.startsWith("-")
+                ? length.substring(1)
+                : length(length) == null ? length : "-" + (length.startsWith("+") ? length.substring(1) : length);
     }
 
     /**
-     * How far a {@code transform} moves an element to the right or down, in pixels;
-     * {@code null} for anything but translations by a length.
+     * How a transform and the like move an element along one axis: by how many
+     * pixels, and which share of its distance from the page is left after it is
+     * shrunk or turned, 0 when that cannot be told.
      */
-    private static Double translation(Map<String, String> style, Axis axis) {
-        String transform = style.getOrDefault("transform", "none");
-        if ("none".equals(transform)) {
-            return 0d;
-        }
-        if (transform.indexOf('(') < 0 || !Boolean.TRUE.equals(validValue("transform", transform))) {
+    private record Motion(double by, double share) {
+    }
+
+    /** {@code null} when only the browser can tell. */
+    private static Motion motion(Map<String, String> style, Axis axis) {
+        if (followsPath(style.get("offset")) || followsPath(style.get("offset-path"))) {
             return null;
         }
-        double moved = 0;
-        for (int open = transform.indexOf('('); open >= 0; open = transform.indexOf('(', open + 1)) {
-            String name = functionName(transform, open);
-            if (name.equals(axis.otherTranslate) || name.equals("translatez")) {
-                continue;
-            }
-            boolean bothAxes = name.equals("translate") || name.equals("translate3d");
-            if (!bothAxes && !name.equals(axis.translate)) {
-                return null;
-            }
-            String[] arguments = COMMA.split(cssTrim(transform.substring(open + 1, closing(transform, open))), -1);
-            int argument = bothAxes && axis == Axis.VERTICAL ? 1 : 0;
-            Double by = argument < arguments.length ? pixels(arguments[argument]) : Double.valueOf(0);
-            if (by == null) {
-                return null;
-            }
-            moved += by;
+        String transform = style.getOrDefault("transform", "none");
+        List<String> functions = new ArrayList<>();
+        List<String> translate = items(setOr(style, "translate", "none"));
+        int side = axis == Axis.HORIZONTAL ? 0 : 1;
+        if (translate.size() > side && !translate.get(0).equals("none")) {
+            functions.add("translate" + axis.letter + "(" + translate.get(side) + ")");
         }
-        return moved;
+        List<String> scale = items(setOr(style, "scale", "1"));
+        functions.add("scale" + axis.letter + "(" + scale.get(scale.size() > side ? side : 0).replace("none", "1") + ")");
+        // The axis it turns about makes no difference here.
+        items(setOr(style, "rotate", "0deg")).stream().filter(item -> hasAngleUnit(item) || item.indexOf('(') > 0)
+                .forEach(angle -> functions.add("rotate(" + angle + ")"));
+        if (transform.indexOf('(') >= 0) {
+            if (!Boolean.TRUE.equals(validValue("transform", transform))) {
+                return null;
+            }
+            for (int open = transform.indexOf('('); open >= 0; open = transform.indexOf('(', open + 1)) {
+                functions.add(functionName(transform, open) + transform.substring(open, closing(transform, open) + 1));
+            }
+        }
+        double by = 0;
+        double grown = 1;
+        double share = zoomed(setOr(style, "zoom", "1"));
+        boolean turned = false;
+        for (String function : functions) {
+            int open = function.indexOf('(');
+            String name = function.substring(0, open);
+            String[] arguments = ARGUMENT_SEPARATOR.split(cssTrim(function.substring(open + 1, function.length() - 1)), -1);
+            if (name.startsWith("translate")) {
+                Double moved = translation(name, arguments, axis);
+                if (moved == null || turned && !Arrays.stream(arguments).allMatch(HiddenContentFilter::isZero)) {
+                    return null;
+                }
+                by += moved * grown;
+            } else if (name.startsWith("scale") || name.equals("matrix")) {
+                double factor = factor(name, arguments, axis);
+                by += name.equals("matrix") && factor > 0 ? number(arguments[4 + side]) * grown : 0;
+                share *= Math.max(0, Math.min(1, factor));
+                grown *= factor;
+            } else if (name.equals("matrix3d")) {
+                share = String.join(" ", arguments).equals("1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1") ? share : 0;
+            } else if (!name.equals("perspective")) {
+                List<String> angles = name.startsWith("skew") ? List.of(arguments) : List.of(arguments[arguments.length - 1]);
+                for (String angle : angles) {
+                    double cosine = cosine(angle);
+                    share *= cosine;
+                    turned |= cosine != 1;
+                }
+            }
+        }
+        return new Motion(by, share);
+    }
+
+    /** What {@code style} sets, or {@code initial} when it sets nothing. */
+    private static String setOr(Map<String, String> style, String property, String initial) {
+        String value = style.getOrDefault(property, initial);
+        return GLOBAL_KEYWORDS.contains(value) ? initial : value;
+    }
+
+    private static final Set<String> PATHS = Set.of("path", "ray", "url", "circle", "ellipse", "inset", "polygon", "rect", "xywh", "shape", "var",
+            "env");
+
+    private static boolean followsPath(String offset) {
+        return offset != null && items(offset).stream().map(HiddenContentFilter::functionName).anyMatch(name -> name != null && PATHS.contains(name));
+    }
+
+    /** One that {@code zoom} makes larger is further away, not nearer. */
+    private static double zoomed(String zoom) {
+        Double factor = number(zoom);
+        return factor == null ? holdsVariable(zoom) ? 0 : 1 : factor == 0 ? 1 : Math.min(1, factor);
+    }
+
+    /**
+     * How far one translation moves along {@code axis}; {@code null} for a share of
+     * the element's own size.
+     */
+    private static Double translation(String name, String[] arguments, Axis axis) {
+        boolean both = name.equals("translate") || name.equals("translate3d");
+        int argument = both && axis == Axis.VERTICAL ? 1 : 0;
+        if (!both && !name.endsWith(axis.letter) || argument >= arguments.length || isZero(arguments[argument])) {
+            return 0d;
+        }
+        return pixels(arguments[argument]);
+    }
+
+    /**
+     * How much larger a function makes the element along {@code axis}; 0 when that
+     * is not known, -1 or less when it is turned round.
+     */
+    private static double factor(String name, String[] arguments, Axis axis) {
+        int side = axis == Axis.HORIZONTAL ? 0 : 1;
+        if (name.equals("matrix")) {
+            boolean straight = arguments.length == 6 && Arrays.stream(arguments).allMatch(argument -> number(argument) != null)
+                    && number(arguments[1]) == 0 && number(arguments[2]) == 0;
+            return straight ? number(arguments[3 * side]) : 0;
+        }
+        if (name.length() == "scalex".length() && !name.endsWith(axis.letter)) {
+            return 1;
+        }
+        Double factor = number(arguments[arguments.length > side ? side : 0]);
+        return factor == null ? 0 : factor;
+    }
+
+    /** 1 for no turn, less up to one of 45 degrees, and 0 for a larger one. */
+    private static double cosine(String angle) {
+        Double degrees = angle.indexOf('(') >= 0 ? null : hueDegrees(angle);
+        double turn = degrees == null ? 180 : Math.min(degrees, 360 - degrees);
+        return turn == 0 ? 1 : turn <= 45 ? Math.cos(Math.toRadians(turn)) : 0;
+    }
+
+    private static final Set<String> VERTICAL_WRITING = Set.of("vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr", "tb", "tb-rl",
+            "tb-lr");
+
+    /**
+     * Which share of an indent or a margin the alignment of the text leaves, 0 when
+     * it brings the text back or that cannot be told.
+     */
+    private static double textShare(Map<String, String> style, Axis axis) {
+        String writing = style.getOrDefault("writing-mode", "horizontal-tb");
+        boolean vertical = VERTICAL_WRITING.contains(writing) || holdsVariable(writing);
+        if (axis == Axis.VERTICAL) {
+            // The logical sides are other ones then.
+            return vertical && style.keySet().stream().anyMatch(name -> name.contains("-inline") || name.contains("-block")) ? 0 : 1;
+        }
+        String direction = style.getOrDefault("direction", "ltr");
+        if (vertical || direction.equals("rtl") || holdsVariable(direction)) {
+            return 0;
+        }
+        double share = Math.min(aligned(style.get("text-align")), aligned(style.get("text-align-last")));
+        String display = style.getOrDefault("display", "block");
+        return display.contains("flex") || display.contains("grid") ? Math.min(share, aligned(style.get("justify-content"))) : share;
+    }
+
+    private static double aligned(String value) {
+        if (value == null || value.equals("match-parent")) {
+            return 1;
+        }
+        String place = value.substring(value.lastIndexOf(' ') + 1);
+        return switch (place) {
+            case "right", "end", "flex-end", "self-end", "-webkit-right" -> 0;
+            case "center", "-webkit-center", "space-around", "space-evenly" -> 0.5;
+            default -> holdsVariable(value) ? 0 : 1;
+        };
     }
 
     private static String functionName(String value, int open) {
-        return value.substring(Math.max(value.lastIndexOf(' ', open), value.lastIndexOf(')', open)) + 1, open);
+        int start = open;
+        while (start > 0 && value.charAt(start - 1) != ' ' && value.charAt(start - 1) != ')') {
+            start--;
+        }
+        return value.substring(start, open);
     }
 
     /**
@@ -697,7 +1013,7 @@ public final class HiddenContentFilter {
     private record Fill(Rgb colour, boolean transparent) {
     }
 
-    private static int removeInvisibleText(Document doc, Mode mode) {
+    private static int removeInvisibleText(Document doc, Mode mode, Map<Element, Map<String, Declared>> rules) {
         Map<Element, Effective> cache = new IdentityHashMap<>();
         boolean mail = mode == Mode.MAIL;
         // Mail, and a file read without its script, are shown as the markup says; a
@@ -708,11 +1024,11 @@ public final class HiddenContentFilter {
         List<Node> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
-                if (isInvisible(effective(parent, cache, root, honourVisibility, mail))) {
+                if (isInvisible(effective(parent, cache, root, honourVisibility, mail, rules))) {
                     invisible.add(text);
                 }
             } else if (node instanceof Element image && "img".equals(image.tagName()) && image.hasAttr("alt")
-                    && effective(image, cache, root, honourVisibility, mail).invisible()) {
+                    && effective(image, cache, root, honourVisibility, mail, rules).invisible()) {
                 // An invisible image's alternative text would be read out as text. Only
                 // visibility hides an image: a zero font size or a transparent text colour
                 // does not.
@@ -740,7 +1056,7 @@ public final class HiddenContentFilter {
      * linear overall, and iterative, so deep documents cannot overflow the stack.
      */
     private static Effective effective(Element element, Map<Element, Effective> cache, Effective root, boolean honourVisibility,
-                                       boolean mail) {
+                                       boolean mail, Map<Element, Map<String, Declared>> rules) {
         Deque<Element> chain = new ArrayDeque<>();
         Element current = element;
         while (current != null && !cache.containsKey(current)) {
@@ -750,7 +1066,7 @@ public final class HiddenContentFilter {
         Effective inherited = current == null ? root : cache.get(current);
         while (!chain.isEmpty()) {
             Element next = chain.pop();
-            inherited = apply(next, inherited, honourVisibility, mail);
+            inherited = apply(next, inherited, honourVisibility, mail, rules.getOrDefault(next, Map.of()), !rules.isEmpty());
             cache.put(next, inherited);
         }
         return inherited;
@@ -762,8 +1078,13 @@ public final class HiddenContentFilter {
      * nothing: the text stays hidden, which costs little there. On a page it makes
      * the state unknown, because a page's custom properties resolve and dropping
      * text a visitor reads is a real loss.
+     * <p>
+     * {@code rules} is what a mail's style rules give the element. They decide its
+     * font size, and whether its text is transparent, but not which colour it has:
+     * the rules are not read for the background it is seen against.
      */
-    private static Effective apply(Element element, Effective inherited, boolean honourVisibility, boolean mail) {
+    private static Effective apply(Element element, Effective inherited, boolean honourVisibility, boolean mail, Map<String, Declared> rules,
+                                   boolean rulesRead) {
         Rgb colour = inherited.colour();
         boolean transparentText = inherited.transparentText();
         Fill fill = inherited.fill();
@@ -784,14 +1105,38 @@ public final class HiddenContentFilter {
                 transparentText = false;
             }
         }
+        if ("font".equals(element.tagName()) && element.hasAttr("size")) {
+            fontSize = attributeFontSize(cssTrim(element.attr("size")), fontSize);
+        }
         if (element.hasAttr("bgcolor")) {
             Rgb parsed = colour(element.attr("bgcolor"));
             if (parsed != null) {
                 background = parsed;
             }
         }
-        if (element.hasAttr("style")) {
-            Map<String, String> style = declarations(element.attr("style"));
+        if (rulesRead && element.nameIs("a") && element.hasAttr("href")) {
+            // A link has a colour of its own unless one is set.
+            transparentText = false;
+        }
+        if (element.hasAttr("style") || !rules.isEmpty()) {
+            Set<String> important = new HashSet<>();
+            Map<String, String> style = declarations(element.attr("style"), important);
+            Map<String, String> fromRules = winning(rules, style, important);
+            style.keySet().removeAll(fromRules.keySet());
+            if (fromRules.containsKey("font-size")) {
+                style.put("font-size", fromRules.get("font-size"));
+            }
+            String ruleColour = fromRules.get("color");
+            if (ruleColour != null) {
+                boolean ends = ruleColour.equals("initial")
+                        || !INHERITING_COLOURS.contains(ruleColour) && Boolean.TRUE.equals(validColour(ruleColour));
+                transparentText = isTransparent(ruleColour) || inherited.transparentText() && !ends;
+            }
+            String ruleFill = fromRules.get("-webkit-text-fill-color");
+            if (ruleFill != null) {
+                Fill declared = fill(ruleFill, fill, mail);
+                fill = declared == null || declared.transparent() ? declared : new Fill(null, false);
+            }
             String declaredColour = style.get("color");
             if (declaredColour != null) {
                 if (isTransparent(declaredColour)) {
@@ -809,10 +1154,18 @@ public final class HiddenContentFilter {
                         colour = parsed;
                         transparentText = false;
                     }
+                } else {
+                    transparentText = inherited.transparentText();
                 }
             }
             fill = fill(style.get("-webkit-text-fill-color"), fill, mail);
-            shownThrough |= paintsText(style, background);
+            if (fromRules.isEmpty()) {
+                shownThrough |= paintsText(style, background, mail);
+            } else {
+                Map<String, String> painted = new HashMap<>(style);
+                painted.putAll(fromRules);
+                shownThrough |= paintsText(painted, null, mail);
+            }
             Rgb declaredBackground = backgroundColour(style);
             if (declaredBackground != null) {
                 background = declaredBackground;
@@ -842,6 +1195,41 @@ public final class HiddenContentFilter {
         return new Effective(colour, transparentText, fill, shownThrough, background, fontSize, invisible, rootFont);
     }
 
+    /** The rules' values that count beside the element's own {@code style}. */
+    private static Map<String, String> winning(Map<String, Declared> rules, Map<String, String> style, Set<String> important) {
+        Map<String, String> winning = new HashMap<>();
+        rules.forEach((property, declared) -> {
+            // The shorthand sets the longhands too.
+            boolean reset = property.startsWith("background-") && style.containsKey("background");
+            if (wins(declared, property, style, important) && !(reset && !declared.important())) {
+                winning.put(property, declared.value());
+            }
+        });
+        return winning;
+    }
+
+    /** Whether text with this value cannot be seen, whatever its parents have. */
+    static boolean hidesText(String property, String value) {
+        if (property.equals("color") || property.equals("-webkit-text-fill-color")) {
+            return isTransparent(value);
+        }
+        Double size = property.equals("font-size") ? fontSizePx(value, null, true, DEFAULT_FONT_PX) : null;
+        return size != null && size <= 1.0;
+    }
+
+    private static final Pattern FONT_SIZE_ATTRIBUTE = Pattern.compile("([+-]?)0*(\\d{1,3})\\D?.*");
+
+    /** The size {@code <font size>} gives, from 1 to 7, 3 being the usual one. */
+    private static Double attributeFontSize(String value, Double inherited) {
+        Matcher matcher = FONT_SIZE_ATTRIBUTE.matcher(value);
+        if (!matcher.matches()) {
+            return inherited;
+        }
+        int size = Integer.parseInt(matcher.group(2));
+        size = matcher.group(1).isEmpty() ? size : matcher.group(1).equals("+") ? 3 + size : 3 - size;
+        return List.of(10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0).get(Math.max(1, Math.min(7, size)) - 1);
+    }
+
     /** The fill {@code declared} gives, read as {@code color} is. */
     private static Fill fill(String declared, Fill inherited, boolean mail) {
         if (declared == null) {
@@ -863,30 +1251,44 @@ public final class HiddenContentFilter {
     /**
      * Whether the element paints an image or a gradient in the shape of its text. A
      * gradient whose colours are all transparent or that of what is behind it shows
-     * nothing.
+     * nothing, and in mail neither does an image, which most clients do not load.
      */
-    private static boolean paintsText(Map<String, String> style, Rgb behind) {
+    private static boolean paintsText(Map<String, String> style, Rgb behind, boolean mail) {
         String background = style.getOrDefault("background", "none");
-        if (!"text".equals(style.getOrDefault("background-clip", items(background).contains("text") ? "text" : "border-box"))) {
+        if (!"text".equals(style.getOrDefault("background-clip", clipOf(background)))
+                || items(style.getOrDefault("background-size", "auto")).stream().anyMatch(HiddenContentFilter::isZero)) {
             return false;
         }
+        boolean ownColour = !isTransparent(style.getOrDefault("color", "transparent"));
         return images(style.getOrDefault("background-image", background)).stream()
-                .anyMatch(image -> !image.contains("-gradient(") || hasVisibleStop(image, behind));
+                .anyMatch(image -> image.contains("-gradient(") ? hasVisibleStop(image, behind, ownColour) : !mail);
     }
 
-    private static boolean hasVisibleStop(String gradient, Rgb behind) {
-        boolean colours = false;
-        for (String stop : arguments(gradient)) {
-            String candidate = items(cssTrim(stop)).get(0);
-            Rgb colour = colour(candidate);
-            boolean transparent = isTransparent(candidate);
-            if (colour != null && !transparent && (behind == null || colour.distance(behind) > SAME_COLOUR_DISTANCE)) {
-                return true;
-            }
-            colours |= colour != null || transparent;
+    /** The {@code background-clip} the shorthand sets. */
+    static String clipOf(String background) {
+        return items(background).contains("text") ? "text" : "border-box";
+    }
+
+    private static boolean hasVisibleStop(String gradient, Rgb behind, boolean ownColour) {
+        if (gradient.startsWith("-webkit-gradient(")) {
+            // Its colours are inside functions of their own.
+            return true;
         }
-        // None this filter can read: the browser shows some colour.
-        return !colours;
+        for (String stop : arguments(gradient)) {
+            for (String candidate : items(cssTrim(stop))) {
+                Rgb colour = colour(candidate);
+                if (isTransparent(candidate) || candidate.equals("currentcolor") && !ownColour) {
+                    continue;
+                }
+                // One this filter cannot turn into RGB is some colour to the browser.
+                if (colour == null
+                        ? !Boolean.FALSE.equals(validColour(candidate))
+                        : behind == null || colour.distance(behind) > SAME_COLOUR_DISTANCE) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The arguments of one function call, between its own commas. */
@@ -928,7 +1330,7 @@ public final class HiddenContentFilter {
         }
         // The shorthand: "background: #fff url(x.png) no-repeat" — take the first
         // token that is a colour.
-        for (String token : value.split(" (?![^(]*\\))")) {
+        for (String token : items(value)) {
             parsed = colour(token);
             if (parsed != null) {
                 return parsed;
@@ -1044,26 +1446,32 @@ public final class HiddenContentFilter {
      * equals the last one wins - so
      * {@code visibility:visible!important;visibility:hidden} is visible. A
      * declaration {@link #validValue} says a browser drops neither sets the
-     * property nor claims its priority. Values longer than any real one are skipped
-     * rather than parsed.
+     * property nor claims its priority.
      * <p>
      * This is not a CSS parser. It reads the syntax that decides which declaration
      * of a hiding property a browser uses - comments, strings, escapes, blocks, the
      * priority flag and the value grammar of the properties the checks read - and
-     * nothing else: no shorthand but {@code background}, {@code margin} and
-     * {@code padding}, no prefix but those of {@link #ALIASES}, no computed values,
-     * no property it does not check. Whatever a browser accepts hides the text from
+     * nothing else: no shorthand but {@code background}, {@code font},
+     * {@code animation}, {@code transition}, {@code margin} and {@code padding}, no
+     * prefix but {@code -webkit-} for {@link #PREFIXED}, no computed values, no
+     * property it does not check. Whatever a browser accepts hides the text from
      * the person, so each spelling it accepts and this misses lets hidden text
      * through to the model. Trimming and case are ASCII, as in CSS: {@code strip()}
      * would take an em space off {@code block} and {@code toLowerCase} would turn
      * the Kelvin sign into {@code k}, and both spellings are ones a browser drops.
      */
     static Map<String, String> declarations(String style) {
+        return declarations(style, new HashSet<>());
+    }
+
+    /**
+     * The same; {@code important} receives the properties with an important value.
+     */
+    static Map<String, String> declarations(String style, Set<String> important) {
         Map<String, String> result = new LinkedHashMap<>();
         if (style == null) {
             return result;
         }
-        Set<String> important = new HashSet<>();
         // Comments first: one may hold a ';' or a ':' and would split a declaration.
         for (String declaration : splitDeclarations(withoutComments(style))) {
             int colon = declaration.indexOf(':');
@@ -1072,13 +1480,20 @@ public final class HiddenContentFilter {
             }
             // Escapes after the split: a decoded ';' or ':' is not a separator.
             String name = normalised(unescaped(declaration.substring(0, colon), true));
-            String property = ALIASES.getOrDefault(name, name);
+            String property = name.startsWith("-webkit-") && PREFIXED.contains(name.substring(8)) ? name.substring(8) : name;
             // Collapsed before the length check: padding a value with whitespace or
             // comments must not get it skipped.
             String raw = normalised(unescaped(declaration.substring(colon + 1)));
             String value = withoutImportant(raw);
             boolean isImportant = value.length() != raw.length();
             if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
+                continue;
+            }
+            if (property.equals("font")) {
+                property = "font-size";
+                value = shorthandFontSize(value);
+            }
+            if (value == null || lacksUnit(property, value, result)) {
                 continue;
             }
             // Whether a box value with a variable is valid shows only once the browser put
@@ -1115,14 +1530,12 @@ public final class HiddenContentFilter {
                     }
                 }
             }
-            if (property.equals("background")) {
-                for (String longhand : List.of("background-image", "background-clip")) {
-                    if (isImportant || !important.contains(longhand)) {
-                        result.remove(longhand);
-                    }
-                    if (isImportant && valid != null) {
-                        important.add(longhand);
-                    }
+            for (String longhand : LONGHANDS.getOrDefault(property, List.of())) {
+                if (isImportant || !important.contains(longhand)) {
+                    result.remove(longhand);
+                }
+                if (isImportant && valid != null) {
+                    important.add(longhand);
                 }
             }
             // A background that names a colour sets
@@ -1143,9 +1556,79 @@ public final class HiddenContentFilter {
         return result;
     }
 
+    /** What a shorthand resets when it does not name it. */
+    private static final Map<String, List<String>> LONGHANDS = Map.of("background", List.of("background-image", "background-clip", "background-size"),
+            "animation", List.of("animation-name", "animation-duration", "animation-fill-mode"), "transition",
+            List.of("transition-property", "transition-duration"));
+
+    /** The properties whose lengths need a unit. */
+    private static final Set<String> LENGTHS = Set.of("font-size", "height", "max-height", "width", "max-width", "text-indent", "left", "top",
+            "right", "bottom", "margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top", "margin-inline",
+            "margin-inline-start", "margin-block", "margin-block-start", "padding-inline", "padding-inline-start", "padding-block",
+            "padding-block-start");
+
+    /**
+     * Whether a length other than zero without a unit makes a browser drop the
+     * declaration. In quirks mode it reads pixels, so one that would hide the text
+     * counts where nothing was declared before.
+     */
+    private static boolean lacksUnit(String property, String value, Map<String, String> declared) {
+        if (!LENGTHS.contains(property)) {
+            return false;
+        }
+        List<Length> bare = items(value).stream().map(HiddenContentFilter::length)
+                .filter(length -> length != null && length.unit().isEmpty() && length.amount() != 0).toList();
+        boolean hides = bare.stream()
+                .anyMatch(length -> length.amount() <= OFF_SCREEN_PX || property.equals("font-size") && Math.abs(length.amount()) <= 1);
+        return !bare.isEmpty() && (!hides || declared.containsKey(property) || declared.containsKey(property + "-left"));
+    }
+
+    /** What may stand before the size in {@code font}, besides a weight. */
+    private static final Set<String> FONT_WORDS = Set.of("normal", "italic", "oblique", "small-caps", "bold", "bolder", "lighter",
+            "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded");
+
+    private static final Set<String> SYSTEM_FONTS = Set.of("caption", "icon", "menu", "message-box", "small-caption", "status-bar");
+
+    /** The size {@code font} sets, {@code null} when a browser drops it. */
+    private static String shorthandFontSize(String value) {
+        if (GLOBAL_KEYWORDS.contains(value)) {
+            return value;
+        }
+        if (SYSTEM_FONTS.contains(value)) {
+            return "medium";
+        }
+        if (holdsVariable(value)) {
+            return "var(--font)";
+        }
+        List<String> items = items(SLASH.matcher(value).replaceAll(" / "));
+        int at = 0;
+        while (at < items.size() && (FONT_WORDS.contains(items.get(at)) || hasAngleUnit(items.get(at))
+                || PLAIN_NUMBER.matcher(items.get(at)).matches() && number(items.get(at)) >= 1)) {
+            at++;
+        }
+        if (at >= items.size()) {
+            return null;
+        }
+        String size = items.get(at++);
+        if (at + 1 < items.size() && items.get(at).equals("/")) {
+            String height = items.get(at + 1);
+            if (!height.equals("normal") && Boolean.FALSE.equals(validLength(height, false))) {
+                return null;
+            }
+            at += 2;
+        }
+        // The names of the fonts are not left out.
+        return at < items.size() ? size : null;
+    }
+
+    private static boolean hasAngleUnit(String value) {
+        return HUE.matcher(value).matches() && !PLAIN_NUMBER.matcher(value).matches();
+    }
+
     /** The properties that say where an element's box is. */
     private static final Set<String> BOX_PROPERTIES = Set.of("margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top",
-            "position");
+            "position", "margin-inline", "margin-inline-start", "margin-block", "margin-block-start", "padding-inline", "padding-inline-start",
+            "padding-block", "padding-block-start", "inset");
 
     /** The order in which a shorthand names the sides. */
     private static final List<String> SIDES = List.of("-top", "-right", "-bottom", "-left");
@@ -1401,11 +1884,31 @@ public final class HiddenContentFilter {
             case "font-size" -> FONT_SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
             // A negative size is one a browser drops; an indent or an offset may be.
             case "height", "max-height", "width", "max-width" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
-            case "text-indent", "left", "top", "right", "bottom" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, true);
-            case "margin" -> validSides(value, true);
-            case "margin-left", "margin-top" -> validSide(value, true);
+            case "text-indent" -> validLength(value, true);
+            case "margin", "inset" -> validSides(value, true);
+            case "margin-inline", "margin-block", "inset-inline", "inset-block" -> items(value).size() <= 2 ? validSides(value, true) : Boolean.FALSE;
+            case "margin-left", "margin-top", "margin-inline-start", "margin-block-start", "left", "top", "right", "bottom", "inset-inline-start",
+                    "inset-inline-end", "inset-block-start", "inset-block-end" ->
+                validSide(value, true);
             case "padding" -> validSides(value, false);
-            case "padding-left", "padding-top" -> validSide(value, false);
+            case "padding-inline", "padding-block" -> items(value).size() <= 2 ? validSides(value, false) : Boolean.FALSE;
+            case "padding-left", "padding-top", "padding-inline-start", "padding-block-start" -> validSide(value, false);
+            case "direction" -> validKeyword(value, Set.of("ltr", "rtl"));
+            case "writing-mode" -> value.startsWith("horizontal-tb") || value.equals("lr") || value.equals("lr-tb") || value.equals("rl")
+                    ? Boolean.TRUE
+                    : validKeyword(value, VERTICAL_WRITING);
+            case "text-align", "text-align-last" -> validKeyword(value, ALIGNMENTS);
+            case "justify-content" -> allValid(items(value), item -> validKeyword(item, JUSTIFICATIONS));
+            case "rotate" -> value.equals("none") ? Boolean.TRUE : validRotate(items(value));
+            case "translate" -> value.equals("none") ? Boolean.TRUE : validTranslate(items(value));
+            case "zoom" -> value.equals("normal") || value.equals("reset")
+                    ? Boolean.TRUE
+                    : OPACITY_VALUE.matcher(value).matches() ? Boolean.valueOf(number(value) >= 0) : computed(value, MATH_FUNCTIONS);
+            case "columns", "column-count", "column-width" ->
+                allValid(items(value), item -> item.equals("auto") ? Boolean.TRUE : validLength(item, false));
+            case "animation", "transition" -> layers(value).stream().anyMatch(layer -> layer.names().size() > 1 || layer.times().size() > 2)
+                    ? Boolean.FALSE
+                    : null;
             case "float" -> FLOAT_KEYWORDS.contains(value) ? Boolean.TRUE : computed(value, MATH_FUNCTIONS);
             case "scale" -> value.equals("none") ? Boolean.TRUE : validScale(value);
             case "color", "background-color", "-webkit-text-fill-color" -> validColour(value);
@@ -1422,6 +1925,27 @@ public final class HiddenContentFilter {
             case "transform" -> value.equals("none") ? Boolean.TRUE : validTransform(value);
             default -> null;
         };
+    }
+
+    private static final Set<String> ALIGNMENTS = Set.of("auto", "left", "right", "center", "start", "end", "justify", "match-parent",
+            "-webkit-auto", "-webkit-left", "-webkit-right", "-webkit-center");
+
+    private static final Set<String> JUSTIFICATIONS = Set.of("normal", "start", "end", "center", "left", "right", "flex-start", "flex-end",
+            "space-between", "space-around", "space-evenly", "stretch", "safe", "unsafe");
+
+    /** An angle with its unit, alone or beside the axis it turns about. */
+    private static Boolean validRotate(List<String> items) {
+        List<String> axis = items.stream().filter(item -> !hasAngleUnit(item)).toList();
+        if (axis.stream().anyMatch(item -> computed(item, MATH_FUNCTIONS) == null)) {
+            return null;
+        }
+        boolean named = axis.size() == 1 && Set.of("x", "y", "z").contains(axis.get(0));
+        boolean vector = axis.size() == 3 && axis.stream().allMatch(item -> PLAIN_NUMBER.matcher(item).matches());
+        return items.size() == axis.size() + 1 && (axis.isEmpty() || named || vector);
+    }
+
+    private static Boolean validTranslate(List<String> items) {
+        return items.size() > 3 ? Boolean.FALSE : allValid(items, item -> isLength(item) ? Boolean.TRUE : computed(item, MATH_FUNCTIONS));
     }
 
     private static final Set<String> FLOAT_KEYWORDS = Set.of("none", "left", "right", "inline-start", "inline-end");
@@ -1655,7 +2179,7 @@ public final class HiddenContentFilter {
         }
         int colours = 0;
         int repeats = 0;
-        for (String token : value.split(" (?![^(]*\\))")) {
+        for (String token : items(value)) {
             if (Boolean.TRUE.equals(validColour(token))) {
                 colours++;
             } else if (REPEAT_KEYWORDS.contains(token)) {
