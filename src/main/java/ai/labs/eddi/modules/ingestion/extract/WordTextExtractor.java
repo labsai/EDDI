@@ -11,6 +11,9 @@ import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * Word (.docx): paragraphs, headings and list items.
@@ -34,9 +37,10 @@ public class WordTextExtractor implements DocumentTextExtractor {
     @Override
     public String extract(byte[] content, ExtractionLimits limits) {
         boolean visibleOnly = limits.visibleTextOnly();
-        OpenXmlPackage archive = OpenXmlPackage.read(content,
-                name -> DOCUMENT_PART.equals(name) || visibleOnly && WordStyles.PART.equals(name), limits);
-        if (!archive.has(DOCUMENT_PART)) {
+        OpenXmlPackage archive = OpenXmlPackage.read(content, name -> isWanted(name, visibleOnly), OpenXmlPackage.NO_METADATA,
+                read -> wantedParts(read, visibleOnly), limits);
+        String document = archive.mainPart(DOCUMENT_PART);
+        if (!archive.has(document)) {
             throw new UnreadableDocumentException("This file is not a Word document (no word/document.xml).");
         }
 
@@ -44,97 +48,135 @@ public class WordTextExtractor implements DocumentTextExtractor {
         StringBuilder paragraph = new StringBuilder();
         String pendingStyle = null;
         boolean inNumbering = false;
-        WordStyles styles = visibleOnly && archive.has(WordStyles.PART) ? WordStyles.read(archive.part(WordStyles.PART)) : WordStyles.NONE;
+        String stylesPart = visibleOnly ? stylesPart(archive, document) : null;
+        WordStyles styles = archive.has(stylesPart) ? WordStyles.read(archive.part(stylesPart)) : WordStyles.NONE;
         // Text of a run marked hidden (w:vanish) or set at one point or less is what a
         // reader never sees, and what a prompt-injection carrier is made of. One entry
         // per open w:r or m:r (a math run carries its own w:rPr): a run nested in it
-        // (in
-        // a text box, or a math run in a Word run) inherits its state, and an element
-        // of
-        // another vocabulary that is also named "r" (a DrawingML run) neither resets
-        // nor
-        // ends it.
+        // (in a text box, or a math run in a Word run) inherits its state, and an
+        // element of another vocabulary that is also named "r" (a DrawingML run)
+        // neither resets nor ends it.
         Deque<Run> runs = new ArrayDeque<>();
-        // The style of each open paragraph; one in a text box stands inside another.
-        Deque<String> paragraphStyles = new ArrayDeque<>();
-        boolean inParagraphProperties = false;
-        // Inside w:rPrChange and w:pPrChange the properties are the ones from BEFORE a
-        // tracked revision, not the formatting the reader sees now.
-        boolean inRevisionHistory = false;
+        // The open paragraphs; one in a text box stands inside another.
+        Deque<Paragraph> paragraphs = new ArrayDeque<>();
+        // The style of each open table, empty while it names none; null for a text box,
+        // whose text is not the table's.
+        Deque<Optional<String>> tableStyles = new ArrayDeque<>();
+        // Properties count only in the w:rPr or w:pPr of the run or paragraph itself:
+        // not those of the paragraph mark, nor the ones from before a tracked revision
+        // (w:rPrChange, w:pPrChange).
+        int depth = 0;
 
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(DOCUMENT_PART))) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(document))) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && markdown.length() < limits.maxCharacters()) {
                 int event = xml.next();
                 if (event == XMLStreamConstants.START_ELEMENT) {
+                    depth++;
                     switch (xml.getLocalName()) {
                         case "t" -> {
                             // Consumed either way, so the reader stays in step.
                             String text = xml.getElementText();
+                            depth--;
                             if (!hidden(runs)) {
                                 paragraph.append(text);
                             }
                         }
                         case "r" -> {
                             if (isTextRun(xml)) {
-                                runs.push(new Run(hidden(runs), paragraphStyles.peek(), styles));
+                                String paragraphStyle = paragraphs.isEmpty() ? null : paragraphs.peek().style;
+                                String tableStyle = tableStyles.isEmpty() ? null : tableStyles.peek().orElse(null);
+                                runs.push(new Run(depth, hidden(runs), paragraphStyle, tableStyle, styles));
                             }
                         }
-                        case "p" -> paragraphStyles.push("");
-                        case "pPr" -> inParagraphProperties = true;
-                        case "rPrChange", "pPrChange" -> inRevisionHistory = true;
+                        case "p" -> paragraphs.push(new Paragraph(depth));
+                        case "tab" -> paragraph.append(' ');
+                        case "br" -> paragraph.append('\n');
+                        default -> {
+                            // Everything else is layout, or a property.
+                        }
+                    }
+                    if (!isWordprocessing(xml)) {
+                        continue;
+                    }
+                    Run run = runs.peek();
+                    Paragraph open = paragraphs.peek();
+                    switch (xml.getLocalName()) {
+                        case "rPr" -> {
+                            if (run != null && depth == run.depth + 1) {
+                                run.inProperties = true;
+                            }
+                        }
+                        case "pPr" -> {
+                            if (open != null && depth == open.depth + 1) {
+                                open.inProperties = true;
+                            }
+                        }
                         // vanish: hidden text; webHidden: hidden in the web layout, which is
                         // what a text extractor is closest to. Not specVanish: Word ignores it
                         // on a run without vanish, whose text is therefore shown.
-                        case "vanish", "webHidden" -> {
-                            // In a paragraph's own properties it hides the paragraph mark, not
-                            // text.
-                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
-                                boolean on = !isOff(OpenXmlPackage.attribute(xml, "val"));
-                                if (on) {
-                                    runs.peek().hidden = true;
-                                } else if ("vanish".equals(xml.getLocalName())) {
-                                    runs.peek().shown = true;
+                        case "vanish", "webHidden", "sz", "rStyle" -> {
+                            if (visibleOnly && run != null && run.inProperties && depth == run.depth + 2) {
+                                run.set(xml.getLocalName(), OpenXmlPackage.attribute(xml, "val"));
+                            }
+                        }
+                        case "pStyle", "numPr" -> {
+                            if (open != null && open.inProperties && depth == open.depth + 2) {
+                                if ("numPr".equals(xml.getLocalName())) {
+                                    inNumbering = true;
+                                } else {
+                                    pendingStyle = OpenXmlPackage.attribute(xml, "val");
+                                    open.style = pendingStyle;
                                 }
                             }
                         }
-                        case "sz" -> {
-                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
-                                runs.peek().size = halfPoints(OpenXmlPackage.attribute(xml, "val"));
+                        case "tbl" -> tableStyles.push(Optional.of(""));
+                        case "txbxContent" -> tableStyles.push(Optional.empty());
+                        case "tblStyle" -> {
+                            String style = OpenXmlPackage.attribute(xml, "val");
+                            if (style != null && !tableStyles.isEmpty() && tableStyles.peek().isPresent()) {
+                                tableStyles.pop();
+                                tableStyles.push(Optional.of(style));
                             }
                         }
-                        case "rStyle" -> {
-                            if (visibleOnly && !inParagraphProperties && !inRevisionHistory && !runs.isEmpty()) {
-                                runs.peek().style = OpenXmlPackage.attribute(xml, "val");
-                            }
-                        }
-                        case "tab" -> paragraph.append(' ');
-                        case "br" -> paragraph.append('\n');
-                        case "pStyle" -> {
-                            pendingStyle = OpenXmlPackage.attribute(xml, "val");
-                            if (!inRevisionHistory && !paragraphStyles.isEmpty() && pendingStyle != null) {
-                                paragraphStyles.pop();
-                                paragraphStyles.push(pendingStyle);
-                            }
-                        }
-                        case "numPr" -> inNumbering = true;
                         default -> {
-                            // Everything else is layout.
+                            // Layout.
                         }
                     }
-                } else if (event == XMLStreamConstants.END_ELEMENT && "pPr".equals(xml.getLocalName())) {
-                    inParagraphProperties = false;
-                } else if (event == XMLStreamConstants.END_ELEMENT && ("rPrChange".equals(xml.getLocalName())
-                        || "pPrChange".equals(xml.getLocalName()))) {
-                    inRevisionHistory = false;
-                } else if (event == XMLStreamConstants.END_ELEMENT && "r".equals(xml.getLocalName()) && isTextRun(xml)) {
-                    runs.poll();
-                } else if (event == XMLStreamConstants.END_ELEMENT && "p".equals(xml.getLocalName())) {
-                    paragraphStyles.poll();
-                    appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
-                    paragraph.setLength(0);
-                    pendingStyle = null;
-                    inNumbering = false;
+                } else if (event == XMLStreamConstants.END_ELEMENT) {
+                    switch (xml.getLocalName()) {
+                        case "rPr" -> {
+                            if (!runs.isEmpty() && depth == runs.peek().depth + 1) {
+                                runs.peek().inProperties = false;
+                            }
+                        }
+                        case "pPr" -> {
+                            if (!paragraphs.isEmpty() && depth == paragraphs.peek().depth + 1) {
+                                paragraphs.peek().inProperties = false;
+                            }
+                        }
+                        case "r" -> {
+                            if (isTextRun(xml)) {
+                                runs.poll();
+                            }
+                        }
+                        case "tbl", "txbxContent" -> {
+                            if (isWordprocessing(xml)) {
+                                tableStyles.poll();
+                            }
+                        }
+                        case "p" -> {
+                            paragraphs.poll();
+                            appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
+                            paragraph.setLength(0);
+                            pendingStyle = null;
+                            inNumbering = false;
+                        }
+                        default -> {
+                            // Nothing was opened for it.
+                        }
+                    }
+                    depth--;
                 }
             }
         } catch (XMLStreamException e) {
@@ -142,6 +184,45 @@ public class WordTextExtractor implements DocumentTextExtractor {
         }
         appendParagraph(markdown, paragraph.toString(), pendingStyle, inNumbering);
         return Extraction.capped(markdown.toString(), limits.maxCharacters());
+    }
+
+    private static boolean isWanted(String name, boolean visibleOnly) {
+        return OpenXmlPackage.PACKAGE_RELATIONSHIPS.equalsIgnoreCase(name) || DOCUMENT_PART.equalsIgnoreCase(name)
+                || visibleOnly && (WordStyles.PART.equalsIgnoreCase(name) || OpenXmlPackage.relationshipsOf(DOCUMENT_PART).equalsIgnoreCase(name));
+    }
+
+    private static Set<String> wantedParts(OpenXmlPackage archive, boolean visibleOnly) {
+        Set<String> wanted = OpenXmlPackage.names(List.of(OpenXmlPackage.PACKAGE_RELATIONSHIPS));
+        String document = archive.mainPart(DOCUMENT_PART);
+        if (document != null) {
+            wanted.add(document);
+            if (visibleOnly) {
+                wanted.add(OpenXmlPackage.relationshipsOf(document));
+                String styles = stylesPart(archive, document);
+                if (styles != null) {
+                    wanted.add(styles);
+                }
+            }
+        }
+        return wanted;
+    }
+
+    /**
+     * The document's styles: the part its relationships name, or the usual one when
+     * it has none. Null when they name none or cannot be read.
+     */
+    private static String stylesPart(OpenXmlPackage archive, String document) {
+        String relationshipsPart = OpenXmlPackage.relationshipsOf(document);
+        if (!archive.has(relationshipsPart)) {
+            return WordStyles.PART;
+        }
+        try {
+            return archive.relationships(relationshipsPart).stream()
+                    .filter(relationship -> relationship.is("styles") && relationship.target() != null)
+                    .map(OpenXmlPackage.Relationship::target).findFirst().orElse(null);
+        } catch (XMLStreamException e) {
+            return null;
+        }
     }
 
     /** WordprocessingML, transitional and strict. */
@@ -165,33 +246,65 @@ public class WordTextExtractor implements DocumentTextExtractor {
      * Whether the current element is WordprocessingML's: a DrawingML ({@code a:r})
      * or math ({@code m:r}) run is not a text run.
      */
-    private static boolean isWordprocessing(XMLStreamReader xml) {
+    static boolean isWordprocessing(XMLStreamReader xml) {
         String namespace = xml.getNamespaceURI();
         return WORDPROCESSING_NS.equals(namespace) || WORDPROCESSING_STRICT_NS.equals(namespace);
     }
 
+    /**
+     * What is known of an open paragraph; its style is null while none is named.
+     */
+    private static final class Paragraph {
+        private final int depth;
+        private boolean inProperties;
+        private String style;
+
+        private Paragraph(int depth) {
+            this.depth = depth;
+        }
+    }
+
     /** What is known of an open run. */
     private static final class Run {
+        private final int depth;
         private final boolean inherited;
         private final String paragraphStyle;
+        private final String tableStyle;
         private final WordStyles styles;
+        private boolean inProperties;
         private boolean hidden;
         private boolean shown;
         private Integer size;
         private String style;
 
-        private Run(boolean inherited, String paragraphStyle, WordStyles styles) {
+        private Run(int depth, boolean inherited, String paragraphStyle, String tableStyle, WordStyles styles) {
+            this.depth = depth;
             this.inherited = inherited;
             this.paragraphStyle = paragraphStyle;
+            this.tableStyle = tableStyle;
             this.styles = styles;
+        }
+
+        private void set(String property, String value) {
+            switch (property) {
+                case "sz" -> size = halfPoints(value);
+                case "rStyle" -> style = value;
+                default -> {
+                    if (!isOff(value)) {
+                        hidden = true;
+                    } else if ("vanish".equals(property)) {
+                        shown = true;
+                    }
+                }
+            }
         }
 
         /** The run's own formatting first, then what its styles say. */
         private boolean isHidden() {
-            if (inherited || hidden || !shown && styles.hides(paragraphStyle, style)) {
+            if (inherited || hidden || !shown && styles.hides(paragraphStyle, style, tableStyle)) {
                 return true;
             }
-            return isTiny(size != null ? size : styles.size(paragraphStyle, style));
+            return isTiny(size != null ? size : styles.size(paragraphStyle, style, tableStyle));
         }
     }
 

@@ -59,8 +59,8 @@ class WordStylesTest {
 
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
             for (int i = 0; i < chain.size(); i++) {
-                assertTrue(styles.hides(null, "s" + i));
-                assertEquals(20, styles.size(null, "s" + i));
+                assertTrue(styles.hides(null, "s" + i, null));
+                assertEquals(20, styles.size(null, "s" + i, null));
             }
         });
     }
@@ -82,8 +82,8 @@ class WordStylesTest {
             WordStyles styles = read(declared);
             for (int i : order) {
                 Declared expected = walked(declared, i);
-                assertEquals(Boolean.TRUE.equals(expected.vanish()), styles.hides(null, "s" + i), i + " of " + declared);
-                assertEquals(expected.size(), styles.size(null, "s" + i), i + " of " + declared);
+                assertEquals(Boolean.TRUE.equals(expected.vanish()), styles.hides(null, "s" + i, null), i + " of " + declared);
+                assertEquals(expected.size(), styles.size(null, "s" + i, null), i + " of " + declared);
             }
         }
     }

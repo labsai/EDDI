@@ -52,6 +52,10 @@
   the page, and text whose `-webkit-text-fill-color` is transparent or the background's colour. Text a gradient shows
   through is kept, and so is text whose `transform` a browser would ignore or whose `float` is `none`, as a browser has it. Long
   chains of Word styles are resolved in linear time.
+- **Office files are read by their index.** The main document, its styles, the slides and the sheets are the ones the
+  file's relationships name, whatever the parts are called; parts nothing refers to are left out. Without that index the usual
+  names still count. Of alternative content one version is read, so a text box no longer appears twice. Document
+  defaults and table styles count when Word text is hidden, and only a run's own properties say so.
 - **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
   mail.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
@@ -67,6 +71,8 @@
 - If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
   `acceptedRecipients`.
 - If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`.
+- Uploaded Office files are read anew only when they are ingested again. A slide or sheet that the file no longer lists
+  then disappears from the knowledge base.
 - A reply interrupted while it was being submitted used to be sent again and could arrive twice. It now ends as
   `OUTCOME_UNKNOWN`; look for the notice `reply_unconfirmed` and answer by hand if the sender did not get it.
 

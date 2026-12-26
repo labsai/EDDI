@@ -39,12 +39,11 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
 
     private static final String MIME = OpenXmlPackage.EXCEL_MIME;
     private static final String WORKBOOK = "xl/workbook.xml";
-    private static final String WORKBOOK_RELS = "xl/_rels/workbook.xml.rels";
+    private static final String WORKBOOK_RELS = OpenXmlPackage.relationshipsOf(WORKBOOK);
     private static final String SHARED_STRINGS = "xl/sharedStrings.xml";
     private static final Pattern SHEET_PART = Pattern.compile("xl/worksheets/sheet\\d{1,9}\\.xml");
     private static final Pattern SHEET_RELS_PART = Pattern.compile("xl/worksheets/_rels/sheet\\d{1,9}\\.xml\\.rels");
     private static final Pattern TABLE_PART = Pattern.compile("xl/tables/[^/]{1,200}\\.xml");
-    private static final String TABLE_RELATIONSHIP = "/table";
     private static final Pattern CELL_REFERENCE = Pattern.compile("([A-Z]{1,3})\\d{1,9}");
 
     @Override
@@ -58,15 +57,16 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         // The table parts are only read for the filters they carry, which only
         // visibleTextOnly asks about; they are counted apart from the sheets.
         OpenXmlPackage archive = OpenXmlPackage.read(content, ExcelTextExtractor::isWanted,
-                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA, limits);
-        if (!archive.has(WORKBOOK)) {
+                limits.visibleTextOnly() ? ExcelTextExtractor::isTableMetadata : OpenXmlPackage.NO_METADATA,
+                new LinkedParts(limits, deadline), limits);
+        String workbook = archive.mainPart(WORKBOOK);
+        if (!archive.has(workbook)) {
             throw new UnreadableDocumentException("This file is not an Excel workbook (no xl/workbook.xml).");
         }
 
-        List<String> sharedStrings = archive.has(SHARED_STRINGS)
-                ? readSharedStrings(archive.part(SHARED_STRINGS), deadline)
-                : List.of();
-        Map<String, String> sheets = sheetsInWorkbookOrder(archive, limits.visibleTextOnly());
+        String stringsPart = sharedStringsPart(archive, workbook);
+        List<String> sharedStrings = archive.has(stringsPart) ? readSharedStrings(archive.part(stringsPart), deadline) : List.of();
+        Map<String, String> sheets = sheetsInWorkbookOrder(archive, workbook, limits.visibleTextOnly(), true);
 
         StringBuilder markdown = new StringBuilder();
         int rendered = 0;
@@ -96,7 +96,64 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     private static boolean isWanted(String name) {
-        return WORKBOOK.equals(name) || WORKBOOK_RELS.equals(name) || SHARED_STRINGS.equals(name) || SHEET_PART.matcher(name).matches();
+        return OpenXmlPackage.PACKAGE_RELATIONSHIPS.equalsIgnoreCase(name) || WORKBOOK.equalsIgnoreCase(name)
+                || WORKBOOK_RELS.equalsIgnoreCase(name) || SHARED_STRINGS.equalsIgnoreCase(name) || SHEET_PART.matcher(name).matches();
+    }
+
+    /** The parts the workbook leads to, whatever they are called. */
+    private record LinkedParts(ExtractionLimits limits, Instant deadline) implements OpenXmlPackage.Index {
+
+        @Override
+        public Set<String> pages(OpenXmlPackage archive) {
+            requireBefore(deadline);
+            Set<String> wanted = OpenXmlPackage.names(List.of(OpenXmlPackage.PACKAGE_RELATIONSHIPS));
+            String workbook = archive.mainPart(WORKBOOK);
+            if (workbook != null) {
+                wanted.add(workbook);
+                wanted.add(OpenXmlPackage.relationshipsOf(workbook));
+                wanted.add(sharedStringsPart(archive, workbook));
+                wanted.addAll(sheets(archive));
+            }
+            return wanted;
+        }
+
+        @Override
+        public Set<String> metadata(OpenXmlPackage archive) {
+            Set<String> wanted = OpenXmlPackage.names(List.of());
+            if (limits.visibleTextOnly()) {
+                for (String sheet : sheets(archive)) {
+                    wanted.add(OpenXmlPackage.relationshipsOf(sheet));
+                    wanted.addAll(tableParts(archive, sheet));
+                }
+            }
+            return wanted;
+        }
+
+        private List<String> sheets(OpenXmlPackage archive) {
+            String workbook = archive.mainPart(WORKBOOK);
+            return archive.has(workbook)
+                    ? sheetsInWorkbookOrder(archive, workbook, limits.visibleTextOnly(), false).values().stream().limit(limits.maxParts()).toList()
+                    : List.of();
+        }
+    }
+
+    /** The shared strings, at their usual name when no relationship names them. */
+    private static String sharedStringsPart(OpenXmlPackage archive, String workbook) {
+        String relationshipsPart = OpenXmlPackage.relationshipsOf(workbook);
+        if (!archive.has(relationshipsPart)) {
+            return SHARED_STRINGS;
+        }
+        try {
+            return archive.relationships(relationshipsPart).stream()
+                    .filter(relationship -> relationship.is("sharedStrings") && relationship.target() != null)
+                    .map(OpenXmlPackage.Relationship::target).findFirst().orElse(SHARED_STRINGS);
+        } catch (XMLStreamException e) {
+            throw unreadableIndex(e);
+        }
+    }
+
+    private static UnreadableDocumentException unreadableIndex(XMLStreamException e) {
+        return new UnreadableDocumentException("This workbook's sheet index could not be read.", e);
     }
 
     private static boolean isTableMetadata(String name) {
@@ -111,37 +168,35 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      * one hidden by hand. A table without a filter contributes nothing.
      */
     static List<int[]> tableFilterRanges(OpenXmlPackage archive, String sheetPart, Map<String, int[]> rangeByTablePart) {
-        String fileName = sheetPart.substring(sheetPart.lastIndexOf('/') + 1);
-        String relsPart = "xl/worksheets/_rels/" + fileName + ".rels";
-        if (!archive.has(relsPart)) {
-            return List.of();
-        }
         List<int[]> ranges = new ArrayList<>();
-        // A table named twice by one sheet is one table: its range counts once.
-        Set<String> seen = new HashSet<>();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(relsPart))) {
-            XMLStreamReader xml = reader.reader();
-            while (xml.hasNext()) {
-                if (xml.next() == XMLStreamConstants.START_ELEMENT && "Relationship".equals(xml.getLocalName())) {
-                    String type = OpenXmlPackage.attribute(xml, "Type");
-                    String target = OpenXmlPackage.attribute(xml, "Target");
-                    if (type == null || target == null || !type.strip().endsWith(TABLE_RELATIONSHIP)
-                            || "External".equalsIgnoreCase(OpenXmlPackage.attribute(xml, "TargetMode"))) {
-                        continue;
-                    }
-                    String tablePart = resolveFrom("xl/worksheets/", target);
-                    if (tablePart != null && seen.add(tablePart) && archive.has(tablePart)) {
-                        int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part)));
-                        if (range[0] > 0) {
-                            ranges.add(range);
-                        }
-                    }
+        for (String tablePart : tableParts(archive, sheetPart)) {
+            if (archive.has(tablePart)) {
+                int[] range = rangeByTablePart.computeIfAbsent(tablePart, part -> tableFilterRange(archive.part(part)));
+                if (range[0] > 0) {
+                    ranges.add(range);
+                }
+            }
+        }
+        return ranges;
+    }
+
+    /** The parts of a sheet's tables, each once however often it is named. */
+    private static Set<String> tableParts(OpenXmlPackage archive, String sheetPart) {
+        String relationshipsPart = OpenXmlPackage.relationshipsOf(sheetPart);
+        Set<String> tables = OpenXmlPackage.names(List.of());
+        if (!archive.has(relationshipsPart)) {
+            return tables;
+        }
+        try {
+            for (OpenXmlPackage.Relationship relationship : archive.relationships(relationshipsPart)) {
+                if (relationship.is("table") && relationship.target() != null) {
+                    tables.add(relationship.target());
                 }
             }
         } catch (XMLStreamException e) {
             throw new UnreadableDocumentException("A sheet's relationships in this workbook could not be read.", e);
         }
-        return ranges;
+        return tables;
     }
 
     /**
@@ -162,31 +217,6 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
     }
 
     /**
-     * A relationship target, relative to {@code baseDirectory}
-     * ({@code ../tables/table1.xml} from {@code xl/worksheets/}) or absolute from
-     * the package root; null when it climbs out of the package.
-     */
-    private static String resolveFrom(String baseDirectory, String target) {
-        String trimmed = target.strip();
-        String path = trimmed.startsWith("/") ? trimmed.substring(1) : baseDirectory + trimmed;
-        List<String> parts = new ArrayList<>();
-        for (String part : path.split("/")) {
-            if (part.isEmpty() || ".".equals(part)) {
-                continue;
-            }
-            if ("..".equals(part)) {
-                if (parts.isEmpty()) {
-                    return null;
-                }
-                parts.remove(parts.size() - 1);
-            } else {
-                parts.add(part);
-            }
-        }
-        return String.join("/", parts);
-    }
-
-    /**
      * Sheet name to part name, in the order the workbook lists them — which is the
      * order the tabs appear in, and is unrelated to ZIP entry order or to the
      * numbers in the part names.
@@ -195,16 +225,19 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
      * The index is the file's own claim: a crafted workbook named 500 sheets that
      * all pointed at one part of empty rows, which was then parsed 500 times
      * (files-import-attachments-1).
+     *
+     * @param readOnly
+     *            leave out the listed sheets the archive does not hold (yet)
      */
-    private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive, boolean visibleOnly) {
-        Map<String, String> byRelationshipId = archive.has(WORKBOOK_RELS)
-                ? readRelationships(archive.part(WORKBOOK_RELS))
-                : Map.of();
+    private static Map<String, String> sheetsInWorkbookOrder(OpenXmlPackage archive, String workbook, boolean visibleOnly,
+                                                             boolean readOnly) {
+        boolean indexed = archive.has(OpenXmlPackage.relationshipsOf(workbook));
+        Map<String, String> byRelationshipId = indexed ? sheetsById(archive, OpenXmlPackage.relationshipsOf(workbook)) : Map.of();
 
         Map<String, String> sheets = new LinkedHashMap<>();
-        Set<String> listedParts = new HashSet<>();
+        Set<String> listedParts = OpenXmlPackage.names(List.of());
         boolean skippedHidden = false;
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(WORKBOOK))) {
+        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(archive.part(workbook))) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext()) {
                 if (xml.next() == XMLStreamConstants.START_ELEMENT && "sheet".equals(xml.getLocalName())) {
@@ -218,20 +251,20 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                         skippedHidden = true;
                         continue;
                     }
-                    if (name != null && part != null && archive.has(part) && !sheets.containsKey(name) && listedParts.add(part)) {
+                    if (name != null && part != null && (!readOnly || archive.has(part)) && !sheets.containsKey(name) && listedParts.add(part)) {
                         sheets.put(name, part);
                     }
                 }
             }
         } catch (XMLStreamException e) {
-            throw new UnreadableDocumentException("This workbook's sheet index could not be read.", e);
+            throw unreadableIndex(e);
         }
 
         if (sheets.isEmpty() && skippedHidden) {
             throw new UnreadableDocumentException("This workbook has only hidden sheets, so there is no visible content to ingest. "
                     + "Unhide a sheet, or set visibleTextOnly to false on the ingestion source to read hidden ones too.");
         }
-        if (sheets.isEmpty()) {
+        if (sheets.isEmpty() && !indexed) {
             // Some generators write no relationships. Part order is then the only
             // ordering available, and the numbers in the names are better than nothing.
             archive.parts().keySet().stream()
@@ -242,29 +275,19 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
         return sheets;
     }
 
-    private static Map<String, String> readRelationships(byte[] relsXml) {
-        Map<String, String> byId = new LinkedHashMap<>();
-        try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(relsXml)) {
-            XMLStreamReader xml = reader.reader();
-            while (xml.hasNext()) {
-                if (xml.next() == XMLStreamConstants.START_ELEMENT && "Relationship".equals(xml.getLocalName())) {
-                    String id = OpenXmlPackage.attribute(xml, "Id");
-                    String target = OpenXmlPackage.attribute(xml, "Target");
-                    if (id != null && target != null) {
-                        byId.put(id, resolveTarget(target));
-                    }
+    /** The worksheets by relationship; a chart sheet has no cells. */
+    private static Map<String, String> sheetsById(OpenXmlPackage archive, String relationshipsPart) {
+        Map<String, String> byId = new HashMap<>();
+        try {
+            for (OpenXmlPackage.Relationship relationship : archive.relationships(relationshipsPart)) {
+                if (relationship.mayBe("worksheet") && relationship.id() != null && relationship.target() != null) {
+                    byId.put(relationship.id(), relationship.target());
                 }
             }
         } catch (XMLStreamException e) {
-            throw new UnreadableDocumentException("This workbook's sheet index could not be read.", e);
+            throw unreadableIndex(e);
         }
         return byId;
-    }
-
-    /** Targets are relative to {@code xl/}, or absolute from the package root. */
-    private static String resolveTarget(String target) {
-        String trimmed = target.strip();
-        return trimmed.startsWith("/") ? trimmed.substring(1) : "xl/" + trimmed;
     }
 
     private static List<String> readSharedStrings(byte[] sharedStringsXml, Instant deadline) {
