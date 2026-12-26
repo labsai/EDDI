@@ -63,6 +63,11 @@ public class RestOutputActions implements IRestOutputActions {
             List<IResourceStore.IResourceId> resourceIds;
             resourceIds = readRuleSetResourceIds(workflowConfig);
             for (IResourceStore.IResourceId resourceId : resourceIds) {
+                // VIEW on the workflow does not extend to what it references: a resource
+                // the caller may not read contributes nothing.
+                if (!accessGuard.hasAccess(resourceId.getId(), AccessLevel.VIEW)) {
+                    continue;
+                }
                 RuleSetConfiguration behaviorConfiguration = behaviorStore.read(resourceId.getId(), resourceId.getVersion());
                 for (RuleGroupConfiguration groupConfiguration : behaviorConfiguration.getBehaviorGroups()) {
                     for (RuleConfiguration behaviorRuleConfiguration : groupConfiguration.getRules()) {
@@ -77,6 +82,9 @@ public class RestOutputActions implements IRestOutputActions {
 
             resourceIds = readOutputSetResourceIds(workflowConfig);
             for (IResourceStore.IResourceId resourceId : resourceIds) {
+                if (!accessGuard.hasAccess(resourceId.getId(), AccessLevel.VIEW)) {
+                    continue;
+                }
                 List<String> outputKeys = outputStore.readActions(resourceId.getId(), resourceId.getVersion(), filter, limit);
                 CollectionUtilities.addAllWithoutDuplicates(retOutputKeys, outputKeys);
             }
