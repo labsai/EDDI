@@ -71,6 +71,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.modules.llm.impl.LlmConfigSaveValidator;
 import ai.labs.eddi.modules.llm.impl.VaultReferencePlacementGuard;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
@@ -676,6 +677,16 @@ public class UpgradeExecutor {
                                             ? "the source workflow itself did not change"
                                             : "the workflow was left out of the selection";
 
+                    // Asked before anything is written, like for a new workflow: the store
+                    // refuses such a document only after the resources it names were
+                    // written, which then nothing uses.
+                    String hiddenCredential = hiddenCredentialIn(sourceWf, wfDiff, workflowDiffs, selectedSourceIds,
+                            adoptSourceConfig && adoptionBlocker == null);
+                    if (hiddenCredential != null) {
+                        outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), hiddenCredential);
+                        continue;
+                    }
+
                     Set<String> createdForAdoption = new HashSet<>();
                     Set<String> deliverableKeys = new LinkedHashSet<>();
                     Map<String, URI> extensionUpdates = processWorkflowExtensions(
@@ -1043,6 +1054,82 @@ public class UpgradeExecutor {
         Map<String, ResourceDiff> scoped = new HashMap<>(allDiffs);
         scoped.putAll(own);
         return scoped;
+    }
+
+    /**
+     * Why a matched workflow cannot be written, because a document this run would
+     * store for it carries the marker that stands for a hidden credential (see
+     * {@link RedactionMarkerGuard}); null when none does. Looks at every selected
+     * resource with something to write, and at the workflow document itself: the
+     * source's when its steps are adopted, otherwise the one on this instance,
+     * whose references are repointed.
+     */
+    private String hiddenCredentialIn(WorkflowSourceData sourceWf, ResourceDiff wfDiff, Map<String, ResourceDiff> diffMap,
+                                      Set<String> selectedSourceIds, boolean adoptsSourceSteps) {
+        boolean writesAResource = false;
+        for (ExtensionSourceData extension : sourceWf.extensions().values()) {
+            ResourceDiff diff = diffMap.get(extension.sourceId());
+            if (diff == null || !isWritten(diff, selectedSourceIds)) {
+                continue;
+            }
+            writesAResource = true;
+            List<String> fields = hiddenCredentialsOf(extension);
+            if (!fields.isEmpty()) {
+                return "nothing in this workflow was changed: its " + extension.type() + " '" + extension.name()
+                        + "' has a hidden credential at " + String.join(", ", fields) + HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL;
+            }
+        }
+        if (adoptsSourceSteps) {
+            List<String> fields = ConfigSecretRedactor.markerPaths(sourceWf.config());
+            return fields.isEmpty()
+                    ? null
+                    : "nothing in this workflow was changed: its steps have a hidden credential at " + String.join(", ", fields)
+                            + HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL;
+        }
+        if (writesAResource) {
+            List<String> fields = hiddenCredentialsOfTarget(wfDiff);
+            if (!fields.isEmpty()) {
+                return "nothing in this workflow was changed: the workflow on this instance has a hidden credential at "
+                        + String.join(", ", fields) + ". Open it here, replace the credential with a ${vault:…} reference or ask an"
+                        + " administrator to do it, and run the upgrade again";
+            }
+        }
+        return null;
+    }
+
+    private static final String HOW_TO_SUPPLY_A_HIDDEN_CREDENTIAL = ". Replace it with a ${vault:…} reference in the source, or ask an"
+            + " administrator to export it, and run the upgrade again";
+
+    /** As {@link #resolveConflict} decides, without reporting anything. */
+    private boolean isWritten(ResourceDiff diff, Set<String> selectedSourceIds) {
+        return isSelected(selectedSourceIds, diff.sourceId()) && switch (diff.action()) {
+            case CREATE, UPDATE -> true;
+            case CONFLICT -> selectedSourceIds != null && selectedSourceIds.contains(diff.sourceId());
+            default -> false;
+        };
+    }
+
+    private List<String> hiddenCredentialsOf(ExtensionSourceData extension) {
+        try {
+            Object content = jsonSerialization.deserialize(extension.contentJson(), resolveExtensionOps(extension.type()).configClass());
+            return RedactionMarkerGuard.isRedactedDocumentType(content) ? ConfigSecretRedactor.markerPaths(content) : List.of();
+        } catch (Exception e) {
+            // Reported where the resource is written, as the error it is.
+            LOGGER.debugf("Could not look for hidden credentials in %s '%s': %s", LogSanitizer.sanitize(extension.type()),
+                    LogSanitizer.sanitize(extension.name()), LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    private List<String> hiddenCredentialsOfTarget(ResourceDiff wfDiff) {
+        try {
+            return ConfigSecretRedactor.markerPaths(RestWorkflowStore.readUnredacted(workflowStore, wfDiff.targetId(), wfDiff.targetVersion()));
+        } catch (Exception e) {
+            // Reported where the workflow is written.
+            LOGGER.debugf("Could not look for hidden credentials in workflow %s: %s", LogSanitizer.sanitize(wfDiff.targetId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
     }
 
     /**

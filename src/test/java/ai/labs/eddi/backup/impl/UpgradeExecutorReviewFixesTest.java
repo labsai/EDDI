@@ -28,6 +28,7 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
+import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
@@ -457,6 +458,80 @@ class UpgradeExecutorReviewFixesTest {
         verify(ragStore, never()).create(any());
         verify(wfStore, never()).create(any());
         assertTrue(result.failures().stream().anyMatch(f -> "workflow".equals(f.resourceType())), "got: " + result.failures());
+    }
+
+    /** Upgrades one matched workflow and the LLM config it names. */
+    private UpgradeResult upgradeMatchedWorkflow(WorkflowConfiguration sourceConfig, WorkflowConfiguration targetConfig,
+                                                 DiffAction workflowAction)
+            throws Exception {
+        givenAgentWith(List.of(workflowUri(WF_ID)));
+        when(workflowStore.readWorkflow(WF_ID, 1)).thenReturn(targetConfig);
+        // As the store: refused when the marker is in the document.
+        lenient().when(workflowStore.updateWorkflow(anyString(), eq(1), any())).thenAnswer(call -> {
+            RedactionMarkerGuard.requireNone(call.getArgument(2));
+            return Response.ok().build();
+        });
+        String key = WorkflowExtensions.scan(sourceConfig).getFirst().key();
+        var source = source(List.of(new WorkflowSourceData("src-wf", "WF", 0, sourceConfig,
+                Map.of(key, new ExtensionSourceData("src-llm", "LLM", "langchain", "eddi://ai.labs.llm", "{\"model\":\"gpt-4\"}")))));
+        givenPreview(List.of(
+                new ResourceDiff("src-agent", "agent", "Agent", DiffAction.SKIP, AGENT_ID, 1, "targetAgent", null, null, -1),
+                new ResourceDiff("src-wf", "workflow", "WF", workflowAction, WF_ID, 1, "position", null, null, 0),
+                new ResourceDiff("src-llm", "langchain", "LLM", DiffAction.UPDATE, LLM_ID, 1, "type", "{}", "{}", 0)));
+        return withStoresInCdi(Map.of(), () -> executor.executeUpgrade(source, AGENT_ID, null, null));
+    }
+
+    private void assertNothingWritten(UpgradeResult result) {
+        verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
+        verify(workflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+        verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), any());
+        assertEquals(1, result.failures().size(), "got: " + result.failures());
+        String reason = result.failures().getFirst().reason();
+        assertTrue(reason.contains("nothing in this workflow was changed"), reason);
+        assertTrue(reason.contains("apiKey"), reason);
+        assertTrue(reason.contains("${vault:"), reason);
+        assertTrue(reason.contains("run the upgrade again"), reason);
+    }
+
+    @Test
+    @DisplayName("a matched workflow whose new steps have a hidden credential is refused before its extensions are written")
+    void hiddenCredentialInMatchedWorkflowWritesNothing() throws Exception {
+        WorkflowConfiguration sourceConfig = llmWorkflow("eeff112233445566aabbccdd");
+        sourceConfig.getWorkflowSteps().getFirst().getConfig().put("apiKey", ConfigSecretRedactor.REDACTED);
+
+        assertNothingWritten(upgradeMatchedWorkflow(sourceConfig, llmWorkflow(LLM_ID), DiffAction.UPDATE));
+    }
+
+    @Test
+    @DisplayName("a matched workflow stored here with a hidden credential is refused before its extensions are written")
+    void hiddenCredentialInStoredWorkflowWritesNothing() throws Exception {
+        WorkflowConfiguration targetConfig = llmWorkflow(LLM_ID);
+        targetConfig.getWorkflowSteps().getFirst().getConfig().put("apiKey", ConfigSecretRedactor.REDACTED);
+
+        assertNothingWritten(upgradeMatchedWorkflow(llmWorkflow("eeff112233445566aabbccdd"), targetConfig, DiffAction.SKIP));
+    }
+
+    @Test
+    @DisplayName("a matched workflow whose extension has a hidden credential is refused before anything of it is written")
+    void hiddenCredentialInMatchedExtensionWritesNothing() throws Exception {
+        var llm = new ObjectMapper().readValue("{\"tasks\":[{\"id\":\"t\",\"parameters\":{\"apiKey\":\"" + ConfigSecretRedactor.IN_STRING_REDACTED
+                + "\"}}]}", LlmConfiguration.class);
+        when(jsonSerialization.deserialize(anyString(), eq(LlmConfiguration.class))).thenReturn(llm);
+
+        assertNothingWritten(upgradeMatchedWorkflow(llmWorkflow("eeff112233445566aabbccdd"), llmWorkflow(LLM_ID), DiffAction.SKIP));
+    }
+
+    @Test
+    @DisplayName("a matched workflow without a hidden credential is written with its extension")
+    void matchedWorkflowIsWritten() throws Exception {
+        WorkflowConfiguration sourceConfig = llmWorkflow("eeff112233445566aabbccdd");
+        sourceConfig.getWorkflowSteps().getFirst().getConfig().put("apiKey", "${vault:key}");
+
+        UpgradeResult result = upgradeMatchedWorkflow(sourceConfig, llmWorkflow(LLM_ID), DiffAction.UPDATE);
+
+        assertTrue(result.failures().isEmpty(), "got: " + result.failures());
+        verify(llmStore).updateLlm(eq(LLM_ID), eq(1), any());
+        verify(workflowStore).updateWorkflow(eq(WF_ID), eq(1), any());
     }
 
     @Test
