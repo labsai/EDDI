@@ -313,8 +313,6 @@ class HiddenContentFilterTest {
                 "<div style=\"filter:opacity(0) sepia(1px)\">KEPT</div>",
                 "<div style=\"filter:opacity(0) contrast(-1)\">KEPT</div>",
                 "<div style=\"filter:opacity(0) hue-rotate(90)\">KEPT</div>",
-                "<div style=\"filter:opacity(0) drop-shadow(1px)\">KEPT</div>",
-                "<div style=\"filter:opacity(0) drop-shadow(1px red 1px)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50% round -1px)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50% round 1px / 1px / 1px)\">KEPT</div>",
                 "<div style=\"clip-path:circle(0 at left right)\">KEPT</div>",

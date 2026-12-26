@@ -16,7 +16,6 @@ import org.jsoup.select.NodeVisitor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1504,21 +1503,12 @@ public final class HiddenContentFilter {
             "invert", "opacity", "saturate", "sepia", "url", "var", "env", "attr");
 
     /**
-     * The argument of a filter function, {@code null} when it nests another
-     * function, is a reference or is fetched.
+     * The one number, length or angle a filter function takes, {@code null} for the
+     * functions that take something else and for an argument that is computed.
      */
     private static Boolean validFilterArgument(String name, String argument) {
-        if (argument.indexOf('(') >= 0 || Set.of("url", "var", "env", "attr").contains(name)) {
+        if (argument.indexOf('(') >= 0 || Set.of("drop-shadow", "url", "var", "env", "attr").contains(name)) {
             return null;
-        }
-        if (name.equals("drop-shadow")) {
-            // Two offsets, a radius and a colour, before or after them.
-            List<String> items = items(argument);
-            List<String> lengths = items.stream().filter(HiddenContentFilter::isLength).toList();
-            return lengths.size() >= 2 && lengths.size() <= 3 && lengths.stream().noneMatch(item -> item.endsWith("%"))
-                    && (lengths.size() < 3 || isSize(lengths.get(2))) && items.size() - lengths.size() <= 1
-                    && Collections.indexOfSubList(items, lengths) >= 0
-                    && items.stream().allMatch(item -> isLength(item) || Boolean.TRUE.equals(validColour(item)));
         }
         return argument.isEmpty() || switch (name) {
             case "blur" -> isSize(argument) && !argument.endsWith("%");
