@@ -27,10 +27,6 @@ import {
   parseEndpoint,
   type OperatorScope,
 } from "@/lib/operator/tool-scopes";
-import {
-  buildOperatorSystemPrompt,
-  defaultOperatorPromptBody,
-} from "@/lib/operator/system-prompt";
 
 /* ─── Config model ─── */
 
@@ -141,10 +137,13 @@ export const OPERATOR_VARIABLE_KEY = "platform.operator";
  */
 export const OPERATOR_MAX_TOOL_ITERATIONS = 100;
 
-export function defaultOperatorConfig(promptBody?: string): OperatorConfig {
-  // Derived from the scope set here rather than restated by callers, so the
-  // seeded body can never describe a capability this config does not grant.
-  //
+/**
+ * The settings of a never-activated operator, around the given instructions. The
+ * form is seeded through `seedConfig` (operator-instructions.ts), which supplies
+ * the default body for the scope set here; this module is in the first load and
+ * must not import the prompt text.
+ */
+export function defaultOperatorConfig(promptBody: string): OperatorConfig {
   // Write-gated is the DEFAULT posture, not an upgrade: every write pauses for
   // human approval (buildToolApprovals gates all non-GET methods), and
   // activation refuses to leave a write-capable operator deployed unless a real
@@ -164,7 +163,7 @@ export function defaultOperatorConfig(promptBody?: string): OperatorConfig {
     apiBaseUrl: null,
     scope,
     authMode: "none",
-    promptBody: promptBody ?? defaultOperatorPromptBody(scope),
+    promptBody,
   };
 }
 
@@ -484,6 +483,9 @@ export async function provisionOperator(
   params: ProvisionOperatorParams,
 ): Promise<SetupResult> {
   const { agentName, config, apiKey, baseUrl, spec } = params;
+  // Loaded on demand: the prompt text is large and only provisioning needs it.
+  // Before the create call, so a failed load leaves nothing behind.
+  const { buildOperatorSystemPrompt } = await import("@/lib/operator/system-prompt");
 
   const result = await createApiAgent({
     agentName,
