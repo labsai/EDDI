@@ -29,8 +29,10 @@ import ai.labs.eddi.utils.RestUtilities;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,7 +93,7 @@ class KnowledgeBaseApprovalEndpointsTest {
 
         var ownerGuard = new KnowledgeBaseOwnerGuard();
         ownerGuard.securityIdentity = identity;
-        approvals = new KnowledgeBaseApprovals(store, chain.reader, ragStore, ownerGuard, descriptors, () -> chain.workflowStore,
+        approvals = new KnowledgeBaseApprovals(store, chain.reader, chain.namedValues, ragStore, ownerGuard, descriptors, () -> chain.workflowStore,
                 () -> chain.agentStore, () -> deployments, access, new SimpleMeterRegistry());
         rest = new RestRagStore(ragStore, descriptors, mock(IJsonSchemaCreator.class), access, mock(RagSourceIngestionService.class),
                 mock(EmbeddingStoreFactory.class));
@@ -110,7 +113,7 @@ class KnowledgeBaseApprovalEndpointsTest {
     }
 
     private boolean approved(int version) {
-        return approvals.isApproved(KB, "alice", AGENT, version);
+        return approvals.isApproved(KB, "alice", AGENT, version, null);
     }
 
     private static String refusal(Executable call) {
@@ -123,7 +126,7 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertFalse(approved(1));
         assertEquals(State.WAITING, rest.readApprovals(KB).agents().getFirst().state());
 
-        assertEquals(State.APPROVED, rest.approveAgent(KB, AGENT, 1).state());
+        assertEquals(State.APPROVED, rest.approveAgent(KB, AGENT, 1, null).state());
 
         assertTrue(approved(1));
         var listed = rest.readApprovals(KB).agents().getFirst();
@@ -139,19 +142,19 @@ class KnowledgeBaseApprovalEndpointsTest {
     @DisplayName("nobody else approves: not an editor, not an administrator, not without a sign-in")
     void onlyTheOwnerApproves() {
         signIn("bob", false);
-        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1));
+        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1, null));
         signIn("root", true);
-        String message = assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1)).getMessage();
+        String message = assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1, null)).getMessage();
         assertTrue(message.contains("Only the person who created this knowledge base"), message);
         when(identity.isAnonymous()).thenReturn(true);
-        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1));
+        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1, null));
         assertFalse(approved(1));
     }
 
     @Test
     @DisplayName("an administrator sees the approvals and takes one back; an editor does neither")
     void administratorsRevoke() {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         signIn("bob", false);
         assertThrows(ForbiddenException.class, () -> rest.readApprovals(KB));
         assertThrows(ForbiddenException.class, () -> rest.revokeAgentApproval(KB, AGENT, 1));
@@ -167,7 +170,7 @@ class KnowledgeBaseApprovalEndpointsTest {
     @Test
     @DisplayName("an approval holds for a later version that does the same, and not for one that does not")
     void holdsForTheSameContent() {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         chain.put(LLM, 2, llm(parameters()));
         chain.put(WORKFLOW, 2, workflow(2, 1, 1));
         chain.put(AGENT, 2, agent(2));
@@ -188,7 +191,7 @@ class KnowledgeBaseApprovalEndpointsTest {
     @Test
     @DisplayName("taking back a version that was approved through an earlier one works")
     void revokesWhatCoversTheVersion() {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         chain.put(AGENT, 2, agent(1));
         assertTrue(approved(2));
         rest.revokeAgentApproval(KB, AGENT, 2);
@@ -199,7 +202,7 @@ class KnowledgeBaseApprovalEndpointsTest {
     @Test
     @DisplayName("taking back one that can no longer be read takes back every approval of the agent")
     void revokesEverythingWhenItCannotTell() {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         chain.documents.remove(API + "#1");
         rest.revokeAgentApproval(KB, AGENT, 2);
         chain.put(API, 1, apiCalls("https://api.example.com"));
@@ -209,43 +212,46 @@ class KnowledgeBaseApprovalEndpointsTest {
     @Test
     @DisplayName("a version that others could change later is refused, with what to do")
     void refusesWhatCouldChange() {
-        for (String changing : List.of("{vars.x}", "${vars:x}", "{snippets.x}")) {
-            chain.put(LLM, 1, llmWith("systemMessage", "Be " + changing));
-            String message = refusal(() -> rest.approveAgent(KB, AGENT, 1));
-            assertEquals("This agent version uses global variables or prompt snippets in the language-model configuration 'name of " + LLM
-                    + "', which others can change without a new version. Write the values out, then approve the new version.", message);
+        for (String unnamed : List.of("{vars}", "{#each snippets}{it}{/each}", "{vars[context.a]}")) {
+            chain.put(LLM, 1, llmWith("systemMessage", "Be " + unnamed));
+            String message = refusal(() -> rest.approveAgent(KB, AGENT, 1, null));
+            assertTrue(message.startsWith("This agent version reads prompt snippets or global variables in the language-model configuration 'name of "
+                    + LLM + "' without naming them"), message);
+            assertTrue(message.contains("Name each one"), message);
         }
+        chain.put(LLM, 1, llmWith("baseUrl", "${vars:url}"));
+        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1, null)).contains("names vars.url in"));
         chain.put(LLM, 1, llmWith("baseUrl", "{properties.url}"));
-        String message = refusal(() -> rest.approveAgent(KB, AGENT, 1));
+        String message = refusal(() -> rest.approveAgent(KB, AGENT, 1, null));
         assertTrue(message.contains("'baseUrl'") && message.contains("Write the value out"), message);
         assertFalse(approved(1));
     }
 
     @Test
     void refusesWhatCannotBeReadOrDoesNotApply() {
-        assertThrows(NotFoundException.class, () -> rest.approveAgent(KB, AGENT, 9));
-        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, null)).contains("agentVersion"));
+        assertThrows(NotFoundException.class, () -> rest.approveAgent(KB, AGENT, 9, null));
+        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, null, null)).contains("agentVersion"));
 
         doThrow(new ForbiddenException("no")).when(access).requireAccess(eq(AGENT), eq(AccessLevel.VIEW), anyString());
-        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1));
+        assertThrows(ForbiddenException.class, () -> rest.approveAgent(KB, AGENT, 1, null));
         doReturn(AccessLevel.VIEW).when(access).requireAccess(eq(AGENT), eq(AccessLevel.VIEW), anyString());
 
         chain.documents.remove(API + "#1");
-        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1)).contains("cannot be read"));
+        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1, null)).contains("cannot be read"));
 
         chain.put(API, 1, apiCalls("https://api.example.com"));
         chain.put(AGENT, 1, new AgentConfiguration());
-        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1)).contains("does not use this knowledge base"));
+        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1, null)).contains("does not use this knowledge base"));
 
         knowledgeBase.setAudience(null);
-        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1)).contains("answers every user"));
+        assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1, null)).contains("answers every user"));
         assertTrue(refusal(() -> rest.readApprovals(KB)).contains("answers every user"));
     }
 
     @Test
     @DisplayName("lists deployed older versions, approved agents that no longer use it, and counts what the caller may not open")
     void overviewIsComplete() throws Exception {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         var deployed = new DeploymentInfo();
         deployed.setAgentId(AGENT);
         deployed.setAgentVersion(1);
@@ -305,7 +311,7 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertTrue(other.message().contains("PUT /ragstore/rags/" + KB + "/approvals/" + AGENT + "?agentVersion=1"), other.message());
 
         signIn("alice", false);
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         assertEquals(List.of(), approvals.notices(AGENT, 1));
         assertEquals(List.of(), approvals.notices(AGENT, 9));
         assertEquals(List.of(), approvals.notices(AGENT, null));
@@ -315,14 +321,14 @@ class KnowledgeBaseApprovalEndpointsTest {
     void aFailingStoreIsNoApproval() {
         chain.put(AGENT, 1, new IllegalStateException("down"));
         assertThrows(RuntimeException.class, () -> approved(1));
-        assertFalse(approvals.isApproved(KB, null, AGENT, 1));
-        assertFalse(approvals.isApproved(KB, "alice", AGENT, null));
+        assertFalse(approvals.isApproved(KB, null, AGENT, 1, null));
+        assertFalse(approvals.isApproved(KB, "alice", AGENT, null, null));
     }
 
     @Test
     @DisplayName("deleting the knowledge base for good removes its approvals; a soft delete keeps them")
     void approvalsGoWithTheKnowledgeBase() throws Exception {
-        rest.approveAgent(KB, AGENT, 1);
+        rest.approveAgent(KB, AGENT, 1, null);
         approvals.forgetKnowledgeBase("other");
         assertTrue(approved(1));
         doAnswer(call -> {
@@ -331,5 +337,94 @@ class KnowledgeBaseApprovalEndpointsTest {
         }).when(ragStore).deleteAllPermanently(KB);
         rest.deleteRag(KB, 1, true, false);
         assertEquals(0, store.findByOwner("alice", 10).size());
+    }
+
+    private ApprovalOverview.AgentApproval listed() throws Exception {
+        return rest.readApprovals(KB).agents().getFirst();
+    }
+
+    @Test
+    @DisplayName("an approval covers what the named snippets and variables hold, and says which one changed")
+    void coversTheValues() throws Exception {
+        chain.put(LLM, 1, llmWith("systemMessage", "Be {snippets.tone} for {vars.company}"));
+        chain.snippets.put("tone", "kind");
+        chain.variables.put("company", "Example");
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertTrue(approved(1));
+
+        chain.snippets.put("unused", "anything");
+        assertTrue(approved(1));
+
+        chain.snippets.put("tone", "a secret tone");
+        assertFalse(approved(1));
+        assertEquals(State.CHANGED, listed().state());
+        assertEquals(List.of(ChainPart.SNIPPETS_AND_VARIABLES), listed().changes());
+        assertEquals(List.of("snippets.tone"), listed().changedValues());
+        assertFalse(store.findByOwner("alice", 10).toString().contains("Example"));
+
+        chain.snippets.remove("tone");
+        assertFalse(approved(1));
+        chain.snippets.put("tone", "kind");
+        assertTrue(approved(1));
+
+        chain.variables.put("company", "Other");
+        assertEquals(List.of("vars.company"), listed().changedValues());
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertTrue(approved(1));
+    }
+
+    @Test
+    @DisplayName("the values a turn has rendered have to be approved, and so have the current ones")
+    void coversWhatTheTurnRendered() {
+        chain.put(LLM, 1, llmWith("systemMessage", "Be {snippets.tone}"));
+        chain.snippets.put("tone", "kind");
+        rest.approveAgent(KB, AGENT, 1, null);
+
+        assertTrue(approvals.isApproved(KB, "alice", AGENT, 1, Map.of("snippets", Map.of("tone", "kind", "other", "x"))));
+        assertFalse(approvals.isApproved(KB, "alice", AGENT, 1, Map.of("snippets", Map.of("tone", "rude"))));
+        assertFalse(approvals.isApproved(KB, "alice", AGENT, 1, Map.of()));
+        chain.snippets.put("tone", "rude");
+        assertFalse(approvals.isApproved(KB, "alice", AGENT, 1, Map.of("snippets", Map.of("tone", "kind"))));
+    }
+
+    @Test
+    @DisplayName("what is taken back stays taken back when a value returns to what it was")
+    void revokesWhateverTheValuesAre() {
+        chain.put(LLM, 1, llmWith("systemMessage", "Be {snippets.tone}"));
+        chain.put(AGENT, 2, agent(1));
+        chain.snippets.put("tone", "kind");
+        rest.approveAgent(KB, AGENT, 1, null);
+        chain.snippets.put("tone", "rude");
+        rest.approveAgent(KB, AGENT, 2, null);
+
+        rest.revokeAgentApproval(KB, AGENT, 2);
+        assertFalse(approved(2));
+        chain.snippets.put("tone", "kind");
+        assertFalse(approved(2));
+        assertFalse(approved(1));
+    }
+
+    @Test
+    @DisplayName("values that cannot be read are no approval, and nothing is approved")
+    void unreadableValues() {
+        chain.put(LLM, 1, llmWith("systemMessage", "For {vars.company}"));
+        rest.approveAgent(KB, AGENT, 1, null);
+        when(chain.variableResolver.getTemplateData(anyString())).thenThrow(new IllegalStateException("down"));
+        assertThrows(RuntimeException.class, () -> approved(1));
+        assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 1, null));
+    }
+
+    @Test
+    @DisplayName("what changed between looking and approving is not approved")
+    void approvesWhatWasSeen() throws Exception {
+        chain.put(LLM, 1, llmWith("baseUrl", "${vars:url}"));
+        chain.variables.put("url", "https://one.example.com");
+        String seen = listed().seen();
+        chain.variables.put("url", "https://two.example.com");
+        var refused = assertThrows(ClientErrorException.class, () -> rest.approveAgent(KB, AGENT, 1, seen));
+        assertEquals(409, refused.getResponse().getStatus());
+        assertFalse(approved(1));
+        rest.approveAgent(KB, AGENT, 1, listed().seen());
+        assertTrue(approved(1));
     }
 }

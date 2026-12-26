@@ -26,5 +26,10 @@ public enum ChainPart {
     /** The other, shared knowledge bases. */
     KNOWLEDGE_BASES,
     /** The agent's own settings. */
-    AGENT_SETTINGS
+    AGENT_SETTINGS,
+    /**
+     * What a prompt snippet or a global variable that the agent names holds. The
+     * names are in {@link ApprovalOverview.AgentApproval#changedValues()}.
+     */
+    SNIPPETS_AND_VARIABLES
 }

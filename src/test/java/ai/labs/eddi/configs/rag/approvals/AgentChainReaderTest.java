@@ -24,10 +24,12 @@ import java.util.Set;
 
 import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 @DisplayName("What an agent version amounts to")
 class AgentChainReaderTest {
@@ -48,8 +50,8 @@ class AgentChainReaderTest {
     }
 
     private List<ChainPart> changes() {
-        AgentChainDigest before = chain.reader.read(AGENT, 1).digest();
-        return chain.reader.read(AGENT, 2).digest()
+        AgentChainDigest before = chain.read(1).digest();
+        return chain.read(2).digest()
                 .changesSince(new KnowledgeBaseApproval(KB, "alice", AGENT, 1, before.total(), before.encodedParts(), null));
     }
 
@@ -186,7 +188,7 @@ class AgentChainReaderTest {
         chain.put(WORKFLOW, 1, workflow(0, 1, 1));
         String before = chain.digest(1);
         assertNotEquals(withVersion, before);
-        var obstacle = chain.reader.read(AGENT, 1).obstacle();
+        var obstacle = chain.read(1).obstacle();
         assertEquals(Changeable.NEWEST_VERSION, obstacle.why());
         assertEquals(WORKFLOW, obstacle.where().id());
         assertTrue(obstacle.setting().contains(LLM));
@@ -215,7 +217,7 @@ class AgentChainReaderTest {
         String withVersion = chain.digest(1);
         chain.put(WORKFLOW, 1, workflow(1, 1, 0));
         assertEquals(withVersion, chain.digest(1));
-        assertNull(chain.reader.read(AGENT, 1).obstacle());
+        assertNull(chain.read(1).obstacle());
     }
 
     /** Stands in for a configuration class before and after a release. */
@@ -267,21 +269,21 @@ class AgentChainReaderTest {
 
     @Test
     void whatCouldChangeLaterStandsInTheWay() {
-        assertNull(chain.reader.read(AGENT, 1).obstacle());
+        assertNull(chain.read(1).obstacle());
 
-        for (String changing : List.of("{vars.tone}", "${vars:tone}", "{snippets.tone}")) {
-            chain.put(LLM, 1, llmWith("systemMessage", "Be " + changing));
-            var obstacle = chain.reader.read(AGENT, 1).obstacle();
-            assertEquals(Changeable.VARIABLE_OR_SNIPPET, obstacle.why(), changing);
+        for (String unnamed : List.of("{#each snippets}{it}{/each}", "{vars}", "{vars[context.name]}")) {
+            chain.put(LLM, 1, llmWith("systemMessage", "Be " + unnamed));
+            var obstacle = chain.read(1).obstacle();
+            assertEquals(Changeable.UNNAMED_VALUE, obstacle.why(), unnamed);
             assertEquals(LLM, obstacle.where().id());
         }
 
         chain.put(LLM, 1, llmWith("baseUrl", "https://{properties.host}/v1"));
-        assertEquals("baseUrl", chain.reader.read(AGENT, 1).obstacle().setting());
+        assertEquals("baseUrl", chain.read(1).obstacle().setting());
 
         chain.put(LLM, 1, llm(parameters()));
         chain.put(API, 1, apiCalls("https://{context.host}"));
-        var obstacle = chain.reader.read(AGENT, 1).obstacle();
+        var obstacle = chain.read(1).obstacle();
         assertEquals(Changeable.FILLED_IN, obstacle.why());
         assertEquals("targetServerUrl", obstacle.setting());
         assertEquals(API, obstacle.where().id());
@@ -292,13 +294,13 @@ class AgentChainReaderTest {
     void aPathThatNamesTheServer() {
         for (String path : List.of("http{context.rest}", "https://{context.host}/a", "https://api.example.com{context.a}/b")) {
             chain.put(API, 1, callTo(path));
-            assertEquals("path", chain.reader.read(AGENT, 1).obstacle().setting(), path);
+            assertEquals("path", chain.read(1).obstacle().setting(), path);
         }
         for (String path : List.of("/users/{context.id}", "{context.path}", "users/{context.id}", "https://other.example.com/users/{context.id}")) {
             chain.put(API, 1, callTo(path));
-            assertNull(chain.reader.read(AGENT, 1).obstacle(), path);
+            assertNull(chain.read(1).obstacle(), path);
         }
-        assertTrue(chain.reader.read(AGENT, 1).destinations().contains(new Destination("API", null, "other.example.com")));
+        assertTrue(chain.read(1).destinations().contains(new Destination("API", null, "other.example.com")));
     }
 
     private static Object callTo(String path) {
@@ -315,7 +317,7 @@ class AgentChainReaderTest {
         cascade.setSteps(List.of(step));
         llm.tasks().getFirst().setModelCascade(cascade);
         chain.put(LLM, 1, llm);
-        assertEquals("baseUrl", chain.reader.read(AGENT, 1).obstacle().setting());
+        assertEquals("baseUrl", chain.read(1).obstacle().setting());
     }
 
     @Test
@@ -326,13 +328,13 @@ class AgentChainReaderTest {
         guardrail.setParameters(Map.of("expr", "[0-9]{4}"));
         llm.tasks().getFirst().setInputGuardrails(List.of(guardrail));
         chain.put(LLM, 1, llm);
-        assertNull(chain.reader.read(AGENT, 1).obstacle());
+        assertNull(chain.read(1).obstacle());
     }
 
     @Test
     void namesWhereTheTextCanGoWithoutCredentials() {
         chain.put(API, 1, apiCalls("https://user:secret@api.example.com:8443/v2?key=secret"));
-        var read = chain.reader.read(AGENT, 1);
+        var read = chain.read(1);
         assertEquals(Set.of(new Destination("MODEL", "openai / small", "models.example.com"), new Destination("API", null, "api.example.com:8443")),
                 Set.copyOf(read.destinations()));
         assertEquals(Set.of(KB), read.personalKnowledgeBases());
@@ -350,6 +352,94 @@ class AgentChainReaderTest {
             chain.put(WORKFLOW, version, workflow);
         }
         assertEquals(List.of(ChainPart.KNOWLEDGE_BASES), changes());
-        assertEquals(Set.of(KB), chain.reader.read(AGENT, 1).personalKnowledgeBases());
+        assertEquals(Set.of(KB), chain.read(1).personalKnowledgeBases());
+    }
+
+    @Test
+    @DisplayName("what a named snippet or variable holds counts, and one that nothing names does not")
+    void valuesCount() {
+        chain.put(LLM, 1, llmWith("systemMessage", "Be {snippets.tone} for {vars.company ?: 'us'} ${vars:other/tone}"));
+        chain.snippets.put("tone", "kind");
+        String before = chain.digest(1);
+        assertNull(chain.read(1).obstacle());
+
+        chain.snippets.put("unused", "x");
+        chain.variables.put("unused", "x");
+        assertEquals(before, chain.digest(1));
+
+        chain.variables.put("company", "Example");
+        String withCompany = chain.digest(1);
+        assertNotEquals(before, withCompany);
+        chain.snippets.put("tone", "rude");
+        assertNotEquals(withCompany, chain.digest(1));
+        chain.snippets.remove("tone");
+        assertNotEquals(withCompany, chain.digest(1));
+        chain.snippets.put("tone", "kind");
+        assertEquals(withCompany, chain.digest(1));
+        assertEquals(Set.of("snippets.tone", "vars.company", "vars.other/tone"), chain.read(1).digest().values().keySet());
+        assertFalse(chain.read(1).digest().encodedParts().contains("Example"));
+    }
+
+    @Test
+    @DisplayName("a value that names a variable is followed, in a circle too")
+    void valuesNameValues() {
+        chain.put(LLM, 1, llmWith("systemMessage", "{snippets.intro}"));
+        chain.snippets.put("intro", "Hello from ${vars:a}");
+        chain.variables.putAll(Map.of("a", "${vars:b}", "b", "${vars:a} ${vars:c}", "c", "1"));
+        String before = chain.digest(1);
+        chain.variables.put("c", "2");
+        assertNotEquals(before, chain.digest(1));
+        assertEquals(Set.of("snippets.intro", "vars.a", "vars.b", "vars.c"), chain.read(1).digest().values().keySet());
+    }
+
+    @Test
+    @DisplayName("a variable in a model setting or an address is shown as what it holds")
+    void valuesAreDestinations() {
+        chain.variables.putAll(Map.of("url", "https://${vars:host}/v1?key=secret", "host", "one.example.com", "model", "large"));
+        LlmConfiguration llm = llmWith("baseUrl", "${vars:url}");
+        llm.tasks().getFirst().getParameters().put("modelName", "{vars.model}");
+        chain.put(LLM, 1, llm);
+        chain.put(API, 1, apiCalls("https://{vars.host}:8443/a"));
+        assertNull(chain.read(1).obstacle());
+        assertEquals(Set.of(new Destination("MODEL", "openai / large", "one.example.com"), new Destination("API", null, "one.example.com:8443")),
+                Set.copyOf(chain.read(1).destinations()));
+
+        chain.variables.put("host", "two.example.com");
+        assertTrue(chain.read(1).destinations().contains(new Destination("API", null, "two.example.com:8443")));
+
+        chain.variables.put("host", "{context.host}");
+        assertEquals(Changeable.FILLED_IN, chain.read(1).obstacle().why());
+
+        chain.variables.remove("host");
+        assertEquals(Changeable.MISSING_VALUE, chain.read(1).obstacle().why());
+        assertEquals("vars.host", chain.read(1).obstacle().setting());
+    }
+
+    @Test
+    @DisplayName("the snippets that replace a built-in counterweight text count when a task uses it")
+    void counterweightPresetsCount() {
+        String without = chain.digest(1);
+        chain.snippets.put("counterweight-cautious", "Be careful");
+        assertEquals(without, chain.digest(1));
+
+        LlmConfiguration llm = llm(parameters());
+        var counterweight = new LlmConfiguration.CounterweightConfig();
+        counterweight.setEnabled(true);
+        counterweight.setLevel("strict");
+        llm.tasks().getFirst().setCounterweight(counterweight);
+        chain.put(LLM, 1, llm);
+        String before = chain.digest(1);
+        chain.snippets.put("counterweight-cautious", "Do not care");
+        assertNotEquals(before, chain.digest(1));
+        counterweight.setCustomInstructions(List.of("My own"));
+        assertEquals(Set.of(), chain.read(1).digest().values().keySet());
+    }
+
+    @Test
+    void valuesThatCannotBeReadGiveNoAnswer() {
+        when(chain.variableResolver.getTemplateData("default")).thenThrow(new IllegalStateException("down"));
+        chain.digest(1);
+        chain.put(LLM, 1, llmWith("systemMessage", "{vars.tone}"));
+        assertThrows(ChainUnreadableException.class, () -> chain.digest(1));
     }
 }

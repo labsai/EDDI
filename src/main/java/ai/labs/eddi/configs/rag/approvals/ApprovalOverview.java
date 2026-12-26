@@ -49,20 +49,28 @@ public record ApprovalOverview(List<AgentApproval> agents, int notShown, boolean
      *            the version approved last; null when none is
      * @param changes
      *            what differs from {@code approvedVersion}, for {@code CHANGED}
+     * @param changedValues
+     *            the prompt snippets and global variables that hold something else
+     *            since {@code approvedVersion} was approved, by name
      * @param destinations
      *            the models and servers it names
      * @param problem
      *            why it cannot be approved as it is, and what to do; null when it
      *            can
+     * @param seen
+     *            stands for what is described here. Sent back with an approval, it
+     *            is refused when the agent does something else by then
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AgentApproval(String agentId, String name, int version, boolean current, boolean deployed, State state,
-            Integer approvedVersion, Instant approvedAt, List<ChainPart> changes, List<AgentChainReader.Destination> destinations,
-            String problem) {
+            Integer approvedVersion, Instant approvedAt, List<ChainPart> changes, List<String> changedValues,
+            List<AgentChainReader.Destination> destinations, String problem, String seen) {
 
         /** For a caller who may not open the agent. */
         AgentApproval withoutDetails() {
-            return new AgentApproval(agentId, null, version, current, deployed, state, approvedVersion, approvedAt, changes, List.of(), null);
+            return new AgentApproval(agentId, null, version, current, deployed, state, approvedVersion, approvedAt, changes, List.of(), List.of(),
+                    null,
+                    null);
         }
     }
 }

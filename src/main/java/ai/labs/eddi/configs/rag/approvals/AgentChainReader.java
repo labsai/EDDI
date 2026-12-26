@@ -45,9 +45,9 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * Reads everything one agent version runs and says what it amounts to: its
- * {@link AgentChainDigest}, what in it could change without a new version, and
- * which servers it names.
+ * Reads everything one agent version runs: its digest, what in it could change
+ * without a new version, which prompt snippets and global variables it names,
+ * and which servers.
  *
  * <p>
  * <b>What counts.</b> The agent, its workflows, and every configuration any of
@@ -152,7 +152,15 @@ public class AgentChainReader {
     }
 
     /** One configuration of the chain, as it was read. */
-    private record Document(String type, String id, int version, Object tree, boolean byId) {
+    record Document(String type, String id, int version, Object tree, boolean byId) {
+
+        Document withTree(Object other) {
+            return new Document(type, id, version, other, byId);
+        }
+
+        Part part() {
+            return new Part(type, id, version);
+        }
     }
 
     /**
@@ -166,8 +174,10 @@ public class AgentChainReader {
 
     /** Why a chain could do something else later without a new version. */
     public enum Changeable {
-        /** It reads a global variable or a prompt snippet. */
-        VARIABLE_OR_SNIPPET,
+        /** It reads global variables or prompt snippets without saying which. */
+        UNNAMED_VALUE,
+        /** A model setting or an address names one that does not exist. */
+        MISSING_VALUE,
         /** A model setting or an address is filled in from the conversation. */
         FILLED_IN,
         /** It names a configuration without a version, and so its newest one. */
@@ -178,8 +188,8 @@ public class AgentChainReader {
      * What stands in the way of an approval.
      *
      * @param setting
-     *            the setting that is filled in, or the configuration named without
-     *            a version; else null
+     *            the setting that is filled in, the configuration named without a
+     *            version, or the snippet or variable that is missing; else null
      */
     public record Obstacle(Part where, Changeable why, String setting) {
     }
@@ -198,7 +208,8 @@ public class AgentChainReader {
     }
 
     /**
-     * What one agent version amounts to.
+     * What one agent version amounts to, with what the prompt snippets and global
+     * variables it names hold.
      *
      * @param obstacle
      *            the first thing that keeps it from being approved, or null
@@ -213,7 +224,7 @@ public class AgentChainReader {
      * @throws ChainUnreadableException
      *             when any part cannot be read
      */
-    public AgentChain read(String agentId, int version) {
+    AgentContent read(String agentId, int version) {
         Walk walk = new Walk();
         Object agent;
         try {
@@ -226,8 +237,79 @@ public class AgentChainReader {
         List<Document> all = new ArrayList<>();
         all.add(document);
         all.addAll(walk.documents.values());
-        return new AgentChain(new AgentChainDigest(SCHEME + content, walk.parts(agent)), obstacleIn(all), destinationsIn(all),
-                personalKnowledgeBasesIn(all));
+        Obstacle obstacle = null;
+        Set<NamedValue> names = new LinkedHashSet<>();
+        List<Document> written = new ArrayList<>();
+        List<Document> settings = new ArrayList<>();
+        for (Document part : all) {
+            if (RAG.equals(part.type())) {
+                // A shared knowledge base is asked the user's question, not told what this one
+                // answered; a personal one has its own rule (KnowledgeBaseAudience).
+                continue;
+            }
+            NamedValueReferences references = NamedValueReferences.in(part.tree());
+            names.addAll(references.names());
+            if (LLM.equals(part.type())) {
+                addPresets(part.tree(), names);
+            }
+            // Its prompts can be long and name no server, so only the rest is kept.
+            Document rest = references.names().isEmpty() ? part : part.withTree(withoutPrompts(part.tree()));
+            boolean variable = rest != part && !NamedValueReferences.in(rest.tree()).names().isEmpty();
+            (variable ? settings : written).add(rest);
+            if (obstacle == null) {
+                obstacle = obstacleIn(part, references, all, !variable);
+            }
+        }
+        return new AgentContent(content, walk.parts(agent), names, obstacle, destinationsIn(written), settings, personalKnowledgeBasesIn(all));
+    }
+
+    /**
+     * The snippets that take the place of a built-in counterweight text when they
+     * exist, by both spellings ({@code CounterweightService}). A strict one is
+     * cautious in a scheduled conversation.
+     */
+    private static void addPresets(Object node, Set<NamedValue> names) {
+        if (node instanceof List<?> list) {
+            list.forEach(element -> addPresets(element, names));
+        } else if (node instanceof Map<?, ?> map) {
+            if (map.get("counterweight") instanceof Map<?, ?> counterweight && Boolean.TRUE.equals(counterweight.get("enabled"))
+                    && !(counterweight.get("customInstructions") instanceof List<?> own && !own.isEmpty())) {
+                String level = String.valueOf(counterweight.get("level")).toLowerCase(Locale.ROOT);
+                if ("strict".equals(level)) {
+                    names.add(NamedValue.snippet("counterweight_strict"));
+                    names.add(NamedValue.snippet("counterweight-strict"));
+                }
+                if ("strict".equals(level) || "cautious".equals(level)) {
+                    names.add(NamedValue.snippet("counterweight_cautious"));
+                    names.add(NamedValue.snippet("counterweight-cautious"));
+                }
+            }
+            map.values().forEach(value -> addPresets(value, names));
+        }
+    }
+
+    private static Object withoutPrompts(Object node) {
+        return switch (node) {
+            case Map<?, ?> map -> {
+                Map<Object, Object> copy = new LinkedHashMap<>();
+                map.forEach((key, value) -> {
+                    if (PARAMETERS.equals(key) && value instanceof Map<?, ?> parameters) {
+                        Map<Object, Object> kept = new LinkedHashMap<>(parameters);
+                        kept.keySet().removeAll(PROMPT_PARAMETERS);
+                        copy.put(key, kept);
+                    } else {
+                        copy.put(key, withoutPrompts(value));
+                    }
+                });
+                yield copy;
+            }
+            case List<?> list -> {
+                List<Object> copy = new ArrayList<>();
+                list.forEach(element -> copy.add(withoutPrompts(element)));
+                yield copy;
+            }
+            case null, default -> node;
+        };
     }
 
     /** Follows the references of one chain; used once. */
@@ -491,7 +573,7 @@ public class AgentChainReader {
      * SHA-256 over an unambiguous form of the tree: map entries by key, every
      * container with its size, every text with its length.
      */
-    private static String hash(Object tree) {
+    static String hash(Object tree) {
         try {
             StringBuilder canonical = new StringBuilder();
             write(tree, canonical);
@@ -541,27 +623,25 @@ public class AgentChainReader {
 
     // --- What could change without a new version ---
 
-    private static Obstacle obstacleIn(List<Document> documents) {
-        for (Document document : documents) {
-            if (RAG.equals(document.type())) {
-                // A shared knowledge base is asked the user's question, not told what this one
-                // answered; a personal one has its own rule (KnowledgeBaseAudience).
-                continue;
-            }
-            Part part = new Part(document.type(), document.id(), document.version());
-            if (ChangeableReferences.readsVariableOrSnippet(document.tree())) {
-                return new Obstacle(part, Changeable.VARIABLE_OR_SNIPPET, null);
-            }
-            Reference newest = referenceToTheNewest(document.tree(), documents);
-            if (newest != null) {
-                return new Obstacle(part, Changeable.NEWEST_VERSION, newest.type() + " " + newest.id());
-            }
-            String setting = filledInSetting(document.tree(), LLM.equals(document.type()));
-            if (setting != null) {
-                return new Obstacle(part, Changeable.FILLED_IN, setting);
-            }
+    /**
+     * @param written
+     *            whether its settings name no snippet and no variable, so that they
+     *            can be judged without the values
+     */
+    private static Obstacle obstacleIn(Document document, NamedValueReferences references, List<Document> documents, boolean written) {
+        if (references.unnamed()) {
+            return new Obstacle(document.part(), Changeable.UNNAMED_VALUE, null);
         }
-        return null;
+        Reference newest = referenceToTheNewest(document.tree(), documents);
+        if (newest != null) {
+            return new Obstacle(document.part(), Changeable.NEWEST_VERSION, newest.type() + " " + newest.id());
+        }
+        return written ? filledInObstacle(document) : null;
+    }
+
+    static Obstacle filledInObstacle(Document document) {
+        String setting = filledInSetting(document.tree(), LLM.equals(document.type()));
+        return setting == null ? null : new Obstacle(document.part(), Changeable.FILLED_IN, setting);
     }
 
     /** A reference without a version, to anything but a personal knowledge base. */
@@ -642,7 +722,7 @@ public class AgentChainReader {
         return ids;
     }
 
-    private static List<Destination> destinationsIn(List<Document> documents) {
+    static List<Destination> destinationsIn(List<Document> documents) {
         Set<Destination> found = new LinkedHashSet<>();
         for (Document document : documents) {
             if (!(document.tree() instanceof Map<?, ?> tree)) {

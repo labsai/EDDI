@@ -186,8 +186,8 @@ public class RestRagStore implements IRestRagStore {
     }
 
     @Override
-    public ApprovalOverview.AgentApproval approveAgent(String id, String agentId, Integer agentVersion) {
-        return approvalsOf(id).approve(id, agentId, agentVersion);
+    public ApprovalOverview.AgentApproval approveAgent(String id, String agentId, Integer agentVersion, String seen) {
+        return approvalsOf(id).approve(id, agentId, agentVersion, seen);
     }
 
     @Override

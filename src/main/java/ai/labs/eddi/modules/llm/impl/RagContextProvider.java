@@ -147,6 +147,11 @@ public class RagContextProvider {
     record RetrievalResult(String kbName, Content content) {
     }
 
+    /** As the other one, where nothing was rendered before. */
+    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery) {
+        return retrieveContext(memory, task, userQuery, null);
+    }
+
     /**
      * Discovers RAG configurations from the workflow and performs retrieval.
      * Returns formatted context string for injection into LLM messages, or null if
@@ -158,9 +163,12 @@ public class RagContextProvider {
      *            the LLM task configuration
      * @param userQuery
      *            the user's current input
+     * @param templateData
+     *            what this turn renders its prompts and settings with; a personal
+     *            knowledge base is searched only when those values are approved
      * @return formatted context string, or null if no RAG retrieval
      */
-    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery) {
+    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery, Map<String, Object> templateData) {
 
         // Step 1: Determine which KBs to use
         List<KnowledgeBaseReference> kbRefs = task.getKnowledgeBases();
@@ -270,7 +278,7 @@ public class RagContextProvider {
             // which model and which tools receive the text. Before anything of the
             // knowledge base is opened.
             if (KnowledgeBaseAudience.isOwnerOnly(ragConfig) || KnowledgeBaseAudience.isOwnerOnly(current)) {
-                String unapproved = missingApproval(memory, step.stepConfig(), kbName,
+                String unapproved = missingApproval(memory, templateData, step.stepConfig(), kbName,
                         KnowledgeBaseAudience.isOwnerOnly(current) ? current.getOwner() : ragConfig.getOwner());
                 if (unapproved != null) {
                     Map<String, Object> withheldTrace = new HashMap<>();
@@ -467,17 +475,18 @@ public class RagContextProvider {
      *
      * @return null when approved, otherwise what to tell the model
      */
-    private String missingApproval(IConversationMemory memory, Map<String, Object> stepConfig, String kbName, String owner) {
+    private String missingApproval(IConversationMemory memory, Map<String, Object> templateData, Map<String, Object> stepConfig,
+                                   String kbName, String owner) {
         try {
             String ragId = ragConfigIdOf(stepConfig);
             if (approvals == null) {
                 throw new IllegalStateException("no approvals");
             }
-            if (approvals.isApproved(ragId, owner, memory.getAgentId(), memory.getAgentVersion())) {
+            if (approvals.isApproved(ragId, owner, memory.getAgentId(), memory.getAgentVersion(), templateData)) {
                 return null;
             }
             return "Not searched: the owner of knowledge base '" + kbName + "' has not approved version " + memory.getAgentVersion()
-                    + " of this agent. The owner can approve it in the Manager under the knowledge base, or with "
+                    + " of this agent as it is now. The owner can approve it in the Manager under the knowledge base, or with "
                     + KnowledgeBaseApprovals.requestFor(ragId, memory.getAgentId(), memory.getAgentVersion()) + ".";
         } catch (RuntimeException e) {
             LOGGER.warnf("Knowledge base '%s' is not searched: whether its owner approved agent %s v%s could not be checked (%s)",

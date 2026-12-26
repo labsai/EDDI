@@ -2320,7 +2320,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
 | Request | What it does | Who |
 | --- | --- | --- |
 | `GET /ragstore/rags/{id}/approvals` | The agents and the state of each | The owner, an administrator |
-| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version | The owner only |
+| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then | The owner only |
 | `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
 
 - **You are not asked again for something that did not change.** An approval holds for every version of the agent whose
@@ -2328,11 +2328,21 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   change of the knowledge base itself needs no new approval. A changed prompt, model, address, tool, workflow step or
   other knowledge base does. A deployment, its preflight and an agent save name a missing approval
   `KNOWLEDGE_BASE_NEEDS_APPROVAL`.
-- **What cannot be approved.** A version that uses `${vars:…}`, `{vars.…}` or `{snippets.…}` anywhere, because others
-  can change those without a new version; one that fills in a model setting or a server address during the conversation
+- **Prompt snippets and global variables are part of what you approve**, by what they hold at that moment. Wherever
+  the agent names one (`{snippets.tone}`, `{vars.model ?: 'small'}`, `${vars:url}`), its value is compared at every
+  question, and so are the values of the variables it names in turn, and a snippet that replaces a built-in
+  [counterweight](langchain.md#behavioral-counterweight) text. When one is changed, added or removed, you are asked again and
+  told which one (its name, never its value); once it holds the approved text again, the approval counts again. One
+  that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
+  or a server address is listed as the model or host it stands for.
+- **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
+  `{vars[context.x]}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
   (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; and one
   with a part that cannot be read. The answer
-  (`400`) names the configuration. Write the value out, then approve the new version.
+  (`400`) names the configuration and says what to change.
+- **Within one question** the values the prompts were rendered with and the current ones both have to be approved
+  before anything is searched. A variable or snippet that is changed after that, while the same question is still being
+  answered, is noticed at the next question.
 - **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
   change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
   agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.

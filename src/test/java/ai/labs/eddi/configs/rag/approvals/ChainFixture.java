@@ -9,11 +9,13 @@ import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.modules.llm.impl.PromptSnippetService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
 
@@ -50,7 +52,17 @@ public class ChainFixture {
     public final AgentChainReader reader = new AgentChainReader(() -> agentStore, () -> workflowStore, () -> library,
             new PersistenceMapperProducer().persistenceMapper());
 
+    /** What prompt snippets and global variables hold now, by name. */
+    public final Map<String, Object> snippets = new HashMap<>();
+    public final Map<String, Object> variables = new HashMap<>();
+    final PromptSnippetService snippetService = mock(PromptSnippetService.class);
+    public final GlobalVariableResolver variableResolver = mock(GlobalVariableResolver.class);
+    public final CurrentNamedValues namedValues = new CurrentNamedValues(snippetService, variableResolver);
+
     public ChainFixture() {
+        when(snippetService.getForAgent(AGENT)).thenAnswer(call -> Map.copyOf(snippets));
+        when(variableResolver.getTemplateData("default")).thenAnswer(call -> Map.copyOf(variables));
+        when(variableResolver.getTemplateData("other")).thenReturn(Map.of("tone", "from the other workspace"));
         try {
             when(agentStore.read(anyString(), anyInt())).thenAnswer(call -> find(call.getArgument(0), call.getArgument(1)));
             when(workflowStore.read(anyString(), anyInt())).thenAnswer(call -> find(call.getArgument(0), call.getArgument(1)));
@@ -90,7 +102,11 @@ public class ChainFixture {
     }
 
     String digest(int version) {
-        return reader.read(AGENT, version).digest().total();
+        return read(version).digest().total();
+    }
+
+    AgentChainReader.AgentChain read(int version) {
+        return reader.read(AGENT, version).with(namedValues.forAgent(AGENT));
     }
 
     public static URI uri(String host, String id, int version) {

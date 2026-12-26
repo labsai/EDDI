@@ -103,14 +103,19 @@ public interface IRestRagStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(operationId = "approveAgentForKnowledgeBase", summary = "Let an agent answer from a personal knowledge base",
                description = "Approves one version of an agent for a knowledge base with audience OWNER. Only its owner can. It holds for every "
-                       + "version of the agent that does the same; once the agent does something else, the owner is asked again.")
+                       + "version of the agent that does the same; once the agent does something else, or a prompt snippet or global variable it names "
+                       + "changes, the owner is asked again.")
     @APIResponse(responseCode = "200", description = "Approved. It counts from the next question on.")
     @APIResponse(responseCode = "400", description = "This version cannot be approved as it is; the message says why and what to change.")
     @APIResponse(responseCode = "403", description = "The caller is not the owner of the knowledge base.")
     @APIResponse(responseCode = "404", description = "No such knowledge base, agent or agent version.")
+    @APIResponse(responseCode = "409", description = "The agent does something else than what 'seen' stands for; nothing was approved.")
     ApprovalOverview.AgentApproval approveAgent(@PathParam("id") String id, @PathParam("agentId") String agentId,
                                                 @Parameter(name = "agentVersion", required = true, example = "1")
-                                                @QueryParam("agentVersion") Integer agentVersion);
+                                                @QueryParam("agentVersion") Integer agentVersion,
+                                                @Parameter(name = "seen", description = "What the caller looked at: 'seen' of that agent in the "
+                                                        + "list. Refused with 409 when the agent does something else by then.")
+                                                @QueryParam("seen") String seen);
 
     @DELETE
     @Path("/{id}/approvals/{agentId}")

@@ -33,8 +33,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
@@ -85,6 +87,7 @@ public class KnowledgeBaseApprovals {
 
     private final IKnowledgeBaseApprovalStore store;
     private final AgentChainReader chains;
+    private final CurrentNamedValues namedValues;
     private final IRagStore ragStore;
     private final KnowledgeBaseOwnerGuard ownerGuard;
     private final IDocumentDescriptorStore descriptorStore;
@@ -98,20 +101,23 @@ public class KnowledgeBaseApprovals {
     }
 
     /**
-     * What agent versions amount to. A version cannot change; a document written
+     * What agent versions consist of. A version cannot change; a document written
      * directly to the database can, which is noticed when an entry expires. One
      * that names something without a version is told apart in its digest and never
-     * approved. Approvals are not kept here: they are read each time.
+     * approved. Approvals, and what prompt snippets and global variables hold, are
+     * not kept here: they are read each time.
      */
-    private final Cache<AgentVersion, AgentChain> known = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10))
+    private final Cache<AgentVersion, AgentContent> known = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10))
             .build();
 
     @Inject
-    public KnowledgeBaseApprovals(IKnowledgeBaseApprovalStore store, AgentChainReader chains, IRagStore ragStore, KnowledgeBaseOwnerGuard ownerGuard,
+    public KnowledgeBaseApprovals(IKnowledgeBaseApprovalStore store, AgentChainReader chains, CurrentNamedValues namedValues, IRagStore ragStore,
+            KnowledgeBaseOwnerGuard ownerGuard,
             IDocumentDescriptorStore descriptorStore, Provider<IWorkflowStore> workflowStore, Provider<IAgentStore> agentStore,
             Provider<IDeploymentStore> deploymentStore, ResourceAccessGuard accessGuard, MeterRegistry meterRegistry) {
         this.store = store;
         this.chains = chains;
+        this.namedValues = namedValues;
         this.ragStore = ragStore;
         this.ownerGuard = ownerGuard;
         this.descriptorStore = descriptorStore;
@@ -126,16 +132,27 @@ public class KnowledgeBaseApprovals {
      * Whether {@code ownerUserId} approved what this agent version does for their
      * knowledge base.
      *
+     * @param templateData
+     *            the {@code snippets} and {@code vars} this turn has rendered its
+     *            prompts and settings with. They have to be approved, and so have
+     *            the current ones, which whatever is resolved later in the turn
+     *            reads. Null when nothing was rendered
      * @throws RuntimeException
      *             when that cannot be told; the caller must not search then
      */
-    public boolean isApproved(String ragId, String ownerUserId, String agentId, Integer agentVersion) {
+    public boolean isApproved(String ragId, String ownerUserId, String agentId, Integer agentVersion, Map<String, Object> templateData) {
         if (ragId == null || ownerUserId == null || ownerUserId.isBlank() || agentId == null || agentVersion == null) {
             return false;
         }
         String result = "unreadable";
         try {
-            boolean approved = store.isApproved(ragId, ownerUserId, agentId, chainOf(agentId, agentVersion).digest().total());
+            AgentContent content = contentOf(agentId, agentVersion);
+            String current = content.with(namedValues.forAgent(agentId)).digest().total();
+            String rendered = templateData == null || content.names().isEmpty()
+                    ? current
+                    : content.with(namedValues.rendered(agentId, templateData)).digest().total();
+            boolean approved = store.isApproved(ragId, ownerUserId, agentId, current)
+                    && (rendered.equals(current) || store.isApproved(ragId, ownerUserId, agentId, rendered));
             result = approved ? "approved" : "not_approved";
             return approved;
         } finally {
@@ -144,29 +161,39 @@ public class KnowledgeBaseApprovals {
     }
 
     /** Failures are not kept: the next question tries again. */
-    private AgentChain chainOf(String agentId, int version) {
+    private AgentContent contentOf(String agentId, int version) {
         return known.get(new AgentVersion(agentId, version), key -> chains.read(key.agentId(), key.version()));
+    }
+
+    private AgentChain chainOf(String agentId, int version) {
+        return contentOf(agentId, version).with(namedValues.forAgent(agentId));
     }
 
     /**
      * Records the caller's approval.
      *
+     * @param seen
+     *            {@link AgentApproval#seen()} of what the caller looked at, or null
+     * @throws ClientErrorException
+     *             409 when the agent does something else since
      * @throws jakarta.ws.rs.ForbiddenException
      *             unless the caller is the owner
      * @throws BadRequestException
      *             when this version cannot be approved as it is
      */
-    public AgentApproval approve(String ragId, String agentId, Integer agentVersion) {
+    public AgentApproval approve(String ragId, String agentId, Integer agentVersion, String seen) {
         RagConfiguration knowledgeBase = personal(ragId, false);
         ownerGuard.requireMayApprove(knowledgeBase);
         if (agentVersion == null || agentVersion < 1) {
             throw new BadRequestException("Name the version of the agent to approve: agentVersion=1, for example.");
         }
         accessGuard.requireAccess(agentId, AccessLevel.VIEW, "agent");
+        AgentContent content;
         AgentChain chain;
         try {
             // Read now: what is approved is what is there, not what was a moment ago.
-            chain = chains.read(agentId, agentVersion);
+            content = chains.read(agentId, agentVersion);
+            chain = content.with(namedValues.forAgent(agentId));
         } catch (ChainUnreadableException e) {
             throw refusal(agentId, agentVersion, e);
         }
@@ -177,12 +204,16 @@ public class KnowledgeBaseApprovals {
         if (chain.obstacle() != null) {
             throw new BadRequestException(problemOf(chain.obstacle()));
         }
+        if (seen != null && !seen.isBlank() && !seen.equals(chain.digest().total())) {
+            throw new ClientErrorException("Something this agent uses changed since you looked at it, a prompt snippet or a global variable for "
+                    + "example, so nothing was approved. Look at the agent again, then approve it.", Response.Status.CONFLICT);
+        }
         Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
         store.approve(new KnowledgeBaseApproval(ragId, knowledgeBase.getOwner(), agentId, agentVersion, chain.digest().total(),
                 chain.digest().encodedParts(), now));
-        known.put(new AgentVersion(agentId, agentVersion), chain);
-        return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(),
-                chain.destinations(), null);
+        known.put(new AgentVersion(agentId, agentVersion), content);
+        return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(), List.of(),
+                chain.destinations(), null, chain.digest().total());
     }
 
     /**
@@ -191,7 +222,8 @@ public class KnowledgeBaseApprovals {
      *
      * @param agentVersion
      *            the version that may no longer answer: every approval that covers
-     *            it goes. Null takes back every approval of the agent
+     *            it goes, whatever the snippets and variables it names held at the
+     *            time. Null takes back every approval of the agent
      */
     public void revoke(String ragId, String agentId, Integer agentVersion) {
         RagConfiguration knowledgeBase = personal(ragId, true);
@@ -206,13 +238,13 @@ public class KnowledgeBaseApprovals {
             store.revokeAgent(ragId, owner, agentId);
             return;
         }
-        Set<String> digests = new HashSet<>();
-        AgentChain remembered = known.getIfPresent(new AgentVersion(agentId, agentVersion));
+        Set<String> contents = new HashSet<>();
+        AgentContent remembered = known.getIfPresent(new AgentVersion(agentId, agentVersion));
         if (remembered != null) {
-            digests.add(remembered.digest().total());
+            contents.add(remembered.content());
         }
         try {
-            digests.add(chains.read(agentId, agentVersion).digest().total());
+            contents.add(chains.read(agentId, agentVersion).content());
         } catch (ChainUnreadableException e) {
             // Which of the approvals cover this version cannot be told, so none stays.
             LOGGER.infof("Every approval of agent %s for knowledge base %s is taken back: %s", sanitize(agentId), sanitize(ragId),
@@ -220,8 +252,18 @@ public class KnowledgeBaseApprovals {
             store.revokeAgent(ragId, owner, agentId);
             return;
         }
-        for (String digest : digests) {
-            store.revoke(ragId, owner, agentId, agentVersion, digest);
+        List<KnowledgeBaseApproval> given = store.findByAgent(ragId, owner, agentId, MAX_FOLLOWED);
+        if (given.size() >= MAX_FOLLOWED) {
+            store.revokeAgent(ragId, owner, agentId);
+            return;
+        }
+        for (KnowledgeBaseApproval approval : given) {
+            // By content: with other values it would cover this version again once a
+            // snippet
+            // or a variable is changed back.
+            if (approval.agentVersion() == agentVersion || contents.contains(AgentChainDigest.contentOf(approval))) {
+                store.revoke(ragId, owner, agentId, approval.agentVersion(), approval.digest());
+            }
         }
     }
 
@@ -274,7 +316,7 @@ public class KnowledgeBaseApprovals {
             }
             boolean mayName = accessGuard.hasAccess(approval.agentId(), AccessLevel.VIEW);
             listed.add(new AgentApproval(approval.agentId(), mayName ? nameOf(approval.agentId()) : null, approval.agentVersion(), false, false,
-                    State.UNUSED, approval.agentVersion(), approval.approvedAt(), List.of(), List.of(), null));
+                    State.UNUSED, approval.agentVersion(), approval.approvedAt(), List.of(), List.of(), List.of(), null, null));
         }
         listed.sort(Comparator.comparing((AgentApproval entry) -> switch (entry.state()) {
             case CHANGED -> 0;
@@ -296,18 +338,20 @@ public class KnowledgeBaseApprovals {
             LOGGER.debugf("Agent %s v%d cannot be judged for knowledge base %s: %s", sanitize(agent.agentId()), agent.version(), sanitize(ragId),
                     sanitize(e.getMessage()));
             return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
-                    last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(), List.of(), List.of(), unreadable(e));
+                    last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(), List.of(), List.of(), List.of(),
+                    unreadable(e), null);
         }
         String digest = chain.digest().total();
         KnowledgeBaseApproval covering = own.stream().filter(approval -> digest.equals(approval.digest())).findFirst().orElse(null);
         if (covering != null) {
             return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, State.APPROVED, covering.agentVersion(),
-                    covering.approvedAt(), List.of(), chain.destinations(), null);
+                    covering.approvedAt(), List.of(), List.of(), chain.destinations(), null, digest);
         }
         return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
                 last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(),
-                last == null ? List.of() : chain.digest().changesSince(last), chain.destinations(),
-                chain.obstacle() == null ? null : problemOf(chain.obstacle()));
+                last == null ? List.of() : chain.digest().changesSince(last),
+                last == null ? List.of() : chain.digest().changedValuesSince(last), chain.destinations(),
+                chain.obstacle() == null ? null : problemOf(chain.obstacle()), digest);
     }
 
     /**
@@ -367,8 +411,11 @@ public class KnowledgeBaseApprovals {
     private String problemOf(Obstacle obstacle) {
         String where = describe(obstacle.where());
         return switch (obstacle.why()) {
-            case VARIABLE_OR_SNIPPET -> "This agent version uses global variables or prompt snippets in " + where
-                    + ", which others can change without a new version. Write the values out, then approve the new version.";
+            case UNNAMED_VALUE -> "This agent version reads prompt snippets or global variables in " + where + " without naming them: all of "
+                    + "them at once, or one whose name is only put together during the conversation. So nobody can tell from the text what it uses. "
+                    + "Name each one, as in {snippets.tone} or {vars.model}, then approve the new version.";
+            case MISSING_VALUE -> "This agent version names " + obstacle.setting() + " in " + where + ", which does not exist or which it may not "
+                    + "use, so where the text goes cannot be told. Create it or correct the name, then approve the agent.";
             case FILLED_IN -> "This agent version fills in '" + obstacle.setting() + "' in " + where + " during the conversation, so where the "
                     + "text goes can change from one question to the next. Write the value out, then approve the new version.";
             case NEWEST_VERSION -> "This agent version names " + obstacle.setting() + " without a version in " + where
