@@ -74,6 +74,15 @@ class McpSessionOwnershipTest {
             }
         }
 
+        /** The endpoint answers with this status; the headers-end handlers run. */
+        @SuppressWarnings("unchecked")
+        void answerWithStatus(int status) {
+            when(response.getStatusCode()).thenReturn(status);
+            ArgumentCaptor<Handler<Void>> onHeaders = ArgumentCaptor.forClass(Handler.class);
+            verify(context).addHeadersEndHandler(onHeaders.capture());
+            onHeaders.getValue().handle(null);
+        }
+
         /** The identity lazy authentication would produce for this request. */
         void defer(String principal) {
             SecurityIdentity identity = mock(SecurityIdentity.class);
@@ -184,10 +193,47 @@ class McpSessionOwnershipTest {
         Exchange end = new Exchange(HttpMethod.DELETE, "/mcp", "alice", SESSION);
         ownership.handle(end.context);
         end.assertPassedOn();
+        end.answerWithStatus(204);
 
         Exchange reuse = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
         ownership.handle(reuse.context);
         reuse.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("a termination that did not end the session leaves the owner's record: a wrong path, or a refused request")
+    void failedTerminationKeepsTheRecord() {
+        open("alice", SESSION);
+
+        // Not the endpoint: routing answers 404 and the session stays open.
+        Exchange stray = new Exchange(HttpMethod.DELETE, "/mcp/not-an-endpoint", "alice", SESSION);
+        ownership.handle(stray.context);
+        stray.assertPassedOn();
+        verify(stray.context, never()).addHeadersEndHandler(any());
+
+        // The endpoint, but it refused.
+        Exchange refused = new Exchange(HttpMethod.DELETE, "/mcp", "alice", SESSION);
+        ownership.handle(refused.context);
+        refused.answerWithStatus(405);
+
+        Exchange still = new Exchange(HttpMethod.POST, "/mcp", "alice", SESSION);
+        ownership.handle(still.context);
+        still.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("a caller's own session header does not carry them past the owner of a path-named session")
+    void ownHeaderDoesNotCoverAnotherPathSession() {
+        String alicesLegacy = "legacy-0000-1111";
+        Exchange claim = new Exchange(HttpMethod.POST, "/mcp/messages/" + alicesLegacy, "alice", null);
+        ownership.handle(claim.context);
+        claim.assertPassedOn();
+        open("mallory", SESSION);
+
+        Exchange crossed = new Exchange(HttpMethod.POST, "/mcp/messages/" + alicesLegacy, "mallory", SESSION);
+        ownership.handle(crossed.context);
+
+        crossed.assertNotFound();
     }
 
     @Test

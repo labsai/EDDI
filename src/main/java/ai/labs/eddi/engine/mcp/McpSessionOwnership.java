@@ -142,8 +142,12 @@ public class McpSessionOwnership {
         String path = context.normalizedPath();
         String session = context.request().getHeader(SESSION_HEADER);
         boolean named = session != null && !session.isBlank();
+        // The old transport names its session in the path. Checked whenever the path
+        // names one, with or without the header: a caller's own header must not
+        // carry them past the owner check of somebody else's path session.
+        String legacySession = legacySession(path);
         if (caller == null) {
-            String claimed = named ? session : legacySession(path);
+            String claimed = named ? session : legacySession;
             if (claimed != null) {
                 refuse(context, claimed, "an unresolved caller", false);
                 return;
@@ -155,14 +159,20 @@ public class McpSessionOwnership {
             refuse(context, session, caller, owners.getIfPresent(session) != null);
             return;
         }
-        String legacySession = named ? null : legacySession(path);
         if (legacySession != null && !isOwner(legacySession, caller, true)) {
             refuse(context, legacySession, caller, true);
             return;
         }
-        if (named && "DELETE".equals(context.request().method().name().toUpperCase(Locale.ROOT))) {
-            // The owner ends the session; the server forgets it, and so does this record.
-            owners.invalidate(session);
+        if (named && path.equals(rootPath) && "DELETE".equals(context.request().method().name().toUpperCase(Locale.ROOT))) {
+            // The owner ends the session. The record goes only once the endpoint has
+            // really ended it: a DELETE that is refused, or that never reaches the
+            // endpoint, leaves the session open, and its owner must keep it.
+            context.addHeadersEndHandler(done -> {
+                int status = context.response().getStatusCode();
+                if (status >= 200 && status < 300) {
+                    owners.invalidate(session);
+                }
+            });
         }
         if (!named && legacySession == null) {
             // Names no session, so it may be the request that opens one. The id appears
