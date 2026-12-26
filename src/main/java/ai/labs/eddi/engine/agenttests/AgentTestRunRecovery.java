@@ -60,6 +60,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ({@link AgentTestRunner}). An owner that cannot write its heartbeat for that
  * long — a database outage on its side — therefore loses its run.
  * <p>
+ * A run closed before its owner finished it — here, or because the person who
+ * started it was erased — says on its record that its conversations still have
+ * to be deleted ({@link AgentTestRun#CLEANUP_PENDING}). The owner deletes them
+ * when it notices; it may also stop before that. So every sweep looks for such
+ * runs, and once the owner has had the time to stop ({@link #cleanupDelayMs})
+ * deletes what is left. Only when nothing is left does the record stop saying
+ * so; a delete that fails is tried again by the next sweep.
+ * <p>
  * The sweep runs at startup (which only observes) and then every minute.
  *
  * @since 6.5.0
@@ -99,6 +107,8 @@ public class AgentTestRunRecovery {
     private final AgentTestRunner runner;
     private final NodeIdentity nodeIdentity;
     private final Map<String, Observation> observations = new ConcurrentHashMap<>();
+    /** Since when this node has seen a closed run with conversations left. */
+    private final Map<String, Long> awaitingCleanupSince = new ConcurrentHashMap<>();
 
     @Inject
     public AgentTestRunRecovery(IAgentTestRunStore runStore, IAgentTestSuiteStore suiteStore, IConversationMemoryStore conversationMemoryStore,
@@ -136,6 +146,11 @@ public class AgentTestRunRecovery {
             }
         } catch (Exception e) {
             LOGGER.warnf("Could not close orphaned agent test runs %s: %s", when, e.getMessage());
+        }
+        try {
+            finishCleanups(System.nanoTime());
+        } catch (Exception e) {
+            LOGGER.warnf("Could not delete the test conversations of closed agent test runs %s: %s", when, e.getMessage());
         }
     }
 
@@ -204,21 +219,91 @@ public class AgentTestRunRecovery {
     }
 
     /**
+     * Deletes the conversations left by runs that were closed before their owner
+     * finished them. See the class comment.
+     *
+     * @param nowNanos
+     *            this node's monotonic clock ({@link System#nanoTime})
+     * @return how many runs have no conversation left
+     */
+    int finishCleanups(long nowNanos) throws Exception {
+        List<AgentTestRun> awaiting = runStore.listAwaitingCleanup(MAX_RUNS_PER_SWEEP);
+        Set<String> listed = new HashSet<>();
+        int finished = 0;
+        for (AgentTestRun run : awaiting) {
+            if (runner != null && runner.isActive(run.id())) {
+                // Still stopping on this node; the time counts from when it has.
+                continue;
+            }
+            listed.add(run.id());
+            Long since = awaitingCleanupSince.putIfAbsent(run.id(), nowNanos);
+            if (since == null) {
+                continue;
+            }
+            try {
+                AgentTestSuite suite = suiteOf(run);
+                if (nowNanos - since <= TimeUnit.MILLISECONDS.toNanos(cleanupDelayMs(suite)) || !deleteConversations(run, suite)) {
+                    continue;
+                }
+                runStore.updateIfWithoutHeartbeat(run.withoutPendingCleanup(), run);
+                listed.remove(run.id());
+                finished++;
+            } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
+                // Another node was faster, or a name on the run was replaced: the next
+                // sweep reads it again.
+                LOGGER.debugf("Agent test run %s changed while its conversations were deleted", sanitize(run.id()));
+            } catch (Exception e) {
+                LOGGER.warnf("Could not finish deleting the test conversations of run %s; trying again in a minute: %s", sanitize(run.id()),
+                        e.getMessage());
+            }
+        }
+        awaitingCleanupSince.keySet().retainAll(listed);
+        return finished;
+    }
+
+    /**
+     * How long the owner of a closed run may still write a conversation: until it
+     * notices, and then until the last turn it gave up on has ended.
+     */
+    static long cleanupDelayMs(AgentTestSuite suite) {
+        long lastTurnSeconds = suite == null
+                ? 0
+                : suite.effectiveDefaults().turnTimeoutSeconds() + AgentTestRunner.ABANDONED_TURN_GRACE_SECONDS
+                        + AgentTestRunner.STORED_STEP_WAIT_SECONDS;
+        return STALE_AFTER_MS + TimeUnit.SECONDS.toMillis(lastTurnSeconds);
+    }
+
+    /** The suite version the run used, or null when it is gone. */
+    private AgentTestSuite suiteOf(AgentTestRun run) throws IResourceStore.ResourceStoreException {
+        try {
+            return suiteStore.read(run.suiteId(), run.suiteVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            LOGGER.warnf("Suite %s of closed run %s is gone; its test conversations are left to retention", sanitize(run.suiteId()),
+                    sanitize(run.id()));
+            return null;
+        }
+    }
+
+    private void deleteConversationsOf(AgentTestRun run) {
+        try {
+            deleteConversations(run, suiteOf(run));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read suite %s of aborted run %s; its test conversations are deleted later: %s", sanitize(run.suiteId()),
+                    sanitize(run.id()), e.getMessage());
+        }
+    }
+
+    /**
      * The run's conversations are found by their deterministic user ids, so the
      * suite version the run used tells which ones can exist.
+     *
+     * @return whether none is left
      */
-    private void deleteConversationsOf(AgentTestRun run) {
-        AgentTestSuite suite;
-        try {
-            suite = suiteStore.read(run.suiteId(), run.suiteVersion());
-        } catch (Exception e) {
-            LOGGER.warnf("Could not read suite %s of aborted run %s; its test conversations are left to retention: %s",
-                    sanitize(run.suiteId()), sanitize(run.id()), e.getMessage());
-            return;
-        }
+    private boolean deleteConversations(AgentTestRun run, AgentTestSuite suite) {
         if (suite == null || suite.cases() == null) {
-            return;
+            return true;
         }
+        boolean allDeleted = true;
         int defaultRepetitions = suite.effectiveDefaults().repetitions();
         for (int c = 0; c < suite.cases().size(); c++) {
             var testCase = suite.cases().get(c);
@@ -230,9 +315,11 @@ public class AgentTestRunRecovery {
                         purgeService.purgeAgentTestConversation(conversationId, run.id());
                     }
                 } catch (Exception e) {
+                    allDeleted = false;
                     LOGGER.warnf("Could not delete the test conversations of %s: %s", sanitize(userId), e.getMessage());
                 }
             }
         }
+        return allDeleted;
     }
 }

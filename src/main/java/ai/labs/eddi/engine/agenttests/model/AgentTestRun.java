@@ -72,13 +72,21 @@ import java.util.Map;
  *            the principal that asked to cancel the run, whatever became of it
  *            afterwards; absent when nobody did, and on runs recorded before
  *            this field, whose {@code error} alone names them
+ * @param conversationCleanup
+ *            {@link #CLEANUP_PENDING} on a run that was closed before its owner
+ *            finished it, until its test conversations are deleted; absent on
+ *            every other run, and when the conversations are to be kept
  * @since 6.5.0
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AgentTestRun(String id, String suiteId, Integer suiteVersion, String suiteName, String agentId, Integer agentVersion,
         Status status, String startedBy, Long startedAt, Long finishedAt, Long durationMs, Double totalCostUsd, Double maxCostPerRun,
         Boolean costCeilingReached, List<String> models, Integer casesTotal, Integer casesPassed, Integer casesFailed,
-        List<CaseResult> cases, Boolean keepConversations, String error, String ownerNode, Long heartbeatAt, String cancelledBy) {
+        List<CaseResult> cases, Boolean keepConversations, String error, String ownerNode, Long heartbeatAt, String cancelledBy,
+        String conversationCleanup) {
+
+    /** The {@link #conversationCleanup} of a closed run with conversations left. */
+    public static final String CLEANUP_PENDING = "PENDING";
 
     public enum Status {
         /** Accepted and executing. */
@@ -108,24 +116,27 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
             Boolean keepConversations, String error, String ownerNode, Long heartbeatAt) {
         this(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt, durationMs, totalCostUsd,
                 maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations, error, ownerNode,
-                heartbeatAt, null);
+                heartbeatAt, null, null);
     }
 
     /**
      * This run, finished as {@link Status#ABORTED} with {@code reason}. The
      * heartbeat is cleared, so the owner's next compare-and-swap on it fails and
      * the owner learns its run was closed. Who asked to cancel it stays recorded.
+     * Unless its conversations are to be kept, the run says that they still have to
+     * be deleted: its owner may be gone before it does so.
      */
     public AgentTestRun aborted(String reason, long now) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, Status.ABORTED, startedBy, startedAt, now,
                 startedAt != null ? now - startedAt : null, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed,
-                casesFailed, cases, keepConversations, reason, ownerNode, null, cancelledBy);
+                casesFailed, cases, keepConversations, reason, ownerNode, null, cancelledBy,
+                Boolean.TRUE.equals(keepConversations) ? null : CLEANUP_PENDING);
     }
 
     public AgentTestRun withId(String newId) {
         return new AgentTestRun(newId, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, error, ownerNode, heartbeatAt, cancelledBy);
+                keepConversations, error, ownerNode, heartbeatAt, cancelledBy, conversationCleanup);
     }
 
     /** The {@link #error} of a cancelled run whose canceller is not recorded. */
@@ -147,7 +158,7 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
                 person.equals(startedBy) ? pseudonym : startedBy, startedAt, finishedAt, durationMs, totalCostUsd, maxCostPerRun,
                 costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations,
                 cancelledText(person).equals(error) ? cancelledText(pseudonym) : error, ownerNode, heartbeatAt != null ? heartbeatAt + 1 : null,
-                person.equals(cancelledBy) ? pseudonym : cancelledBy);
+                person.equals(cancelledBy) ? pseudonym : cancelledBy, conversationCleanup);
     }
 
     /** Whether {@code person} asked to cancel this run. */
@@ -159,14 +170,21 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
     public AgentTestRun withCancellation(String text, String who) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, text, ownerNode, heartbeatAt, who);
+                keepConversations, text, ownerNode, heartbeatAt, who, conversationCleanup);
     }
 
     /** This run with a fresh heartbeat. */
     public AgentTestRun withHeartbeat(long now) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, error, ownerNode, now, cancelledBy);
+                keepConversations, error, ownerNode, now, cancelledBy, conversationCleanup);
+    }
+
+    /** This run once its test conversations are deleted. */
+    public AgentTestRun withoutPendingCleanup() {
+        return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
+                durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
+                keepConversations, error, ownerNode, heartbeatAt, cancelledBy, null);
     }
 
     /**

@@ -111,6 +111,8 @@ public class AgentTestRunner {
     static final int LATE_CHARGE_CAS_ATTEMPTS = 5;
     static final int MAX_OUTPUT_CHARS = 2_000;
     static final int STORED_STEP_WAIT_SECONDS = 5;
+    /** How long after its timeout an abandoned turn is still waited for. */
+    static final long ABANDONED_TURN_GRACE_SECONDS = 60;
     /** How often a running run's record is touched as a sign of life. */
     static final long HEARTBEAT_INTERVAL_MS = 30_000;
     /** Attempts to write a run's record that somebody else keeps writing to. */
@@ -1456,7 +1458,7 @@ public class AgentTestRunner {
         var pending = CompletableFuture.allOf(abandoned.toArray(CompletableFuture[]::new));
         Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(OrgPropagation.wrap(() -> {
             try {
-                pending.get(turnTimeoutSeconds + 60L, TimeUnit.SECONDS);
+                pending.get(turnTimeoutSeconds + ABANDONED_TURN_GRACE_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1522,7 +1524,7 @@ public class AgentTestRunner {
                     current.agentId(), current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(),
                     current.durationMs(), total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(),
                     current.casesPassed(), current.casesFailed(), current.cases(), current.keepConversations(), current.error(),
-                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null, current.cancelledBy());
+                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null, current.cancelledBy(), current.conversationCleanup());
             if (heartbeat == null) {
                 runStore.update(adjusted); // a record without a heartbeat: nothing to compare
                 return adjusted;

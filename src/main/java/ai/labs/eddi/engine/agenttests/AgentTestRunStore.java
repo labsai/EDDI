@@ -46,6 +46,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     private static final String FIELD_ERROR = "error";
     private static final String FIELD_CANCELLED_BY = "cancelledBy";
     private static final String FIELD_HEARTBEAT_AT = "heartbeatAt";
+    private static final String FIELD_CONVERSATION_CLEANUP = "conversationCleanup";
 
     static final String STARTER_ERASED = "Stopped because the account that started the run was erased.";
 
@@ -62,7 +63,8 @@ public class AgentTestRunStore implements IAgentTestRunStore {
 
     @Inject
     public AgentTestRunStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
-        this.storage = storageFactory.create(COLLECTION_NAME, documentBuilder, AgentTestRun.class, FIELD_AGENT_ID, FIELD_STARTED_AT, FIELD_STATUS);
+        this.storage = storageFactory.create(COLLECTION_NAME, documentBuilder, AgentTestRun.class, FIELD_AGENT_ID, FIELD_STARTED_AT, FIELD_STATUS,
+                FIELD_CONVERSATION_CLEANUP);
     }
 
     @Override
@@ -113,6 +115,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         expected.put(FIELD_STARTED_BY, asRead.startedBy());
         expected.put(FIELD_ERROR, asRead.error());
         expected.put(FIELD_CANCELLED_BY, asRead.cancelledBy());
+        expected.put(FIELD_CONVERSATION_CLEANUP, asRead.conversationCleanup());
         try {
             storage.storeIfFieldsEqual(storage.newResource(asRead.id(), SINGLE_VERSION, run), expected);
         } catch (IOException e) {
@@ -159,10 +162,20 @@ public class AgentTestRunStore implements IAgentTestRunStore {
 
     @Override
     public List<AgentTestRun> listByStatus(AgentTestRun.Status status, int limit) throws IResourceStore.ResourceStoreException {
+        return firstBy(FIELD_STATUS, status.name(), limit);
+    }
+
+    @Override
+    public List<AgentTestRun> listAwaitingCleanup(int limit) throws IResourceStore.ResourceStoreException {
+        return firstBy(FIELD_CONVERSATION_CLEANUP, AgentTestRun.CLEANUP_PENDING, limit);
+    }
+
+    /** One page; a run that cannot be read is left out. */
+    private List<AgentTestRun> firstBy(String field, String value, int limit) throws IResourceStore.ResourceStoreException {
         var results = new ArrayList<AgentTestRun>();
         List<IResourceStore.IResourceId> ids;
         try {
-            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(FIELD_STATUS, status.name())));
+            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
             ids = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, 0, limit);
         } catch (RuntimeException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
@@ -288,10 +301,24 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         int deleted = 0;
         // Bounded sweep: anything beyond one page of surplus is caught by the next run.
         for (var id : idsByAgent(agentId, keep, IResourceStorage.MAX_RESULT_LIMIT)) {
+            if (awaitsCleanup(id.getId())) {
+                // Its conversations are found through this record only.
+                continue;
+            }
             storage.removeAllPermanently(id.getId());
             deleted++;
         }
         return deleted;
+    }
+
+    private boolean awaitsCleanup(String runId) {
+        try {
+            AgentTestRun run = readIfPresent(runId);
+            return run != null && run.conversationCleanup() != null;
+        } catch (IResourceStore.ResourceStoreException e) {
+            // An unreadable record tells nobody which conversations are left.
+            return false;
+        }
     }
 
     private List<IResourceStore.IResourceId> idsByAgent(String agentId, int index, int limit) throws IResourceStore.ResourceStoreException {

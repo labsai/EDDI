@@ -165,4 +165,18 @@ class AgentTestRunStoreTest {
         verify(storage).removeAllPermanently("cccccccccccccccccccccccc");
         verify(storage).removeAllPermanently("dddddddddddddddddddddddd");
     }
+
+    @Test
+    @DisplayName("pruning keeps a run whose conversations still have to be deleted")
+    void pruneKeepsARunAwaitingItsCleanup() throws Exception {
+        var id = mock(IResourceStore.IResourceId.class);
+        when(id.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(5), anyInt())).thenReturn(List.of(id));
+        var closed = resource(RUN_ID, run(null).aborted("closed", 2000L));
+        when(storage.read(RUN_ID, 1)).thenReturn(closed);
+
+        assertEquals(0, store.pruneOlderRuns(AGENT_ID, 5));
+
+        verify(storage, never()).removeAllPermanently(anyString());
+    }
 }

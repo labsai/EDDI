@@ -39,8 +39,8 @@ public interface IAgentTestRunStore {
 
     /**
      * As {@link #updateIfHeartbeat}, for a run stored without a heartbeat: replaces
-     * it only while it still has none, and the status, starter and error of
-     * {@code asRead}.
+     * it only while it still has none, and the status, starter, error, canceller
+     * and pending cleanup of {@code asRead}.
      */
     void updateIfWithoutHeartbeat(AgentTestRun run, AgentTestRun asRead)
             throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
@@ -57,6 +57,12 @@ public interface IAgentTestRunStore {
     List<AgentTestRun> listByStatus(AgentTestRun.Status status, int limit) throws IResourceStore.ResourceStoreException;
 
     /**
+     * Closed runs whose test conversations still have to be deleted
+     * ({@link AgentTestRun#CLEANUP_PENDING}), newest first, at most {@code limit}.
+     */
+    List<AgentTestRun> listAwaitingCleanup(int limit) throws IResourceStore.ResourceStoreException;
+
+    /**
      * Runs this principal started or cancelled, each once, newest first, at most
      * {@code limit}.
      */
@@ -67,13 +73,16 @@ public interface IAgentTestRunStore {
      * the principal that started or cancelled it. A run of theirs still
      * {@code RUNNING} is closed as {@code ABORTED}, because the node executing it
      * would write the name back with the final record; that node notices and stops.
+     * Unless its conversations are to be kept, that run is then listed by
+     * {@link #listAwaitingCleanup} until they are deleted.
      *
      * @return how many runs were changed
      */
     int pseudonymize(String person, String pseudonym) throws IResourceStore.ResourceStoreException;
 
     /**
-     * Deletes all but the {@code keep} newest runs of {@code agentId}.
+     * Deletes all but the {@code keep} newest runs of {@code agentId}. An older run
+     * whose test conversations still have to be deleted stays until they are.
      *
      * @return how many were deleted
      */

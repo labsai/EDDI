@@ -464,7 +464,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     **Agent test runs** (`agentTestRuns`) — **pseudonymized**: a run that names the erased user as
     the one who started or cancelled it names the keyed pseudonym instead. Its results describe the
     agent and stay. A run of theirs that is still executing is stopped (`ABORTED`), because its node
-    would otherwise write the name back. A run somebody else started and the user is cancelling at
+    would otherwise write the name back; its test conversations are still deleted, unless the run was
+    asked to keep them. A run somebody else started and the user is cancelling at
     that moment ends normally, with the pseudonym.
 
     **Spending-control changes** (`spendControlChanges`) — **pseudonymized**: the user as proposer or

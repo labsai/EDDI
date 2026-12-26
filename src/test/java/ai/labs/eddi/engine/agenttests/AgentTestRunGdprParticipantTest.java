@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -45,6 +46,7 @@ class AgentTestRunGdprParticipantTest {
 
     private final Map<String, AgentTestRun> rows = new LinkedHashMap<>();
     private IResourceStorage<AgentTestRun> storage;
+    private AgentTestRunStore store;
     private AgentTestRunGdprParticipant participant;
     /** Runs once, just before the next write: another writer that is faster. */
     private Runnable beforeWrite;
@@ -60,6 +62,7 @@ class AgentTestRunGdprParticipantTest {
                     .filter(run -> filter.getFilter().equals(switch (filter.getField()) {
                         case "error" -> run.error();
                         case "cancelledBy" -> run.cancelledBy();
+                        case "conversationCleanup" -> run.conversationCleanup();
                         default -> run.startedBy();
                     }))
                     .map(run -> resource(run.id(), run)).toList();
@@ -89,6 +92,7 @@ class AgentTestRunGdprParticipantTest {
             held.put("startedBy", current.startedBy());
             held.put("error", current.error());
             held.put("cancelledBy", current.cancelledBy());
+            held.put("conversationCleanup", current.conversationCleanup());
             Map<String, String> expected = call.getArgument(1);
             if (!expected.entrySet().stream().allMatch(field -> Objects.equals(field.getValue(), held.get(field.getKey())))) {
                 throw new IResourceStore.ResourceModifiedException("changed");
@@ -109,7 +113,8 @@ class AgentTestRunGdprParticipantTest {
         var pseudonymizer = mock(GdprPseudonymizer.class);
         when(pseudonymizer.pseudonymFor("alice")).thenReturn(PSEUDONYM);
         when(pseudonymizer.pseudonymFor("bob")).thenReturn("gdpr-erased:k1:other");
-        participant = new AgentTestRunGdprParticipant(new AgentTestRunStore(factory, mock(IDocumentBuilder.class)), pseudonymizer);
+        store = new AgentTestRunStore(factory, mock(IDocumentBuilder.class));
+        participant = new AgentTestRunGdprParticipant(store, pseudonymizer);
     }
 
     private static IResourceStorage.IResource<AgentTestRun> resource(String id, AgentTestRun run) {
@@ -155,6 +160,35 @@ class AgentTestRunGdprParticipantTest {
         assertEquals(Status.ABORTED, rows.get("running").status());
         assertEquals(PSEUDONYM, rows.get("running").startedBy());
         assertNull(rows.get("running").heartbeatAt());
+    }
+
+    @Test
+    @DisplayName("a run closed by an erasure is listed until its conversations are deleted, unless they are kept")
+    void aClosedRunAwaitsItsCleanup() throws Exception {
+        holds("running", Status.RUNNING, "alice", null);
+        holds("ended", Status.PASSED, "alice", null);
+        var kept = new AgentTestRun("kept", "suite-1", 1, "suite", "agent-1", 2, Status.RUNNING, "alice", 1000L, null, null, null, 1.0, null, null,
+                null, null, null, null, true, null, "node", 50L);
+        rows.put("kept", kept);
+
+        participant.erase("alice");
+
+        assertEquals(List.of("running"), store.listAwaitingCleanup(10).stream().map(AgentTestRun::id).toList());
+        assertEquals(Status.ABORTED, rows.get("kept").status());
+    }
+
+    @Test
+    @DisplayName("finishing the cleanup of a run while a name on it is replaced does not bring the name back")
+    void cleanupBesideAnErasure() throws Exception {
+        closedAfterCancellation();
+        AgentTestRun asRead = store.listAwaitingCleanup(10).getFirst();
+        participant.erase("alice");
+
+        assertThrows(IResourceStore.ResourceModifiedException.class,
+                () -> store.updateIfWithoutHeartbeat(asRead.withoutPendingCleanup(), asRead));
+
+        assertEquals(PSEUDONYM, rows.get("closed").cancelledBy());
+        assertEquals(1, store.listAwaitingCleanup(10).size());
     }
 
     @Test

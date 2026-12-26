@@ -31,6 +31,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The run record's HITL fields through the real stores: what a run recorded
@@ -106,6 +107,29 @@ class AgentTestRunHitlPersistenceTest extends MongoTestBase {
         assertEquals("pseudonym", store.read(id).cancelledBy(), backend);
         assertEquals("closed", store.read(id).error(), backend);
         assertEquals(List.of(), store.listNaming("bob", 10), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a run closed by an erasure is found until its conversations are deleted")
+    void closedRunAwaitsItsCleanup(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        store.create(run(List.of()));
+        String id = store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", "abcdefabcdefabcdefabcdef", 2,
+                AgentTestRun.Status.RUNNING, "bob", 1000L, null, null, null, 1.0, null, null, null, null, null, null, false, null, "node/boot",
+                2000L));
+        assertEquals(1, store.pseudonymize("bob", "pseudonym"), backend);
+
+        List<AgentTestRun> awaiting = store.listAwaitingCleanup(10);
+        assertEquals(List.of(id), awaiting.stream().map(AgentTestRun::id).toList(), backend);
+        AgentTestRun closed = awaiting.getFirst();
+        assertEquals("pseudonym", closed.startedBy(), backend);
+
+        store.updateIfWithoutHeartbeat(closed.withoutPendingCleanup(), closed);
+
+        assertEquals(List.of(), store.listAwaitingCleanup(10), backend);
+        assertEquals("pseudonym", store.read(id).startedBy(), backend);
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.updateIfWithoutHeartbeat(closed, closed), backend);
     }
 
     @ParameterizedTest(name = "{0}")
