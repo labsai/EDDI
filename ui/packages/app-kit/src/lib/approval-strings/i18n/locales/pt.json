@@ -4,6 +4,7 @@
     "intro": "\"{{agent}}\" usa uma base de conhecimento da qual só você recebe respostas. O agente decide qual modelo e quais ferramentas recebem o que ele encontra, por isso ela só é consultada depois da sua aprovação. Você só será perguntado de novo se o agente fizer algo diferente.",
     "approveAndDeploy": "Aprovar e implantar",
     "notRead": "Não foi possível carregar o que você aprovaria, por isso ainda não é possível aprovar.",
+    "notOffered": "Você não pode aprovar esta versão aqui: ela não usa mais esta base de conhecimento ou você não tem permissão para abrir o agente.",
     "tryAgain": "Tentar novamente",
     "agents": "Agentes que a usam",
     "agentsHint": "Um agente decide qual modelo e quais ferramentas recebem o que ele encontra aqui. Ela só é consultada para os agentes que você aprovar; você só é perguntado de novo se um agente fizer algo diferente.",

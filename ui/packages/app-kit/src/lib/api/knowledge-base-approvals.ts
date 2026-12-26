@@ -58,11 +58,23 @@ const approvals = (ragId: string) => `/ragstore/rags/${seg(ragId)}/approvals`;
 export const knowledgeBaseApprovalKeys = {
   all: ["knowledge-base-approvals"] as const,
   of: (ragId: string) => ["knowledge-base-approvals", ragId] as const,
+  /** Below `of`, so whatever makes the list stale makes this stale too. */
+  forVersion: (ragId: string, agentId: string, version: number) =>
+    ["knowledge-base-approvals", ragId, agentId, version] as const,
 };
 
-/** The agents that use a personal knowledge base, and which its owner approved. */
-export function getKnowledgeBaseApprovals(ragId: string): Promise<ApprovalOverview> {
-  return api.get<ApprovalOverview>(approvals(ragId));
+/**
+ * The agents that use a personal knowledge base, and which its owner approved.
+ * With `asked`, that agent version is among them even when it is neither the
+ * newest nor deployed, or there are more agents than are listed. It is missing
+ * only when it does not use the knowledge base or the caller may not open it.
+ */
+export function getKnowledgeBaseApprovals(
+  ragId: string,
+  asked?: { agentId: string; version: number },
+): Promise<ApprovalOverview> {
+  const query = asked ? `?agentId=${encodeURIComponent(asked.agentId)}&agentVersion=${asked.version}` : "";
+  return api.get<ApprovalOverview>(`${approvals(ragId)}${query}`);
 }
 
 /**

@@ -22,32 +22,34 @@ function notice(mine: boolean, approvable = true): DeploymentNotice {
 }
 
 let calls: string[];
+/** The agent and version each list was asked for. */
+let asked: string[];
+
+const entry = {
+  agentId: AGENT,
+  version: 3,
+  current: true,
+  deployed: false,
+  state: "CHANGED",
+  approvedVersion: 1,
+  changes: ["TOOLS"],
+  destinations: [],
+  seen: "v1:abc",
+};
 
 function serve(notices: DeploymentNotice[], approve: () => Response = () => HttpResponse.json({})) {
   server.use(
     http.get("*/administration/:env/deploy/:agentId/preflight", () =>
       HttpResponse.json({ agentId: AGENT, version: 3, enforcement: "OFF", checked: true, ready: true, grantIssues: [], notices }),
     ),
-    http.get("*/ragstore/rags/kb1/approvals", () =>
-      HttpResponse.json({
-        agents: [
-          {
-            agentId: AGENT,
-            version: 3,
-            current: true,
-            deployed: false,
-            state: "CHANGED",
-            approvedVersion: 1,
-            changes: ["TOOLS"],
-            destinations: [],
-            seen: "v1:abc",
-          },
-        ],
-        notShown: 0,
-        more: false,
-        mayApprove: true,
-      }),
-    ),
+    http.get("*/ragstore/rags/kb1/approvals", ({ request }) => {
+      // As the server: an older version is listed only when it is asked for.
+      const params = new URL(request.url).searchParams;
+      asked.push(`${params.get("agentId")} v${params.get("agentVersion")}`);
+      const newest = { ...entry, version: 4, seen: "v1:newest" };
+      const agents = params.get("agentId") === AGENT && params.get("agentVersion") === "3" ? [newest, entry] : [newest];
+      return HttpResponse.json({ agents, notShown: 0, more: false, mayApprove: true });
+    }),
     http.put("*/ragstore/rags/kb1/approvals/:agentId", ({ request }) => {
       const asked = new URL(request.url).searchParams;
       calls.push(`approve v${asked.get("agentVersion")} ${asked.get("seen")}`);
@@ -79,6 +81,7 @@ function Harness() {
 describe("deploying an agent over a personal knowledge base", () => {
   beforeEach(() => {
     calls = [];
+    asked = [];
     window.sessionStorage.clear();
     vi.restoreAllMocks();
   });
@@ -96,6 +99,50 @@ describe("deploying an agent over a personal knowledge base", () => {
     await user.click(screen.getByTestId("kb-approval-approve"));
     await waitFor(() => expect(screen.getByTestId("outcome")).toHaveTextContent("deployed"));
     expect(calls).toEqual(["approve v3 v1:abc", "deploy v3"]);
+    expect(new Set(asked)).toEqual(new Set([`${AGENT} v3`]));
+  });
+
+  it("offers to try again only after a failure that can pass", async () => {
+    serve([notice(true)]);
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    const list = "*/ragstore/rags/kb1/approvals";
+    const open = async (answer: () => Response) => {
+      server.use(http.get(list, answer));
+      await user.click(screen.getByTestId("go"));
+      const said = await screen.findByTestId("kb-approval-not-shown");
+      expect(screen.getByTestId("kb-approval-approve")).toBeDisabled();
+      const again = screen.queryByTestId("kb-approval-retry") !== null;
+      const text = said.textContent;
+      await user.click(screen.getByTestId("kb-approval-cancel"));
+      await waitFor(() => expect(screen.queryByTestId("kb-approval-dialog")).not.toBeInTheDocument());
+      return { again, text };
+    };
+
+    expect((await open(() => new HttpResponse(null, { status: 503 }))).again).toBe(true);
+    expect((await open(() => HttpResponse.error())).again).toBe(true);
+    const refused = await open(() => HttpResponse.json({ error: "Not your knowledge base." }, { status: 403 }));
+    expect(refused.again).toBe(false);
+    expect(refused.text).toContain("Not your knowledge base.");
+    const absent = await open(() => HttpResponse.json({ agents: [], notShown: 0, more: false, mayApprove: true }));
+    expect(absent.again).toBe(false);
+    expect(absent.text).toContain("You cannot approve this version here");
+  });
+
+  it("a version that can no longer be read says why, once, and is not offered again", async () => {
+    serve([notice(true)]);
+    const broken = { ...entry, seen: null, problem: "Part of this agent version cannot be read." };
+    server.use(
+      http.get("*/ragstore/rags/kb1/approvals", () =>
+        HttpResponse.json({ agents: [broken], notShown: 0, more: false, mayApprove: true }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+    expect(await screen.findByTestId("agent-approval-problem")).toHaveTextContent("cannot be read");
+    expect(screen.queryByTestId("kb-approval-not-shown")).not.toBeInTheDocument();
+    expect(screen.getByTestId("kb-approval-approve")).toBeDisabled();
   });
 
   it("nothing is approved while what it covers cannot be shown, and it can be read again", async () => {

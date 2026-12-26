@@ -178,9 +178,9 @@ public class RestRagStore implements IRestRagStore {
     }
 
     @Override
-    public ApprovalOverview readApprovals(String id) {
+    public ApprovalOverview readApprovals(String id, String agentId, Integer agentVersion) {
         try {
-            return approvalsOf(id).overview(id);
+            return approvalsOf(id).overview(id, agentId, agentVersion);
         } catch (IResourceStore.ResourceStoreException e) {
             throw sneakyThrow(e);
         }

@@ -92,11 +92,23 @@ public interface IRestRagStore extends IRestVersionInfo {
     @Operation(operationId = "readKnowledgeBaseApprovals", summary = "List the agents of a personal knowledge base",
                description = "The current and deployed agent versions that use a knowledge base with audience OWNER, and whether its owner has "
                        + "approved each: only an approved one is searched. CHANGED means an earlier version was approved and this one does "
-                       + "something else; changes says what. For the owner, and for an administrator, who may take an approval back.")
+                       + "something else; changes says what. At most 50 are listed. With agentId and agentVersion that version is among them, "
+                       + "also when it is neither current nor deployed, if the caller may open the agent and it uses the knowledge base. For the "
+                       + "owner, and for an administrator, who may take an approval back.")
     @APIResponse(responseCode = "200", description = "The agents and the state of each.")
     @APIResponse(responseCode = "400", description = "The knowledge base answers every user of its agents and needs no approvals.")
     @APIResponse(responseCode = "403", description = "The caller is neither the owner nor an administrator.")
-    ApprovalOverview readApprovals(@PathParam("id") String id);
+    @APIResponse(responseCode = "503", description = "The agent version asked for could not be read just now.")
+    ApprovalOverview readApprovals(@PathParam("id") String id,
+                                   @Parameter(name = "agentId", description = "An agent whose version is listed in any case.")
+                                   @QueryParam("agentId") String agentId,
+                                   @Parameter(name = "agentVersion", description = "The version of that agent.", example = "1")
+                                   @QueryParam("agentVersion") Integer agentVersion);
+
+    /** {@link #readApprovals} without an agent version to look for. */
+    default ApprovalOverview readApprovals(String id) {
+        return readApprovals(id, null, null);
+    }
 
     @PUT
     @Path("/{id}/approvals/{agentId}")

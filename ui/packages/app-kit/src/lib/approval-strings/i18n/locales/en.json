@@ -4,6 +4,7 @@
     "intro": "\"{{agent}}\" uses a knowledge base that only you get answers from. The agent decides which model and which tools receive what it finds, so it is not searched until you approve. You are asked again only when the agent does something else.",
     "approveAndDeploy": "Approve and deploy",
     "notRead": "What you would approve could not be loaded, so you cannot approve it yet.",
+    "notOffered": "You cannot approve this version here: it no longer uses this knowledge base, or you may not open the agent.",
     "tryAgain": "Try again",
     "agents": "Agents that use it",
     "agentsHint": "An agent decides which model and which tools receive what it finds here. It is searched only for the agents you approve; you are asked again only when an agent does something else.",

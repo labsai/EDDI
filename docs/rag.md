@@ -2319,7 +2319,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
 
 | Request | What it does | Who |
 | --- | --- | --- |
-| `GET /ragstore/rags/{id}/approvals` | The agents and the state of each | The owner, an administrator |
+| `GET /ragstore/rags/{id}/approvals` | The agents and the state of each, at most 50. With `?agentId=…&agentVersion=3` that version is among them even when it is neither current nor deployed, if you may open the agent and it uses the knowledge base | The owner, an administrator |
 | `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then | The owner only |
 | `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
 

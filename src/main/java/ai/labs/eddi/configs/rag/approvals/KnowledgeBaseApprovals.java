@@ -276,8 +276,13 @@ public class KnowledgeBaseApprovals {
      * The current and the deployed agent versions that use a knowledge base, and
      * the agents approved for it that no longer do. For its owner, and for an
      * administrator, who may take an approval back and has to see it for that.
+     *
+     * @param agentId
+     *            with {@code agentVersion}, a version to list in any case, or null.
+     *            One that the caller may not open, that does not exist or that does
+     *            not use the knowledge base changes nothing in the answer
      */
-    public ApprovalOverview overview(String ragId) throws IResourceStore.ResourceStoreException {
+    public ApprovalOverview overview(String ragId, String agentId, Integer agentVersion) throws IResourceStore.ResourceStoreException {
         RagConfiguration knowledgeBase = personal(ragId, true);
         if (!accessGuard.isAdmin()) {
             ownerGuard.requireOwner(knowledgeBase);
@@ -286,12 +291,15 @@ public class KnowledgeBaseApprovals {
         List<KnowledgeBaseApproval> approvals = owner == null ? List.of() : store.findByKnowledgeBase(ragId, owner, MAX_FOLLOWED);
         Set<AgentVersion> deployed = deployedVersions();
         Users users = usersOf(ragId, deployed);
+        Map<AgentVersion, Boolean> versions = agentId == null || agentVersion == null
+                ? users.versions()
+                : askedFirst(ragId, new AgentVersion(agentId, agentVersion), users.versions());
 
         List<AgentApproval> listed = new ArrayList<>();
         Set<String> hidden = new HashSet<>();
         Set<String> using = new HashSet<>();
         boolean more = users.more();
-        for (Map.Entry<AgentVersion, Boolean> user : users.versions().entrySet()) {
+        for (Map.Entry<AgentVersion, Boolean> user : versions.entrySet()) {
             AgentVersion agent = user.getKey();
             using.add(agent.agentId());
             boolean mayOpen = accessGuard.hasAccess(agent.agentId(), AccessLevel.VIEW);
@@ -325,6 +333,40 @@ public class KnowledgeBaseApprovals {
             case UNUSED -> 3;
         }).thenComparing(entry -> !entry.current()).thenComparing(entry -> entry.name() == null ? entry.agentId() : entry.name()));
         return new ApprovalOverview(listed, hidden.size(), more, ownerGuard.isOwner(knowledgeBase));
+    }
+
+    /** First, so that it is not among those cut off. */
+    private Map<AgentVersion, Boolean> askedFirst(String ragId, AgentVersion asked, Map<AgentVersion, Boolean> users)
+            throws IResourceStore.ResourceStoreException {
+        if (asked.version() < 1 || !accessGuard.hasAccess(asked.agentId(), AccessLevel.VIEW)) {
+            return users;
+        }
+        try {
+            if (!chainOf(asked.agentId(), asked.version()).personalKnowledgeBases().contains(ragId)) {
+                return users;
+            }
+        } catch (ChainUnreadableException e) {
+            if (mayPass(e)) {
+                throw new ServiceUnavailableException("The agent could not be read just now. Try again in a moment.");
+            }
+            if (isMissing(e) && e.getMessage().contains(asked.agentId())) {
+                return users;
+            }
+            // Listed with what is wrong with it.
+        }
+        Map<AgentVersion, Boolean> ordered = new LinkedHashMap<>();
+        ordered.put(asked, users.containsKey(asked) ? users.get(asked) : isNewest(asked));
+        users.forEach(ordered::putIfAbsent);
+        return ordered;
+    }
+
+    private boolean isNewest(AgentVersion agent) throws IResourceStore.ResourceStoreException {
+        try {
+            IResourceStore.IResourceId newest = agentStore.get().getCurrentResourceId(agent.agentId());
+            return newest != null && newest.getVersion() != null && newest.getVersion() == agent.version();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
     }
 
     private AgentApproval describe(String ragId, AgentVersion agent, boolean current, boolean deployed, List<KnowledgeBaseApproval> approvals) {
@@ -446,18 +488,30 @@ public class KnowledgeBaseApprovals {
     }
 
     private static RuntimeException refusal(String agentId, int version, ChainUnreadableException e) {
-        boolean missing = false;
-        boolean unavailable = false;
-        for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
-            missing |= cause instanceof IResourceStore.ResourceNotFoundException;
-            unavailable |= cause instanceof IResourceStore.ResourceStoreException;
-        }
-        if (missing && e.getMessage().contains(agentId)) {
+        if (isMissing(e) && e.getMessage().contains(agentId)) {
             return new NotFoundException("This agent has no version " + version + ".");
         }
-        return unavailable && !missing
+        return mayPass(e)
                 ? new ServiceUnavailableException("The agent could not be read just now, so nothing was approved. Try again in a moment.")
                 : new BadRequestException(unreadable(e));
+    }
+
+    private static boolean isMissing(ChainUnreadableException e) {
+        return isCausedBy(e, IResourceStore.ResourceNotFoundException.class);
+    }
+
+    /** Whether the same read can succeed a moment later. */
+    private static boolean mayPass(ChainUnreadableException e) {
+        return !isMissing(e) && isCausedBy(e, IResourceStore.ResourceStoreException.class);
+    }
+
+    private static boolean isCausedBy(Throwable e, Class<? extends Exception> type) {
+        for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

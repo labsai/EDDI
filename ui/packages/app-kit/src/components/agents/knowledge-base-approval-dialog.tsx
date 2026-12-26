@@ -17,7 +17,7 @@ import {
   knowledgeBaseApprovalKeys,
   type ApprovalOverview,
 } from "../../lib/api/knowledge-base-approvals";
-import { getErrorMessage } from "../../lib/api-client";
+import { getErrorMessage, isApiError } from "../../lib/api-client";
 import { AgentApprovalSummary } from "./agent-approval-summary";
 import { useApprovalStrings } from "../../hooks/use-approval-strings";
 
@@ -26,13 +26,20 @@ function approvalIn(overview: ApprovalOverview | undefined, request: PersonalAcc
   return overview?.agents.find((agent) => agent.agentId === request.agentId && agent.version === request.version);
 }
 
-/** What the owner of a knowledge base sees of the agents that use it. */
-function overviewOf(ragId: string) {
+/** What the owner of a knowledge base sees of the agents that use it, the version being deployed among them. */
+function overviewOf(ragId: string, { agentId, version }: PersonalAccountRequest) {
   return queryOptions({
-    queryKey: knowledgeBaseApprovalKeys.of(ragId),
-    queryFn: () => getKnowledgeBaseApprovals(ragId),
+    queryKey: knowledgeBaseApprovalKeys.forVersion(ragId, agentId, version),
+    queryFn: () => getKnowledgeBaseApprovals(ragId, { agentId, version }),
     retry: false,
+    // Each question is about what is there now, not what an earlier one found.
+    staleTime: 0,
   });
+}
+
+/** A failure that the same request may not meet again: no answer, or one that says "not just now". */
+function mayPass(error: unknown): boolean {
+  return !isApiError(error) || error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 /**
@@ -58,7 +65,7 @@ export function KnowledgeBaseApprovalDialog({
   const approvable = notices.filter((notice) => notice.knowledgeBase?.approvable);
   // Nor what could not be read: without it nobody saw what they would approve.
   const allShown = useQueries({
-    queries: approvable.map((notice) => overviewOf(notice.knowledgeBase!.id)),
+    queries: approvable.map((notice) => overviewOf(notice.knowledgeBase!.id, request)),
     combine: (overviews) => overviews.every((overview) => Boolean(approvalIn(overview.data, request)?.seen)),
   });
 
@@ -75,7 +82,7 @@ export function KnowledgeBaseApprovalDialog({
       for (const notice of approvable) {
         const ragId = notice.knowledgeBase!.id;
         // What is on screen now is what they approve.
-        const shown = approvalIn(queryClient.getQueryData<ApprovalOverview>(knowledgeBaseApprovalKeys.of(ragId)), request);
+        const shown = approvalIn(queryClient.getQueryData<ApprovalOverview>(overviewOf(ragId, request).queryKey), request);
         await approveAgentForKnowledgeBase(ragId, request.agentId, request.version, shown?.seen);
       }
       finish({ kind: "approved", approvedVersion: request.version });
@@ -152,12 +159,16 @@ export function KnowledgeBaseApprovalDialog({
 function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; request: PersonalAccountRequest }) {
   const { t } = useTranslation();
   const knowledgeBase = notice.knowledgeBase!;
-  const overview = useQuery(overviewOf(knowledgeBase.id));
+  const overview = useQuery(overviewOf(knowledgeBase.id, request));
   const approval = approvalIn(overview.data, request);
+  const loading = overview.isFetching && !approval;
+  // A version with a problem says so itself, in its summary.
+  const notShown = knowledgeBase.approvable && !loading && !approval?.seen && !approval?.problem;
+  const again = overview.isError && mayPass(overview.error);
   return (
     <div className="space-y-2 rounded-lg border border-border px-3 py-2" data-testid={`kb-approval-${knowledgeBase.id}`}>
       <p className="text-sm font-medium">{knowledgeBase.name}</p>
-      {overview.isLoading ? (
+      {loading ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           {t("common.loading", "Loading...")}
@@ -167,14 +178,29 @@ function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; req
       ) : (
         <p className="text-xs text-muted-foreground">{notice.message}</p>
       )}
-      {knowledgeBase.approvable && !overview.isLoading && !approval?.seen && (
+      {notShown && (
         <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="kb-approval-not-shown">
           <p className="text-xs text-destructive">
-            {t("kbApproval.notRead", "What you would approve could not be loaded, so you cannot approve it yet.")}
+            {again
+              ? t("kbApproval.notRead", "What you would approve could not be loaded, so you cannot approve it yet.")
+              : overview.isError
+                ? getErrorMessage(overview.error)
+                : t(
+                    "kbApproval.notOffered",
+                    "You cannot approve this version here: it no longer uses this knowledge base, or you may not open the agent.",
+                  )}
           </p>
-          <Button variant="outline" size="sm" onClick={() => void overview.refetch()} disabled={overview.isFetching} data-testid="kb-approval-retry">
-            {t("kbApproval.tryAgain", "Try again")}
-          </Button>
+          {again && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void overview.refetch()}
+              disabled={overview.isFetching}
+              data-testid="kb-approval-retry"
+            >
+              {t("kbApproval.tryAgain", "Try again")}
+            </Button>
+          )}
         </div>
       )}
     </div>

@@ -294,6 +294,82 @@ class KnowledgeBaseApprovalEndpointsTest {
     }
 
     @Test
+    @DisplayName("the version asked for is listed although it is neither current nor deployed, and can be approved with what was seen")
+    void listsTheVersionAskedFor() throws Exception {
+        chain.put(AGENT, 2, agent(1));
+        when(chain.agentStore.findAgentVersionsListing(any())).thenReturn(new ReferringVersions(List.of(id(AGENT, 2)), List.of(id(AGENT, 1))));
+        when(chain.agentStore.getCurrentResourceId(AGENT)).thenReturn(id(AGENT, 2));
+        assertEquals(List.of(2), versionsOf(rest.readApprovals(KB)));
+
+        ApprovalOverview overview = rest.readApprovals(KB, AGENT, 1);
+        assertEquals(List.of(2, 1), versionsOf(overview));
+        var asked = overview.agents().getLast();
+        assertFalse(asked.current() || asked.deployed());
+        assertEquals(2, asked.destinations().size());
+        assertEquals(State.APPROVED, rest.approveAgent(KB, AGENT, 1, asked.seen()).state());
+
+        assertEquals(List.of(2), versionsOf(rest.readApprovals(KB, AGENT, 2)));
+    }
+
+    private static List<Integer> versionsOf(ApprovalOverview overview) {
+        return overview.agents().stream().map(ApprovalOverview.AgentApproval::version).toList();
+    }
+
+    @Test
+    @DisplayName("the version asked for is among the fifty of a knowledge base with more agents")
+    void theVersionAskedForIsNotCutOff() {
+        List<IResourceStore.IResourceId> many = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            many.add(id("%024x".formatted(i + 1), 1));
+        }
+        many.add(id(AGENT, 1));
+        when(chain.agentStore.findAgentVersionsListing(any())).thenReturn(new ReferringVersions(many, List.of()));
+        ApprovalOverview overview = rest.readApprovals(KB, AGENT, 1);
+        assertEquals(50, overview.agents().size());
+        assertTrue(overview.more());
+        assertTrue(overview.agents().stream().anyMatch(agent -> AGENT.equals(agent.agentId()) && agent.current() && agent.seen() != null));
+    }
+
+    @Test
+    @DisplayName("an agent that is unknown, closed to the caller or does not use the knowledge base changes nothing in the answer")
+    void saysNothingAboutOtherAgents() throws Exception {
+        String other = "999999999999999999999999";
+        ApprovalOverview without = rest.readApprovals(KB);
+        assertEquals(without, rest.readApprovals(KB, other, 1));
+        assertEquals(without, rest.readApprovals(KB, AGENT, 9));
+        assertEquals(without, rest.readApprovals(KB, AGENT, 0));
+        assertEquals(without, rest.readApprovals(KB, AGENT, null));
+        assertEquals(without, rest.readApprovals(KB, null, 1));
+
+        chain.put(other, 1, new AgentConfiguration());
+        assertEquals(without, rest.readApprovals(KB, other, 1));
+
+        chain.put(other, 2, agent(1));
+        when(access.hasAccess(eq(other), any())).thenReturn(false);
+        assertEquals(without, rest.readApprovals(KB, other, 2));
+        when(access.hasAccess(eq(other), any())).thenReturn(true);
+        assertEquals(2, rest.readApprovals(KB, other, 2).agents().size());
+
+        signIn("bob", false);
+        assertThrows(ForbiddenException.class, () -> rest.readApprovals(KB, AGENT, 1));
+    }
+
+    @Test
+    @DisplayName("the version asked for that cannot be read just now is a failure that passes; one with a missing part says so")
+    void theVersionAskedForCannotBeRead() throws Exception {
+        chain.put(LLM, 1, llmWith("systemMessage", "For {vars.company}"));
+        when(chain.variableResolver.getTemplateData(anyString())).thenThrow(new IllegalStateException("down"));
+        assertThrows(ServiceUnavailableException.class, () -> rest.readApprovals(KB, AGENT, 1));
+
+        chain.put(LLM, 1, llm(parameters()));
+        chain.documents.remove(API + "#1");
+        chain.put(AGENT, 2, agent(1));
+        var asked = rest.readApprovals(KB, AGENT, 2).agents().stream().filter(agent -> agent.version() == 2).findFirst().orElseThrow();
+        assertTrue(asked.problem().contains("cannot be read"), asked.problem());
+        assertNull(asked.seen());
+    }
+
+    @Test
     @DisplayName("whoever saves or deploys is told: the owner to approve, anybody else whom to ask")
     void noticesNameWhoCanAct() {
         DeploymentPreflight.Notice own = approvals.notices(AGENT, 1).getFirst();
