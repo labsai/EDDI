@@ -81,6 +81,7 @@ public class KnowledgeBaseApprovals {
     static final int MAX_LISTED = 50;
     /** Versions of a knowledge base and of its workflows followed to the agents. */
     private static final int MAX_FOLLOWED = 1_000;
+    public static final Duration KEPT_UNREADABLE = Duration.ofSeconds(30);
     private static final String WORKFLOW_URI = "eddi://ai.labs.workflow/workflowstore/workflows/";
 
     private static final Logger LOGGER = Logger.getLogger(KnowledgeBaseApprovals.class);
@@ -108,6 +109,15 @@ public class KnowledgeBaseApprovals {
      * not kept here: they are read each time.
      */
     private final Cache<AgentVersion, AgentContent> known = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+
+    /**
+     * Agent versions that cannot be read, for a moment, so that asking again and
+     * again costs nothing. It can only refuse. Never asked when the owner approves,
+     * and a failure that can pass by itself is not kept.
+     */
+    private final Cache<AgentVersion, ChainUnreadableException> unreadable = Caffeine.newBuilder().maximumSize(1_000)
+            .expireAfterWrite(KEPT_UNREADABLE)
             .build();
 
     @Inject
@@ -160,9 +170,29 @@ public class KnowledgeBaseApprovals {
         }
     }
 
-    /** Failures are not kept: the next question tries again. */
     private AgentContent contentOf(String agentId, int version) {
-        return known.get(new AgentVersion(agentId, version), key -> chains.read(key.agentId(), key.version()));
+        AgentVersion agent = new AgentVersion(agentId, version);
+        AgentContent content = known.getIfPresent(agent);
+        if (content != null) {
+            return content;
+        }
+        ChainUnreadableException before = unreadable.getIfPresent(agent);
+        if (before != null) {
+            throw before;
+        }
+        try {
+            return known.get(agent, key -> chains.read(key.agentId(), key.version()));
+        } catch (ChainUnreadableException e) {
+            if (isLasting(e)) {
+                unreadable.put(agent, e);
+            }
+            throw e;
+        }
+    }
+
+    /** Whether the same read gives the same answer until somebody repairs it. */
+    private static boolean isLasting(ChainUnreadableException e) {
+        return e.getCause() == null || e.getCause() instanceof IllegalArgumentException || isMissing(e);
     }
 
     private AgentChain chainOf(String agentId, int version) {
@@ -212,6 +242,7 @@ public class KnowledgeBaseApprovals {
         store.approve(new KnowledgeBaseApproval(ragId, knowledgeBase.getOwner(), agentId, agentVersion, chain.digest().total(),
                 chain.digest().encodedParts(), now));
         known.put(new AgentVersion(agentId, agentVersion), content);
+        unreadable.invalidate(new AgentVersion(agentId, agentVersion));
         return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(), List.of(),
                 chain.destinations(), null, chain.digest().total());
     }
@@ -407,6 +438,9 @@ public class KnowledgeBaseApprovals {
         }
         List<DeploymentPreflight.Notice> notices = new ArrayList<>();
         try {
+            if (known.getIfPresent(new AgentVersion(agentId, version)) == null && !chains.searchesPersonalKnowledgeBase(agentId, version)) {
+                return List.of();
+            }
             AgentChain chain = chainOf(agentId, version);
             for (String ragId : chain.personalKnowledgeBases()) {
                 RagConfiguration knowledgeBase = ragStore.readNewestIncludingDeleted(ragId);
@@ -462,7 +496,8 @@ public class KnowledgeBaseApprovals {
             case FILLED_IN -> "This agent version fills in '" + obstacle.setting() + "' in " + where + " during the conversation, so where the "
                     + "text goes can change from one question to the next. Write the value out, then approve the new version.";
             case NEWEST_VERSION -> "This agent version names " + obstacle.setting() + " without a version in " + where
-                    + ", so it follows changes others make there. Add '?version=' and the version to that reference, then approve the new version.";
+                    + ", so it follows changes others make there. Write it with its version, as in " + obstacle.setting()
+                    + "?version=1, then approve the new version.";
         };
     }
 

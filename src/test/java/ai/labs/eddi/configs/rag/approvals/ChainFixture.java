@@ -48,7 +48,7 @@ public class ChainFixture {
 
     public final IAgentStore agentStore = mock(IAgentStore.class);
     public final IWorkflowStore workflowStore = mock(IWorkflowStore.class);
-    final IResourceClientLibrary library = mock(IResourceClientLibrary.class);
+    public final IResourceClientLibrary library = mock(IResourceClientLibrary.class);
     /** By {@code id#version}. */
     public final Map<String, Object> documents = new HashMap<>();
     public final AgentChainReader reader = new AgentChainReader(() -> agentStore, () -> workflowStore, () -> library,

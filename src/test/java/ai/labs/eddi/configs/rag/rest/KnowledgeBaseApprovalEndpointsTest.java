@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.security.Principal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,11 +53,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -417,6 +424,50 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertEquals(List.of(), approvals.notices(AGENT, 1));
         assertEquals(List.of(), approvals.notices(AGENT, 9));
         assertEquals(List.of(), approvals.notices(AGENT, null));
+    }
+
+    @Test
+    @DisplayName("an agent without a personal knowledge base is not read as a whole for a notice")
+    void noticesReadNoMoreThanNeeded() throws Exception {
+        chain.put(KB, 1, new RagConfiguration());
+        assertEquals(List.of(), approvals.notices(AGENT, 1));
+        verify(chain.library, never()).getResource(argThat(uri -> !uri.toString().contains(KB)), any());
+
+        var workflow = workflow(1, 1, 1);
+        workflow.getWorkflowSteps().removeFirst();
+        chain.put(WORKFLOW, 1, workflow);
+        clearInvocations(chain.library);
+        assertEquals(List.of(), approvals.notices(AGENT, 1));
+        verifyNoInteractions(chain.library);
+    }
+
+    @Test
+    @DisplayName("one that cannot be read is not read again at once, and approving looks again")
+    void unreadableForAMoment() throws Exception {
+        Object api = chain.documents.remove(API + "#1");
+        assertThrows(ChainUnreadableException.class, () -> approved(1));
+        int reads = mockingDetails(chain.agentStore).getInvocations().size();
+        for (int i = 0; i < 5; i++) {
+            assertThrows(ChainUnreadableException.class, () -> approved(1));
+        }
+        assertEquals(reads, mockingDetails(chain.agentStore).getInvocations().size());
+
+        chain.put(API, 1, api);
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertTrue(approved(1));
+        assertTrue(KnowledgeBaseApprovals.KEPT_UNREADABLE.compareTo(Duration.ofMinutes(1)) <= 0);
+    }
+
+    @Test
+    @DisplayName("a failure that passes by itself is not kept")
+    void aFailureThatPasses() {
+        rest.approveAgent(KB, AGENT, 1, null);
+        chain.put(AGENT, 2, agent(1));
+        Object api = chain.documents.get(API + "#1");
+        chain.put(API, 1, new IllegalStateException("the database is not there"));
+        assertThrows(RuntimeException.class, () -> approved(2));
+        chain.put(API, 1, api);
+        assertTrue(approved(2));
     }
 
     @Test
