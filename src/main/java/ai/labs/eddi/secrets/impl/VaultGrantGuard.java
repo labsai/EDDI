@@ -318,7 +318,6 @@ final class VaultGrantGuard {
             return new Sweep(0, 0, refused, null);
         }
         Checker checker = checker();
-        boolean open = checker != null && open(current, checker.window());
         for (String tenant : tenants()) {
             for (EncryptedSecret row : persistence.listSecretsByTenant(tenant)) {
                 rows++;
@@ -334,7 +333,9 @@ final class VaultGrantGuard {
                 if (agents == State.VALID && hosts == State.VALID) {
                     continue;
                 }
-                if (!open) {
+                // Asked for each row: a pass that runs past the end of the window must
+                // not tag what it reads after it.
+                if (!open(current, checker.window())) {
                     refused.add(new Unverified(row.getTenantId(), row.getKeyName(), agents, hosts, row.getAllowedAgents(), row.getAllowedHosts()));
                 } else if (tag(checker.key(), row, agents, hosts, false)) {
                     // Counted only when the tags are really on the row: a list that
@@ -349,22 +350,27 @@ final class VaultGrantGuard {
         return new Sweep(rows, tagged, refused, windowEnds);
     }
 
+    /** What a confirmation of several rows did. */
+    record Confirmed(List<Unverified> confirmed, List<Unverified> unresolved) {
+    }
+
     /**
      * An administrator's decision that the grants as stored are the intended ones:
-     * every list without a valid tag is tagged as it stands, window or not.
+     * every secret whose lists have no valid tag gets both tags, window or not.
      *
      * @param tenantId
      *            the tenant, or null for every tenant
      * @param keyName
      *            one key of {@code tenantId}, or null for all of them
-     * @return the rows whose tags were really written; a row whose list changed
-     *         under this call is not among them and stays unconfirmed
+     * @return the rows that were confirmed, and the rows that needed it and were
+     *         not because a list changed under this call
      * @throws GrantIntegrityException
      *             when there is no key to tag anything with
      */
-    List<Unverified> acceptStored(String tenantId, String keyName) throws GrantIntegrityException {
+    Confirmed acceptStored(String tenantId, String keyName) throws GrantIntegrityException {
         Checker checker = requireChecker();
-        List<Unverified> accepted = new ArrayList<>();
+        List<Unverified> confirmed = new ArrayList<>();
+        List<Unverified> unresolved = new ArrayList<>();
         for (String tenant : tenantId == null ? tenants() : List.of(tenantId)) {
             List<EncryptedSecret> rows = tenantId != null && keyName != null
                     ? persistence.findSecret(tenant, keyName).map(List::of).orElseGet(List::of)
@@ -375,14 +381,43 @@ final class VaultGrantGuard {
                 if (agents == State.VALID && hosts == State.VALID) {
                     continue;
                 }
-                if (tag(checker.key(), row, agents, hosts, true)) {
-                    reported.remove("refused:" + row.getTenantId() + "/" + row.getKeyName());
-                    accepted.add(
-                            new Unverified(row.getTenantId(), row.getKeyName(), agents, hosts, row.getAllowedAgents(), row.getAllowedHosts()));
+                Unverified entry = new Unverified(row.getTenantId(), row.getKeyName(), agents, hosts, row.getAllowedAgents(),
+                        row.getAllowedHosts());
+                if (confirm(checker.key(), row)) {
+                    confirmed.add(entry);
+                } else {
+                    // Lost to a change. If that change left the row verified (a grant edit
+                    // of this version), there is nothing left to do; otherwise it is said.
+                    EncryptedSecret now = persistence.findSecret(row.getTenantId(), row.getKeyName()).orElse(null);
+                    if (now != null && !(check(checker.key(), Field.AGENTS, now) == State.VALID
+                            && check(checker.key(), Field.HOSTS, now) == State.VALID)) {
+                        unresolved.add(new Unverified(now.getTenantId(), now.getKeyName(), State.MISMATCH, State.MISMATCH,
+                                now.getAllowedAgents(), now.getAllowedHosts()));
+                    }
                 }
             }
         }
-        return accepted;
+        return new Confirmed(confirmed, unresolved);
+    }
+
+    /**
+     * Writes both tags of {@code row} in one guarded statement: the stored pair of
+     * lists must still be the pair that was read, and so must both tags.
+     */
+    private boolean confirm(byte[] tagKey, EncryptedSecret row) {
+        String tenant = row.getTenantId();
+        String name = row.getKeyName();
+        boolean written = persistence.confirmSecretGrantTags(tenant, name, row.getAllowedAgents(), row.getAllowedAgentsTag(),
+                VaultGrantBinding.agentsTag(tagKey, tenant, name, row.getAllowedAgents()), row.getAllowedHosts(), row.getAllowedHostsTag(),
+                VaultGrantBinding.hostsTag(tagKey, tenant, name, row.getAllowedHosts()));
+        if (written) {
+            taggedCounter.increment();
+            reported.remove("refused:" + tenant + "/" + name);
+            LOGGER.warnf("[SECURITY] The stored grant of secret '%s' was accepted by an administrator: allowedAgents=%s, allowedHosts=%s.",
+                    sanitize(tenant + "/" + name), sanitize(String.valueOf(row.getAllowedAgents())),
+                    sanitize(String.valueOf(row.getAllowedHosts())));
+        }
+        return written;
     }
 
     /** What {@link #acceptOne} did. */
@@ -392,7 +427,9 @@ final class VaultGrantGuard {
 
     /**
      * Confirms one secret's stored grant, optionally only if it is still the grant
-     * the administrator was shown.
+     * the administrator was shown. One decision over both lists: either the stored
+     * pair is the pair that was read here and both tags are written in one
+     * statement, or nothing is written.
      *
      * @param compare
      *            whether {@code shownAgents} and {@code shownHosts} are given; the
@@ -405,21 +442,29 @@ final class VaultGrantGuard {
         if (row == null) {
             return Accepted.NOT_FOUND;
         }
-        if (compare && !(SecretMetadata.sameGrant(row.getAllowedAgents(), shownAgents) && sameHosts(row.getAllowedHosts(), shownHosts))) {
+        if (compare && !shows(row, shownAgents, shownHosts)) {
             return Accepted.CHANGED;
         }
-        State agents = check(checker.key(), Field.AGENTS, row);
-        State hosts = check(checker.key(), Field.HOSTS, row);
-        if (agents == State.VALID && hosts == State.VALID) {
+        if (check(checker.key(), Field.AGENTS, row) == State.VALID && check(checker.key(), Field.HOSTS, row) == State.VALID) {
             return Accepted.NOTHING_TO_CONFIRM;
         }
-        // The guarded write is on the lists just compared, so a change that lands
-        // after the comparison loses the write instead of being confirmed unseen.
-        if (!tag(checker.key(), row, agents, hosts, true)) {
-            return Accepted.CHANGED;
+        if (confirm(checker.key(), row)) {
+            return Accepted.ACCEPTED;
         }
-        reported.remove("refused:" + tenantId + "/" + keyName);
-        return Accepted.ACCEPTED;
+        // Something changed between the read and the write. "Nothing to confirm" is
+        // only true if the row now verifies with the very lists that were shown.
+        EncryptedSecret now = persistence.findSecret(tenantId, keyName).orElse(null);
+        if (now == null) {
+            return Accepted.NOT_FOUND;
+        }
+        boolean verified = check(checker.key(), Field.AGENTS, now) == State.VALID && check(checker.key(), Field.HOSTS, now) == State.VALID;
+        return verified && (!compare || shows(now, shownAgents, shownHosts)) && shows(now, row.getAllowedAgents(), row.getAllowedHosts())
+                ? Accepted.NOTHING_TO_CONFIRM
+                : Accepted.CHANGED;
+    }
+
+    private static boolean shows(EncryptedSecret row, List<String> agents, List<String> hosts) {
+        return SecretMetadata.sameGrant(row.getAllowedAgents(), agents) && sameHosts(row.getAllowedHosts(), hosts);
     }
 
     private static boolean sameHosts(List<String> left, List<String> right) {
@@ -447,7 +492,7 @@ final class VaultGrantGuard {
         this.unsupportedAt = Instant.MIN;
         marker.overwrite(clock.get());
         try {
-            return acceptStored(null, null).size();
+            return acceptStored(null, null).confirmed().size();
         } catch (GrantIntegrityException e) {
             throw new IllegalStateException(e.getMessage(), e);
         } finally {

@@ -12,6 +12,7 @@ import ai.labs.eddi.secrets.crypto.VaultSaltManager;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
@@ -211,6 +212,27 @@ class VaultUnboundRetirementTest {
 
         grants.writeLosesItsGuard = false;
         assertEquals(0, vault.migrateBindings().unboundLeft(), "the next start moves it");
+    }
+
+    @Test
+    @DisplayName("a row the pass could not look at is not a clean row: nothing is recorded, and the next pass re-seals it")
+    void uninspectedRowIsNotClean() throws Exception {
+        SecretReference unbound = seedUnboundSecret("unbound", "v");
+        // The store is briefly unreachable while this row's data key is read.
+        persistence.secrets.remove(TENANT + "/bound");
+        persistence.failNextFindDek = new PersistenceException("store unreachable");
+
+        var result = vault.migrateBindings();
+
+        assertEquals(1, result.unboundLeft());
+        assertNull(result.unboundRetiresAt(), "an incomplete pass must not start the countdown");
+        assertNull(persistence.meta.get(VaultUnboundRetirement.META_KEY));
+        afterTheSettlePeriod();
+        assertEquals("v", vault.resolve(unbound), "the value keeps opening");
+
+        var next = vault.migrateBindings();
+        assertEquals(0, next.unboundLeft());
+        assertNotNull(next.unboundRetiresAt());
     }
 
     @Test

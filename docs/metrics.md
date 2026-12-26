@@ -1393,9 +1393,9 @@ eddi_vault_grant_update_count_total         # allowedAgents edited without the v
 eddi_vault_delete_count_total               # Secrets deleted
 eddi_vault_errors_count_total               # Vault operation failures (store unreachable, decryption failed) — not "no such key"
 eddi_vault_reseal_failures_total            # Sealed rows a DEK rotation could not open and skipped; tag: participant
-eddi_vault_legacy_unbound_opened_count_total # Fallback attempts for values opened only through the no-AAD legacy fallback (refused ones included). Each start re-seals such values, and the vault stops opening them by itself once a start has found none left
+eddi_vault_legacy_unbound_opened_count_total # Reads and DEK rotations that needed the no-AAD legacy fallback (refused ones included). The pass at each start re-seals such values without counting here
 eddi_vault_grant_binding_tagged_count_total # Secrets whose grant lists were tagged after the fact: existing rows during the upgrade window, or an administrator's confirmation
-eddi_vault_grant_binding_refused_count_total # Reads refused because allowedAgents or allowedHosts has no valid tag (changed outside EDDI); the secret needs an administrator's confirmation
+eddi_vault_grant_binding_refused_count_total # Reads refused because allowedAgents or allowedHosts has no valid tag (changed outside EDDI). Refused attempts over time, not the current state: see grantUnverified in the secret listing for what needs review now
 eddi_vault_grant_refusals_total             # Resolutions refused under enforce because the secret's agent grant leaves out the asker or cannot be read; a missing secret is not counted
 eddi_vault_cache_hits_total                 # Resolved-secret cache hits
 eddi_vault_cache_misses_total               # Resolved-secret cache misses

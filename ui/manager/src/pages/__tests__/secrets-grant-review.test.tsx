@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { SecretsPage } from "@/pages/secrets";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
+
+const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toastMock }));
 
 function secret(keyName: string, extra: Record<string, unknown> = {}) {
   return {
@@ -21,6 +24,11 @@ function secret(keyName: string, extra: Record<string, unknown> = {}) {
 }
 
 describe("SecretsPage — a secret whose access needs review", () => {
+  beforeEach(() => {
+    toastMock.success.mockClear();
+    toastMock.error.mockClear();
+  });
+
   it("says so on the row, and one click confirms it", async () => {
     let unverified = true;
     const confirmed: string[] = [];
@@ -65,7 +73,7 @@ describe("SecretsPage — a secret whose access needs review", () => {
       http.post("*/secretstore/secrets/:tenantId/:keyName/grant/accept", () => {
         // Somebody changed the list after this page read it.
         hosts = ["elsewhere.example.net"];
-        return HttpResponse.json({ error: "changed" }, { status: 409 });
+        return HttpResponse.json({ error: "changed", conflict: "grantChanged", allowedAgents: ["*"], allowedHosts: hosts }, { status: 409 });
       }),
     );
 
@@ -73,7 +81,26 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(await screen.findByTestId("confirm-grant-changed-key"));
 
     // Still awaiting review, now with the list that is really stored.
-    expect(await screen.findByText("elsewhere.example.net")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("allowed-hosts-changed-key")).toHaveTextContent("elsewhere.example.net"),
+    );
     expect(screen.getByTestId("grant-unverified-changed-key")).toBeInTheDocument();
+  });
+
+  it("shows the vault's own instruction when no grant can be confirmed, instead of asking for another review", async () => {
+    const wayBack = "No grant can be confirmed right now. Use adopt-master-key.";
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([secret("changed-key", { grantUnverified: true })]),
+      ),
+      http.post("*/secretstore/secrets/:tenantId/:keyName/grant/accept", () =>
+        HttpResponse.json({ error: wayBack, conflict: "tagKeyUnavailable" }, { status: 409 }),
+      ),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("confirm-grant-changed-key"));
+
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining(wayBack)));
   });
 });

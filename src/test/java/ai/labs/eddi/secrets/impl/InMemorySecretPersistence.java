@@ -276,6 +276,44 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         return true;
     }
 
+    /** Runs once, at the start of the next {@link #confirmSecretGrantTags}. */
+    Runnable beforeNextConfirm;
+
+    @Override
+    public boolean confirmSecretGrantTags(String tenantId, String keyName, List<String> agentsAsRead, String agentsTagAsRead,
+                                          String newAgentsTag, List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag) {
+        Runnable hook = beforeNextConfirm;
+        beforeNextConfirm = null;
+        if (hook != null) {
+            hook.run();
+        }
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), agentsAsRead)
+                || !sameHosts(stored.getAllowedHosts(), hostsAsRead) || !Objects.equals(stored.getAllowedAgentsTag(), agentsTagAsRead)
+                || !Objects.equals(stored.getAllowedHostsTag(), hostsTagAsRead)) {
+            return false;
+        }
+        stored.setAllowedAgentsTag(newAgentsTag);
+        stored.setAllowedHostsTag(newHostsTag);
+        return true;
+    }
+
+    @Override
+    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                       List<String> allowedHosts, String allowedHostsTag) {
+        EncryptedSecret stored = secrets.get(key(tenantId, keyName));
+        if (stored == null || !sameHosts(stored.getAllowedHosts(), expectedAllowedHosts)) {
+            return false;
+        }
+        return updateSecretAllowedHosts(tenantId, keyName, allowedHosts, allowedHostsTag);
+    }
+
+    /**
+     * When set, the next {@link #findDek(String, int)} throws it — a store that is
+     * briefly unreachable.
+     */
+    RuntimeException failNextFindDek;
+
     private static boolean sameHosts(List<String> left, List<String> right) {
         return new HashSet<>(left == null ? List.<String>of() : left).equals(new HashSet<>(right == null ? List.<String>of() : right));
     }
@@ -396,6 +434,11 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     @Override
     public Optional<EncryptedDek> findDek(String tenantId, int generation) {
         findDekCalls++;
+        RuntimeException failure = failNextFindDek;
+        failNextFindDek = null;
+        if (failure != null) {
+            throw failure;
+        }
         return Optional.ofNullable(deks.get(dekKey(tenantId, generation))).map(InMemorySecretPersistence::copyOf);
     }
 

@@ -2528,7 +2528,7 @@
     "editGrant": "이 시크릿을 사용할 수 있는 에이전트 편집",
     "editGrantKey": "{{key}}의 접속 권한 편집",
     "grantUnverified": "액세스 검토 필요",
-    "grantUnverifiedHint": "이 시크릿의 허용된 에이전트 또는 대상이 EDDI 외부에서 변경되었습니다. 여기에 표시된 내용이 올바른지 확인하거나 변경할 때까지 사용되지 않습니다.",
+    "grantUnverifiedHint": "이 시크릿의 허용된 에이전트 또는 대상이 {{productName}} 외부에서 변경되었습니다. 여기에 표시된 내용이 올바른지 확인하거나 변경할 때까지 사용되지 않습니다.",
     "confirmGrant": "표시된 대로 확인",
     "confirmGrantSuccess": "\"{{key}}\"에 대한 액세스가 확인되었습니다",
     "confirmGrantChanged": "\"{{key}}\"의 액세스가 그사이 변경되어 확인되지 않았습니다. 이제 행에 저장된 내용이 표시됩니다. 다시 확인하세요.",

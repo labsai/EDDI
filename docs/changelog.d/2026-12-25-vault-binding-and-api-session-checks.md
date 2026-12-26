@@ -137,6 +137,17 @@ unverified, a store without vault metadata included.
 instead of reading "nobody", and a request whose credentials nothing resolved owns
 no session.
 
+**11. Review follow-ups.** Confirming a grant is one guarded statement over both lists
+and both tags on MongoDB and PostgreSQL (`confirmSecretGrantTags`), so one list is never
+confirmed without the other. The bulk call returns `unresolved` next to `accepted`.
+`PUT …/grant` takes `expectedAllowedHosts` and writes the host list only if it is still
+the one that was loaded; the Manager's dialog sends it. The startup pass counts a row it
+could not inspect as not confirmed, so an interrupted pass does not start the countdown
+for unbound values, and it asks for the window's deadline for every row. The MCP session
+check also covers a path-named session when the header is present, and forgets a
+session only after the endpoint has ended it. The signed-in e2e stack uses a shared key
+the new `/v1` check accepts.
+
 ### Design decisions
 
 - **Time, not membership, ends the window.** The cluster knows its live members, but a

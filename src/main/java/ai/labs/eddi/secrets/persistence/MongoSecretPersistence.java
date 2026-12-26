@@ -387,6 +387,34 @@ public class MongoSecretPersistence implements ISecretPersistence {
         }
     }
 
+    @Override
+    public boolean confirmSecretGrantTags(String tenantId, String keyName, List<String> agentsAsRead, String agentsTagAsRead,
+                                          String newAgentsTag, List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag) {
+        try {
+            // One statement over both lists and both tags: the pair is confirmed or
+            // nothing is.
+            var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName), grantEquals(agentsAsRead), hostsEqual(hostsAsRead),
+                    eq(FIELD_ALLOWED_AGENTS_TAG, agentsTagAsRead), eq(FIELD_ALLOWED_HOSTS_TAG, hostsTagAsRead));
+            var update = Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS_TAG, newAgentsTag), Updates.set(FIELD_ALLOWED_HOSTS_TAG, newHostsTag));
+            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+        } catch (MongoException e) {
+            throw new PersistenceException("Failed to confirm the grant of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
+    @Override
+    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                       List<String> allowedHosts, String allowedHostsTag) {
+        try {
+            var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName), hostsEqual(expectedAllowedHosts));
+            var update = Updates.combine(Updates.set(FIELD_ALLOWED_HOSTS, allowedHosts == null ? List.of() : allowedHosts),
+                    Updates.set(FIELD_ALLOWED_HOSTS_TAG, allowedHostsTag));
+            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+        } catch (MongoException e) {
+            throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
     /**
      * Matches a stored host list equal to {@code expected} as a set; an absent list
      * and an empty one both mean "any destination" and match each other.

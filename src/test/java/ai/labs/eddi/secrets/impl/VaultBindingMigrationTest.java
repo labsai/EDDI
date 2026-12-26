@@ -75,7 +75,9 @@ class VaultBindingMigrationTest {
     @DisplayName("values left unbound are reported with what to do, which differs once they are no longer opened")
     void leftoversSayWhatToDo() {
         String stillOpening = VaultBindingMigration.report(new BindingMigration(0, List.of(), null, 0, 2, null), false).getFirst();
-        assertTrue(stillOpening.contains("keep opening") && stillOpening.contains("rotate-dek"), stillOpening);
+        assertTrue(stillOpening.contains("could not be confirmed as bound") && stillOpening.contains("next start looks again"), stillOpening);
+        // No promise that every such row can be read, or that a rotation repairs it.
+        assertFalse(stillOpening.contains("keep opening") || stillOpening.contains("rotate-dek"), stillOpening);
 
         String refused = VaultBindingMigration.report(new BindingMigration(0, List.of(), null, 0, 2, null), true).getFirst();
         assertTrue(refused.contains("eddi.vault.accept-unbound-legacy-data=true"), refused);

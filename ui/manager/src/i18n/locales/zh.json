@@ -2528,7 +2528,7 @@
     "editGrant": "编辑哪些智能体可以使用此密钥",
     "editGrantKey": "编辑 {{key}} 的访问权限",
     "grantUnverified": "访问权限需要审核",
-    "grantUnverifiedHint": "此密钥的允许代理或允许目标已在 EDDI 之外被更改。在您确认此处显示的内容正确或进行修改之前，它不会被使用。",
+    "grantUnverifiedHint": "此密钥的允许代理或允许目标已在 {{productName}} 之外被更改。在您确认此处显示的内容正确或进行修改之前，它不会被使用。",
     "confirmGrant": "按显示内容确认",
     "confirmGrantSuccess": "已确认对“{{key}}”的访问权限",
     "confirmGrantChanged": "“{{key}}”的访问权限在此期间已被更改，未予确认。该行现在显示已存储的内容，请重新检查。",

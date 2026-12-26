@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets.impl;
 
 import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.impl.VaultSecretProvider.BindingMigration;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -52,7 +53,9 @@ public class VaultBindingMigration {
     void onStartup(@Observes StartupEvent event) {
         OrgJobs.run("startup:VaultBindingMigration.onStartup", () -> {
             if (vault.isAvailable()) {
-                Thread.ofVirtual().name("vault-binding-migration").start(this::runAndReport);
+                // The pass is deployment-wide, and it runs under the binding this startup
+                // job was given: the thread it moves to carries that binding with it.
+                Thread.ofVirtual().name("vault-binding-migration").start(OrgPropagation.wrap(this::runAndReport));
             }
         });
     }
@@ -99,12 +102,14 @@ public class VaultBindingMigration {
                     + "rows.");
         }
         if (result.unboundLeft() > 0) {
-            lines.add("[VAULT] " + result.unboundLeft() + " sealed row(s) still hold a value that is not bound to its row"
+            lines.add("[VAULT] " + result.unboundLeft() + " sealed row(s) could not be confirmed as bound to their row: a value is still "
+                    + "sealed without that binding, or a row could not be read or opened during this pass"
                     + (unboundRetired
-                            ? " and are not opened under the current setting. If they are yours, set "
+                            ? ". Values sealed without the binding are not opened under the current setting. If they are yours, set "
                                     + "eddi.vault.accept-unbound-legacy-data=true and restart; the start re-seals them."
-                            : ". They keep opening; the next start tries again, and POST /secretstore/secrets/{tenantId}/rotate-dek "
-                                    + "re-seals them as well."));
+                            : ". Nothing changes for them: the vault goes on opening values sealed without the binding, and the next "
+                                    + "start looks again. A row that cannot be opened at all stays in this count until it is stored "
+                                    + "again (a secret) or its account is reconnected (an OAuth grant)."));
         } else if (result.unboundRetiresAt() != null && !unboundRetired) {
             lines.add("[VAULT] Every sealed value is bound to its row. From " + result.unboundRetiresAt() + " a value sealed without that "
                     + "binding is no longer opened. Set eddi.vault.accept-unbound-legacy-data=false to make this independent of the "

@@ -19,6 +19,7 @@ import {
   ALL_AGENTS,
   findSecret,
   grantConflictOf,
+  hostsConflictOf,
   grantsAllAgents,
   validateAllowedHost,
   type AllowedHostProblem,
@@ -317,6 +318,9 @@ function GrantEditor({
         // Only when changed, like the description: the backend writes the list
         // whenever the field is present, and `[]` lifts the restriction.
         allowedHosts: sendHosts ? finalHosts : undefined,
+        // The host write is conditional on the list this dialog started from, in
+        // the write itself: the read above cannot see a change that lands after it.
+        expectedAllowedHosts: sendHosts ? storedHosts : undefined,
         expectedAllowedAgents: baseline,
       },
       {
@@ -330,6 +334,13 @@ function GrantEditor({
           onClose();
         },
         onError: (err) => {
+          const movedHosts = hostsConflictOf(err);
+          if (movedHosts) {
+            // Nothing was written. Show the host list as it is stored now.
+            setHostConflict(movedHosts);
+            void queryClient.invalidateQueries({ queryKey: secretKeys.list(secret.tenantId) });
+            return;
+          }
           const stale = grantConflictOf(err);
           if (stale) {
             // The grant was not written. Show what it is now and let the

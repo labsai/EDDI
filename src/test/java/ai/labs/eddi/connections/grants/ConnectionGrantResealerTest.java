@@ -20,6 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * The defect: DEK rotation re-sealed the vault's secret collection and nothing
@@ -117,12 +124,14 @@ class ConnectionGrantResealerTest {
     @Test
     @DisplayName("the binding pass rewrites only grants that hold an unbound token, on the generation they are on")
     void bindsUnboundTokensInPlace() {
+        // The store does not bump a version on this write, so writes are counted.
+        store = spy(new InMemoryConnectionGrantStore());
+        resealer = new ConnectionGrantResealer(store, meterRegistry);
         ConnectionGrant unbound = grant("jira", "alice", GEN_1, true);
         unbound.setEncryptedAccessToken("unbound:access-alice");
         unbound.setEncryptedRefreshToken("unbound:refresh-alice");
         store.upsert(unbound);
         store.upsert(grant("drive", "bob", GEN_1, true));
-        long bobVersion = stored("drive", "bob").getVersion();
 
         assertEquals(0, resealer.rebindAll(TENANT, bind()));
 
@@ -131,8 +140,10 @@ class ConnectionGrantResealerTest {
         assertEquals("bound:refresh-alice", alice.getEncryptedRefreshToken());
         assertEquals("iv-bound", alice.getAccessTokenIv());
         assertEquals(GEN_1, alice.getDekId(), "binding is not a rotation");
-        assertEquals(bobVersion, stored("drive", "bob").getVersion(), "a grant that is bound already is not written");
+        verify(store, times(1)).updateSealedTokens(any(), anyLong());
+        verify(store, never()).updateSealedTokens(argThat(grant -> "bob".equals(grant.getPrincipal())), anyLong());
         assertEquals(0, resealer.rebindAll(TENANT, bind()), "a second pass has nothing to do");
+        verify(store, times(1)).updateSealedTokens(any(), anyLong());
     }
 
     @Test

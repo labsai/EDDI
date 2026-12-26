@@ -236,8 +236,10 @@ public interface IRestSecretStore {
      * after a restore of the secrets from another copy, or a rollback to an EDDI
      * version that did not tag grant lists.
      *
-     * @return 200 with the secrets that were confirmed and the lists that now count
-     *         for each, so the caller sees what was accepted
+     * @return 200 with {@code accepted}, the secrets that were confirmed and the
+     *         lists that now count for each, and {@code unresolved}, the secrets
+     *         that needed confirming and were not because a list changed while the
+     *         call ran: those are still not handed out
      */
     @POST
     @Path("/admin/accept-stored-grants")
@@ -418,17 +420,29 @@ public interface IRestSecretStore {
      *            as it is; {@code []} or {@code ["*"]} removes the restriction.
      *            Like the grant, it needs no secret value — which is the point: the
      *            plaintext is gone by the time a host has to be added
+     * @param expectedAllowedHosts
+     *            the host list the editor loaded. When present together with
+     *            {@code allowedHosts}, the host list is written only if the stored
+     *            one is still that list (as a set; absent and empty are equal), and
+     *            the answer is 409 with the current list otherwise. Without it the
+     *            host list is written unconditionally
      */
-    record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts) {
+    record GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts,
+            List<String> expectedAllowedHosts) {
+
+        /** A grant update whose host list, if any, is written unconditionally. */
+        public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents, List<String> allowedHosts) {
+            this(allowedAgents, description, expectedAllowedAgents, allowedHosts, null);
+        }
 
         /** An unconditional grant update. */
         public GrantRequest(List<String> allowedAgents, String description) {
-            this(allowedAgents, description, null, null);
+            this(allowedAgents, description, null, null, null);
         }
 
         /** A grant update without a change to the allowed hosts. */
         public GrantRequest(List<String> allowedAgents, String description, List<String> expectedAllowedAgents) {
-            this(allowedAgents, description, expectedAllowedAgents, null);
+            this(allowedAgents, description, expectedAllowedAgents, null, null);
         }
     }
 

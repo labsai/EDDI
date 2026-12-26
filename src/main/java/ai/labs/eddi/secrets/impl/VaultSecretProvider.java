@@ -577,14 +577,36 @@ public class VaultSecretProvider implements ISecretProvider {
     @Override
     public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
             throws SecretNotFoundException, SecretProviderException {
+        return updateAllowedHosts(reference, allowedHosts, null);
+    }
+
+    @Override
+    public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+            throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
         try {
             List<String> hosts = allowedHosts == null ? List.of() : List.copyOf(allowedHosts);
             // No DEK, no read of the value: the signature cannot touch it, as with
             // updateGrant. The row is read first only to answer with its other fields.
             var existingOpt = persistence.findSecret(reference.tenantId(), reference.keyName());
-            if (existingOpt.isEmpty() || !persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts,
-                    grantGuard.hostsTag(reference.tenantId(), reference.keyName(), hosts))) {
+            if (existingOpt.isEmpty()) {
+                throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            }
+            String hostsTag = grantGuard.hostsTag(reference.tenantId(), reference.keyName(), hosts);
+            if (expectedAllowedHosts != null) {
+                // The precondition is part of the write: a host somebody removed since
+                // the caller read the list must not be put back by this one.
+                if (!persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(), expectedAllowedHosts, hosts,
+                        hostsTag)) {
+                    var now = persistence.findSecret(reference.tenantId(), reference.keyName());
+                    if (now.isEmpty()) {
+                        throw new SecretNotFoundException("Secret not found: " + describe(reference));
+                    }
+                    throw new HostsConflictException("The allowed hosts of " + describe(reference)
+                            + " were changed by somebody else since they were read; nothing was written. Review the current list and apply "
+                            + "the edit again.", now.get().getAllowedHosts());
+                }
+            } else if (!persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts, hostsTag)) {
                 throw new SecretNotFoundException("Secret not found: " + describe(reference));
             }
             EncryptedSecret existing = existingOpt.get();
@@ -759,18 +781,23 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public List<SecretMetadata> acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+    public StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
         ensureAvailable();
         try {
-            List<SecretMetadata> accepted = new ArrayList<>();
-            for (VaultGrantGuard.Unverified row : grantGuard.acceptStored(tenantId, keyName)) {
-                persistence.findSecret(row.tenantId(), row.keyName()).map(VaultSecretProvider::metadataOf).ifPresent(accepted::add);
-            }
-            return accepted;
+            VaultGrantGuard.Confirmed result = grantGuard.acceptStored(tenantId, keyName);
+            return new StoredGrantConfirmations(storedMetadataOf(result.confirmed()), storedMetadataOf(result.unresolved()));
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not confirm the stored grants", e);
         }
+    }
+
+    private List<SecretMetadata> storedMetadataOf(List<VaultGrantGuard.Unverified> rows) {
+        List<SecretMetadata> metadata = new ArrayList<>();
+        for (VaultGrantGuard.Unverified row : rows) {
+            persistence.findSecret(row.tenantId(), row.keyName()).map(VaultSecretProvider::metadataOf).ifPresent(metadata::add);
+        }
+        return metadata;
     }
 
     @Override
@@ -804,8 +831,9 @@ public class VaultSecretProvider implements ISecretProvider {
      * @param unboundResealed
      *            values re-sealed bound to their row by this pass
      * @param unboundLeft
-     *            values still sealed without binding (could not be re-sealed, or
-     *            the operator's setting refuses to open them)
+     *            rows this pass cannot call bound: still sealed without binding
+     *            (not re-sealed, or the operator's setting refuses to open them),
+     *            or not inspected because the store or a value failed
      * @param unboundRetiresAt
      *            from when unbound values are no longer opened; null when the
      *            operator's setting decides, or values are still left
@@ -862,8 +890,14 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     private enum Rebind {
-        /** Bound already, or not openable at all — neither is this pass's business. */
-        NOTHING, RESEALED, LEFT
+        /**
+         * Bound already, or proven unreadable in both forms: not this pass's business.
+         */
+        NOTHING,
+        /** Was unbound and is bound now. */
+        RESEALED,
+        /** Still unbound, or could not be looked at: the pass is not clean. */
+        LEFT
     }
 
     /**
@@ -901,9 +935,24 @@ public class VaultSecretProvider implements ISecretProvider {
                     }
                 }).orElse(Rebind.NOTHING);
             }
-        } catch (SecretProviderException | RuntimeException e) {
-            return Rebind.NOTHING;
+        } catch (SecretProviderException e) {
+            // The data key could not be had. If the store failed, the row was not looked
+            // at, and a row that was not looked at is not a clean row: counting it as
+            // one would let this pass announce that nothing unbound is left. A key that
+            // is there and does not open is the other case: unreadable before this pass.
+            return causedByStore(e) ? Rebind.LEFT : Rebind.NOTHING;
+        } catch (RuntimeException e) {
+            return Rebind.LEFT;
         }
+    }
+
+    private static boolean causedByStore(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof PersistenceException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

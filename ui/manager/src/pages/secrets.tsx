@@ -749,7 +749,7 @@ export function SecretsPage() {
                           <span className="whitespace-normal text-muted-foreground">
                             {t(
                               "secrets.grantUnverifiedHint",
-                              "The allowed agents or destinations of this secret were changed outside EDDI. It is not used until you confirm that what is shown here is right, or change it.",
+                              "The allowed agents or destinations of this secret were changed outside {{productName}}. It is not used until you confirm that what is shown here is right, or change it.",
                             )}
                           </span>
                           <button

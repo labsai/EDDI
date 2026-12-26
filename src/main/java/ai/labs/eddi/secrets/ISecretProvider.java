@@ -580,15 +580,43 @@ public interface ISecretProvider {
      *            the tenant, or {@code null} for every tenant
      * @param keyName
      *            one key of {@code tenantId}, or {@code null} for all of its keys
-     * @return the metadata of every secret whose grant was confirmed by this call;
-     *         empty when none needed it. A secret whose lists changed while it was
-     *         being confirmed is not among them, and stays unconfirmed
+     * @return the secrets whose grant was confirmed by this call, and those that
+     *         needed it and could not be confirmed because a list changed while the
+     *         call ran
      * @throws GrantIntegrityException
      *             when no grant can be confirmed at all right now, with the way
      *             back
      */
-    default List<SecretMetadata> acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
-        return List.of();
+    default StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+        return new StoredGrantConfirmations(List.of(), List.of());
+    }
+
+    /**
+     * What a confirmation of several stored grants did.
+     *
+     * @param confirmed
+     *            the secrets whose grant was confirmed by this call
+     * @param unresolved
+     *            the secrets that needed confirming and were not: a list changed
+     *            while the call ran. They are still not handed out
+     */
+    record StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved) {
+    }
+
+    /**
+     * {@link #updateAllowedHosts(SecretReference, List)} guarded on the host list
+     * the caller last saw.
+     *
+     * @param expectedAllowedHosts
+     *            the list the caller read, compared as a set with absent and empty
+     *            equal; {@code null} applies the update unconditionally
+     * @throws HostsConflictException
+     *             if the host list is no longer {@code expectedAllowedHosts};
+     *             nothing was written
+     */
+    default SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+            throws SecretNotFoundException, SecretProviderException {
+        return updateAllowedHosts(reference, allowedHosts);
     }
 
     /** What an administrator was shown when confirming one secret's grant. */
@@ -651,6 +679,23 @@ public interface ISecretProvider {
     class GrantIntegrityException extends SecretProviderException {
         public GrantIntegrityException(String message) {
             super(message);
+        }
+    }
+
+    /**
+     * A conditional host-list update found the list already changed by somebody
+     * else. Carries the list as it now stands.
+     */
+    class HostsConflictException extends SecretProviderException {
+        private final List<String> currentAllowedHosts;
+
+        public HostsConflictException(String message, List<String> currentAllowedHosts) {
+            super(message);
+            this.currentAllowedHosts = currentAllowedHosts == null ? List.of() : List.copyOf(currentAllowedHosts);
+        }
+
+        public List<String> getCurrentAllowedHosts() {
+            return currentAllowedHosts;
         }
     }
 

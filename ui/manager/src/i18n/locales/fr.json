@@ -2556,7 +2556,7 @@
     "editGrant": "Modifier les agents autorisés à utiliser ce secret",
     "editGrantKey": "Modifier l’accès de {{key}}",
     "grantUnverified": "L’accès doit être vérifié",
-    "grantUnverifiedHint": "Les agents ou les destinations autorisés de ce secret ont été modifiés en dehors d’EDDI. Il ne sera pas utilisé tant que vous n’aurez pas confirmé que ce qui est affiché ici est correct, ou que vous ne l’aurez pas modifié.",
+    "grantUnverifiedHint": "Les agents ou les destinations autorisés de ce secret ont été modifiés en dehors d’{{productName}}. Il ne sera pas utilisé tant que vous n’aurez pas confirmé que ce qui est affiché ici est correct, ou que vous ne l’aurez pas modifié.",
     "confirmGrant": "Confirmer tel qu’affiché",
     "confirmGrantSuccess": "Accès à « {{key}} » confirmé",
     "confirmGrantChanged": "L’accès de « {{key}} » a été modifié entre-temps et n’a pas été confirmé. La ligne affiche maintenant ce qui est enregistré : vérifiez-le à nouveau.",

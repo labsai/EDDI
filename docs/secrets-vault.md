@@ -567,14 +567,20 @@ leave the tags valid.
   looked at as the body (`{"allowedAgents": […], "allowedHosts": […]}`). The grant is
   confirmed only if those are still the stored lists; if they changed meanwhile the
   answer is `409` with the lists as they are now and nothing is confirmed. If the lists
-  are not right, change them with `PUT …/grant` as usual. A save confirms **the lists
+  are not right, change them with `PUT …/grant` as usual. Send `expectedAllowedHosts`
+  (the host list you loaded) with `allowedHosts` and the hosts are written only if the
+  stored list is still that one (`409` with the current list otherwise), as
+  `expectedAllowedAgents` does for the agents. A save confirms **the lists
   it carries and no other**: a request that sends only `allowedAgents` leaves a changed
   `allowedHosts` awaiting confirmation, and the answer says so (`grantUnverified` and a
   note naming the call). The Manager's access dialog shows both lists and sends both
   for such a secret, so one save there settles it. After restoring the secrets from
   another copy, `POST /secretstore/secrets/admin/accept-stored-grants` confirms every
-  secret in one call and returns the lists that now count, so you can read through
-  them.
+  secret in one call and returns the lists that now count (`accepted`), so you can
+  read through them, and separately the secrets it could not confirm because a list
+  changed while it ran (`unresolved`): those are still not handed out and need
+  confirming one by one. A confirmation is one decision on both lists: either the
+  stored pair is the pair that was reviewed and both are confirmed, or neither is.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
   is damaged, missing, or does not open with the node's master key), tagged secrets are
   refused, the listing still works and marks them, and the confirm calls answer `409`
@@ -685,9 +691,12 @@ that record". An explicit value wins:
   state that cannot be undone from the database. Set it once the startup log has
   reported that every sealed value is bound.
 
-Every attempt that needed the unbound form, secret or sealed data, is counted in
-`eddi_vault_legacy_unbound_opened_count_total` (Micrometer name
-`eddi.vault.legacy.unbound.opened.count`), refused ones included.
+A read or a DEK rotation that needed the unbound form, secret or sealed data, is counted
+in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name
+`eddi.vault.legacy.unbound.opened.count`), refused ones included. The pass at each
+start is not counted there: it reports what it re-sealed, and what it could not confirm
+as bound, in the startup log. A row it could not read or open counts as not confirmed,
+so an interrupted pass never starts the countdown.
 
 **One generation per row.** A grant stores both tokens under a single `dekId`. They
 are now sealed in one call (`sealAll`), against one active-DEK lookup. Sealed one

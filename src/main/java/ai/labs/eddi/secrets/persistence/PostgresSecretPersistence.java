@@ -479,6 +479,64 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         }
     }
 
+    @Override
+    public boolean confirmSecretGrantTags(String tenantId, String keyName, List<String> agentsAsRead, String agentsTagAsRead,
+                                          String newAgentsTag, List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag) {
+        ensureSchema();
+        boolean allAgents = SecretMetadata.grantsAllAgents(agentsAsRead);
+        boolean anyHost = hostsAsRead == null || hostsAsRead.isEmpty();
+        // One statement over both lists and both tags: the pair is confirmed or
+        // nothing is.
+        String sql = "UPDATE secret_vault_secrets SET allowed_agents_tag = ?, allowed_hosts_tag = ? WHERE tenant_id = ? AND key_name = ?"
+                + " AND allowed_agents_tag IS NOT DISTINCT FROM ? AND allowed_hosts_tag IS NOT DISTINCT FROM ? AND "
+                + (allAgents ? AGENTS_WILDCARD_CONDITION : AGENTS_LIST_CONDITION) + " AND " + (anyHost ? HOSTS_OPEN_CONDITION : HOSTS_LIST_CONDITION);
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, newAgentsTag);
+            ps.setString(2, newHostsTag);
+            ps.setString(3, tenantId);
+            ps.setString(4, keyName);
+            ps.setString(5, agentsTagAsRead);
+            ps.setString(6, hostsTagAsRead);
+            int next = 7;
+            if (!allAgents) {
+                String expected = MAPPER.writeValueAsString(agentsAsRead);
+                ps.setString(next++, expected);
+                ps.setString(next++, expected);
+            }
+            if (!anyHost) {
+                String expected = MAPPER.writeValueAsString(hostsAsRead);
+                ps.setString(next++, expected);
+                ps.setString(next, expected);
+            }
+            return ps.executeUpdate() == 1;
+        } catch (Exception e) {
+            throw new PersistenceException("Failed to confirm the grant of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
+    @Override
+    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                       List<String> allowedHosts, String allowedHostsTag) {
+        ensureSchema();
+        boolean anyHost = expectedAllowedHosts == null || expectedAllowedHosts.isEmpty();
+        String sql = "UPDATE secret_vault_secrets SET allowed_hosts = ?::jsonb, allowed_hosts_tag = ? WHERE tenant_id = ? AND key_name = ? AND "
+                + (anyHost ? HOSTS_OPEN_CONDITION : HOSTS_LIST_CONDITION);
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, MAPPER.writeValueAsString(allowedHosts == null ? List.of() : allowedHosts));
+            ps.setString(2, allowedHostsTag);
+            ps.setString(3, tenantId);
+            ps.setString(4, keyName);
+            if (!anyHost) {
+                String expected = MAPPER.writeValueAsString(expectedAllowedHosts);
+                ps.setString(5, expected);
+                ps.setString(6, expected);
+            }
+            return ps.executeUpdate() == 1;
+        } catch (Exception e) {
+            throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
+        }
+    }
+
     /** The JSON for an allowed-hosts column: SQL NULL for "not supplied". */
     private static String hostsJson(List<String> allowedHosts) throws Exception {
         return allowedHosts == null ? null : MAPPER.writeValueAsString(allowedHosts);

@@ -130,6 +130,7 @@ export function useUpdateSecretGrant() {
       description?: string;
       allowedHosts?: string[];
       expectedAllowedAgents?: string[];
+      expectedAllowedHosts?: string[];
     }) => updateSecretGrant(args),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: secretKeys.list(vars.tenantId) });

@@ -216,13 +216,13 @@ class VaultGrantBindingTest {
             // The administrator can still look at it.
             assertEquals(List.of("agent-a"), vault.getStoredMetadata(KEY).allowedAgents());
 
-            var accepted = vault.acceptStoredGrants(TENANT, KEY.keyName());
+            var accepted = vault.acceptStoredGrants(TENANT, KEY.keyName()).confirmed();
 
             assertEquals(1, accepted.size());
             assertEquals(List.of("api.example.com"), accepted.getFirst().allowedHosts());
             assertEquals("s3cret", vault.resolve(KEY));
             assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
-            assertEquals(List.of(), vault.acceptStoredGrants(null, null), "nothing is left to confirm");
+            assertEquals(List.of(), vault.acceptStoredGrants(null, null).confirmed(), "nothing is left to confirm");
         }
 
         @Test
@@ -249,10 +249,67 @@ class VaultGrantBindingTest {
         void confirmLosesToAConcurrentChange() throws Exception {
             afterTheWindow();
             var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
-            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
+            persistence.beforeNextConfirm = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
 
             assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
             assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("confirming is one decision on both lists: if the other list changes meanwhile, neither tag is written")
+        void confirmCoversBothLists() throws Exception {
+            afterTheWindow();
+            // Only the agent list awaits confirmation; the host list is tagged.
+            vault.updateAllowedHosts(KEY, List.of("api.example.com"));
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            // A regular edit of the host list, with its own valid tag, lands after the
+            // comparison.
+            persistence.beforeNextConfirm = () -> {
+                try {
+                    node().updateAllowedHosts(KEY, List.of("elsewhere.example.net"));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown),
+                    "the pair that was shown is not stored any more");
+            assertNull(row().getAllowedAgentsTag(), "the agent list was not confirmed on its own");
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("a pass that runs past the end of the window does not tag what it reads after it")
+        void passStopsTaggingWhenTheWindowCloses() throws Exception {
+            vault.store(new SecretReference(TENANT, "second"), "v", null, List.of("*"), null);
+            persistence.stripTags(TENANT, "second");
+            // The window closes while the first row is being tagged.
+            persistence.beforeNextBindTag = VaultGrantBindingTest.this::afterTheWindow;
+
+            var result = vault.migrateBindings();
+
+            assertEquals(1, result.grantsTagged());
+            assertEquals(1, result.grantsRefused().size(), "the row read after the deadline is refused, not tagged");
+        }
+
+        @Test
+        @DisplayName("a host edit that names the list it was loaded as does not put back a host removed meanwhile")
+        void hostEditIsConditional() throws Exception {
+            vault.resolve(KEY);
+            vault.updateAllowedHosts(KEY, List.of("api.example.com", "old.example.com"));
+            // Somebody narrows the list; an editor that loaded the wider one saves it back.
+            node().updateAllowedHosts(KEY, List.of("api.example.com"));
+
+            var conflict = assertThrows(ISecretProvider.HostsConflictException.class,
+                    () -> vault.updateAllowedHosts(KEY, List.of("api.example.com", "old.example.com"),
+                            List.of("old.example.com", "api.example.com")));
+
+            assertEquals(List.of("api.example.com"), conflict.getCurrentAllowedHosts());
+            assertEquals(List.of("api.example.com"), vault.getStoredMetadata(KEY).allowedHosts());
+            // With the list as it is now, the write goes through and is tagged.
+            vault.updateAllowedHosts(KEY, List.of("api.example.com", "eu.example.com"), List.of("api.example.com"));
+            afterTheWindow();
+            assertEquals(List.of("api.example.com", "eu.example.com"), vault.getMetadata(KEY).allowedHosts());
         }
 
         @Test
@@ -295,9 +352,13 @@ class VaultGrantBindingTest {
 
             afterTheWindow();
             persistence.stored(TENANT, KEY.keyName()).setAllowedHostsTag(null);
-            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-y"));
+            persistence.beforeNextConfirm = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-y"));
 
-            assertEquals(List.of(), vault.acceptStoredGrants(TENANT, KEY.keyName()), "the administrator did not see agent-y");
+            var result = vault.acceptStoredGrants(null, null);
+            assertEquals(List.of(), result.confirmed(), "the administrator did not see agent-y");
+            // And it is said: the call did not settle this secret.
+            assertEquals(List.of(KEY.keyName()), result.unresolved().stream().map(metadata -> metadata.keyName()).toList());
+            assertEquals(List.of("agent-y"), result.unresolved().getFirst().allowedAgents());
             assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
         }
 
@@ -525,7 +586,9 @@ class VaultGrantBindingTest {
 
             assertRefused(vault);
 
-            assertEquals(2, vault.acceptStoredGrants(null, null).size());
+            var all = vault.acceptStoredGrants(null, null);
+            assertEquals(2, all.confirmed().size());
+            assertEquals(List.of(), all.unresolved());
             assertEquals("s3cret", vault.resolve(KEY));
             assertEquals("v2", vault.resolve(new SecretReference("other-tenant", "k")));
         }

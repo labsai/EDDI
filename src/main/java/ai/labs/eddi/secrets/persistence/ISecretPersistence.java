@@ -275,6 +275,37 @@ public interface ISecretPersistence {
                                String newTag);
 
     /**
+     * Gives both grant lists of a secret their tags in <b>one</b> statement — an
+     * administrator's confirmation of the pair of lists they were shown.
+     * <p>
+     * Guarded on all four things that were read: both lists must still mean what
+     * they meant and both tags must still be what they were. So the confirmation is
+     * one decision: either the stored pair is the pair that was looked at and both
+     * tags are written, or nothing is. Two guarded writes, one per list, could
+     * leave one list confirmed and the other refused.
+     *
+     * @return whether the two tags were written
+     * @throws PersistenceException
+     *             if the write fails
+     */
+    boolean confirmSecretGrantTags(String tenantId, String keyName, List<String> agentsAsRead, String agentsTagAsRead, String newAgentsTag,
+                                   List<String> hostsAsRead, String hostsTagAsRead, String newHostsTag);
+
+    /**
+     * {@link #updateSecretAllowedHosts} guarded on the host list the caller last
+     * saw, compared as a set with absent and empty equal — the host-list twin of
+     * {@link #updateSecretGrantIfUnchanged}. An editor that sends back the list it
+     * loaded must not put back a host somebody removed meanwhile.
+     *
+     * @return false if the row does not exist or its host list is no longer
+     *         {@code expectedAllowedHosts}; nothing was written
+     * @throws PersistenceException
+     *             if the write fails
+     */
+    boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts, List<String> allowedHosts,
+                                                String allowedHostsTag);
+
+    /**
      * Records that a secret was just resolved, writing {@code lastAccessedAt} and
      * nothing else.
      * <p>

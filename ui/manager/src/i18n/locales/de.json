@@ -2528,7 +2528,7 @@
     "editGrant": "Bearbeiten, welche Agenten dieses Secret verwenden dürfen",
     "editGrantKey": "Zugriff für {{key}} bearbeiten",
     "grantUnverified": "Zugriff muss geprüft werden",
-    "grantUnverifiedHint": "Die erlaubten Agenten oder Ziele dieses Secrets wurden außerhalb von EDDI geändert. Es wird erst wieder verwendet, wenn Sie bestätigen, dass die Angaben hier stimmen, oder sie ändern.",
+    "grantUnverifiedHint": "Die erlaubten Agenten oder Ziele dieses Secrets wurden außerhalb von {{productName}} geändert. Es wird erst wieder verwendet, wenn Sie bestätigen, dass die Angaben hier stimmen, oder sie ändern.",
     "confirmGrant": "Wie angezeigt bestätigen",
     "confirmGrantSuccess": "Zugriff auf „{{key}}“ bestätigt",
     "confirmGrantChanged": "Der Zugriff auf „{{key}}“ wurde zwischenzeitlich geändert und nicht bestätigt. Die Zeile zeigt jetzt den gespeicherten Stand: Bitte erneut prüfen.",

@@ -2570,7 +2570,7 @@
     "editGrant": "Edit which agents may use this secret",
     "editGrantKey": "Edit access for {{key}}",
     "grantUnverified": "Access needs review",
-    "grantUnverifiedHint": "The allowed agents or destinations of this secret were changed outside EDDI. It is not used until you confirm that what is shown here is right, or change it.",
+    "grantUnverifiedHint": "The allowed agents or destinations of this secret were changed outside {{productName}}. It is not used until you confirm that what is shown here is right, or change it.",
     "confirmGrant": "Confirm as shown",
     "confirmGrantSuccess": "Access to \"{{key}}\" confirmed",
     "confirmGrantChanged": "The access of \"{{key}}\" was changed in the meantime and was not confirmed. The row now shows what is stored: check it again.",
