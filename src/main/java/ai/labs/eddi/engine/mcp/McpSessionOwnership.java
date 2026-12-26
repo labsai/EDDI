@@ -115,9 +115,42 @@ public class McpSessionOwnership {
             context.next();
             return;
         }
-        String caller = principalOf(context);
+        if (context.user() instanceof QuarkusHttpUser user) {
+            proceed(context, principalOf(user.getSecurityIdentity()));
+            return;
+        }
+        // No identity on the request yet: authentication is lazy, or the request is
+        // unsigned. The deferred identity is resolved rather than read as "nobody",
+        // or every signed caller would be the same anonymous owner.
+        QuarkusHttpUser.getSecurityIdentity(context, null).subscribe().with(identity -> {
+            if (identity == null && context.request().getHeader("Authorization") != null) {
+                // Credentials that nothing has resolved: not an owner, and not anonymous.
+                proceed(context, null);
+            } else {
+                proceed(context, principalOf(identity));
+            }
+        }, context::fail);
+    }
+
+    /**
+     * @param caller
+     *            the principal name, {@link #ANONYMOUS} for an unsigned request, or
+     *            null when the request carries credentials nobody resolved: such a
+     *            request owns nothing and opens nothing this filter records
+     */
+    private void proceed(RoutingContext context, String caller) {
+        String path = context.normalizedPath();
         String session = context.request().getHeader(SESSION_HEADER);
         boolean named = session != null && !session.isBlank();
+        if (caller == null) {
+            String claimed = named ? session : legacySession(path);
+            if (claimed != null) {
+                refuse(context, claimed, "an unresolved caller", false);
+                return;
+            }
+            context.next();
+            return;
+        }
         if (named && !isOwner(session, caller, false)) {
             refuse(context, session, caller, owners.getIfPresent(session) != null);
             return;
@@ -182,14 +215,12 @@ public class McpSessionOwnership {
     }
 
     /**
-     * The principal name of the request, {@link #ANONYMOUS} when nobody signed it.
+     * The principal name of {@code identity}, {@link #ANONYMOUS} when nobody
+     * signed.
      */
-    static String principalOf(RoutingContext context) {
-        if (context.user() instanceof QuarkusHttpUser user) {
-            SecurityIdentity identity = user.getSecurityIdentity();
-            if (identity != null && !identity.isAnonymous() && identity.getPrincipal() != null && identity.getPrincipal().getName() != null) {
-                return identity.getPrincipal().getName();
-            }
+    static String principalOf(SecurityIdentity identity) {
+        if (identity != null && !identity.isAnonymous() && identity.getPrincipal() != null && identity.getPrincipal().getName() != null) {
+            return identity.getPrincipal().getName();
         }
         return ANONYMOUS;
     }
