@@ -525,8 +525,11 @@ public class GroupLifecycleOps {
                     try {
                         ask.call();
                     } catch (IConversationService.ConversationHistoryAudienceException e) {
-                        memberConversationId[0] = groupConversationService.replaceFollowUpConversation(gc, memberAgentId, displayName,
-                                privateConvId, context, pendingMarks);
+                        // Its start can run a model too: under the same credential rule.
+                        final String refusedConversationId = memberConversationId[0];
+                        memberConversationId[0] = CallerIdentityContext.withCredentialsWithheldIf(withhold,
+                                () -> groupConversationService.replaceFollowUpConversation(followUpGc, memberAgentId, displayName,
+                                        refusedConversationId, context, pendingMarks));
                         inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
                         ask.call();
                     }

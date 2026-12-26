@@ -52,6 +52,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1400,6 +1401,24 @@ class MemberTurnExecutorTest {
         assertEquals(Map.of(AGENT_A, "conv-1", AGENT_A + ":conv-old", "conv-old"), gc.getMemberConversationIds());
         assertEquals(0.30, gc.getMemberCosts().get(AGENT_A + ":conv-old"));
         assertEquals(0.35, gc.getTotalCost(), 1e-9);
+    }
+
+    @Test
+    void replaceForFollowUp_keepsTheEarlierConversationAndGivesTheFilesAgain() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, a);
+        var executor = executorWithEarlierConversation(conversationService, facade, gc);
+        var context = new HashMap<String, Context>();
+
+        assertEquals("conv-1", executor.replaceForFollowUp(gc, member(), "conv-old", context, new ArrayList<>()));
+
+        assertTrue(context.containsKey("attachment_0"));
+        assertEquals(Map.of(AGENT_A, "conv-1", AGENT_A + ":conv-old", "conv-old"), gc.getMemberConversationIds());
+        assertEquals(0.30, gc.getMemberCosts().get(AGENT_A + ":conv-old"));
+        assertFalse(gc.getMemberCosts().containsKey(AGENT_A), "the fresh one starts from nothing");
     }
 
     /** The person joins while the turn waits: refused later, continued the same. */

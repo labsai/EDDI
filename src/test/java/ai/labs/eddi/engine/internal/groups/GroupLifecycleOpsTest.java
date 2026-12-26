@@ -27,6 +27,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
@@ -1478,6 +1479,28 @@ class GroupLifecycleOpsTest {
 
         assertEquals(Set.of("gc-1"), sent[0].getHistoryAudience());
         assertEquals("the answer", gc.getTranscript().getLast().content());
+    }
+
+    /**
+     * The start of the fresh conversation can call a model as well, so the group's
+     * rule on the asking person's credentials holds for it too.
+     */
+    @Test
+    void followUp_startsTheFreshConversationUnderTheGroupsCredentialRule() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.releasesCallerTokensOutsideLeg(any())).thenReturn(false);
+        var withheld = new AtomicReference<Boolean>();
+        when(followUpFacade.replaceFollowUpConversation(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            withheld.set(CallerIdentityContext.isCredentialsWithheld());
+            return "fresh-conv";
+        });
+        doThrow(new IConversationService.ConversationHistoryAudienceException("member-conv"))
+                .when(followUpConversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertEquals(Boolean.TRUE, withheld.get());
     }
 
     /** A conversation a member no longer uses is not somebody to ask. */
