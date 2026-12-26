@@ -339,17 +339,34 @@ export function SecretsPage() {
   /* A secret whose allowed agents or hosts were changed outside EDDI is not
      handed out until an administrator confirms what the row shows. */
   const handleAcceptGrant = useCallback(
-    (keyName: string) => {
+    (secret: SecretMetadata) => {
+      const keyName = secret.keyName;
       acceptGrantMut.mutate(
-        { tenantId, keyName },
+        // The lists of the row, so only what is on screen gets confirmed.
         {
-          onSuccess: () =>
+          tenantId,
+          keyName,
+          allowedAgents: secret.allowedAgents ?? [],
+          allowedHosts: secret.allowedHosts ?? [],
+        },
+        {
+          onSuccess: (outcome) => {
+            if (outcome === "changed") {
+              toast.error(
+                t("secrets.confirmGrantChanged", {
+                  key: keyName,
+                  defaultValue: `The access of "${keyName}" was changed in the meantime and was not confirmed. The row now shows what is stored: check it again.`,
+                }),
+              );
+              return;
+            }
             toast.success(
               t("secrets.confirmGrantSuccess", {
                 key: keyName,
                 defaultValue: `Access to "${keyName}" confirmed`,
               }),
-            ),
+            );
+          },
           onError: (err) => toast.error(secretsErrorMessage(err)),
         },
       );
@@ -737,7 +754,7 @@ export function SecretsPage() {
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleAcceptGrant(s.keyName)}
+                            onClick={() => handleAcceptGrant(s)}
                             disabled={acceptGrantMut.isPending}
                             className="self-start rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
                             data-testid={`confirm-grant-${s.keyName}`}

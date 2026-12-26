@@ -226,6 +226,36 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("confirming what was shown confirms only that: a list that is no longer the one shown is refused, and nothing is tagged")
+        void confirmOnlyWhatWasShown() throws Exception {
+            afterTheWindow();
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertNull(row().getAllowedHostsTag());
+            assertRefused(vault);
+
+            // Shown as it is stored now, in another spelling of the same lists.
+            var current = new ISecretProvider.ShownGrant(List.of("agent-a", "agent-a"), List.of());
+            assertEquals(ISecretProvider.GrantAcceptance.ACCEPTED, vault.acceptStoredGrant(KEY, current));
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM, vault.acceptStoredGrant(KEY, current));
+            assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vault.acceptStoredGrant(new SecretReference(TENANT, "no-such"), null));
+        }
+
+        @Test
+        @DisplayName("a list that changes between the comparison and the write is not confirmed unseen")
+        void confirmLosesToAConcurrentChange() throws Exception {
+            afterTheWindow();
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertRefused(vault);
+        }
+
+        @Test
         @DisplayName("after the window, replacing both lists through the normal edits repairs it too")
         void editingRepairs() throws Exception {
             afterTheWindow();
@@ -253,6 +283,22 @@ class VaultGrantBindingTest {
 
             assertEquals(List.of("agent-z"), vault.getMetadata(KEY).allowedAgents());
             assertEquals("s3cret", vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("a row whose tagging lost its race is not reported as tagged or accepted, and stays refused")
+        void lostRaceIsNotReported() throws Exception {
+            // Inside the window: something that writes no tags changes the list between
+            // the pass's read and its guarded write.
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-x"));
+            assertEquals(0, vault.migrateBindings().grantsTagged(), "the agent list was not the one the tag was made for");
+
+            afterTheWindow();
+            persistence.stored(TENANT, KEY.keyName()).setAllowedHostsTag(null);
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-y"));
+
+            assertEquals(List.of(), vault.acceptStoredGrants(TENANT, KEY.keyName()), "the administrator did not see agent-y");
+            assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
         }
 
         @Test
@@ -401,6 +447,42 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("removing the record and the tag key together does not open a new window either: the rows still carry tags")
+        void removedRecordAndKeyDoNotReopen() throws Exception {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.meta.remove("vault-checksum-key");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            VaultSecretProvider restarted = node();
+
+            assertThrows(GrantIntegrityException.class, () -> restarted.resolve(KEY));
+            assertThrows(GrantIntegrityException.class, () -> restarted.getMetadata(KEY));
+            assertEquals(Set.of(KEY.keyName()), restarted.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("removing the record and damaging the tag key refuses a tagged row, and says how to get back")
+        void removedRecordAndDamagedKeyRefuse() throws Exception {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.meta.put("vault-checksum-key", "not-a-wrapped-key");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            VaultSecretProvider restarted = node();
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> restarted.resolve(KEY));
+            assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+            // The administrator's views keep working, and mark the secret.
+            assertEquals(List.of("agent-a"), restarted.getStoredMetadata(KEY).allowedAgents());
+            assertEquals(Set.of(KEY.keyName()), restarted.unverifiedGrantKeys(TENANT));
+            assertTrue(restarted.isGrantUnverified(KEY));
+            GrantIntegrityException notAccepted = assertThrows(GrantIntegrityException.class,
+                    () -> restarted.acceptStoredGrants(TENANT, KEY.keyName()));
+            assertTrue(notAccepted.getMessage().contains("adopt-master-key"), notAccepted.getMessage());
+        }
+
+        @Test
         @DisplayName("a running node notices a store put back from before the upgrade and tags it, without a restart")
         void restoredOlderStoreIsMigratedAgain() throws Exception {
             afterTheWindow();
@@ -466,6 +548,34 @@ class VaultGrantBindingTest {
     @Nested
     @DisplayName("a store that cannot keep the record")
     class NoMetadata {
+
+        /** A node that has started but not yet looked at the record. */
+        private VaultSecretProvider nodeOnAStoreThatLostItsMetadata() {
+            VaultSecretProvider fresh = node();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.noMetadata = true;
+            return fresh;
+        }
+
+        @Test
+        @DisplayName("under enforce a store that cannot keep the record hands nothing out unverified")
+        void enforceRefusesWithoutMetadata() throws Exception {
+            VaultSecretProvider fresh = nodeOnAStoreThatLostItsMetadata();
+            fresh.grantBinding = "enforce";
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
+            assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("without a record or a key, a row that carries tags is not passed as 'never tagged'")
+        void taggedRowIsNotPassedAsUntagged() throws Exception {
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+            VaultSecretProvider fresh = nodeOnAStoreThatLostItsMetadata();
+
+            assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
+            assertTrue(fresh.isGrantUnverified(KEY));
+        }
 
         @Test
         @DisplayName("an existing secret keeps resolving: where nothing can be recorded, nothing is refused")

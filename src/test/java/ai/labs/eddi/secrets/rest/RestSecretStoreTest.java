@@ -172,6 +172,34 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @DisplayName("saving the agent list confirms nothing the request did not carry, and says what is still open")
+    void updateGrant_doesNotConfirmTheListItDidNotSend() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+        when(secretProvider.isGrantUnverified(any(SecretReference.class))).thenReturn(true);
+
+        Response resp = rest.updateGrant("default", "llm-api-key", false, new IRestSecretStore.GrantRequest(List.of("agentOne"), null));
+
+        assertEquals(200, resp.getStatus());
+        verify(secretProvider, never()).acceptStoredGrants(any(), any());
+        verify(secretProvider, never()).updateAllowedHosts(any(), any());
+        Map<String, Object> body = entityOf(resp);
+        assertEquals(Boolean.TRUE, body.get("grantUnverified"));
+        assertTrue(String.valueOf(body.get("grantUnverifiedNote")).contains("/grant/accept"), String.valueOf(body));
+    }
+
+    @Test
+    @DisplayName("a grant save on a verified secret carries no such mark")
+    void updateGrant_noMarkWhenVerified() throws Exception {
+        givenSecretGrantedTo(List.of("agentOne"));
+
+        Map<String, Object> body = entityOf(rest.updateGrant("default", "llm-api-key", false,
+                new IRestSecretStore.GrantRequest(List.of("agentOne"), null)));
+
+        assertFalse(body.containsKey("grantUnverified"));
+        assertFalse(body.containsKey("grantUnverifiedNote"));
+    }
+
+    @Test
     void updateGrant_tightens() throws Exception {
         givenSecretGrantedTo(List.of("agentOne", "agentTwo"));
 
@@ -717,41 +745,84 @@ class RestSecretStoreTest {
         assertFalse(new ObjectMapper().findAndRegisterModules().writeValueAsString(list.get(1)).contains("grantUnverified"));
     }
 
+    private static final SecretReference CHANGED_KEY = new SecretReference("default", "changed");
+
+    private SecretMetadata givenStoredGrant(List<String> agents, List<String> hosts) throws Exception {
+        SecretMetadata stored = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", agents, hosts);
+        when(secretProvider.getStoredMetadata(CHANGED_KEY)).thenReturn(stored);
+        return stored;
+    }
+
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("confirming one secret's stored grant answers with the grant that now counts and drops cached values")
-    void acceptStoredGrant_confirmsAndAnswersWithTheGrant() throws Exception {
-        SecretMetadata stored = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", List.of("agent-a"),
-                List.of("api.example.com"));
-        when(secretProvider.getStoredMetadata(new SecretReference("default", "changed"))).thenReturn(stored);
-        when(secretProvider.acceptStoredGrants("default", "changed")).thenReturn(List.of(stored));
+    @DisplayName("confirming a secret's grant passes on the lists that were shown, answers with the grant, and drops cached values")
+    void acceptStoredGrant_confirmsWhatWasShown() throws Exception {
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, shown)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED);
 
-        Response resp = rest.acceptStoredGrant("default", "changed");
+        Response resp = rest.acceptStoredGrant("default", "changed",
+                new IRestSecretStore.GrantShown(List.of("agent-a"), List.of("api.example.com")));
 
         assertEquals(200, resp.getStatus());
         Map<String, Object> body = (Map<String, Object>) resp.getEntity();
         assertEquals(true, body.get("accepted"));
-        SecretMetadata shown = (SecretMetadata) body.get("secret");
-        assertEquals(List.of("api.example.com"), shown.allowedHosts());
-        assertNull(shown.checksum(), "the checksum is withheld here as everywhere else");
+        SecretMetadata answered = (SecretMetadata) body.get("secret");
+        assertEquals(List.of("api.example.com"), answered.allowedHosts());
+        assertNull(answered.checksum(), "the checksum is withheld here as everywhere else");
         verify(secretResolver).invalidateAll();
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("confirming a secret that needs none says so; an unknown key is 404, not 'nothing to confirm'")
-    void acceptStoredGrant_nothingToConfirmAndNotFound() throws Exception {
-        when(secretProvider.getStoredMetadata(new SecretReference("default", "fine")))
-                .thenReturn(new SecretMetadata("default", "fine", Instant.now(), null, null, null, "d", List.of("*"), null));
+    @DisplayName("lists that are no longer the stored ones are answered 409 with the current lists, and nothing is confirmed")
+    void acceptStoredGrant_changedSinceShownIsAConflict() throws Exception {
+        givenStoredGrant(List.of("agent-a"), null);
+        when(secretProvider.acceptStoredGrant(eq(CHANGED_KEY), any())).thenReturn(ISecretProvider.GrantAcceptance.CHANGED);
 
-        Response fine = rest.acceptStoredGrant("default", "fine");
-        assertEquals(200, fine.getStatus());
-        assertEquals(false, ((Map<String, Object>) fine.getEntity()).get("accepted"));
+        Response resp = rest.acceptStoredGrant("default", "changed",
+                new IRestSecretStore.GrantShown(List.of("agent-a"), List.of("api.example.com")));
 
-        when(secretProvider.getStoredMetadata(new SecretReference("default", "typo")))
+        assertEquals(409, resp.getStatus());
+        Map<String, Object> body = (Map<String, Object>) resp.getEntity();
+        assertEquals(List.of("agent-a"), body.get("allowedAgents"));
+        assertEquals(List.of(), body.get("allowedHosts"), "the list as it is now: no restriction");
+        assertTrue(String.valueOf(body.get("error")).contains("Nothing was confirmed"), String.valueOf(body));
+        verify(secretResolver, never()).invalidateAll();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("without a body the stored grant is confirmed as it is; a verified secret needs nothing; an unknown key is 404")
+    void acceptStoredGrant_withoutBodyNothingToConfirmAndNotFound() throws Exception {
+        givenStoredGrant(List.of("*"), null);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED,
+                ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM);
+
+        assertEquals(true, ((Map<String, Object>) rest.acceptStoredGrant("default", "changed", null).getEntity()).get("accepted"));
+        Response again = rest.acceptStoredGrant("default", "changed", null);
+        assertEquals(200, again.getStatus());
+        assertEquals(false, ((Map<String, Object>) again.getEntity()).get("accepted"));
+
+        when(secretProvider.acceptStoredGrant(eq(new SecretReference("default", "typo")), any()))
                 .thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
-        assertEquals(404, rest.acceptStoredGrant("default", "typo").getStatus());
-        verify(secretProvider, never()).acceptStoredGrants("default", "typo");
+        assertEquals(404, rest.acceptStoredGrant("default", "typo", null).getStatus());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("when nothing can be confirmed the answer carries what to do, not a bare server error; the listing still works")
+    void acceptStoredGrant_saysWhatToDoWhenNothingCanBeChecked() throws Exception {
+        String wayBack = "No grant can be confirmed right now. … POST /secretstore/secrets/admin/adopt-master-key?confirm=true …";
+        when(secretProvider.acceptStoredGrant(any(), any())).thenThrow(new ISecretProvider.GrantIntegrityException(wayBack));
+        when(secretProvider.acceptStoredGrants(null, null)).thenThrow(new ISecretProvider.GrantIntegrityException(wayBack));
+
+        Response one = rest.acceptStoredGrant("default", "changed", null);
+        assertEquals(409, one.getStatus());
+        assertEquals(wayBack, ((Map<String, Object>) one.getEntity()).get("error"));
+        Response all = rest.acceptStoredGrants();
+        assertEquals(409, all.getStatus());
+        assertEquals(wayBack, ((Map<String, Object>) all.getEntity()).get("error"));
     }
 
     @Test
