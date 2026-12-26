@@ -24,6 +24,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.utils.RestUtilities;
@@ -42,8 +43,10 @@ import org.junit.jupiter.api.function.Executable;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -78,6 +81,7 @@ class KnowledgeBaseApprovalEndpointsTest {
     private final ResourceAccessGuard access = mock(ResourceAccessGuard.class);
     private final IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
     private final IDeploymentStore deployments = mock(IDeploymentStore.class);
+    private final SpaceReferenceGuard spaces = mock(SpaceReferenceGuard.class);
     private final SecurityIdentity identity = mock(SecurityIdentity.class);
     private final RagConfiguration knowledgeBase = personal();
     private RestRagStore rest;
@@ -102,7 +106,7 @@ class KnowledgeBaseApprovalEndpointsTest {
         var ownerGuard = new KnowledgeBaseOwnerGuard();
         ownerGuard.securityIdentity = identity;
         approvals = new KnowledgeBaseApprovals(store, chain.reader, chain.namedValues, ragStore, ownerGuard, descriptors, () -> chain.workflowStore,
-                () -> chain.agentStore, () -> deployments, access, new SimpleMeterRegistry());
+                () -> chain.agentStore, () -> deployments, access, spaces, new SimpleMeterRegistry());
         rest = new RestRagStore(ragStore, descriptors, mock(IJsonSchemaCreator.class), access, mock(RagSourceIngestionService.class),
                 mock(EmbeddingStoreFactory.class));
         rest.useOwnerGuard(ownerGuard);
@@ -468,6 +472,32 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertThrows(RuntimeException.class, () -> approved(2));
         chain.put(API, 1, api);
         assertTrue(approved(2));
+    }
+
+    @Test
+    @DisplayName("what a variable of a workspace closed to the caller holds changes nothing they are shown")
+    void variablesOfAnotherWorkspace() throws Exception {
+        String tenant = "space-abc";
+        Map<String, Object> theirs = new HashMap<>(Map.of("model", "first"));
+        when(chain.variableResolver.getTemplateData(tenant)).thenAnswer(call -> Map.copyOf(theirs));
+        var parameters = parameters();
+        parameters.put("modelName", "${vars:" + tenant + "/model}");
+        chain.put(LLM, 1, llm(parameters));
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertEquals(State.APPROVED, rest.readApprovals(KB).agents().getFirst().state());
+
+        when(spaces.spacesClosedToCaller(Set.of(tenant))).thenReturn(List.of(tenant));
+        var before = rest.readApprovals(KB).agents().getFirst();
+        String notice = approvals.notices(AGENT, 1).getFirst().message();
+        String refused = refusal(() -> rest.approveAgent(KB, AGENT, 1, "seen"));
+        theirs.put("model", "second");
+        assertEquals(before, rest.readApprovals(KB).agents().getFirst());
+        assertEquals(notice, approvals.notices(AGENT, 1).getFirst().message());
+        assertEquals(refused, refusal(() -> rest.approveAgent(KB, AGENT, 1, "seen")));
+
+        assertNull(before.seen());
+        assertEquals(List.of(), before.destinations());
+        assertTrue(before.problem().contains("not a member of (" + tenant + ")") && before.problem().contains("Take it back"), before.problem());
     }
 
     @Test

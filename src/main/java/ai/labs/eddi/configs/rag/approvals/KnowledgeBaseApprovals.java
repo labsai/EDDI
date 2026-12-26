@@ -25,6 +25,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -49,7 +50,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -96,6 +99,7 @@ public class KnowledgeBaseApprovals {
     private final Provider<IAgentStore> agentStore;
     private final Provider<IDeploymentStore> deploymentStore;
     private final ResourceAccessGuard accessGuard;
+    private final SpaceReferenceGuard spaces;
     private final MeterRegistry meterRegistry;
 
     private record AgentVersion(String agentId, int version) {
@@ -124,7 +128,8 @@ public class KnowledgeBaseApprovals {
     public KnowledgeBaseApprovals(IKnowledgeBaseApprovalStore store, AgentChainReader chains, CurrentNamedValues namedValues, IRagStore ragStore,
             KnowledgeBaseOwnerGuard ownerGuard,
             IDocumentDescriptorStore descriptorStore, Provider<IWorkflowStore> workflowStore, Provider<IAgentStore> agentStore,
-            Provider<IDeploymentStore> deploymentStore, ResourceAccessGuard accessGuard, MeterRegistry meterRegistry) {
+            Provider<IDeploymentStore> deploymentStore, ResourceAccessGuard accessGuard, SpaceReferenceGuard spaces,
+            MeterRegistry meterRegistry) {
         this.store = store;
         this.chains = chains;
         this.namedValues = namedValues;
@@ -135,6 +140,7 @@ public class KnowledgeBaseApprovals {
         this.agentStore = agentStore;
         this.deploymentStore = deploymentStore;
         this.accessGuard = accessGuard;
+        this.spaces = spaces;
         this.meterRegistry = meterRegistry;
     }
 
@@ -200,6 +206,24 @@ public class KnowledgeBaseApprovals {
     }
 
     /**
+     * What to say when the agent uses variables of a workspace the caller does not
+     * belong to, the rule that applies when it is deployed; null when it does not.
+     * Nothing that depends on their values is told then.
+     */
+    private String closedToCaller(AgentChain chain, boolean approvedBefore) {
+        Set<String> tenants = chain.digest().values().keySet().stream().map(NamedValue::tenant).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<String> closed = tenants.isEmpty() ? List.of() : spaces.spacesClosedToCaller(tenants);
+        if (closed.isEmpty()) {
+            return null;
+        }
+        return "It uses variables of " + (closed.size() == 1 ? "a space" : "spaces") + " you are not a member of (" + String.join(", ", closed)
+                + "), so what it does cannot be shown to you and you cannot approve it. Ask to be added to "
+                + (closed.size() == 1 ? "that space" : "them") + ", or ask whoever maintains the agent to use other variables."
+                + (approvedBefore ? " An approval you gave before can still count. Take it back if you do not want that." : "");
+    }
+
+    /**
      * Records the caller's approval.
      *
      * @param seen
@@ -230,6 +254,10 @@ public class KnowledgeBaseApprovals {
         if (!chain.personalKnowledgeBases().contains(ragId)) {
             throw new BadRequestException("Version " + agentVersion + " of this agent does not use this knowledge base, so there is nothing to "
                     + "approve. Check the agent and its version.");
+        }
+        String closed = closedToCaller(chain, false);
+        if (closed != null) {
+            throw new BadRequestException(closed);
         }
         if (chain.obstacle() != null) {
             throw new BadRequestException(problemOf(chain.obstacle()));
@@ -414,6 +442,12 @@ public class KnowledgeBaseApprovals {
                     last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(), List.of(), List.of(), List.of(),
                     unreadable(e), null);
         }
+        String closed = closedToCaller(chain, last != null);
+        if (closed != null) {
+            return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
+                    last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(), List.of(), List.of(), List.of(),
+                    closed, null);
+        }
         String digest = chain.digest().total();
         KnowledgeBaseApproval covering = own.stream().filter(approval -> digest.equals(approval.digest())).findFirst().orElse(null);
         if (covering != null) {
@@ -442,13 +476,15 @@ public class KnowledgeBaseApprovals {
                 return List.of();
             }
             AgentChain chain = chainOf(agentId, version);
+            String closed = closedToCaller(chain, false);
+            String problem = closed != null ? closed : chain.obstacle() == null ? null : problemOf(chain.obstacle());
             for (String ragId : chain.personalKnowledgeBases()) {
                 RagConfiguration knowledgeBase = ragStore.readNewestIncludingDeleted(ragId);
                 if (knowledgeBase == null || knowledgeBase.getOwner() == null
-                        || store.isApproved(ragId, knowledgeBase.getOwner(), agentId, chain.digest().total())) {
+                        || closed == null && store.isApproved(ragId, knowledgeBase.getOwner(), agentId, chain.digest().total())) {
                     continue;
                 }
-                notices.add(noticeFor(ragId, knowledgeBase, agentId, version, chain.obstacle()));
+                notices.add(noticeFor(ragId, knowledgeBase, agentId, version, problem));
             }
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             LOGGER.debugf("Could not tell which personal knowledge bases agent %s v%s uses: %s", sanitize(agentId), version,
@@ -457,25 +493,25 @@ public class KnowledgeBaseApprovals {
         return notices;
     }
 
-    private DeploymentPreflight.Notice noticeFor(String ragId, RagConfiguration knowledgeBase, String agentId, int version, Obstacle obstacle) {
+    private DeploymentPreflight.Notice noticeFor(String ragId, RagConfiguration knowledgeBase, String agentId, int version, String problem) {
         boolean mine = ownerGuard.isOwner(knowledgeBase);
         String name = (mine || accessGuard.hasAccess(ragId, AccessLevel.VIEW)) && knowledgeBase.getName() != null ? knowledgeBase.getName() : ragId;
         String message;
         if (mine) {
             message = "Your personal knowledge base '" + name + "' is not searched by version " + version + " of this agent until you approve it, "
                     + "because the agent decides which model and which tools receive what is found. "
-                    + (obstacle == null ? "Look at what the agent does, then approve it here or in the knowledge base." : problemOf(obstacle));
+                    + (problem == null ? "Look at what the agent does, then approve it here or in the knowledge base." : problem);
         } else {
             message = "This agent uses the personal knowledge base '" + name + "', which belongs to somebody else. It is searched only when its "
                     + "owner chats, and only after its owner has approved version " + version + " of this agent. "
-                    + (obstacle == null
+                    + (problem == null
                             ? "Ask its owner to approve it: in the Manager under the knowledge base, or with " + requestFor(ragId, agentId, version)
                                     + "."
-                            : problemOf(obstacle))
+                            : problem)
                     + " Everything else in the agent works.";
         }
         return new DeploymentPreflight.Notice(NEEDS_APPROVAL, false, message,
-                new DeploymentPreflight.PersonalKnowledgeBase(ragId, name, mine, obstacle == null));
+                new DeploymentPreflight.PersonalKnowledgeBase(ragId, name, mine, problem == null));
     }
 
     /** The request that approves a version, for a message. */
