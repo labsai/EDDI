@@ -44,7 +44,10 @@
       "agent": "另一个智能体：{{what}}",
       "api": "API：{{what}}",
       "builtInTools": "内置工具：{{what}}",
-      "allBuiltInTools": "内置工具：全部"
+      "allBuiltInTools": "内置工具：全部",
+      "address": "地址：",
+      "settings": "其他设置：",
+      "ignored": "已设置，但该模型提供商不使用："
     }
   }
 }

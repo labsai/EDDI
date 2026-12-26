@@ -33,8 +33,11 @@ function changeLabel(t: TFunction, change: ApprovalChange, approval: AgentApprov
   }
 }
 
+/** Stands in for the name, so that the name becomes an element of its own. */
+const SLOT = "\u0000";
+
 function destinationLabel(t: TFunction, destination: ApprovalDestination): string {
-  const what = [destination.name, destination.address].filter(Boolean).join(", ");
+  const what = SLOT;
   switch (destination.kind) {
     case "MODEL":
       return t("kbApproval.destination.model", { what, defaultValue: "Model: {{what}}" });
@@ -49,6 +52,47 @@ function destinationLabel(t: TFunction, destination: ApprovalDestination): strin
     default:
       return t("kbApproval.destination.api", { what, defaultValue: "API: {{what}}" });
   }
+}
+
+/** Names are what somebody else wrote: each stands alone, so none can look like an address or turn the text around. */
+function Destination({ destination }: { destination: ApprovalDestination }) {
+  const { t } = useTranslation();
+  const [before, after] = destinationLabel(t, destination).split(SLOT);
+  const name = destination.name || destination.address;
+  const settings = destination.settings ?? [];
+  const ignored = destination.ignored ?? [];
+  return (
+    <li className="break-words">
+      {before}
+      {after !== undefined && <bdi data-testid="destination-name">{name}</bdi>}
+      {after}
+      {destination.name && destination.address && (
+        <div className="font-medium">
+          {t("kbApproval.destination.address", "Address:")} <bdi data-testid="destination-address">{destination.address}</bdi>
+        </div>
+      )}
+      {settings.length > 0 && (
+        <div>
+          {t("kbApproval.destination.settings", "Also set:")}{" "}
+          {settings.map((setting) => (
+            <bdi key={setting} className="me-2" data-testid="destination-setting">
+              {setting}
+            </bdi>
+          ))}
+        </div>
+      )}
+      {ignored.length > 0 && (
+        <div className="text-muted-foreground">
+          {t("kbApproval.destination.ignored", "Set, but not used by this model provider:")}{" "}
+          {ignored.map((parameter) => (
+            <bdi key={parameter} className="me-2" data-testid="destination-ignored">
+              {parameter}
+            </bdi>
+          ))}
+        </div>
+      )}
+    </li>
+  );
 }
 
 /** What the owner decides on: what changed since their last approval, and where the text can go. */
@@ -72,9 +116,7 @@ export function AgentApprovalSummary({ approval }: { approval: AgentApproval }) 
           </p>
           <ul className="list-disc ps-4" data-testid="agent-approval-destinations">
             {approval.destinations.map((destination) => (
-              <li key={`${destination.kind}/${destination.name}/${destination.address}`}>
-                {destinationLabel(t, destination)}
-              </li>
+              <Destination key={JSON.stringify(destination)} destination={destination} />
             ))}
           </ul>
           {approval.destinations.some((destination) => destination.kind === "BUILT_IN_TOOLS") && (

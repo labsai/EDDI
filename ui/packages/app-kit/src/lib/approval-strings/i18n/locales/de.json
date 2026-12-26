@@ -44,7 +44,10 @@
       "agent": "Ein anderer Agent: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "Integrierte Tools: {{what}}",
-      "allBuiltInTools": "Integrierte Tools: alle"
+      "allBuiltInTools": "Integrierte Tools: alle",
+      "address": "Adresse:",
+      "settings": "Außerdem eingestellt:",
+      "ignored": "Eingestellt, aber von diesem Modellanbieter nicht verwendet:"
     }
   }
 }

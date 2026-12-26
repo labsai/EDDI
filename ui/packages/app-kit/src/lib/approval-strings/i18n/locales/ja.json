@@ -44,7 +44,10 @@
       "agent": "別のエージェント：{{what}}",
       "api": "API：{{what}}",
       "builtInTools": "内蔵ツール：{{what}}",
-      "allBuiltInTools": "内蔵ツール：すべて"
+      "allBuiltInTools": "内蔵ツール：すべて",
+      "address": "アドレス:",
+      "settings": "その他の設定:",
+      "ignored": "設定されていますが、このモデルプロバイダーは使用しません:"
     }
   }
 }

@@ -44,7 +44,10 @@
       "agent": "कोई अन्य एजेंट: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "अंतर्निहित टूल: {{what}}",
-      "allBuiltInTools": "अंतर्निहित टूल: सभी"
+      "allBuiltInTools": "अंतर्निहित टूल: सभी",
+      "address": "पता:",
+      "settings": "यह भी सेट है:",
+      "ignored": "सेट है, लेकिन यह मॉडल प्रदाता इसका उपयोग नहीं करता:"
     }
   }
 }

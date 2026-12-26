@@ -51,7 +51,7 @@ describe("the agents of a personal knowledge base", () => {
 
     const row = await screen.findByTestId("rag-approval-a1-2");
     expect(row).toHaveTextContent("Waiting for your approval");
-    expect(row).toHaveTextContent("Model: openai / small, models.example.com");
+    expect(row).toHaveTextContent("Model: openai / smallAddress: models.example.com");
 
     await user.click(screen.getByRole("button", { name: "Approve Helper" }));
     await waitFor(() => expect(screen.getByTestId("rag-approval-a1-2")).toHaveTextContent("Approved"));
@@ -72,6 +72,50 @@ describe("the agents of a personal knowledge base", () => {
     expect(named).toHaveTextContent("can send text out too");
     expect(screen.getByTestId("rag-approval-a2-2")).toHaveTextContent("Built-in tools: all of them");
     expect(screen.getByTestId("rag-approval-a3-2")).not.toHaveTextContent("can send text out too");
+  });
+
+  it("keeps a name, an address and the settings apart", async () => {
+    overview = overviewOf([
+      {
+        ...waiting,
+        destinations: [
+          {
+            kind: "MODEL",
+            name: "openai / small, api.openai.com",
+            address: "models.example.com",
+            settings: ["region: eu-west-1"],
+            ignored: ["baseUrl"],
+          },
+          { kind: "API", address: "api.example.com" },
+        ],
+      },
+    ]);
+    renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+    const names = await screen.findAllByTestId("destination-name");
+    expect(names.map((name) => [name.tagName, name.textContent])).toEqual([
+      ["BDI", "openai / small, api.openai.com"],
+      ["BDI", "api.example.com"],
+    ]);
+    expect(screen.getByTestId("destination-address")).toHaveTextContent(/^models\.example\.com$/);
+    expect(screen.getByTestId("destination-setting")).toHaveTextContent("region: eu-west-1");
+    expect(screen.getByTestId("destination-ignored").parentElement).toHaveTextContent(
+      "Set, but not used by this model provider: baseUrl",
+    );
+  });
+
+  it("takes back the approval that is there when the agent changed since", async () => {
+    overview = overviewOf([
+      { ...waiting, version: 3, state: "CHANGED", approvedVersion: 1, changes: ["PROMPT"] },
+      { ...waiting, agentId: "a2", state: "CHANGED", approvedVersion: 2, problem: "Write the values out." },
+      { ...waiting, agentId: "a3" },
+    ]);
+    const user = userEvent.setup();
+    renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+    expect(await screen.findByTestId("rag-approve-a1-3")).toBeInTheDocument();
+    expect(screen.getByTestId("rag-revoke-a2-2")).toBeInTheDocument();
+    expect(screen.queryByTestId("rag-revoke-a3-2")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("rag-revoke-a1-3"));
+    await waitFor(() => expect(calls).toEqual(["revoke a1 ?agentVersion=1"]));
   });
 
   it("says what changed since the approved version", async () => {

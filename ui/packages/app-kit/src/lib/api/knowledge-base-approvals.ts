@@ -21,6 +21,10 @@ export interface ApprovalDestination {
   name?: string | null;
   /** The host only. */
   address?: string | null;
+  /** For a model, what else decides where the text is processed, a region for example. */
+  settings?: string[];
+  /** For a model, the parameters that name an address or a model and that its provider does not use. */
+  ignored?: string[];
 }
 
 /** One version of one agent that uses a personal knowledge base. */

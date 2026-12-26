@@ -44,7 +44,10 @@
       "agent": "Otro agente: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "Herramientas integradas: {{what}}",
-      "allBuiltInTools": "Herramientas integradas: todas"
+      "allBuiltInTools": "Herramientas integradas: todas",
+      "address": "Dirección:",
+      "settings": "También configurado:",
+      "ignored": "Configurado, pero este proveedor de modelos no lo usa:"
     }
   }
 }

@@ -44,7 +44,10 @@
       "agent": "다른 에이전트: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "내장 도구: {{what}}",
-      "allBuiltInTools": "내장 도구: 전체"
+      "allBuiltInTools": "내장 도구: 전체",
+      "address": "주소:",
+      "settings": "추가 설정:",
+      "ignored": "설정되어 있지만 이 모델 제공자는 사용하지 않음:"
     }
   }
 }

@@ -44,7 +44,10 @@
       "agent": "Another agent: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "Built-in tools: {{what}}",
-      "allBuiltInTools": "Built-in tools: all of them"
+      "allBuiltInTools": "Built-in tools: all of them",
+      "address": "Address:",
+      "settings": "Also set:",
+      "ignored": "Set, but not used by this model provider:"
     }
   }
 }

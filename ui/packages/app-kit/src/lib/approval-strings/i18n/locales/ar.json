@@ -44,7 +44,10 @@
       "agent": "وكيل آخر: {{what}}",
       "api": "API: {{what}}",
       "builtInTools": "أدوات مدمجة: {{what}}",
-      "allBuiltInTools": "أدوات مدمجة: جميعها"
+      "allBuiltInTools": "أدوات مدمجة: جميعها",
+      "address": "العنوان:",
+      "settings": "إعدادات أخرى:",
+      "ignored": "معيّن، لكن مزوّد النموذج هذا لا يستخدمه:"
     }
   }
 }
