@@ -263,6 +263,56 @@ class McpSessionOwnershipTest {
         again.assertPassedOn();
     }
 
+    private Exchange legacy(String principal, String session) {
+        Exchange message = new Exchange(HttpMethod.POST, "/mcp/messages/" + session, principal, null);
+        ownership.handle(message.context);
+        return message;
+    }
+
+    @Test
+    @DisplayName("a first use the endpoint did not accept leaves no owner behind")
+    void aRejectedFirstUseOwnsNothing() {
+        legacy("mallory", SESSION).answerWithStatus(404);
+
+        legacy("alice", SESSION).assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("an accepted first use owns the session for good: a later error does not drop it")
+    void anAcceptedFirstUseStands() {
+        legacy("alice", SESSION).answerWithStatus(200);
+
+        Exchange failed = legacy("alice", SESSION);
+        failed.assertPassedOn();
+        verify(failed.context, never()).addHeadersEndHandler(any());
+        legacy("mallory", SESSION).assertNotFound();
+    }
+
+    @Test
+    @DisplayName("of two requests at once, the refused one does not drop what the accepted one confirmed")
+    void aParallelAcceptedUseKeepsTheRecord() {
+        Exchange first = legacy("alice", SESSION);
+        Exchange second = legacy("alice", SESSION);
+
+        second.answerWithStatus(200);
+        first.answerWithStatus(400);
+
+        legacy("mallory", SESSION).assertNotFound();
+    }
+
+    @Test
+    @DisplayName("an id longer than any the server hands out is refused, in the header and in the path, and is not counted")
+    void anOverlongIdIsRefused() {
+        String overlong = "x".repeat(McpSessionOwnership.MAX_SESSION_ID_LENGTH + 1);
+
+        legacy("alice", overlong).assertNotFound();
+        Exchange named = new Exchange(HttpMethod.POST, "/mcp", "alice", overlong);
+        ownership.handle(named.context);
+        named.assertNotFound();
+        assertEquals(0.0, meters.counter(McpSessionOwnership.REFUSED_METRIC).count());
+        legacy("alice", "x".repeat(McpSessionOwnership.MAX_SESSION_ID_LENGTH)).assertPassedOn();
+    }
+
     @Test
     @DisplayName("an unsigned request is its own caller and cannot use a signed account's session")
     void anonymousIsNotTheOwner() {

@@ -53,7 +53,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ({@code …/messages/<id>}) and announces the id only inside the event stream,
  * where this filter cannot see it; there the first request that uses an id
  * claims it, which is the stream's opener unless the unguessable id has leaked
- * before its first use.
+ * before its first use. The claim stands once the endpoint has accepted a
+ * request for that id (2xx); until then it is provisional, and it is dropped
+ * when the endpoint answers the claiming request otherwise.
  * <p>
  * With authorization off every caller is the same anonymous caller, so the
  * filter is not registered at all.
@@ -78,6 +80,12 @@ public class McpSessionOwnership {
 
     private static final long MAX_SESSIONS = 200_000;
 
+    /**
+     * The longest id looked at. The server's own are 48 characters; a longer one
+     * than this names no session, so it is refused before it is stored anywhere.
+     */
+    static final int MAX_SESSION_ID_LENGTH = 256;
+
     /** The principal of a request nobody signed. */
     static final String ANONYMOUS = "";
 
@@ -88,8 +96,20 @@ public class McpSessionOwnership {
     private final String rootPath;
     private final String prefixedRootPath;
     private final String messagesPrefix;
-    private final Cache<String, String> owners;
+    private final Cache<String, Owner> owners;
     private final Counter refused;
+
+    /** Who a session belongs to. Compared by identity: one instance, one claim. */
+    private static final class Owner {
+        private final String principal;
+        /** False until the endpoint has shown that the session exists. */
+        private final boolean confirmed;
+
+        private Owner(String principal, boolean confirmed) {
+            this.principal = principal;
+            this.confirmed = confirmed;
+        }
+    }
 
     @Inject
     public McpSessionOwnership(@ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled,
@@ -183,6 +203,10 @@ public class McpSessionOwnership {
         // names one, with or without the header: a caller's own header must not
         // carry them past the owner check of somebody else's path session.
         String legacySession = legacySession(path);
+        if (named && session.length() > MAX_SESSION_ID_LENGTH || legacySession != null && legacySession.length() > MAX_SESSION_ID_LENGTH) {
+            refuse(context, named ? session : legacySession, "a caller", false);
+            return;
+        }
         if (caller == null) {
             String claimed = named ? session : legacySession;
             if (claimed != null) {
@@ -192,13 +216,23 @@ public class McpSessionOwnership {
             context.next();
             return;
         }
-        if (named && !isOwner(session, caller, false)) {
+        if (named && !isOwner(session, caller)) {
             refuse(context, session, caller, owners.getIfPresent(session) != null);
             return;
         }
-        if (legacySession != null && !isOwner(legacySession, caller, true)) {
-            refuse(context, legacySession, caller, true);
-            return;
+        if (legacySession != null) {
+            Owner claim = new Owner(caller, false);
+            Owner known = owners.getIfPresent(legacySession);
+            if (known == null) {
+                known = owners.asMap().putIfAbsent(legacySession, claim);
+            }
+            if (known != null && !known.principal.equals(caller)) {
+                refuse(context, legacySession, caller, true);
+                return;
+            }
+            if (known == null || !known.confirmed) {
+                settleClaim(context, legacySession, claim);
+            }
         }
         if (named && path.equals(rootPath) && "DELETE".equals(context.request().method().name().toUpperCase(Locale.ROOT))) {
             // The owner ends the session. The record goes only once the endpoint has
@@ -217,7 +251,7 @@ public class McpSessionOwnership {
             context.addHeadersEndHandler(done -> {
                 String opened = context.response().headers().get(SESSION_HEADER);
                 if (opened != null && !opened.isBlank()) {
-                    owners.asMap().putIfAbsent(opened, caller);
+                    owners.asMap().putIfAbsent(opened, new Owner(caller, true));
                 }
             });
         }
@@ -225,27 +259,29 @@ public class McpSessionOwnership {
     }
 
     /**
-     * Whether {@code caller} opened {@code session}.
-     *
-     * @param firstUseClaims
-     *            for a session whose opening this filter cannot observe: an id seen
-     *            for the first time then belongs to whoever presents it. Otherwise
-     *            an unrecorded session is nobody's.
+     * Once the endpoint has answered: a 2xx shows that the session exists and makes
+     * the caller its owner for good; anything else drops {@code claim}, if it is
+     * still the record. A record made or confirmed by another request that ran at
+     * the same time is another instance, so it stays.
      */
-    boolean isOwner(String session, String caller, boolean firstUseClaims) {
-        String owner = owners.getIfPresent(session);
-        if (owner == null && firstUseClaims) {
-            owner = owners.asMap().putIfAbsent(session, caller);
-            if (owner == null) {
-                return true;
+    private void settleClaim(RoutingContext context, String session, Owner claim) {
+        context.addHeadersEndHandler(done -> {
+            int status = context.response().getStatusCode();
+            if (status >= 200 && status < 300) {
+                owners.asMap().compute(session, (id, now) -> now != null && now.confirmed ? now : new Owner(claim.principal, true));
+            } else {
+                owners.asMap().remove(session, claim);
             }
-        }
-        return owner != null && owner.equals(caller);
+        });
     }
 
-    /** Records {@code caller} as the one who opened {@code session}. */
-    void recordOpened(String session, String caller) {
-        owners.asMap().putIfAbsent(session, caller);
+    /**
+     * Whether {@code caller} opened {@code session}; an unrecorded session is
+     * nobody's.
+     */
+    boolean isOwner(String session, String caller) {
+        Owner owner = owners.getIfPresent(session);
+        return owner != null && owner.principal.equals(caller);
     }
 
     /** The session id of an old-transport message path, or {@code null}. */
