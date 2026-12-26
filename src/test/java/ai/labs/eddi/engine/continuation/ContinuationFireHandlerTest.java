@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.continuation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -27,6 +28,7 @@ import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -297,6 +299,79 @@ class ContinuationFireHandlerTest {
             assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata(1), SCHEDULE_ID, null, "", TIMEOUT).status());
             verifyNoInteractions(conversationService);
             assertEquals(2.0, refused(ConversationContinuations.REASON_OWNER_MISMATCH));
+        }
+
+        /** The stored step a continuation {@code next} was booked by. */
+        private void bookedBy(ConversationMemorySnapshot snapshot, int next, String decisionId, String discussionId) {
+            var step = new ConversationStepSnapshot();
+            var workflow = new WorkflowRunSnapshot();
+            workflow.getLifecycleTasks().add(new ResultSnapshot(ConversationContinuations.STEP_NEXT, next, null, new Date(), null, false));
+            workflow.getLifecycleTasks().add(new ResultSnapshot(ConversationContinuations.STEP_DECISION, decisionId, null, new Date(), null, false));
+            if (discussionId != null) {
+                // As a store may give a context value back: a map.
+                workflow.getLifecycleTasks().add(new ResultSnapshot("context:originGroupConversationId",
+                        Map.of("type", "string", "value", discussionId), null, new Date(), null, true));
+            }
+            step.getWorkflows().add(workflow);
+            snapshot.getConversationSteps().add(step);
+        }
+
+        private void readersOf(String discussionId, boolean shared) {
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.isShared(discussionId)).thenReturn(shared);
+            @SuppressWarnings("unchecked")
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(roster);
+            var continuations = new ConversationContinuations(mock(IScheduleStore.class), meters);
+            continuations.teamLibraryEnvironment = instance;
+            handler = new ContinuationFireHandler(conversationService, memoryStore, continuations);
+        }
+
+        private Map<String, Object> bookedAs(int number, String decisionId) {
+            return ConversationContinuations.metadata(CONVERSATION_ID, number, 5, decisionId);
+        }
+
+        @Test
+        @DisplayName("somebody joined the discussion after the booking: the job stops, also when it is several turns on")
+        void theDiscussionBecameShared() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            readersOf("gc-1", true);
+
+            var result = handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT);
+
+            assertEquals(FireStatus.COMPLETED.name(), result.status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+
+            // Continuation 1 ran and booked 2; its own step names no discussion.
+            bookedBy(stored, 2, "decision-2", null);
+            stored.getConversationSteps().getLast().getWorkflows().getFirst().getLifecycleTasks()
+                    .add(new ResultSnapshot(ConversationContinuations.STEP_NUMBER, 1L, null, new Date(), null, false));
+            handler.fire(bookedAs(2, "decision-2"), SCHEDULE_ID, null, "", TIMEOUT);
+
+            assertEquals(2.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+            verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("a job of the starter's own discussion runs, and so does the user's own job beside one")
+        void theStartersOwnJobRuns() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+            readersOf("gc-1", false);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+
+            // The user's own turn decided the same number again: its decision is the job's.
+            bookedBy(stored, 1, "decision-own", null);
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            readersOf("gc-1", true);
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-own"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(2.0, run());
         }
 
         @Test

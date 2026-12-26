@@ -64,20 +64,21 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>What stops a continuation.</b> Answered {@code COMPLETED} (the schedule is
  * done, nothing is retried) and counted as refused: the conversation ended,
  * waits for a human, no longer exists, or is restricted (GDPR Art. 18); its
- * owner may no longer {@code USE} the agent (enforced workspaces); the
- * continuation already ran; a cancel or an end withdrew it
- * ({@code ContinuationWithdrawal}, asked again when the turn is about to
- * start); the stored conversation's pending decision is no longer the one the
- * schedule was armed for and the newer decision is confirmed armed (it carries
- * the job on; this can happen while a recovery sweep was enabling this one);
- * the continuation turn was interrupted (a cancel or the watchdog — the chain
- * stops). The decision check reads the stored conversation before the turn is
- * queued, outside the conversation lease: a newer decision committed between
- * that read and the turn starting is not caught by it. Answered {@code FAILED}
- * — retried with the schedule backoff and finally dead-lettered, like any lost
- * turn — when it could not run for a reason that may pass: the agent is not
- * deployed, a quota or capacity refusal, a store failure, a turn that failed, a
- * conversation busy with another turn.
+ * owner may no longer {@code USE} the agent (enforced workspaces); the job was
+ * handed over from a discussion somebody else reads by now; the continuation
+ * already ran; a cancel or an end withdrew it ({@code ContinuationWithdrawal},
+ * asked again when the turn is about to start); the stored conversation's
+ * pending decision is no longer the one the schedule was armed for and the
+ * newer decision is confirmed armed (it carries the job on; this can happen
+ * while a recovery sweep was enabling this one); the continuation turn was
+ * interrupted (a cancel or the watchdog — the chain stops). The decision check
+ * reads the stored conversation before the turn is queued, outside the
+ * conversation lease: a newer decision committed between that read and the turn
+ * starting is not caught by it. Answered {@code FAILED} — retried with the
+ * schedule backoff and finally dead-lettered, like any lost turn — when it
+ * could not run for a reason that may pass: the agent is not deployed, a quota
+ * or capacity refusal, a store failure, a turn that failed, a conversation busy
+ * with another turn.
  * <p>
  * <b>Deferred.</b> Answered {@code SKIPPED} — the poller fires the schedule
  * again {@link ConversationContinuations#DEFER_INTERVAL} later, with no failure
@@ -242,6 +243,11 @@ public class ContinuationFireHandler {
                 case RUN -> LOGGER.warnf("Continuation %d of conversation %s runs: the newer decision that replaced it (%s) was never armed",
                         number, sanitize(conversationId), sanitize(newer.getDecisionId()));
             }
+        }
+        if (continuations.worksForSharedDiscussion(snapshot, number, decisionId)) {
+            // A person can join the discussion between the booking and this fire.
+            return stop(ConversationContinuations.REASON_SHARED_DISCUSSION, conversationId,
+                    "continuation " + number + " works for a discussion other people read, or whose participants could not be read");
         }
         Result revoked = refusalForAccess(conversationId, snapshot, bookedByAdmin);
         if (revoked != null) {

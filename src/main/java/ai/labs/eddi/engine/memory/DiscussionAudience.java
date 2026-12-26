@@ -137,6 +137,20 @@ public final class DiscussionAudience {
      * {@code false} for a conversation with no stored step, and for no discussions.
      */
     public static boolean everyTurnSharedWith(ConversationMemorySnapshot snapshot, Set<String> discussions) {
+        return everyTurnSharedWith(snapshot, HANDED_FROM, discussions);
+    }
+
+    /**
+     * As {@link #everyTurnSharedWith}, for a member's own conversation of one of
+     * {@code discussions}: each of its turns must be a member's turn of it and have
+     * run as a shared one from start to end. A person can join while a discussion
+     * goes on; what the member read and said before that was for the starter alone.
+     */
+    public static boolean everyMemberTurnSharedWith(ConversationMemorySnapshot snapshot, Set<String> discussions) {
+        return everyTurnSharedWith(snapshot, MEMBER_OF, discussions);
+    }
+
+    private static boolean everyTurnSharedWith(ConversationMemorySnapshot snapshot, String carrier, Set<String> discussions) {
         if (snapshot == null || discussions == null || discussions.isEmpty() || snapshot.getConversationSteps() == null
                 || snapshot.getConversationSteps().isEmpty()) {
             return false;
@@ -145,8 +159,8 @@ public final class DiscussionAudience {
             if (step == null) {
                 return false;
             }
-            String handedOverFrom = text(stored(step, HANDED_FROM));
-            if (handedOverFrom == null || !discussions.contains(handedOverFrom) || !Boolean.TRUE.equals(stored(step, KEY_SHARED))
+            String discussion = text(stored(step, carrier));
+            if (discussion == null || !discussions.contains(discussion) || !recordedShared(step)
                     || stored(step, KEY_RAN_FOR_STARTER) != null) {
                 return false;
             }
@@ -154,8 +168,18 @@ public final class DiscussionAudience {
         return true;
     }
 
+    /** The discussion a stored turn was handed over from, or {@code null}. */
+    public static String handedOverFrom(ConversationMemorySnapshot.ConversationStepSnapshot step) {
+        return text(stored(step, HANDED_FROM));
+    }
+
+    /** Whether a stored turn recorded that other people read its discussion. */
+    public static boolean recordedShared(ConversationMemorySnapshot.ConversationStepSnapshot step) {
+        return Boolean.TRUE.equals(stored(step, KEY_SHARED));
+    }
+
     /** The value a stored step holds under {@code key}, or {@code null}. */
-    private static Object stored(ConversationMemorySnapshot.ConversationStepSnapshot step, String key) {
+    public static Object stored(ConversationMemorySnapshot.ConversationStepSnapshot step, String key) {
         if (step.getWorkflows() == null) {
             return null;
         }

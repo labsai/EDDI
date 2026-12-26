@@ -489,6 +489,10 @@ no part in, and files it named go to the new conversation. If it cannot be check
 was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
 `conversationId`.
 
+**No self-continuation.** A conversation the discussion handed work to does not
+[continue by itself](long-jobs.md#when-a-continuation-does-not-run) while other people read the discussion: that next
+turn would be a private one of the starter.
+
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
 read once when a turn starts and again whenever a tool acts on personal data or a person's own credential is
 about to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already

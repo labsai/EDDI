@@ -552,7 +552,8 @@ eddi_continuation_deferred_total            # Fires deferred behind a newer deci
 
 `reason` is one of `disabled` (the agent sets no `maxContinuations`), `limit`,
 `cost_ceiling`, `not_settled` (the asking turn failed, ended or paused),
-`group_member`, `schedule_failed`, and — decided when the schedule fires —
+`group_member`, `shared_discussion` (the turn works for a discussion other people
+read; also decided when the schedule fires), `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
 18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
 the schedule was armed), `withdrawn` (a cancel or an end withdrew it, and its schedule was still there or already claimed)
