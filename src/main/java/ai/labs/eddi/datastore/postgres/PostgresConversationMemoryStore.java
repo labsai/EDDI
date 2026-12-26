@@ -839,11 +839,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     /**
      * JSONB expression: {@code document} minus the pending batch's resume-only
      * fields (the frozen transcript, the gating assistant message, the running
-     * trace and the batch fingerprint) — see
+     * trace, the batch fingerprint and the plan nonce) — see
      * {@link IConversationMemoryStore#loadConversationMemorySnapshotForApprover}.
-     * Each call's {@code argumentsRaw} sits inside an array, which {@code #-}
-     * cannot address with a wildcard; it is small, capped, and nulled by the
-     * approver projection, so it is transferred rather than rewritten here.
+     * Each call's {@code argumentsRaw} stays: what an approver is shown is derived
+     * from it, and the projections remove it before anything is served.
      */
     private static String withoutResumeOnlyFields(String document) {
         return "(" + document + " #- '{hitlPendingToolCalls,chatTranscriptJson}' #- '{hitlPendingToolCalls,gatingAssistantMessageJson}' "

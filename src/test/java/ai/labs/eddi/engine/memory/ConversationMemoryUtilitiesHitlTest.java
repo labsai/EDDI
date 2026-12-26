@@ -302,6 +302,20 @@ class ConversationMemoryUtilitiesHitlTest {
         }
 
         @Test
+        @DisplayName("the projected call says whether it was shown in full by the rule every approval surface uses")
+        void projectedCallJudgesTheArgumentsItself() {
+            var paused = toolPausedSnapshot();
+            var call = paused.getHitlPendingToolCalls().getCalls().getFirst();
+            // paused by an earlier release, which did not mark such arguments
+            call.setArgumentsRaw("{\"to\":\"bob\"} {\"to\":\"eve\"}");
+            call.setArgsTruncated(false);
+
+            var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(paused, true, false);
+
+            assertTrue(simple.getHitlPendingToolCalls().getCalls().getFirst().isArgsTruncated());
+        }
+
+        @Test
         @DisplayName("delegated/MCP consumer still reads tool names from the projected batch")
         void delegatedConsumerStillReadsToolNames() {
             var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(
@@ -478,6 +492,24 @@ class ConversationMemoryUtilitiesHitlTest {
             assertFalse(preview.getQueryParams().get("token").contains("CeIJ4onq59Mf"));
             assertFalse(preview.getHeaders().get("Authorization").contains("CeIJ4onq59Mf"));
             assertEquals("POST", preview.getMethod(), "the method is a fixed verb, never user data");
+        }
+
+        @Test
+        @DisplayName("the preview URI keeps its host and its other parameters, and redacting it again changes nothing")
+        void previewUriStaysReadableAroundASecret() {
+            for (String uri : List.of("https://api.example.test/a?token=fixture-secret-1&to=mallory",
+                    "https://token:fixture-secret-1@api.example.test/pay?to=mallory")) {
+                var paused = pausedSnapshot();
+                paused.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().setUri(uri);
+
+                var once = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(paused);
+                String shown = once.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().getUri();
+                assertTrue(shown.contains("api.example.test/") && shown.endsWith("to=mallory"), shown);
+                assertFalse(shown.contains("fixture-secret-1"), shown);
+
+                var twice = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(once);
+                assertEquals(shown, twice.getHitlPendingToolCalls().getCalls().get(0).getRequestPreview().getUri());
+            }
         }
 
         @Test

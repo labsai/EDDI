@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import org.junit.jupiter.params.provider.CsvSource;
+import ai.labs.eddi.modules.apicalls.impl.StoredReferenceRefusedException;
 import ai.labs.eddi.modules.llm.impl.RestrictedProviderPointing;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -253,6 +254,22 @@ class RestrictedTaskErrorsTest {
         setUp();
         caller(false, false, UseCheck.ALLOWED);
         assertFalse(said(simple(memory, false)).contains("crm-key"));
+    }
+
+    @Test
+    @DisplayName("the sentence of a refused stored reference is generic too, so an administrator reads the reference behind it")
+    void storedReferenceRefusal() throws Exception {
+        var memory = failedTurn(new LifecycleException("failed", new StoredReferenceRefusedException("X-Partner-Key")), null);
+        var snapshot = simple(memory, false);
+        assertTrue(snapshot.getError().message().contains(StoredReferenceRefusedException.CHAT_MESSAGE), snapshot.getError().message());
+
+        caller(false, false, UseCheck.ALLOWED);
+        assertFalse(said(simple(memory, false)).contains("X-Partner-Key"));
+        setUp();
+        caller(true, false, UseCheck.DENIED);
+        String asAdmin = said(simple(memory, false));
+        assertTrue(asAdmin.contains("X-Partner-Key"), asAdmin);
+        assertFalse(asAdmin.contains(StoredReferenceRefusedException.CHAT_MESSAGE), asAdmin);
     }
 
     @Test

@@ -145,7 +145,14 @@ A suite never stores a credential, so each `secretContext` value is one of:
   member of the space a `${vault:<tenant>/…}` reference names, as for deploying an
   agent (otherwise starting the run is refused with 403). If the secret is missing
   or not granted, the case fails before the conversation starts, naming the key
-  and the reason, and the reference is never sent as its literal text;
+  and the reason, and the reference is never sent as its literal text. A secret
+  that lists `allowedHosts` cannot be used here: the agent under test receives the
+  plain value and may place it in any request, so the list could not be enforced.
+  Saving such a suite and starting such a run are refused with 400, naming the case,
+  the key and the secret.
+  Use a test credential without a host list (you can still grant it to the agent
+  under test only), or write `${vault:...}` in the API call's header, where the
+  host is checked on every call;
 - **a fixture marker**, `"fixture-test-token"`: `fixture-` or `fixture_` followed
   by letters, digits, `.`, `_` or `-`. It is unmistakably a test value and is sent
   as it is — for a mocked or test endpoint that accepts any token.

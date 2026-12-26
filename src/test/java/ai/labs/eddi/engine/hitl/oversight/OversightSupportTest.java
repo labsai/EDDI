@@ -190,7 +190,7 @@ class OversightSupportTest {
         }
 
         private Suspension suspension(String by, String lifted) {
-            return new Suspension(true, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, by, lifted, NOW, "x");
+            return new Suspension(true, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, by, lifted, NOW, "x", null);
         }
 
         @Test

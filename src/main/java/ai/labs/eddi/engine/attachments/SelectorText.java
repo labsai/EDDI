@@ -35,7 +35,8 @@ import java.util.regex.Pattern;
  */
 public final class SelectorText {
 
-    private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
+    // Possessive, so a long run of parts is matched in a loop, not by recursion.
+    private static final Pattern UNIT = Pattern.compile("u[0-9]++(?:\\.[0-9]++)*+");
     private static final Pattern PAGES = Pattern.compile("p([0-9]+-[0-9]+)");
 
     private SelectorText() {

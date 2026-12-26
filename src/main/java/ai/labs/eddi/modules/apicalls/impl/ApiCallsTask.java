@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -278,11 +279,22 @@ public class ApiCallsTask implements ILifecycleTask {
         }
         for (ApiCall call : httpCallsConfig.getHttpCalls()) {
             Request request = call.getRequest();
+            if (request == null || request.getBody() == null) {
+                continue;
+            }
             // By the header as well: a Content-Type among the headers is what the wire
             // carries, whatever contentType says (or leaves empty).
-            boolean jsonByContentType = request != null && request.getContentType() != null
+            boolean jsonByContentType = request.getContentType() != null
                     && request.getContentType().toLowerCase(Locale.ROOT).contains("json");
-            if (request == null || request.getBody() == null || !jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
+            if (!jsonByContentType && !ToolArgumentBodyEscaper.sendsJsonBody(request)) {
+                List<String> unguarded = unguardedArguments(call);
+                if (!unguarded.isEmpty()) {
+                    LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: the body has content type '%s', for which EDDI knows no "
+                            + "escaping, so %s goes out exactly as the model wrote it and can change the text around it. Use a JSON, form or "
+                            + "XML content type if the receiver accepts one, or limit the argument with an argumentSchema (see "
+                            + "docs/httpcalls.md).", call.getName(), uriObj, request.getContentType(), String.join(", ", unguarded));
+                }
+                warnAboutEncodedArguments(call, uriObj);
                 continue;
             }
             List<String> spliced = unescapedSplices(call);
@@ -310,6 +322,112 @@ public class ApiCallsTask implements ILifecycleTask {
                         String.join("; ", checkedPerCall));
             }
         }
+    }
+
+    /**
+     * Warns about a form or XML body that was written for raw argument text: EDDI
+     * encodes a tool argument there before the template reads it. And about a
+     * multipart header line whose reads cannot be told apart.
+     */
+    private static void warnAboutEncodedArguments(ApiCall call, Object uriObj) {
+        Set<String> inHeaders = unfollowedHeaderReads(call);
+        if (!inHeaders.isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: EDDI cannot tell which part of an argument %s prints in a header line "
+                    + "of this multipart body, so a line break or a quote anywhere in that argument refuses the call. Read the value by its "
+                    + "path, for example filename=\"{file.name}\" (see docs/httpcalls.md).", call.getName(), uriObj,
+                    String.join(", ", inHeaders));
+        }
+        ToolArgumentBodyEscaper.EncodedReads reads = encodedArgumentReads(call);
+        if (!reads.transformed().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: EDDI now encodes the arguments for this form or XML body before the "
+                    + "template reads them, so %s works on the encoded text and may send or compare something else than before. Remove the "
+                    + "template's own encoding and write the argument as a plain {name}, or set \"escapeToolArguments\": false on this call "
+                    + "to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", reads.transformed()));
+        }
+        if (!reads.asFields().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s stands where this form body expects a field name. EDDI now "
+                    + "encodes the argument, so it no longer adds key=value fields of its own. Write each field as key={name}, or set "
+                    + "\"escapeToolArguments\": false on this call to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj,
+                    String.join(", ", reads.asFields()));
+        }
+        if (!reads.inCdata().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s stands in a CDATA section of this XML body. EDDI now writes the "
+                    + "argument with XML entities, which a receiver does not decode there, so \"Tom & Jerry\" arrives as \"Tom &amp; Jerry\". "
+                    + "Remove the CDATA section around it, or set \"escapeToolArguments\": false on this call to get the raw text (see "
+                    + "docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", reads.inCdata()));
+        }
+    }
+
+    private static Set<String> unfollowedHeaderReads(ApiCall call) {
+        Request request = call.getRequest();
+        if (request == null || request.getBody() == null || !call.escapesToolArguments()
+                || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.MULTIPART) {
+            return Set.of();
+        }
+        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call), ToolArgumentBodyEscaper.partDelimiter(request))
+                .unfollowedHeaderReads();
+    }
+
+    /**
+     * The constructs of a form or XML body that behave differently because its tool
+     * arguments are encoded. Empty when they are not: another content type, a body
+     * that is one variable, or a call that opted out.
+     */
+    static ToolArgumentBodyEscaper.EncodedReads encodedArgumentReads(ApiCall call) {
+        Request request = call.getRequest();
+        ToolArgumentBodyEscaper.BodyKind kind = ToolArgumentBodyEscaper.bodyKind(request);
+        boolean form = kind == ToolArgumentBodyEscaper.BodyKind.FORM;
+        Set<String> names = encodedArgumentNames(call);
+        if (request == null || request.getBody() == null || !call.escapesToolArguments() || names.isEmpty()
+                || !form && kind != ToolArgumentBodyEscaper.BodyKind.XML || ToolArgumentBodyEscaper.isWholeBodyVariable(request.getBody())) {
+            return new ToolArgumentBodyEscaper.EncodedReads(List.of(), List.of(), List.of());
+        }
+        return ToolArgumentBodyEscaper.encodedReads(request.getBody(), names, form);
+    }
+
+    /**
+     * The declared arguments whose text encoding can change — not one the schema
+     * limits to a number or a boolean — and the item name of a {@code forEach} over
+     * one of them.
+     */
+    private static Set<String> encodedArgumentNames(ApiCall call) {
+        Set<String> names = declaredArgumentNames(call);
+        names.removeIf(String::isBlank);
+        if (call.getArgumentSchema() != null && call.getArgumentSchema().get("properties") instanceof Map<?, ?> properties) {
+            properties.forEach((name, schema) -> {
+                if (schema instanceof Map<?, ?> typed && typed.get("type") instanceof String type
+                        && Set.of("integer", "number", "boolean").contains(type)) {
+                    names.remove(String.valueOf(name));
+                }
+            });
+        }
+        ForEachInstruction forEach = call.getForEach();
+        if (forEach != null && forEach.getPathToTargetArray() != null
+                && names.contains(ToolArgumentBodyEscaper.rootKey(forEach.getPathToTargetArray()))) {
+            names.add(ForEachItems.iterationName(forEach));
+        }
+        return names;
+    }
+
+    /**
+     * The declared tool arguments a body of an unknown content type splices in as
+     * they are. Empty when the whole body is one variable (the model writes the
+     * document there by design) or the call opted out of escaping.
+     */
+    static List<String> unguardedArguments(ApiCall call) {
+        Request request = call.getRequest();
+        if (request == null || request.getBody() == null || !call.escapesToolArguments()
+                || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.OTHER
+                || ToolArgumentBodyEscaper.isWholeBodyVariable(request.getBody())) {
+            return List.of();
+        }
+        List<String> found = new ArrayList<>();
+        for (String name : declaredArgumentNames(call)) {
+            if (Pattern.compile("(?<!\\$)\\{[^{}]*\\b" + Pattern.quote(name) + "\\b[^{}]*}").matcher(request.getBody()).find()) {
+                found.add("{" + name + "}");
+            }
+        }
+        return found;
     }
 
     /**
