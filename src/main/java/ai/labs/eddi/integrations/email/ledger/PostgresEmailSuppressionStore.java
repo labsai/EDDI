@@ -96,10 +96,12 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean isSuppressed(String integrationId, String normalizedAddress) {
-        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND address_hash = ?";
+        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND address_hash IN (?, ?)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
             statement.setString(1, integrationId);
-            statement.setString(2, IEmailSuppressionStore.hash(normalizedAddress));
+            statement.setString(2, hashes.get(0));
+            statement.setString(3, hashes.get(1));
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next();
             }
@@ -123,8 +125,9 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean remove(String integrationId, String normalizedAddress) {
-        return update("DELETE FROM " + TABLE + " WHERE integration_id = ? AND address_hash = ?", integrationId,
-                IEmailSuppressionStore.hash(normalizedAddress)) == 1;
+        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
+        return update("DELETE FROM " + TABLE + " WHERE integration_id = ? AND address_hash IN (?, ?)", integrationId, hashes.get(0),
+                hashes.get(1)) > 0;
     }
 
     @Override
@@ -134,9 +137,11 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public List<Suppression> findByAddress(String normalizedAddress) {
-        String sql = "SELECT integration_id, address_hash, domain, reason, created_at FROM " + TABLE + " WHERE address_hash = ?";
+        String sql = "SELECT integration_id, address_hash, domain, reason, created_at FROM " + TABLE + " WHERE address_hash IN (?, ?)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, IEmailSuppressionStore.hash(normalizedAddress));
+            List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
+            statement.setString(1, hashes.get(0));
+            statement.setString(2, hashes.get(1));
             return read(statement);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the email suppressions", e);
@@ -145,7 +150,8 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public long deleteByAddress(String normalizedAddress) {
-        return update("DELETE FROM " + TABLE + " WHERE address_hash = ?", IEmailSuppressionStore.hash(normalizedAddress));
+        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
+        return update("DELETE FROM " + TABLE + " WHERE address_hash IN (?, ?)", hashes.get(0), hashes.get(1));
     }
 
     private int update(String sql, String... parameters) {

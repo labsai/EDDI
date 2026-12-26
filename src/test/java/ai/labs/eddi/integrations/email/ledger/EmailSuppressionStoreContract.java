@@ -75,6 +75,24 @@ interface EmailSuppressionStoreContract {
     }
 
     @Test
+    @DisplayName("an entry stored with a quoted local part holds for the address, is cleared, exported and erased with it")
+    default void storedInQuotes() {
+        store().suppress("int-1", "\"alice\"@example.com", "manual", NOW);
+        assertTrue(store().isSuppressed("int-1", "alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "bob@example.com"));
+        assertFalse(store().isSuppressed("int-2", "alice@example.com"));
+        assertTrue(store().suppress("int-1", "alice@example.com", "bounce:5.1.1", NOW));
+        assertEquals(2, store().findByAddress("alice@example.com").size());
+
+        assertTrue(store().remove("int-1", "alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "alice@example.com"));
+
+        store().suppress("int-1", "\"alice\"@example.com", "manual", NOW);
+        assertEquals(1, store().deleteByAddress("alice@example.com"));
+        assertFalse(store().isSuppressed("int-1", "alice@example.com"));
+    }
+
+    @Test
     @DisplayName("GDPR: an address's entries are found and erased across integrations; no address is stored")
     default void gdpr() throws Exception {
         store().suppress("int-1", "alice@example.com", "bounce:5.1.1", NOW);

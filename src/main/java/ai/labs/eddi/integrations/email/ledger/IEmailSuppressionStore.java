@@ -106,6 +106,19 @@ public interface IEmailSuppressionStore {
         }
     }
 
+    /**
+     * The hashes an entry of the address can be stored under: its own, and that of
+     * the same mailbox with a quoted local part, under which earlier versions filed
+     * an address that arrived in quotes.
+     */
+    static List<String> storedHashes(String normalizedAddress) {
+        int at = normalizedAddress.lastIndexOf('@');
+        String quoted = at < 0 || normalizedAddress.startsWith("\"")
+                ? normalizedAddress
+                : "\"" + normalizedAddress.substring(0, at) + "\"" + normalizedAddress.substring(at);
+        return List.of(hash(normalizedAddress), hash(quoted));
+    }
+
     /** The domain part of an address, lower-case, or null. */
     static String domainOf(String normalizedAddress) {
         int at = normalizedAddress == null ? -1 : normalizedAddress.lastIndexOf('@');
