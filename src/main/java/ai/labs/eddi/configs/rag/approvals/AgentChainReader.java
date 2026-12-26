@@ -749,6 +749,9 @@ public class AgentChainReader {
             boolean byId = content instanceof RagConfiguration knowledgeBase && KnowledgeBaseAudience.isOwnerOnly(knowledgeBase);
             Object tree = tree(content, WORKFLOW.equals(reference.type()) ? WRITER_FIELDS : Set.of(),
                     new Part(reference.type(), reference.id(), version), budget);
+            if (LLM.equals(reference.type())) {
+                BareReferences.writeOut(tree);
+            }
             document = new Document(reference.type(), reference.id(), version, tree, byId);
         } catch (ChainUnreadableException e) {
             throw e;

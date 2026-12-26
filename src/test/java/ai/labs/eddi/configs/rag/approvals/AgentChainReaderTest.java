@@ -13,8 +13,10 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.utils.RestUtilities;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -467,6 +469,44 @@ class AgentChainReaderTest {
         chain.put(LLM, 1, llm);
         assertEquals(Set.of("openai / small\\u{202e}\\u{200b}, api.openai.com", "'x, websearch\\u{200b}', calculator"),
                 chain.read(1).destinations().stream().map(Destination::name).filter(Objects::nonNull).collect(Collectors.toSet()));
+    }
+
+    @Test
+    @DisplayName("a configuration named by its id alone is followed, and has to be named with its version")
+    void anIdAlone() throws Exception {
+        chain.put(OTHER_KB, 1, new RagConfiguration());
+        String summarizer = "121212121212121212121212";
+        chain.put(summarizer, 1, llmWith("modelName", "summaries"));
+        Map<String, String> settings = Map.of("{\"large\": {\"summary\": {\"llm\": \"%s\"}}}", "ai.labs.llm/llmstore/llms/" + summarizer,
+                "{\"index\": {\"rag\": \"%s\"}}", "ai.labs.rag/ragstore/rags/" + OTHER_KB);
+        for (Map.Entry<String, String> setting : settings.entrySet()) {
+            String address = "eddi://" + setting.getValue();
+            String id = address.substring(address.lastIndexOf('/') + 1);
+            Object content = chain.documents.get(id + "#1");
+            for (String unpinned : List.of(id, " " + id + " ", address)) {
+                LlmConfiguration llm = llm(parameters());
+                llm.tasks().getFirst().setDocuments(new ObjectMapper().readValue(setting.getKey().formatted(unpinned), DocumentsConfig.class));
+                chain.put(LLM, 1, llm);
+                assertEquals(Changeable.NEWEST_VERSION, chain.read(1).obstacle().why(), unpinned);
+                assertEquals(address, chain.read(1).obstacle().setting(), unpinned);
+
+                String before = chain.digest(1);
+                chain.put(id, 2, content instanceof RagConfiguration ? sharedNamed("other") : llmWith("modelName", "other"));
+                assertNotEquals(before, chain.digest(1), unpinned);
+                chain.documents.remove(id + "#2");
+            }
+            LlmConfiguration llm = llm(parameters());
+            llm.tasks().getFirst()
+                    .setDocuments(new ObjectMapper().readValue(setting.getKey().formatted(address + "?version=1"), DocumentsConfig.class));
+            chain.put(LLM, 1, llm);
+            assertNull(chain.read(1).obstacle());
+        }
+    }
+
+    private static RagConfiguration sharedNamed(String name) {
+        RagConfiguration shared = new RagConfiguration();
+        shared.setName(name);
+        return shared;
     }
 
     @Test
