@@ -41,6 +41,11 @@ public final class RealModelBuilders {
         });
         LlmModule module = new LlmModule(new HashMap<>(), mock(Instance.class), instance);
         module.configure();
-        return Map.copyOf(module.getLanguageModelApiConnectorBuilders());
+        Map<String, Provider<ILanguageModelBuilder>> builders = new HashMap<>();
+        module.getLanguageModelApiConnectorBuilders().forEach((type, provider) -> {
+            ILanguageModelBuilder builder = provider.get();
+            builders.put(type, () -> builder);
+        });
+        return Map.copyOf(builders);
     }
 }
