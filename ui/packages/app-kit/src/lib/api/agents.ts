@@ -356,6 +356,15 @@ export interface DeploymentNotice {
   blocking: boolean;
   /** What it is, why, and the next step. */
   message: string;
+  /** For `KNOWLEDGE_BASE_NEEDS_APPROVAL`: the personal knowledge base this version is not approved for. */
+  knowledgeBase?: {
+    id: string;
+    name: string;
+    /** The signed-in person owns it, and so can approve. */
+    mine: boolean;
+    /** False when the version has to be changed first; the message says what. */
+    approvable: boolean;
+  } | null;
 }
 
 /** `GET /agentstore/agents/{id}/personal-accounts`: what an approval of this version vouches for. */

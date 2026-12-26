@@ -1570,5 +1570,46 @@
     "nonAdmin": "Nur ein Administrator kann das freigeben. Bitten Sie einen darum und stellen Sie dann die freigegebene Version bereit. Für Ihre eigenen Tests können Sie ihn schon jetzt bereitstellen.",
     "deployUnapproved": "Ohne Freigabe bereitstellen",
     "approve": "Diese Version freigeben"
+  },
+  "kbApproval": {
+    "title": "Darf dieser Agent aus Ihren Dokumenten antworten?",
+    "intro": "„{{agent}}“ verwendet eine Wissensdatenbank, aus der nur Sie Antworten erhalten. Der Agent bestimmt, welches Modell und welche Tools das Gefundene erhalten. Deshalb wird sie erst durchsucht, wenn Sie zustimmen. Sie werden nur dann erneut gefragt, wenn der Agent etwas anderes tut.",
+    "approveAndDeploy": "Freigeben und bereitstellen",
+    "agents": "Agenten, die sie verwenden",
+    "agentsHint": "Ein Agent bestimmt, welches Modell und welche Tools erhalten, was er hier findet. Durchsucht wird sie nur für Agenten, die Sie freigeben. Sie werden nur dann erneut gefragt, wenn ein Agent etwas anderes tut.",
+    "none": "Noch verwendet kein Agent diese Wissensdatenbank.",
+    "notShown": "Agenten, die Sie nicht öffnen dürfen, verwenden sie ebenfalls, ohne Ihre Freigabe: {{number}}.",
+    "more": "Es gibt mehr Agenten, als hier angezeigt werden.",
+    "version": "Version {{version}}",
+    "deployed": "bereitgestellt",
+    "approve": "Freigeben",
+    "approveAgent": "{{agent}} freigeben",
+    "revoke": "Zurücknehmen",
+    "revokeAgent": "Freigabe von {{agent}} zurücknehmen",
+    "changed": "Geändert seit Version {{version}}, die Sie freigegeben haben: {{what}}.",
+    "destinations": "Was er in Ihren Dokumenten findet, kann gehen an:",
+    "state": {
+      "approved": "Freigegeben",
+      "waiting": "Wartet auf Ihre Freigabe",
+      "changed": "Seit Ihrer Freigabe geändert",
+      "unused": "Freigegeben, verwendet sie nicht mehr"
+    },
+    "change": {
+      "prompt": "der Prompt",
+      "model": "das Modell",
+      "modelAddress": "die Adresse des Modells",
+      "modelSettings": "die Einstellungen des Modells",
+      "tools": "die Tools und API-Aufrufe",
+      "workflowSteps": "die Workflow-Schritte",
+      "stepContent": "der Inhalt eines Workflow-Schritts",
+      "knowledgeBases": "die Wissensdatenbanken",
+      "agentSettings": "die Einstellungen des Agenten"
+    },
+    "destination": {
+      "model": "Modell: {{what}}",
+      "mcp": "MCP-Server: {{what}}",
+      "agent": "Ein anderer Agent: {{what}}",
+      "api": "API: {{what}}"
+    }
   }
 }

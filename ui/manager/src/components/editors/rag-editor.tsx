@@ -27,6 +27,7 @@ import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-pick
 import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { ConnectionReferenceWarning } from "@eddi/app-kit/components/shared/connection-reference-warning";
 import { IngestionSourcesPanel } from "@/components/editors/ingestion-sources-panel";
+import { RagApprovalsPanel } from "@/components/editors/rag-approvals-panel";
 import { RagStoragePanel } from "@/components/editors/rag-storage-panel";
 import { DocumentIndexSetting, RagMediaSettings } from "@/components/editors/rag-media-section";
 import { RetrievalTester } from "@/components/editors/retrieval-tester";
@@ -1212,6 +1213,9 @@ export function RagEditor({
                   "Personal: only its owner gets answers from it, and never in a group conversation.",
                 )}
               </p>
+            )}
+            {data.audience === "OWNER" && resourceId && (
+              <RagApprovalsPanel kbId={resourceId} />
             )}
           </div>
         </div>

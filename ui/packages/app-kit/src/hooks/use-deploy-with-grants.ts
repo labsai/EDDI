@@ -245,14 +245,15 @@ export async function runDeployWithGrants(options: DeployWithGrantsOptions): Pro
     if (decision === "cancel") return { kind: "cancelled" };
   }
   if (!notices) return deployAndSettle(base, options.signal);
-  // An agent that acts with people's own accounts and is not approved yet: asked
-  // here, where the deployment is started.
+  // An agent that is not approved yet for people's own accounts, or for a knowledge
+  // base of the person deploying: asked here, where the deployment is started.
   const verdict = await notices.settleNotices(base, preflight!.notices!);
   if (verdict.kind === "cancel") return { kind: "cancelled" };
   if (verdict.kind === "blocked") return refused(base, verdict.message);
   const outcome = await deployAndSettle({ ...base, version: verdict.version }, options.signal);
-  if (verdict.said && outcome.kind === "deployed" && outcome.result.warnings) {
-    outcome.result.warnings = outcome.result.warnings.filter((warning) => warning !== verdict.said);
+  const said = verdict.said;
+  if (said && outcome.kind === "deployed" && outcome.result.warnings) {
+    outcome.result.warnings = outcome.result.warnings.filter((warning) => !said.includes(warning));
   }
   return outcome;
 }

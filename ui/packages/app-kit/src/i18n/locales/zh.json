@@ -1570,5 +1570,46 @@
     "nonAdmin": "只有管理员可以批准。请联系管理员，然后部署已批准的版本。您现在可以先部署它用于自己的测试。",
     "deployUnapproved": "不经批准直接部署",
     "approve": "批准此版本"
+  },
+  "kbApproval": {
+    "title": "允许此智能体根据您的文档作答吗？",
+    "intro": "“{{agent}}”使用了一个只有您能从中获得回答的知识库。智能体决定由哪个模型和哪些工具接收检索到的内容，因此在您批准之前不会检索该知识库。只有当智能体的行为发生变化时，才会再次询问您。",
+    "approveAndDeploy": "批准并部署",
+    "agents": "使用它的智能体",
+    "agentsHint": "智能体决定由哪个模型和哪些工具接收在此检索到的内容。只有您批准的智能体才能检索它；只有当智能体的行为发生变化时，才会再次询问您。",
+    "none": "尚无智能体使用此知识库。",
+    "notShown": "还有您无权打开的智能体在未经您批准的情况下使用它：{{number}}。",
+    "more": "智能体数量多于此处显示的数量。",
+    "version": "版本 {{version}}",
+    "deployed": "已部署",
+    "approve": "批准",
+    "approveAgent": "批准 {{agent}}",
+    "revoke": "撤回",
+    "revokeAgent": "撤回对 {{agent}} 的批准",
+    "changed": "自您批准的版本 {{version}} 以来的变化：{{what}}。",
+    "destinations": "在您的文档中找到的内容可能会发送到：",
+    "state": {
+      "approved": "已批准",
+      "waiting": "等待您批准",
+      "changed": "自您批准后已更改",
+      "unused": "已批准，但不再使用"
+    },
+    "change": {
+      "prompt": "提示词",
+      "model": "模型",
+      "modelAddress": "模型的地址",
+      "modelSettings": "模型的设置",
+      "tools": "工具和 API 调用",
+      "workflowSteps": "工作流步骤",
+      "stepContent": "某个工作流步骤的内容",
+      "knowledgeBases": "知识库",
+      "agentSettings": "智能体的设置"
+    },
+    "destination": {
+      "model": "模型：{{what}}",
+      "mcp": "MCP 服务器：{{what}}",
+      "agent": "另一个智能体：{{what}}",
+      "api": "API：{{what}}"
+    }
   }
 }

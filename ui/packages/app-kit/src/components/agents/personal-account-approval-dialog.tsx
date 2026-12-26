@@ -14,11 +14,21 @@ import {
 } from "../../hooks/use-personal-account-approval";
 import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/personal-accounts";
 import { getErrorMessage } from "../../lib/api-client";
+import { KnowledgeBaseApprovalDialog } from "./knowledge-base-approval-dialog";
 
 /** The dialog bound to the pending request; what the host renders once a question was asked. */
 export function PersonalAccountApprovalPrompt() {
   const pending = usePersonalAccountDialogStore((s) => s.pending);
   const answer = usePersonalAccountDialogStore((s) => s.answer);
+  if (pending?.knowledgeBases) {
+    return (
+      <KnowledgeBaseApprovalDialog
+        key={`${pending.agentId}/${pending.version}`}
+        request={pending}
+        onDecision={answer}
+      />
+    );
+  }
   return <PersonalAccountApprovalDialog request={pending} onDecision={answer} />;
 }
 

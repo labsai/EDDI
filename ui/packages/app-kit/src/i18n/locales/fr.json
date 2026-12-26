@@ -1579,5 +1579,46 @@
     "nonAdmin": "Seul un administrateur peut approuver cela. Demandez-le à l'un d'eux, puis déployez la version approuvée. Vous pouvez le déployer dès maintenant pour vos propres tests.",
     "deployUnapproved": "Déployer sans approbation",
     "approve": "Approuver cette version"
+  },
+  "kbApproval": {
+    "title": "Autoriser cet agent à répondre à partir de vos documents ?",
+    "intro": "« {{agent}} » utilise une base de connaissances dont vous seul recevez des réponses. L'agent détermine quel modèle et quels outils reçoivent ce qu'il y trouve ; elle n'est donc pas consultée tant que vous n'avez pas approuvé. La question ne vous sera reposée que si l'agent fait autre chose.",
+    "approveAndDeploy": "Approuver et déployer",
+    "agents": "Agents qui l'utilisent",
+    "agentsHint": "Un agent détermine quel modèle et quels outils reçoivent ce qu'il trouve ici. Elle n'est consultée que pour les agents que vous approuvez ; la question ne vous est reposée que si un agent fait autre chose.",
+    "none": "Aucun agent n'utilise encore cette base de connaissances.",
+    "notShown": "Des agents que vous ne pouvez pas ouvrir l'utilisent aussi, sans votre approbation : {{number}}.",
+    "more": "Il y a plus d'agents que ceux affichés ici.",
+    "version": "version {{version}}",
+    "deployed": "déployé",
+    "approve": "Approuver",
+    "approveAgent": "Approuver {{agent}}",
+    "revoke": "Retirer",
+    "revokeAgent": "Retirer l'approbation de {{agent}}",
+    "changed": "Modifié depuis la version {{version}}, que vous avez approuvée : {{what}}.",
+    "destinations": "Ce qu'il trouve dans vos documents peut être envoyé à :",
+    "state": {
+      "approved": "Approuvé",
+      "waiting": "En attente de votre approbation",
+      "changed": "Modifié depuis votre approbation",
+      "unused": "Approuvé, ne l'utilise plus"
+    },
+    "change": {
+      "prompt": "le prompt",
+      "model": "le modèle",
+      "modelAddress": "l'adresse du modèle",
+      "modelSettings": "les réglages du modèle",
+      "tools": "les outils et appels d'API",
+      "workflowSteps": "les étapes du workflow",
+      "stepContent": "le contenu d'une étape du workflow",
+      "knowledgeBases": "les bases de connaissances",
+      "agentSettings": "les réglages de l'agent"
+    },
+    "destination": {
+      "model": "Modèle : {{what}}",
+      "mcp": "Serveur MCP : {{what}}",
+      "agent": "Un autre agent : {{what}}",
+      "api": "API : {{what}}"
+    }
   }
 }

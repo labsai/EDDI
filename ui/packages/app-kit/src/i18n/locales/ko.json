@@ -1570,5 +1570,46 @@
     "nonAdmin": "관리자만 승인할 수 있습니다. 관리자에게 요청한 뒤 승인된 버전을 배포하세요. 본인 테스트용으로는 지금 배포할 수 있습니다.",
     "deployUnapproved": "승인 없이 배포",
     "approve": "이 버전 승인"
+  },
+  "kbApproval": {
+    "title": "이 에이전트가 내 문서를 바탕으로 답변하도록 허용할까요?",
+    "intro": "\"{{agent}}\"은(는) 본인만 답변을 받을 수 있는 지식 베이스를 사용합니다. 찾은 내용을 어떤 모델과 도구가 받을지는 에이전트가 결정하므로, 승인하기 전에는 검색하지 않습니다. 에이전트의 동작이 달라진 경우에만 다시 묻습니다.",
+    "approveAndDeploy": "승인하고 배포",
+    "agents": "사용하는 에이전트",
+    "agentsHint": "여기서 찾은 내용을 어떤 모델과 도구가 받을지는 에이전트가 결정합니다. 승인한 에이전트에 대해서만 검색하며, 에이전트의 동작이 달라진 경우에만 다시 묻습니다.",
+    "none": "아직 이 지식 베이스를 사용하는 에이전트가 없습니다.",
+    "notShown": "열 수 없는 에이전트도 승인 없이 사용하고 있습니다: {{number}}.",
+    "more": "여기에 표시된 것보다 더 많은 에이전트가 있습니다.",
+    "version": "버전 {{version}}",
+    "deployed": "배포됨",
+    "approve": "승인",
+    "approveAgent": "{{agent}} 승인",
+    "revoke": "승인 취소",
+    "revokeAgent": "{{agent}} 승인 취소",
+    "changed": "승인한 버전 {{version}} 이후 변경됨: {{what}}.",
+    "destinations": "문서에서 찾은 내용이 전달될 수 있는 곳:",
+    "state": {
+      "approved": "승인됨",
+      "waiting": "승인 대기 중",
+      "changed": "승인 후 변경됨",
+      "unused": "승인됨, 더 이상 사용하지 않음"
+    },
+    "change": {
+      "prompt": "프롬프트",
+      "model": "모델",
+      "modelAddress": "모델 주소",
+      "modelSettings": "모델 설정",
+      "tools": "도구 및 API 호출",
+      "workflowSteps": "워크플로 단계",
+      "stepContent": "워크플로 단계의 내용",
+      "knowledgeBases": "지식 베이스",
+      "agentSettings": "에이전트 설정"
+    },
+    "destination": {
+      "model": "모델: {{what}}",
+      "mcp": "MCP 서버: {{what}}",
+      "agent": "다른 에이전트: {{what}}",
+      "api": "API: {{what}}"
+    }
   }
 }
