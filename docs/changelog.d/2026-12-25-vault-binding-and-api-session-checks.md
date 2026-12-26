@@ -209,6 +209,14 @@ points to the `[SECURITY]` log lines for an answer that was lost.
 `POST …/{key}/grant/accept` drops the cached value and grant of that one secret, on
 every node, with the existing single-secret event, instead of everything.
 
+**15. Two more follow-ups.** A row the last pass refuses only because the record of
+the last pass could not be read at that moment leaves the pass unfinished, so it is
+repeated instead of ending the window over a row it never tagged; a row refused because
+that record is really there stays refused. When `adopt-master-key` tags the grant lists
+anew and that stops part-way (or a list changes under it), the adoption's own handler
+logs the way back as before, and the answer now carries `grantsNeedConfirmation: true`
+with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
+
 ### Design decisions
 
 - **Time, not membership, ends the window, and a pass, not the clock, starts the

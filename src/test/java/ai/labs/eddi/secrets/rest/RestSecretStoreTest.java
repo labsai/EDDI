@@ -633,7 +633,25 @@ class RestSecretStoreTest {
         assertEquals(List.of("acme"), entityOf(resp).get("tenantsNeedingReset"));
         assertEquals(Boolean.TRUE, entityOf(resp).get("systemValuesReset"));
         assertEquals(Boolean.TRUE, entityOf(resp).get("checksumKeyReset"));
+        assertEquals(Boolean.FALSE, entityOf(resp).get("grantsNeedConfirmation"));
+        assertFalse(String.valueOf(entityOf(resp).get("message")).contains("accept-stored-grants"));
         verify(secretResolver).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("an adoption that could not confirm every grant says so, and names the call that finishes it")
+    void adoptMasterKey_saysWhenGrantsAreStillToBeConfirmed() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.isAvailable()).thenReturn(true);
+        when(vault.adoptCurrentMasterKey()).thenReturn(new VaultSecretProvider.MasterKeyAdoption(List.of(), false, true, true));
+        var vaultRest = new RestSecretStore(vault, secretResolver, grantImpactAnalyzer);
+
+        Response resp = vaultRest.adoptMasterKey(true);
+
+        assertEquals(200, resp.getStatus());
+        assertEquals(Boolean.TRUE, entityOf(resp).get("grantsNeedConfirmation"));
+        assertEquals(Boolean.TRUE, entityOf(resp).get("checksumKeyReset"), "the existing fields are as before");
+        assertTrue(String.valueOf(entityOf(resp).get("message")).contains("POST /secretstore/secrets/admin/accept-stored-grants"));
     }
 
     @SuppressWarnings("unchecked")

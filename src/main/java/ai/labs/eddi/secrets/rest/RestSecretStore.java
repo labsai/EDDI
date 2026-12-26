@@ -854,13 +854,17 @@ public class RestSecretStore implements IRestSecretStore {
             var adoption = vaultProvider.adoptCurrentMasterKey();
             secretResolver.invalidateAll();
             return Response.ok(Map.of("tenantsNeedingReset", adoption.tenantsNeedingReset(), "systemValuesReset", adoption.systemValuesReset(),
-                    "checksumKeyReset", adoption.checksumKeyReset(),
+                    "checksumKeyReset", adoption.checksumKeyReset(), "grantsNeedConfirmation", adoption.grantsNeedConfirmation(),
                     "message", "The configured master key is now the vault's master key and new secrets can be stored. "
                             + (adoption.tenantsNeedingReset().isEmpty()
                                     ? "No tenant holds unreadable DEKs."
                                     : "Reset each tenant listed in tenantsNeedingReset with POST /secretstore/secrets/{tenantId}/reset?confirm=true — "
                                             + "their secrets were sealed under the lost key.")
-                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")))
+                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")
+                            + (adoption.grantsNeedConfirmation()
+                                    ? " Not every secret's allowed agents and hosts could be confirmed as stored: those secrets are "
+                                            + "not handed out until you confirm them with POST /secretstore/secrets/admin/accept-stored-grants."
+                                    : "")))
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to adopt the master key", e);

@@ -576,6 +576,45 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("a row the last pass refused only because the record could not be read leaves the pass unfinished, and the repeat tags it")
+        void aRowRefusedOnAnUnreadableRecordLeavesThePassUnfinished() throws Exception {
+            SecretReference second = new SecretReference(TENANT, "second");
+            vault.store(second, "v", null, List.of("*"), null);
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.stripTags(TENANT, second.keyName());
+            afterThePeriod();
+            // The record of the last pass cannot be read for a moment, while the pass
+            // is between its first and its second row; then the store is back.
+            persistence.beforeNextBindTag = () -> persistence.failNextMetaReadOf = VaultGrantGuard.FINAL_META_KEY;
+
+            var unfinished = vault.migrateBindings();
+
+            assertEquals(1, unfinished.grantsTagged());
+            assertEquals(1, unfinished.grantsRefused().size(), "the read decision for that row stayed closed");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "but the pass did not end the window over it");
+            assertEquals(VaultSecretProvider.LastPass.OWED, unfinished.grantLists());
+
+            var repeat = vault.migrateBindings();
+
+            assertEquals(1, repeat.grantsTagged());
+            assertEquals(List.of(), repeat.grantsRefused());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+        }
+
+        @Test
+        @DisplayName("a row the pass refuses because the last pass is really recorded stays refused, and nothing is owed")
+        void aRowRefusedOnARecordedLastPassStaysRefused() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            persistence.stripTags(TENANT, KEY.keyName());
+
+            var later = node().migrateBindings();
+
+            assertEquals(1, later.grantsRefused().size());
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, later.grantLists());
+        }
+
+        @Test
         @DisplayName("what is not owed is said from the records or the clock: enforce, a recorded last pass, twice the period")
         void notOwedIsStoredOrComputed() throws Exception {
             assertEquals(VaultSecretProvider.LastPass.OWED, vault.grantListsLastPass(), "the period is running");
@@ -947,6 +986,30 @@ class VaultGrantBindingTest {
             assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "the new window gets a last pass of its own");
             now = now.plus(SETTLE).plusSeconds(1);
             assertFalse(other.unverifiedGrantKeys(TENANT).contains(KEY.keyName()));
+            assertFalse(adoption.grantsNeedConfirmation());
+        }
+
+        @Test
+        @DisplayName("an adoption whose re-tagging stops part-way says that grants are still to be confirmed, and keeps what it tagged")
+        void anInterruptedAdoptionSaysWhatIsOpen() throws Exception {
+            vault.store(new SecretReference(TENANT, "second"), "v", null, List.of("agent-b"), null);
+            afterTheWindow();
+            VaultSecretProvider other = node("another-master-key-5544332211");
+            other.grantBinding = "enforce";
+            persistence.afterNextConfirm = () -> persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            var adoption = other.adoptCurrentMasterKey();
+
+            assertTrue(adoption.checksumKeyReset(), "the adoption itself went through");
+            assertTrue(adoption.grantsNeedConfirmation());
+            assertEquals(1, other.unverifiedGrantKeys(TENANT).size(), "one was tagged and stays tagged; the other still needs confirming");
+
+            var confirmed = other.acceptStoredGrants(null, null);
+            assertEquals(1, confirmed.confirmed().size());
+            assertFalse(confirmed.interrupted(), "the bulk call's own answer is as before");
+            assertEquals(Set.of(), other.unverifiedGrantKeys(TENANT));
         }
     }
 

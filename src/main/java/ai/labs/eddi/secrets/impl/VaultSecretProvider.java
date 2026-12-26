@@ -2098,8 +2098,18 @@ public class VaultSecretProvider implements ISecretProvider {
      *            key cannot unwrap it. A new one is created on the next store; the
      *            {@code h1:} checksums written under the old one no longer verify,
      *            which costs nothing once the secrets they describe are lost too
+     * @param grantsNeedConfirmation
+     *            whether tagging the grant lists anew (done when the checksum key
+     *            was discarded) did not reach every secret. Those it did not reach
+     *            are not handed out until their stored grants are confirmed
      */
-    public record MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset) {
+    public record MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset,
+            boolean grantsNeedConfirmation) {
+
+        /** An adoption that left no grant to confirm. */
+        public MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset) {
+            this(tenantsNeedingReset, systemValuesReset, checksumKeyReset, false);
+        }
     }
 
     /**
@@ -2158,6 +2168,7 @@ public class VaultSecretProvider implements ISecretProvider {
             // no longer opens, and every store() — which writes a keyed checksum — would
             // fail on it for good.
             boolean checksumReset = discardUnopenableChecksumKey();
+            boolean grantsOpen = false;
             if (checksumReset) {
                 // Grant tags are made with a key derived from the checksum key, so every
                 // tag died with it. Adopting a master key is the administrator's decision
@@ -2167,6 +2178,7 @@ public class VaultSecretProvider implements ISecretProvider {
                     LOGGER.warnf("[VAULT] The grant lists of %d secret(s) were tagged anew as they are stored. Review who may use each "
                             + "secret and where it may be sent (GET /secretstore/secrets/{tenantId}).", tagged);
                 } catch (RuntimeException e) {
+                    grantsOpen = true;
                     LOGGER.error("[VAULT] The grant lists could not be tagged anew after the master key was adopted; confirm them with "
                             + "POST /secretstore/secrets/admin/accept-stored-grants.", e);
                 }
@@ -2174,7 +2186,7 @@ public class VaultSecretProvider implements ISecretProvider {
             LOGGER.warnf("[VAULT] The configured master key was adopted as the vault's master key.%s%s %d tenant(s) hold DEKs it cannot open "
                     + "and need POST /secretstore/secrets/{tenantId}/reset?confirm=true: %s", systemReset ? " System values were reset." : "",
                     checksumReset ? " The checksum key was reset." : "", unreadable.size(), sanitize(String.valueOf(unreadable)));
-            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset);
+            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset, grantsOpen);
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Adopting the master key failed", e);

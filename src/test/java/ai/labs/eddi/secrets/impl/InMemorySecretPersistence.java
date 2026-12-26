@@ -53,6 +53,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
      */
     RuntimeException metaReadFailure;
 
+    /** When set, the next {@link #getMetaValue} of this key fails, once. */
+    String failNextMetaReadOf;
+
     /**
      * When set, the next {@link #getMetaValue} of this key reports "absent" even
      * though a value is stored — the read-then-create window another node's first
@@ -470,6 +473,10 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     public String getMetaValue(String key) {
         if (metaReadFailure != null) {
             throw metaReadFailure;
+        }
+        if (key.equals(failNextMetaReadOf)) {
+            failNextMetaReadOf = null;
+            throw new PersistenceException("store unreachable");
         }
         if (key.equals(hideMetaOnceFor)) {
             hideMetaOnceFor = null;

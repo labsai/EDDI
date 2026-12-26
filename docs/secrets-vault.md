@@ -1338,6 +1338,11 @@ When the previous master key is **gone for good**:
      conversation deletes then fail closed until it is resolved as
      [The tombstone key](gdpr-compliance.md#the-tombstone-key) describes, and the
      answer's `message` says so;
+   - when the keyed-checksum key was discarded, tags the grant lists of every secret
+     anew as they are stored (their tags were made with that key). If that does not
+     reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
+     in `message`: the secrets it did not reach are not handed out until
+     `POST /secretstore/secrets/admin/accept-stored-grants` has confirmed them;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
 3. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each of them, then store the
    secrets again.

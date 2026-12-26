@@ -420,6 +420,14 @@ final class VaultGrantGuard {
                 // not tag what it reads after it.
                 if (!open(current, checker.window())) {
                     refused.add(new Unverified(row.getTenantId(), row.getKeyName(), agents, hosts, row.getAllowedAgents(), row.getAllowedHosts()));
+                    // Refused because the record of the last pass is there (or twice
+                    // the period has passed) is final. Refused only because that record
+                    // could not be read just now is not: the read stays closed, but this
+                    // pass has not finished, or it would end the window over a row it
+                    // never tagged.
+                    if (lastPass && lastPass() != LastPass.NOT_OWED) {
+                        complete = false;
+                    }
                 } else if (tag(checker.key(), row, agents, hosts, false)) {
                     // Counted only when the tags are really on the row: a list that
                     // changed under the pass was not tagged, and the next read sees it.
@@ -624,6 +632,9 @@ final class VaultGrantGuard {
      * record is written. Only for the administrator's explicit adoption.
      *
      * @return how many rows were tagged
+     * @throws IllegalStateException
+     *             when not every row was tagged: the call stopped on a failure, or
+     *             a list changed under it. The rows tagged until then stay tagged
      */
     int restartAfterKeyReplaced() {
         this.window = null;
@@ -635,7 +646,16 @@ final class VaultGrantGuard {
         finalMarker.remove();
         this.finishedFor = null;
         try {
-            return acceptStored(null, null).confirmed().size();
+            Confirmed result = acceptStored(null, null);
+            int tagged = result.confirmed().size();
+            if (result.interruptedBy() != null) {
+                throw new IllegalStateException("Tagging the grant lists anew stopped after " + tagged + " secret(s)", result.interruptedBy());
+            }
+            if (!result.unresolved().isEmpty()) {
+                throw new IllegalStateException(result.unresolved().size() + " secret(s) changed while the grant lists were tagged anew ("
+                        + tagged + " were tagged)");
+            }
+            return tagged;
         } catch (GrantIntegrityException e) {
             throw new IllegalStateException(e.getMessage(), e);
         } finally {
