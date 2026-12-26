@@ -36,7 +36,10 @@
   mail server may have, but whose outcome could not be recorded, is not sent again: it ends `FAILED` with
   `OUTCOME_UNKNOWN`, and the owners get the notice `reply_unconfirmed`.
 - **A send-out reads the recipient's stop again right before it is submitted.** An address stopped meanwhile gets no
-  mail, and neither does anybody while that list cannot be read; the row says why.
+  mail, and neither does anybody while that list cannot be read; the row says why. The requester's stop is read again too,
+  right before the copy goes out; the mail itself does not depend on it.
+- **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
+  a report and a decision come in at the same time, and it names the first copy that is proven to have bounced.
 
 **Document ingestion**
 
@@ -51,11 +54,13 @@
   left out now: a `clip-path` that leaves nothing, `filter:opacity(0)`, `content-visibility:hidden`, elements moved far above
   the page, and text whose `-webkit-text-fill-color` is transparent or the background's colour. Text a gradient shows
   through is kept, and so is text whose `transform` a browser would ignore or whose `float` is `none`, as a browser has it. Long
-  chains of Word styles are resolved in linear time.
+  chains of Word styles are resolved in linear time. A rule in a style block that hides only elements of a certain
+  `display` is held against the element it matches, and a `clip-path`, `filter` or gradient a browser would ignore is ignored.
 - **Office files are read by their index.** The main document, its styles, the slides and the sheets are the ones the
   file's relationships name, whatever the parts are called; parts nothing refers to are left out. Without that index the usual
   names still count. Of alternative content one version is read, so a text box no longer appears twice. Document
-  defaults and table styles count when Word text is hidden, and only a run's own properties say so.
+  defaults and table styles count when Word text is hidden, and only a run's own properties say so. What a table's style hides
+  ends at a text box in the table.
 - **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
   mail.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer

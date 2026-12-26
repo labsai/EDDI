@@ -52,6 +52,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
@@ -108,6 +110,9 @@ class EmailReplySenderTest {
     boolean failNextRecipientWrite;
     /** How many of the next writes that record a reply as sent fail. */
     int failSentWrites;
+    /** Runs once, after the given number of writes about a waiting bounce. */
+    Runnable meanwhile;
+    int writesUntilMeanwhile;
     InMemoryEmailSuppressionStore suppressions;
     EmailIntegrationDirectory directory;
     IConversationService conversations;
@@ -181,6 +186,7 @@ class EmailReplySenderTest {
     void setUp() throws Exception {
         failNextRecipientWrite = false;
         failSentWrites = 0;
+        meanwhile = null;
         ledger = new InMemoryEmailMessageLedger() {
             @Override
             public synchronized boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed,
@@ -190,6 +196,42 @@ class EmailReplySenderTest {
                     throw new IllegalStateException("ledger down");
                 }
                 return super.complete(id, claimToken, terminal, providerId, lastError, signed, now);
+            }
+
+            private void written() {
+                if (meanwhile != null && --writesUntilMeanwhile == 0) {
+                    Runnable work = meanwhile;
+                    meanwhile = null;
+                    work.run();
+                }
+            }
+
+            @Override
+            public synchronized boolean notePendingBounce(String rowId, String address, String status) {
+                boolean noted = super.notePendingBounce(rowId, address, status);
+                written();
+                return noted;
+            }
+
+            @Override
+            public synchronized boolean clearPendingBounce(String rowId, String address) {
+                boolean cleared = super.clearPendingBounce(rowId, address);
+                written();
+                return cleared;
+            }
+
+            @Override
+            public synchronized void setNotice(String id, String notice, Instant now) {
+                super.setNotice(id, notice, now);
+                written();
+            }
+
+            @Override
+            public synchronized boolean transition(String id, State from, State to, String conversationId, Instant nextAttemptAt,
+                                                   String lastError, boolean countAttempt, Instant now) {
+                boolean changed = super.transition(id, from, to, conversationId, nextAttemptAt, lastError, countAttempt, now);
+                written();
+                return changed;
             }
 
             @Override
@@ -867,6 +909,7 @@ class EmailReplySenderTest {
                     List.of(new DeliveryReport.Recipient(COLLEAGUE, "failed", "5.1.1", null))), any -> true, NOW));
 
             assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertEquals("CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
             assertTrue(suppressions.isSuppressed(INTEGRATION, COLLEAGUE));
             assertFalse(suppressions.isSuppressed(INTEGRATION, SENDER));
             assertFalse(ledger.hasSentReply(CONVERSATION, COLLEAGUE), "a copy that bounced never received the reply");
@@ -943,6 +986,59 @@ class EmailReplySenderTest {
 
             assertEquals(Optional.of(OTHER), sender.confirmBounce(INTEGRATION, row.id(), OTHER, NOW));
             assertEquals("CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1, 2, 3})
+        @DisplayName("a decision made between any two writes of a report leaves no row that says somebody still waits")
+        void decidedWhileTheReportIsRecorded(int writes) throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            writesUntilMeanwhile = writes;
+            meanwhile = () -> assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
+
+            sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW);
+
+            assertNull(meanwhile, "the decision came in between");
+            assertTrue(pendingAddresses(row).isEmpty());
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertNull(after.notice());
+            assertTrue(after.lastError().startsWith("CC_BOUNCED: "), after.lastError());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {1, 2, 3})
+        @DisplayName("a report that comes in between any two writes of a decision is still said to wait")
+        void reportedWhileTheDecisionIsRecorded(int writes) throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW);
+            writesUntilMeanwhile = writes;
+            meanwhile = () -> sender.applyDeliveryReport(INTEGRATION, failed(row, OTHER), any -> false, NOW);
+
+            assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
+
+            assertNull(meanwhile, "the report came in between");
+            assertEquals(List.of(OTHER), pendingAddresses(row));
+            LedgerEntry after = ledger.findById(row.id()).orElseThrow();
+            assertEquals("BOUNCE_UNVERIFIED", after.notice());
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", after.lastError());
+        }
+
+        @Test
+        @DisplayName("a proven failure of one copy leaves the row saying that another one waits")
+        void provenCopyBesideAWaitingOne() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            sender.applyDeliveryReport(INTEGRATION, failed(row, OTHER), any -> false, NOW);
+
+            sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> true, NOW);
+
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
+            assertEquals(List.of(OTHER), pendingAddresses(row));
         }
 
         @Test

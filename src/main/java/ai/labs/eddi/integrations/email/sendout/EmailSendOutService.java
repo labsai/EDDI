@@ -472,9 +472,7 @@ public class EmailSendOutService {
         String copy = (decision.copyRequester() || copyShown) && sendOut.copyRequester() && copyRefusal == null ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
-            mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
-                    List.of(new MailAddress(decision.recipient(), null)), copy == null ? List.of() : List.of(new MailAddress(copy, null)),
-                    decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
+            mail = render(settings, decision, copy, messageId);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return result("REFUSED", "The mail could not be built: " + e.getMessage());
         }
@@ -514,6 +512,14 @@ public class EmailSendOutService {
                 default -> "Whether mail to the recipient is stopped could not be checked; nothing was sent. Try again later.";
             });
         }
+        // And the requester's: the mail then goes out without the copy.
+        if (copy != null) {
+            copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+            if (copyRefusal != null) {
+                copy = null;
+                mail = render(settings, decision, null, messageId);
+            }
+        }
         // Graph delivers to every address the headers name, in one submission: the
         // requester's Cc goes out with it, and a second one would deliver both again.
         boolean copyWithSend = copy != null && settings.usesGraph();
@@ -544,6 +550,11 @@ public class EmailSendOutService {
                 sanitize(conversationId));
         boolean copied = copyWithSend;
         if (copy != null && !copyWithSend) {
+            // Submitting the mail may have taken a while.
+            copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+            copy = copyRefusal == null ? copy : null;
+        }
+        if (copy != null && !copyWithSend) {
             // The requester's copy: the same message, delivered to the one address the
             // engine adds. Its failure does not undo the send.
             try {
@@ -560,6 +571,12 @@ public class EmailSendOutService {
                         : "The mail was sent, but without the requester's copy" + (copyShown ? " that the approver was shown" : "") + ": "
                                 + copyRefusal
                 : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
+    }
+
+    private static PlainTextMailRenderer.RenderedMail render(EmailChannelSettings settings, Decision decision, String copy, String messageId) {
+        return PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
+                List.of(new MailAddress(decision.recipient(), null)), copy == null ? List.of() : List.of(new MailAddress(copy, null)),
+                decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
     }
 
     private static String keyOf(String callName, Decision decision) {

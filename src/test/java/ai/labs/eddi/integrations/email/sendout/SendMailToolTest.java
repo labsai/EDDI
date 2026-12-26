@@ -61,6 +61,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -638,6 +639,53 @@ class SendMailToolTest {
                 assertEquals(byHand ? EmailSendOutService.RECIPIENT_STOPPED : EmailSendOutService.RECIPIENT_BOUNCED, row.lastError());
             }
             neverSent();
+        }
+
+        @Test
+        @DisplayName("a requester stopped after the row was reserved gets no copy and is not named in the mail, which goes out")
+        void requesterStoppedRightBeforeTheSubmission() throws Exception {
+            var suppressions = new InMemoryEmailSuppressionStore();
+            var ledger = ledgerThen(() -> suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now()));
+
+            String result = sendWith(suppressions, ledger);
+
+            assertTrue(result.contains("\"SENT\"") && result.contains("without the requester's copy") && result.contains("stopped by hand"), result);
+            assertEquals(State.SENT, ledger.all().get(0).state());
+            var mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+            verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("a requester stopped while the mail is submitted gets no copy, nor when the list cannot be read by then")
+        void requesterStoppedDuringTheSubmission() throws Exception {
+            for (boolean unreadable : List.of(false, true)) {
+                clearInvocations(support.transport);
+                var submitted = new AtomicBoolean();
+                var suppressions = new InMemoryEmailSuppressionStore() {
+                    @Override
+                    public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                        if (unreadable && submitted.get()) {
+                            throw new IllegalStateException("db down");
+                        }
+                        return super.isSuppressed(integrationId, normalizedAddress);
+                    }
+                };
+                when(support.transport.send(eq(INTEGRATION), any(), any(), eq(JANE))).thenAnswer(call -> {
+                    submitted.set(true);
+                    if (!unreadable) {
+                        suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+                    }
+                    return "250 OK";
+                });
+
+                String result = sendWith(suppressions, new InMemoryEmailMessageLedger());
+
+                assertTrue(result.contains("\"SENT\"") && result.contains("without the requester's copy")
+                        && result.contains(unreadable ? "could not be checked" : "stopped by hand"), result);
+                verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
+            }
         }
 
         @Test

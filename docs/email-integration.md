@@ -1450,7 +1450,7 @@ never stops the mail. Whether the recipient is stopped is read once more right b
 the list cannot be read, nothing is sent, the row ends `SUPPRESSED` with the reason (`sendout:recipient_stopped`,
 `sendout:recipient_bounced` or `sendout:stop_unreadable`), and the model is told. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
 whether after a bounce or because somebody stopped the address by hand: this is checked at the call, so the approver is shown none, and
-again when the mail is submitted. The mail itself still goes out, and the result says that the copy was left out, why, and whether the
+again right before the copy goes out. The mail itself still goes out, and the result says that the copy was left out, why, and whether the
 approver had been shown one. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
 preview, the mail goes out without a copy. For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path

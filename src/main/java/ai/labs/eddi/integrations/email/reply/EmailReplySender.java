@@ -1582,7 +1582,7 @@ public class EmailReplySender {
      * unconfirmed ({@link #endUnconfirmed}).
      */
     private void recordSent(LedgerEntry row, Prepared sending, List<String> envelope, MailTransport.Sent sent, Instant now) {
-        for (int attempt = 1; attempt <= 2; attempt++) {
+        for (int attempt = 1;; attempt++) {
             try {
                 boolean recorded = ledger.complete(row.id(), row.claimToken(), State.SENT, sent.providerResponse(),
                         sending.capped() ? CC_CAPPED : null, sent.signed(), now)
@@ -2160,9 +2160,7 @@ public class EmailReplySender {
             // The decisions are kept per recipient, whatever became of the row. The row
             // only says that there are some: as its reason while the reply counts as
             // sent, and as its notice in any state.
-            ledger.setNotice(row.id(), BOUNCE_UNVERIFIED, now);
-            ledger.transition(row.id(), State.SENT, State.SENT, null, null, BOUNCE_UNVERIFIED + ": " + unproven.values().iterator().next(), false,
-                    now);
+            markPendingBounces(row, null, now);
             return ReportOutcome.UNVERIFIED;
         }
         return applied ? ReportOutcome.APPLIED : ReportOutcome.IGNORED;
@@ -2190,26 +2188,61 @@ public class EmailReplySender {
 
     /**
      * Mail to {@code address} is stopped, so nothing about it waits on {@code row}
-     * any more. The row stops saying so once no other recipient does, and says
-     * {@code reason} instead, or nothing for null.
+     * any more. Once no other recipient waits either, a reply that counts as sent
+     * says {@code reason}.
      */
     private void decided(LedgerEntry row, String address, String reason, Instant now) {
         ledger.clearPendingBounce(row.id(), address);
-        if (!pendingBounces(row).isEmpty()) {
-            return;
-        }
+        markPendingBounces(row, reason, now);
+    }
+
+    /**
+     * Makes the notice and the reason of {@code row} say whether a recipient waits
+     * for a decision. A report and an administrator can do this at the same time,
+     * and these are several writes. Each of them changes the recipients first and
+     * reads them again after its last write here, so whoever writes last leaves a
+     * row that agrees with them. Another round takes another decision or report in
+     * between.
+     *
+     * @param reason
+     *            what a sent reply says once nobody waits; null for nothing new
+     */
+    private void markPendingBounces(LedgerEntry row, String reason, Instant now) {
+        List<ReplyRecipient> pending = pendingBounces(row);
+        boolean waiting;
+        do {
+            waiting = !pending.isEmpty();
+            if (waiting) {
+                ledger.setNotice(row.id(), BOUNCE_UNVERIFIED, now);
+                ledger.transition(row.id(), State.SENT, State.SENT, null, null,
+                        BOUNCE_UNVERIFIED + ": " + statusCode(pending.getFirst().pendingBounce()), false, now);
+            } else {
+                clearBounceMarker(row, reason, now);
+            }
+            pending = pendingBounces(row);
+        } while (waiting == pending.isEmpty());
+    }
+
+    private void clearBounceMarker(LedgerEntry row, String reason, Instant now) {
         LedgerEntry current = ledger.findById(row.id()).orElse(null);
-        if (current == null || !BOUNCE_UNVERIFIED.equals(current.notice())) {
+        if (current == null) {
             return;
         }
-        ledger.setNotice(row.id(), null, now);
-        if (BOUNCE_UNVERIFIED.equals(IEmailMessageLedger.reasonCategory(current.lastError()))) {
-            ledger.transition(row.id(), State.SENT, State.SENT, null, null, reason, false, now);
+        if (BOUNCE_UNVERIFIED.equals(current.notice())) {
+            ledger.setNotice(row.id(), null, now);
         }
-        if (!pendingBounces(row).isEmpty()) {
-            // Another report was noted in between.
-            ledger.setNotice(row.id(), BOUNCE_UNVERIFIED, now);
+        boolean marked = BOUNCE_UNVERIFIED.equals(IEmailMessageLedger.reasonCategory(current.lastError()));
+        if (marked || reason != null) {
+            ledger.transition(row.id(), State.SENT, State.SENT, null, null, reason != null ? reason : bouncedCopy(row), false, now);
         }
+    }
+
+    /**
+     * The reason of a reply one of whose copies bounced, when the marker took the
+     * place of the one that named the status; null when none did.
+     */
+    private String bouncedCopy(LedgerEntry row) {
+        return ledger.findReplyRecipients(row.id()).stream().anyMatch(r -> r.role() == RecipientRole.BOUNCED) ? "CC_BOUNCED: ?" : null;
     }
 
     private List<ReplyRecipient> pendingBounces(LedgerEntry row) {
