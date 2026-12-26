@@ -5,19 +5,32 @@
 package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
+import ai.labs.eddi.engine.mail.DkimVerifier;
+import ai.labs.eddi.engine.mail.DmarcAlignment;
+import ai.labs.eddi.engine.mail.E2eMailDns;
 import ai.labs.eddi.engine.mail.InboundMail;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailAuthentication;
+import ai.labs.eddi.engine.mail.MailLimits;
+import ai.labs.eddi.engine.mail.MimeMessageParser;
+import ai.labs.eddi.engine.mail.SenderAuthenticator;
+import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.charset.StandardCharsets;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("DeliveryReportProof")
@@ -25,15 +38,19 @@ class DeliveryReportProofTest {
 
     private static final String FAILED = "alice@supplier.com";
 
-    private static boolean believed(String from, boolean authenticated, Map<String, String> extra) {
+    private static EmailChannelSettings settings(Map<String, String> extra) {
         Map<String, String> pc = new HashMap<>(Map.of("mode", "conversation", "transport", "imap", "connection", "mailbox", "host",
                 "imap.contoso.com", "address", "support@contoso.com", "smtpHost", "smtp.office365.com"));
         pc.putAll(extra);
+        return EmailChannelSettings.from(pc);
+    }
+
+    private static boolean believed(String from, boolean authenticated, Map<String, String> extra) {
         var authentication = new MailAuthentication(
                 authenticated ? MailAuthentication.Verdict.ALIGNED_PASS : MailAuthentication.Verdict.FAIL, "x.example");
         var report = new InboundMail("<r@x.example>", false, null, null, from == null ? null : new MailAddress(from, null), null, null, null, "s",
                 null, "", null, false, false, null, null, null, authentication, null, 0);
-        return DeliveryReportProof.of(report, EmailChannelSettings.from(pc)).test(FAILED);
+        return DeliveryReportProof.of(report, settings(extra)).test(FAILED);
     }
 
     @ParameterizedTest(name = "{0}: {1}")
@@ -51,6 +68,36 @@ class DeliveryReportProofTest {
     void unauthenticated() {
         assertFalse(believed("mailer-daemon@supplier.com", false, Map.of()));
         assertFalse(believed(null, true, Map.of()));
+    }
+
+    @Test
+    @DisplayName("a report signed by the recipient's own mail server is believed; unsigned, or with a signature of unknown age, it is not")
+    void realReports() throws Exception {
+        E2eMailDns.publishDomain("supplier.com", "proof");
+        String date = "Date: " + DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC)) + "\r\n";
+
+        assertTrue(believed(E2eMailDns.sign(report(date), "supplier.com", "proof")));
+        assertFalse(believed(report(date)));
+        assertFalse(believed(E2eMailDns.sign(report(""), "supplier.com", "proof")));
+    }
+
+    private static byte[] report(String date) {
+        return ("From: MAILER-DAEMON@mx.supplier.com\r\nTo: support@contoso.com\r\nSubject: Undelivered Mail\r\n" + date
+                + "Message-ID: <dsn.1@mx.supplier.com>\r\nMIME-Version: 1.0\r\n"
+                + "Content-Type: multipart/report; report-type=delivery-status; boundary=\"DSN\"\r\n\r\n"
+                + "--DSN\r\nContent-Type: text/plain\r\n\r\nNot delivered.\r\n--DSN\r\nContent-Type: message/delivery-status\r\n\r\n"
+                + "Reporting-MTA: dns; mx.supplier.com\r\n\r\nFinal-Recipient: rfc822; " + FAILED
+                + "\r\nAction: failed\r\nStatus: 5.1.1\r\n\r\n--DSN--\r\n").getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Whether the raw mail is believed, checked with the real authenticator. */
+    private static boolean believed(byte[] raw) throws Exception {
+        var registry = new SimpleMeterRegistry();
+        var dns = new E2eMailDns(registry);
+        var authenticator = new SenderAuthenticator(new DkimVerifier(dns), new DmarcAlignment(dns), dns, registry);
+        InboundMail mail = new MimeMessageParser(new HtmlToMarkdownConverter()).parse(raw, MailLimits.defaults(), true);
+        assertNotNull(mail.deliveryReport());
+        return DeliveryReportProof.of(mail.withAuthentication(authenticator.authenticate(raw, mail)), settings(Map.of())).test(FAILED);
     }
 
     @Test

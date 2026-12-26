@@ -44,11 +44,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 interface EmailMessageLedgerContract {
 
-    /** Every field a row may store — and no body, subject or MIME. */
+    /**
+     * Every field a row may store — and no body, subject or MIME.
+     * {@code claimedmessageid} is a syntax-checked Message-ID, {@code notice} a
+     * fixed code with the name of a configured role.
+     */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
             "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed", "authverdict", "review", "reviewstate", "heldat",
-            "requester");
+            "requester", "submittedat", "claimedmessageid", "notice");
 
     IEmailMessageLedger ledger();
 
