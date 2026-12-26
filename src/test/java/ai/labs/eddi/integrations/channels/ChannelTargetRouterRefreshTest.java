@@ -1279,7 +1279,7 @@ class ChannelTargetRouterRefreshTest {
             when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production)).thenThrow(new RuntimeException("down"));
 
             assertThrows(IllegalStateException.class, () -> router.isServedByLegacyConnector("slack", "C0ANY"));
-            assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector(settings -> true));
+            assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector((agentId, settings) -> true));
         }
 
         @Test
@@ -1288,8 +1288,9 @@ class ChannelTargetRouterRefreshTest {
             setupLegacyAgent("aabbccddeeff112233445501", "C0ONE", "${vault:bot}", "${vault:sign}", null);
 
             assertEquals(Set.of("aabbccddeeff112233445501"),
-                    router.agentsWithLegacySlackConnector(settings -> "${vault:sign}".equals(settings.get("signingSecret"))));
-            assertEquals(Set.of(), router.agentsWithLegacySlackConnector(settings -> "other".equals(settings.get("signingSecret"))));
+                    router.agentsWithLegacySlackConnector((agentId, settings) -> "aabbccddeeff112233445501".equals(agentId)
+                            && "${vault:sign}".equals(settings.get("signingSecret"))));
+            assertEquals(Set.of(), router.agentsWithLegacySlackConnector((agentId, settings) -> "other".equals(settings.get("signingSecret"))));
         }
     }
 }

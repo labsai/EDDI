@@ -710,6 +710,65 @@ class SlackThreadParticipationTest {
         assertEquals(0.0, meters.counter("eddi.slack.thread.replies.ignored").count());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"slack:U0ALICE", "U0ALICE"})
+    @DisplayName("an older mapping whose conversation ended: the reply is answered in a fresh conversation under the current id")
+    void olderMappingWithAnEndedConversation_isAnsweredAfresh(String olderId) throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        when(userConversationStore.readUserConversation(intent, olderId))
+                .thenReturn(new UserConversation(intent, olderId, Deployment.Environment.production, AGENT, "conv-ended"));
+        when(conversationService.getConversationState("conv-ended")).thenReturn(ConversationState.ENDED);
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(conversationService, timeout(2000)).say(eq("conv-new"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).say(eq("conv-ended"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(userConversationStore).deleteUserConversationIfMatches(intent, ALICE, "conv-ended");
+        verify(userConversationStore).createUserConversation(argThat(m -> ALICE.equals(m.getUserId()) && "conv-new".equals(m.getConversationId())));
+    }
+
+    @Test
+    @DisplayName("an older mapping another app started is no participation: the reply is ignored, no lock, no conversation")
+    void olderMappingOfAnotherApp_doesNotCount() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-other");
+        older.setChannelSigner("other-app");
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        when(router.threadRoute(eq("slack"), eq(CHANNEL), any())).thenReturn(locked());
+        when(router.signerKeyOf(any())).thenReturn("int-a");
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(userConversationStore, timeout(2000)).readUserConversation(intent, "slack:U0ALICE");
+        verify(router, after(500).never()).lockThreadTarget(any(), any(), any(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        assertEquals(1.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @Test
+    @DisplayName("a legacy-only channel: an older mapping its own connector signed counts, and its conversation continues")
+    void legacyOnlyChannel_olderMappingOfItsConnectorCounts() throws Exception {
+        when(router.integrationFor("slack", CHANNEL)).thenReturn(null);
+        when(router.legacyTargetFor("slack", CHANNEL)).thenReturn(target());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        var legacyRoute = new ResolvedTarget(target(), null, null, "xoxb-legacy", SECRET);
+        when(router.threadRoute(eq("slack"), eq(CHANNEL), any())).thenReturn(legacyRoute);
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, legacyRoute);
+        when(router.signerKeyOf(legacyRoute)).thenReturn("legacy:" + CHANNEL);
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-1");
+        older.setChannelSigner("legacy:" + CHANNEL);
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(conversationService, timeout(2000)).say(eq("conv-1"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+    }
+
     @Test
     @DisplayName("a raw-id mapping without a conversation does not count: it is never adopted, so the reply is ignored")
     void legacyMappingWithoutConversation_doesNotCount() throws Exception {

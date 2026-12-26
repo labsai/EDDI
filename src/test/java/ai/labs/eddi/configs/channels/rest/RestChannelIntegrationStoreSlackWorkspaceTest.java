@@ -35,7 +35,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -345,8 +346,8 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
                     "${vault:legacy-signing}");
             router = mock(ChannelTargetRouter.class);
             when(router.agentsWithLegacySlackConnector(any())).thenAnswer(inv -> {
-                Predicate<Map<String, String>> settings = inv.getArgument(0);
-                return settings.test(connector) ? Set.of(AGENT_ID) : Set.of();
+                BiPredicate<String, Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(AGENT_ID, connector) ? Set.of(AGENT_ID) : Set.of();
             });
             store = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, null, router, ChannelTypeRegistry.builtIns(),
                     null);
@@ -378,8 +379,8 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             Map<String, String> literalConnector = Map.of("channelId", "CLEGACY01", "botToken", "xoxb-legacy", "signingSecret",
                     "${vault:legacy-signing}");
             doAnswer(inv -> {
-                Predicate<Map<String, String>> settings = inv.getArgument(0);
-                return settings.test(literalConnector) ? Set.of(AGENT_ID) : Set.of();
+                BiPredicate<String, Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(AGENT_ID, literalConnector) ? Set.of(AGENT_ID) : Set.of();
             }).when(router).agentsWithLegacySlackConnector(any());
             var verifier = mock(SlackWorkspaceVerifier.class);
             when(verifier.workspaceOf(any())).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
@@ -439,13 +440,40 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         }
 
         @Test
+        @DisplayName("an agent the caller may edit is not compared: its token is not sent to Slack, whose outage cannot fail the save")
+        void editableAgentIsNotAskedAbout() throws Exception {
+            Map<String, String> literalConnector = Map.of("channelId", "CLEGACY01", "botToken", "xoxb-legacy", "signingSecret",
+                    "${vault:legacy-signing}");
+            doAnswer(inv -> {
+                BiPredicate<String, Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(AGENT_ID, literalConnector) ? Set.of(AGENT_ID) : Set.of();
+            }).when(router).agentsWithLegacySlackConnector(any());
+            var verifier = mock(SlackWorkspaceVerifier.class);
+            when(verifier.workspaceOf(any()))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TLEGACY01"));
+            when(verifier.workspaceOf("xoxb-legacy"))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null));
+            store.slackWorkspaceVerifier = verifier;
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            var config = signedWith(slack("sales", "CSALES01", "TLEGACY01", "xoxb-own-app"), "${vault:sales-signing}");
+
+            assertThrows(RuntimeException.class, () -> store.createChannel(config), "without edit access an unknown workspace refuses");
+            verify(channelStore, never()).create(any());
+
+            when(accessGuard.hasAccess(AGENT_ID, AccessLevel.EDIT)).thenReturn(true);
+            clearInvocations(verifier);
+            assertDoesNotThrow(() -> store.createChannel(config));
+            verify(verifier, never()).workspaceOf("xoxb-legacy");
+        }
+
+        @Test
         @DisplayName("another channel type turned into Slack is judged for its workspace, though it already held the same settings")
         void channelTypeTurnedIntoSlackIsJudgedForItsWorkspace() throws Exception {
             Map<String, String> literalConnector = Map.of("channelId", "CLEGACY01", "botToken", "xoxb-legacy", "signingSecret",
                     "${vault:legacy-signing}");
             doAnswer(inv -> {
-                Predicate<Map<String, String>> settings = inv.getArgument(0);
-                return settings.test(literalConnector) ? Set.of(AGENT_ID) : Set.of();
+                BiPredicate<String, Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(AGENT_ID, literalConnector) ? Set.of(AGENT_ID) : Set.of();
             }).when(router).agentsWithLegacySlackConnector(any());
             var verifier = mock(SlackWorkspaceVerifier.class);
             when(verifier.workspaceOf(any()))
