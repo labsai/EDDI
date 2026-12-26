@@ -464,12 +464,14 @@ each of their conversations, and every node drains its asynchronous writers — 
     **Agent test runs** (`agentTestRuns`) — **pseudonymized**: a run that names the erased user as
     the one who started or cancelled it names the keyed pseudonym instead. Its results describe the
     agent and stay. A run of theirs that is still executing is stopped (`ABORTED`), because its node
-    would otherwise write the name back.
+    would otherwise write the name back. A run somebody else started and the user is cancelling at
+    that moment ends normally, with the pseudonym.
 
     **Spending-control changes** (`spendControlChanges`) — **pseudonymized**: the user as proposer or
     decider is replaced by the pseudonym, and the reason or note they wrote is removed. A proposal of
-    theirs that nobody decided yet is withdrawn; somebody else can file it again. An approval that is
-    being written at that moment fails the step, and a repeated erasure finishes it.
+    theirs that nobody decided yet is withdrawn; somebody else can file it again. Somebody else's
+    proposal that only carries the user's name as the last one to save the price catalog keeps
+    waiting. An approval that is being applied at that moment records its result with the pseudonym.
 
     **Version 5 user data** (`legacyProperties`, MongoDB only) — **permanently deleted**: the user's
     documents in `properties` and in its backup `properties_migrated_v6`. Documents there that name no
@@ -1010,8 +1012,8 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   blocks new ratings
 - Configuration changes the user made (`configChanges`: resource, version, kind, time,
   origin, client, note and changeset, under `changes`; capped at 10,000)
-- Agent test runs the user started (`agentTestRuns`: run, suite, agent, status and times, under
-  `runs`; capped at 10,000)
+- Agent test runs the user started or cancelled (`agentTestRuns`: run, suite, agent, which of the two
+  (`you`), status and times, under `runs`; capped at 10,000; the other person is not named)
 - Spending-control changes the user proposed or decided (`spendControlChanges`: what changed, status,
   time and their own reason or note; the other person is not named)
 - Version 5 user data (`legacyProperties`, MongoDB only: the user's values from `properties` and

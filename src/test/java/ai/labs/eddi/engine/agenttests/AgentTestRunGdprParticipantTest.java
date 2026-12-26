@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.Objects;
+import java.util.HashMap;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
@@ -43,6 +45,8 @@ class AgentTestRunGdprParticipantTest {
     private final Map<String, AgentTestRun> rows = new LinkedHashMap<>();
     private IResourceStorage<AgentTestRun> storage;
     private AgentTestRunGdprParticipant participant;
+    /** Runs once, just before the next write: another writer that is faster. */
+    private Runnable beforeWrite;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -66,8 +70,39 @@ class AgentTestRunGdprParticipantTest {
             rows.put(next.getId(), next.getData());
             return null;
         }).when(storage).storeIfFieldEquals(any(), eq("heartbeatAt"), anyLong());
+        doAnswer(call -> {
+            Runnable other = beforeWrite;
+            beforeWrite = null;
+            if (other != null) {
+                other.run();
+            }
+            IResourceStorage.IResource<AgentTestRun> next = call.getArgument(0);
+            AgentTestRun current = rows.get(next.getId());
+            Map<String, String> held = new HashMap<>();
+            held.put("heartbeatAt", current.heartbeatAt() == null ? null : current.heartbeatAt().toString());
+            held.put("status", current.status().name());
+            held.put("startedBy", current.startedBy());
+            held.put("error", current.error());
+            Map<String, String> expected = call.getArgument(1);
+            if (!expected.entrySet().stream().allMatch(field -> Objects.equals(field.getValue(), held.get(field.getKey())))) {
+                throw new IResourceStore.ResourceModifiedException("changed");
+            }
+            rows.put(next.getId(), next.getData());
+            return null;
+        }).when(storage).storeIfFieldsEqual(any(), any());
+        doAnswer(call -> {
+            Runnable other = beforeWrite;
+            beforeWrite = null;
+            if (other != null) {
+                other.run();
+            }
+            IResourceStorage.IResource<AgentTestRun> next = call.getArgument(0);
+            rows.put(next.getId(), next.getData());
+            return null;
+        }).when(storage).store(any(IResourceStorage.IResource.class));
         var pseudonymizer = mock(GdprPseudonymizer.class);
         when(pseudonymizer.pseudonymFor("alice")).thenReturn(PSEUDONYM);
+        when(pseudonymizer.pseudonymFor("bob")).thenReturn("gdpr-erased:k1:other");
         participant = new AgentTestRunGdprParticipant(new AgentTestRunStore(factory, mock(IDocumentBuilder.class)), pseudonymizer);
     }
 
@@ -140,6 +175,40 @@ class AgentTestRunGdprParticipantTest {
         assertEquals(List.of("started"), ((List<Map<String, Object>>) section.get("runs")).stream().map(run -> run.get("runId")).toList());
         assertEquals(false, section.get("truncated"));
         assertNull(participant.export("carol"));
+    }
+
+    @Test
+    @DisplayName("an export lists a run the person only cancelled, once, without the person who started it")
+    void exportsCancelledRuns() throws Exception {
+        holds("cancelled", Status.CANCELLED, "bob", AgentTestRun.cancelledText("alice"));
+        holds("own", Status.CANCELLED, "alice", AgentTestRun.cancelledText("alice"));
+
+        var section = (Map<String, Object>) participant.export("alice");
+
+        var runs = (List<Map<String, Object>>) section.get("runs");
+        assertEquals(List.of("own", "cancelled"), runs.stream().map(run -> run.get("runId")).toList());
+        assertEquals(List.of("started", "cancelled"), runs.getFirst().get("you"));
+        assertEquals(List.of("cancelled"), runs.get(1).get("you"));
+        assertFalse(section.toString().contains("bob"), section.toString());
+    }
+
+    @Test
+    @DisplayName("two erasures of a run stored without a heartbeat replace both names")
+    void concurrentErasuresWithoutHeartbeat() throws Exception {
+        rows.put("old", new AgentTestRun("old", "suite-1", 1, "suite", "agent-1", 2, Status.CANCELLED, "alice", 1000L, null, null, null, 1.0, null,
+                null, null, null, null, null, false, AgentTestRun.cancelledText("bob"), null, null));
+        beforeWrite = () -> {
+            try {
+                participant.erase("alice");
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+
+        participant.erase("bob");
+
+        assertEquals(PSEUDONYM, rows.get("old").startedBy());
+        assertFalse(rows.get("old").error().contains("bob"), rows.get("old").error());
     }
 
     @Test

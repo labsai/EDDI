@@ -180,7 +180,7 @@ class AgentTestRunRecoveryTest {
         assertEquals(1, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1), "a legacy run without a heartbeat counts as stopped");
 
         var captor = ArgumentCaptor.forClass(AgentTestRun.class);
-        verify(runStore).update(captor.capture());
+        verify(runStore).updateIfWithoutHeartbeat(captor.capture(), any());
         assertEquals(AgentTestRun.Status.ABORTED, captor.getValue().status());
         assertEquals(AgentTestRunRecovery.ABORT_REASON, captor.getValue().error());
         assertNotNull(captor.getValue().finishedAt());
@@ -194,7 +194,7 @@ class AgentTestRunRecoveryTest {
 
         sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1);
 
-        verify(runStore).update(any(AgentTestRun.class));
+        verify(runStore).updateIfWithoutHeartbeat(any(AgentTestRun.class), any());
         verifyNoInteractions(purgeService);
     }
 

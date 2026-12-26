@@ -158,8 +158,8 @@ public class AgentTestRunRecovery {
                 if (run.heartbeatAt() != null) {
                     runStore.updateIfHeartbeat(closed, run.heartbeatAt());
                 } else {
-                    // Recorded before heartbeats existed: nothing to compare against.
-                    runStore.update(closed);
+                    // Recorded before heartbeats existed.
+                    runStore.updateIfWithoutHeartbeat(closed, run);
                 }
                 aborted++;
             } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {

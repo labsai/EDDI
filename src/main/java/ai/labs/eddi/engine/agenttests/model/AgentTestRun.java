@@ -114,6 +114,9 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
                 keepConversations, error, ownerNode, heartbeatAt);
     }
 
+    /** The {@link #error} of a cancelled run whose canceller is not recorded. */
+    public static final String CANCELLED_TEXT = "Cancelled before it finished; the cases that did not run to the end are failed.";
+
     /** The {@link #error} of a run that {@code who} cancelled. */
     public static String cancelledText(String who) {
         return "Cancelled by " + who + " before it finished; the cases that did not run to the end are failed.";
@@ -130,6 +133,13 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
                 person.equals(startedBy) ? pseudonym : startedBy, startedAt, finishedAt, durationMs, totalCostUsd, maxCostPerRun,
                 costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations,
                 cancelledText(person).equals(error) ? cancelledText(pseudonym) : error, ownerNode, heartbeatAt != null ? heartbeatAt + 1 : null);
+    }
+
+    /** This run with another {@link #error}. */
+    public AgentTestRun withError(String text) {
+        return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
+                durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
+                keepConversations, text, ownerNode, heartbeatAt);
     }
 
     /** This run with a fresh heartbeat. */

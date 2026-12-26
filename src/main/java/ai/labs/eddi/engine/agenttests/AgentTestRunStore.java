@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.Comparator;
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
@@ -65,11 +69,10 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         try {
             // The backend assigns the id on the first write (MongoDB has none before it).
             var resource = storage.newResource(run);
+            // Once: every read adds the id, and a second write could put back what
+            // somebody else changed in between.
             storage.store(resource);
-            String id = resource.getId();
-            // Written again with the id inside, so a run read through any path carries it.
-            storage.store(storage.newResource(id, SINGLE_VERSION, run.withId(id)));
-            return id;
+            return resource.getId();
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to create agent test run: " + e.getMessage(), e);
         }
@@ -95,6 +98,21 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         }
         try {
             storage.storeIfFieldEquals(storage.newResource(run.id(), SINGLE_VERSION, run), FIELD_HEARTBEAT_AT, expectedHeartbeatAt);
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to update agent test run: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void updateIfWithoutHeartbeat(AgentTestRun run, AgentTestRun asRead)
+            throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        Map<String, String> expected = new HashMap<>();
+        expected.put(FIELD_HEARTBEAT_AT, null);
+        expected.put(FIELD_STATUS, asRead.status().name());
+        expected.put(FIELD_STARTED_BY, asRead.startedBy());
+        expected.put(FIELD_ERROR, asRead.error());
+        try {
+            storage.storeIfFieldsEqual(storage.newResource(asRead.id(), SINGLE_VERSION, run), expected);
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException("Failed to update agent test run: " + e.getMessage(), e);
         }
@@ -161,11 +179,23 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     }
 
     @Override
-    public List<AgentTestRun> listByStarter(String startedBy, int limit) throws IResourceStore.ResourceStoreException {
+    public List<AgentTestRun> listNaming(String person, int limit) throws IResourceStore.ResourceStoreException {
+        Map<String, AgentTestRun> named = new LinkedHashMap<>();
+        for (AgentTestRun run : listBy(FIELD_STARTED_BY, person, limit)) {
+            named.put(run.id(), run);
+        }
+        for (AgentTestRun run : listBy(FIELD_ERROR, AgentTestRun.cancelledText(person), limit)) {
+            named.putIfAbsent(run.id(), run);
+        }
+        return named.values().stream()
+                .sorted(Comparator.comparing(AgentTestRun::startedAt, Comparator.nullsLast(Comparator.reverseOrder()))).limit(limit).toList();
+    }
+
+    private List<AgentTestRun> listBy(String field, String value, int limit) throws IResourceStore.ResourceStoreException {
         var results = new ArrayList<AgentTestRun>();
         // One page holds at most MAX_RESULT_LIMIT rows, whatever was asked for.
         for (int skip = 0; results.size() < limit; skip += IResourceStorage.MAX_RESULT_LIMIT) {
-            var ids = idsBy(FIELD_STARTED_BY, startedBy, skip);
+            var ids = idsBy(field, value, skip);
             for (var id : ids) {
                 AgentTestRun run = readIfPresent(id.getId());
                 if (run != null && results.size() < limit) {
@@ -210,12 +240,12 @@ public class AgentTestRunStore implements IAgentTestRunStore {
             if (run.status() == AgentTestRun.Status.RUNNING && person.equals(run.startedBy())) {
                 changed = changed.aborted(STARTER_ERASED, System.currentTimeMillis());
             }
-            if (run.heartbeatAt() == null) {
-                update(changed);
-                return true;
-            }
             try {
-                updateIfHeartbeat(changed, run.heartbeatAt());
+                if (run.heartbeatAt() == null) {
+                    updateIfWithoutHeartbeat(changed, run);
+                } else {
+                    updateIfHeartbeat(changed, run.heartbeatAt());
+                }
                 return true;
             } catch (IResourceStore.ResourceNotFoundException e) {
                 return false;

@@ -37,6 +37,14 @@ public interface IAgentTestRunStore {
     void updateIfHeartbeat(AgentTestRun run, long expectedHeartbeatAt)
             throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
+    /**
+     * As {@link #updateIfHeartbeat}, for a run stored without a heartbeat: replaces
+     * it only while it still has none, and the status, starter and error of
+     * {@code asRead}.
+     */
+    void updateIfWithoutHeartbeat(AgentTestRun run, AgentTestRun asRead)
+            throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
+
     AgentTestRun read(String runId) throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
@@ -48,8 +56,11 @@ public interface IAgentTestRunStore {
     /** Runs in {@code status}, newest first, at most {@code limit}. */
     List<AgentTestRun> listByStatus(AgentTestRun.Status status, int limit) throws IResourceStore.ResourceStoreException;
 
-    /** Runs this principal started, newest first, at most {@code limit}. */
-    List<AgentTestRun> listByStarter(String startedBy, int limit) throws IResourceStore.ResourceStoreException;
+    /**
+     * Runs this principal started or cancelled, each once, newest first, at most
+     * {@code limit}.
+     */
+    List<AgentTestRun> listNaming(String person, int limit) throws IResourceStore.ResourceStoreException;
 
     /**
      * Replaces {@code person} with {@code pseudonym} on every run that names it as

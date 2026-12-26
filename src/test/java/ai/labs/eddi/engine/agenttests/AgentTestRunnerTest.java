@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -496,6 +497,78 @@ class AgentTestRunnerTest {
             assertEquals(records.getAllValues().get(i - 1).heartbeatAt(), expected.getAllValues().get(i));
         }
         verify(runStore, never()).update(any());
+    }
+
+    /** A store with the real compare-and-swap on the heartbeat. */
+    private AtomicReference<AgentTestRun> casRunStore(AgentTestRun first) throws Exception {
+        var stored = new AtomicReference<>(first);
+        doAnswer(inv -> {
+            AgentTestRun current = stored.get();
+            if (!inv.getArgument(1).equals(current.heartbeatAt()) || !stored.compareAndSet(current, inv.getArgument(0))) {
+                throw new IResourceStore.ResourceModifiedException("changed");
+            }
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+        when(runStore.read(anyString())).thenAnswer(inv -> stored.get());
+        return stored;
+    }
+
+    @Test
+    @DisplayName("who cancels a run is recorded before the run stops, so an erasure in between keeps the name out")
+    void erasedWhileTheCancellationIsPending() throws Exception {
+        var engine = engine();
+        engine.neverAnswer = true;
+        var stored = casRunStore(startedWithHeartbeat(5L));
+        var runner = new AgentTestRunner(engine.service, runStore, conversationStore, auditLedger, new SimpleMeterRegistry(), 4, 50, 20);
+        // Every heartbeat and the final record come after the erasure.
+        var erased = new AtomicBoolean();
+        var cas = new AtomicInteger();
+        doAnswer(inv -> {
+            AgentTestRun next = inv.getArgument(0);
+            AgentTestRun current = stored.get();
+            if (!inv.getArgument(1).equals(current.heartbeatAt())) {
+                throw new IResourceStore.ResourceModifiedException("changed");
+            }
+            stored.set(next);
+            cas.incrementAndGet();
+            if (AgentTestRun.cancelledText("bob").equals(next.error()) && erased.compareAndSet(false, true)) {
+                stored.set(next.withoutPerson("bob", "pseudonym"));
+            }
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+        var result = CompletableFuture.supplyAsync(() -> runner.run(startedWithHeartbeat(5L), suite(null, null, happyPath())));
+        verify(engine.service, timeout(5_000)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+
+        assertTrue(runner.cancel(RUN_ID, "bob"));
+        assertTrue(erased.get(), "the record names who cancelled before cancel() returns");
+        AgentTestRun run = result.get(10, TimeUnit.SECONDS);
+
+        assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
+        assertEquals(AgentTestRun.cancelledText("pseudonym"), stored.get().error());
+        assertEquals(stored.get(), run);
+    }
+
+    @Test
+    @DisplayName("a cancellation the store cannot record still stops the run, and names nobody")
+    void cancellationThatCannotBeRecorded() throws Exception {
+        var engine = engine();
+        engine.neverAnswer = true;
+        var stored = casRunStore(startedWithHeartbeat(5L));
+        var runner = new AgentTestRunner(engine.service, runStore, conversationStore, auditLedger, new SimpleMeterRegistry(), 4, 50, 60_000);
+        var result = CompletableFuture.supplyAsync(() -> runner.run(startedWithHeartbeat(5L), suite(null, null, happyPath())));
+        verify(engine.service, timeout(5_000)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+        doThrow(new IResourceStore.ResourceStoreException("down")).doAnswer(inv -> {
+            stored.set(inv.getArgument(0));
+            return null;
+        }).when(runStore).updateIfHeartbeat(any(AgentTestRun.class), anyLong());
+
+        assertTrue(runner.cancel(RUN_ID, "bob"));
+        result.get(10, TimeUnit.SECONDS);
+
+        assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
+        assertFalse(stored.get().error().contains("bob"), stored.get().error());
     }
 
     /**

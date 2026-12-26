@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import java.util.ArrayList;
 import ai.labs.eddi.configs.changes.ChangeContext;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
@@ -22,7 +23,8 @@ import java.util.Map;
  * that started them and the one that cancelled them. Erasure keeps the run,
  * whose results are about the agent, and puts the keyed pseudonym in place of
  * the person; a run of theirs that is still executing is stopped. The export
- * lists the runs the person started, without their results.
+ * lists the runs the person started or cancelled, without their results and
+ * without anybody else's name.
  */
 @ApplicationScoped
 public class AgentTestRunGdprParticipant implements IGdprParticipant {
@@ -55,21 +57,29 @@ public class AgentTestRunGdprParticipant implements IGdprParticipant {
             return null;
         }
         // One more than the cap, to know whether the cap cut anything off.
-        List<AgentTestRun> held = store.listByStarter(userId, MAX_EXPORTED_RUNS + 1);
+        List<AgentTestRun> held = store.listNaming(userId, MAX_EXPORTED_RUNS + 1);
         if (held.isEmpty()) {
             return null;
         }
         Map<String, Object> section = new LinkedHashMap<>();
-        section.put("runs", held.stream().limit(MAX_EXPORTED_RUNS).map(AgentTestRunGdprParticipant::exported).toList());
+        section.put("runs", held.stream().limit(MAX_EXPORTED_RUNS).map(run -> exported(run, userId)).toList());
         section.put(UserDataExport.SECTION_TRUNCATED, held.size() > MAX_EXPORTED_RUNS);
         return section;
     }
 
-    private static Map<String, Object> exported(AgentTestRun run) {
+    private static Map<String, Object> exported(AgentTestRun run, String person) {
+        List<String> did = new ArrayList<>();
+        if (person.equals(run.startedBy())) {
+            did.add("started");
+        }
+        if (AgentTestRun.cancelledText(person).equals(run.error())) {
+            did.add("cancelled");
+        }
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("runId", run.id());
         entry.put("suiteName", run.suiteName());
         entry.put("agentId", run.agentId());
+        entry.put("you", did);
         entry.put("status", run.status());
         entry.put("startedAt", run.startedAt());
         entry.put("finishedAt", run.finishedAt());

@@ -57,20 +57,25 @@ class AgentTestRunStoreTest {
     }
 
     @Test
-    void createStoresTheRunWithItsOwnId() throws Exception {
+    void createWritesOnce() throws Exception {
         var generated = resource(RUN_ID, run(null));
         when(storage.newResource(any(AgentTestRun.class))).thenReturn(generated);
-        var captor = ArgumentCaptor.forClass(AgentTestRun.class);
-        var stored = resource(RUN_ID, null);
-        when(storage.newResource(eq(RUN_ID), eq(1), captor.capture())).thenReturn(stored);
 
         assertEquals(RUN_ID, store.create(run(null)));
 
-        assertEquals(RUN_ID, captor.getValue().id());
-        var order = inOrder(storage, generated);
-        order.verify(storage).store(generated);
-        order.verify(generated).getId();
-        verify(storage).store(stored);
+        // One write: a second one could put back a name an erasure replaced in between.
+        verify(storage).store(any(IResourceStorage.IResource.class));
+        verify(storage).store(generated);
+        verify(storage, never()).newResource(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a run is read with its id, although the stored record does not repeat it")
+    void readAddsTheId() throws Exception {
+        var stored = resource(RUN_ID, run(null));
+        when(storage.read(RUN_ID, 1)).thenReturn(stored);
+
+        assertEquals(RUN_ID, store.read(RUN_ID).id());
     }
 
     /**
