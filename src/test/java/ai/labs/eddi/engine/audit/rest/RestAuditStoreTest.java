@@ -15,16 +15,19 @@ import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -232,7 +235,7 @@ class RestAuditStoreTest {
     @DisplayName("the signed entry before one without a signature is found outside the page, too, with one question per conversation")
     void signedBeforeThePage() {
         verifyBySignature();
-        when(auditStore.firstSignedSequence("conv-1")).thenReturn(OptionalLong.of(3));
+        when(auditStore.firstSignedSequences(List.of("conv-1"))).thenReturn(Map.of("conv-1", 3L));
         when(auditStore.getEntries("conv-1", 0, 3))
                 .thenReturn(List.of(unsignedAt("id-9", 9, Instant.EPOCH), entryAt("id-8", 8), unsignedAt("id-7", 7, Instant.EPOCH)));
         when(auditStore.getEntriesByAgent("agent-1", null, 0, 3))
@@ -242,13 +245,44 @@ class RestAuditStoreTest {
         var page = restAuditStore.verifyConversation("conv-1", 0, 3);
         assertEquals(2, page.invalid());
         assertEquals(0, page.unsigned());
-        verify(auditStore, times(1)).firstSignedSequence(any());
+        verify(auditStore, times(1)).firstSignedSequences(any());
 
         var agent = restAuditStore.verifyAgent("agent-1", null, 0, 3);
         assertEquals(1, agent.invalid());
         assertEquals("id-4", agent.problems().getFirst().entryId());
         assertEquals(2, agent.unsigned());
-        verify(auditStore, times(2)).firstSignedSequence(any());
+        verify(auditStore, times(2)).firstSignedSequences(any());
+    }
+
+    @Test
+    @DisplayName("a sweep over many conversations asks for their first signed entries in batches, and every one is judged")
+    void firstSignedEntriesInBatches() {
+        verifyBySignature();
+        int conversations = 2 * RestAuditStore.FIRST_SIGNED_BATCH + 1;
+        List<AuditEntry> entries = new ArrayList<>();
+        for (int i = 0; i < conversations; i++) {
+            entries.add(unsignedIn("conv-" + i, 6));
+            entries.add(unsignedIn("conv-" + i, 5));
+        }
+        when(auditStore.getEntriesByAgent("agent-1", null, 0, 1000)).thenReturn(entries);
+        // Every second conversation has a signed entry at 5: only what follows it
+        // counts.
+        when(auditStore.firstSignedSequences(any())).thenAnswer(call -> call.<Collection<String>>getArgument(0).stream()
+                .filter(id -> Integer.parseInt(id.substring(5)) % 2 == 0).collect(Collectors.toMap(id -> id, id -> 5L)));
+
+        var report = restAuditStore.verifyAgent("agent-1", null, 0, 1000);
+
+        assertEquals(RestAuditStore.FIRST_SIGNED_BATCH + 1, report.invalid());
+        assertEquals(2 * conversations - report.invalid(), report.unsigned());
+        ArgumentCaptor<Collection<String>> asked = ArgumentCaptor.captor();
+        verify(auditStore, times(3)).firstSignedSequences(asked.capture());
+        assertEquals(List.of(100, 100, 1), asked.getAllValues().stream().map(Collection::size).toList());
+        assertEquals(conversations, asked.getAllValues().stream().flatMap(Collection::stream).distinct().count());
+    }
+
+    private static AuditEntry unsignedIn(String conversationId, long sequence) {
+        return new AuditEntry(conversationId + "-" + sequence, conversationId, "agent-1", 1, "user-1", "production", 0, "task-1", "test-type", 0,
+                42L, null, null, null, null, List.of("greet"), 0.0, Instant.EPOCH, null, null, sequence);
     }
 
     @Test
@@ -261,7 +295,7 @@ class RestAuditStoreTest {
 
         assertEquals(1, restAuditStore.verifyConversation("conv-1", 0, 3).invalid());
         assertEquals(2, restAuditStore.verifyConversation("conv-1", 1, 3).unsigned());
-        verify(auditStore, never()).firstSignedSequence(any());
+        verify(auditStore, never()).firstSignedSequences(any());
     }
 
     /**

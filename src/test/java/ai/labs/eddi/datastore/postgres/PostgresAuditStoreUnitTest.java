@@ -22,7 +22,6 @@ import java.sql.*;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -270,15 +269,16 @@ class PostgresAuditStoreUnitTest {
     }
 
     @Test
-    void firstSignedSequence_isTheRowReadOrNone() throws Exception {
+    void firstSignedSequences_leavesOutAConversationWithoutASignedEntry() throws Exception {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
-        when(resultSet.next()).thenReturn(true, false);
-        when(resultSet.getLong(1)).thenReturn(0L);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getObject(2)).thenReturn(0L, (Object) null);
+        when(resultSet.getString(1)).thenReturn("conv-1");
 
-        assertEquals(OptionalLong.of(0), store.firstSignedSequence("conv-1"));
-        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv-1"));
-        verify(preparedStatement, times(2)).setString(1, "conv-1");
-        verify(resultSet, times(2)).close();
+        assertEquals(Map.of("conv-1", 0L), store.firstSignedSequences(List.of("conv-1", "conv-2")));
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(preparedStatement, times(1)).executeQuery();
+        verify(resultSet).close();
     }
 
     /** No result row at all is a driver oddity, not "no rows": count them. */

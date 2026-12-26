@@ -12,7 +12,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.function.UnaryOperator;
 
 /**
@@ -370,17 +369,18 @@ public interface IAuditStore {
     }
 
     /**
-     * The lowest sequence number of the conversation whose entry carries a
-     * signature. Verification asks when the entries it was given do not tell.
+     * The lowest sequence number whose entry carries a signature, for several
+     * conversations in one round trip. Verification asks when the entries it was
+     * given do not tell.
      * <p>
-     * The read ends at the first signed entry; a conversation without one is read
-     * to its end.
+     * The read ends at the first signed entry of each conversation; a conversation
+     * without one is read to its end.
      *
-     * @return empty when no entry with a sequence number is signed, or when the
-     *         store cannot tell (the default)
+     * @return only the conversations that have a signed entry with a sequence
+     *         number; empty when the store cannot tell (the default)
      */
-    default OptionalLong firstSignedSequence(String conversationId) {
-        return OptionalLong.empty();
+    default Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        return Map.of();
     }
 
     // === Checkpoints ===

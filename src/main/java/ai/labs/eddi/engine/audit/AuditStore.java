@@ -303,18 +303,31 @@ public class AuditStore implements IAuditStore {
     }
 
     /**
-     * Walks the (conversationId, sequence) index from the start of the conversation
-     * and stops at the first signed entry.
+     * One branch per conversation, so that each walks the (conversationId,
+     * sequence) index from the start of its conversation and stops at the first
+     * signed entry. A $group over the batch would read every entry of all of them.
      */
     @Override
-    public OptionalLong firstSignedSequence(String conversationId) {
-        Document first = collection
-                .find(Filters.and(Filters.eq(F_CONVERSATION_ID, conversationId), Filters.gte(F_SEQUENCE, 0L), Filters.regex(F_HMAC, "\\S")))
-                .sort(new Document(F_SEQUENCE, 1))
-                .projection(new Document(F_SEQUENCE, 1))
-                .limit(1)
-                .first();
-        return first == null ? OptionalLong.empty() : OptionalLong.of(readSequence(first));
+    public Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        Map<String, Long> result = new HashMap<>();
+        List<Document> pipeline = new ArrayList<>();
+        for (String conversationId : new LinkedHashSet<>(conversationIds)) {
+            List<Document> branch = List.of(
+                    new Document("$match", new Document(F_CONVERSATION_ID, conversationId).append(F_SEQUENCE, new Document("$gte", 0L))
+                            .append(F_HMAC, new Document("$regex", "\\S"))),
+                    new Document("$sort", new Document(F_SEQUENCE, 1)),
+                    new Document("$limit", 1),
+                    new Document("$project", new Document(F_CONVERSATION_ID, 1).append(F_SEQUENCE, 1)));
+            if (pipeline.isEmpty()) {
+                pipeline.addAll(branch);
+            } else {
+                pipeline.add(new Document("$unionWith", new Document("coll", COLLECTION_NAME).append("pipeline", branch)));
+            }
+        }
+        if (!pipeline.isEmpty()) {
+            collection.aggregate(pipeline).forEach(doc -> result.put(doc.getString(F_CONVERSATION_ID), readSequence(doc)));
+        }
+        return result;
     }
     // ==================== Private Helpers ====================
 

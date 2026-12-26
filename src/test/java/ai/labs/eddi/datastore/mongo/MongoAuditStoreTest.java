@@ -16,9 +16,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -255,8 +255,8 @@ class MongoAuditStoreTest extends MongoTestBase {
     }
 
     @Test
-    @DisplayName("firstSignedSequence is the lowest position with a signature")
-    void firstSignedSequence() {
+    @DisplayName("firstSignedSequences is the lowest position with a signature, for a whole batch as for each conversation alone")
+    void firstSignedSequences() {
         store.appendEntry(signedAt("conv_a", 0, null));
         store.appendEntry(signedAt("conv_a", 1, " "));
         store.appendEntry(signedAt("conv_a", 5, "v5:signed"));
@@ -264,9 +264,54 @@ class MongoAuditStoreTest extends MongoTestBase {
         store.appendEntry(signedAt("conv_b", 0, null));
         store.appendEntry(signedAt("conv_b", AuditEntry.UNSEQUENCED, "signed"));
 
-        assertEquals(OptionalLong.of(3), store.firstSignedSequence("conv_a"));
-        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv_b"));
-        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv_none"));
+        List<AuditEntry> many = new ArrayList<>();
+        for (int i = 0; i < 97; i++) {
+            many.add(signedAt("conv_" + i, 0, null));
+            many.add(signedAt("conv_" + i, 1 + i, "v5:signed"));
+            many.add(signedAt("conv_" + i, 200, "v5:signed"));
+        }
+        store.appendBatch(many);
+        List<String> ids = new ArrayList<>(List.of("conv_a", "conv_b", "conv_none"));
+        for (int i = 0; i < 97; i++) {
+            ids.add("conv_" + i);
+        }
+
+        var batch = store.firstSignedSequences(ids);
+
+        assertEquals(98, batch.size());
+        assertEquals(3L, batch.get("conv_a"));
+        assertEquals(97L, batch.get("conv_96"));
+        for (String id : ids) {
+            assertEquals(batch.containsKey(id) ? Map.of(id, batch.get(id)) : Map.of(), store.firstSignedSequences(List.of(id)), id);
+        }
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("firstSignedSequences reads one entry per conversation where the first one is signed, not the whole ledger")
+    void firstSignedSequencesStopsAtTheFirstSignedEntry() {
+        AuditStore indexed = new AuditStore(getDatabase());
+        List<AuditEntry> entries = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            for (int sequence = 0; sequence < 20; sequence++) {
+                entries.add(signedAt("conv_" + i, sequence, "v5:signed"));
+            }
+        }
+        indexed.appendBatch(entries);
+        List<String> ids = IntStream.range(0, 20).mapToObj(i -> "conv_" + i).toList();
+
+        getDatabase().runCommand(new Document("profile", 2));
+        try {
+            assertEquals(20, indexed.firstSignedSequences(ids).size());
+        } finally {
+            getDatabase().runCommand(new Document("profile", 0));
+        }
+        List<Document> reads = getDatabase().getCollection("system.profile")
+                .find(new Document("command.aggregate", "audit_ledger")).into(new ArrayList<>());
+        dropCollections("system.profile");
+
+        assertEquals(1, reads.size());
+        assertEquals(20, ((Number) reads.getFirst().get("docsExamined")).longValue(), reads.getFirst().toJson());
     }
 
     private static AuditEntry signedAt(String conversationId, long sequence, String hmac) {

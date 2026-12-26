@@ -25,10 +25,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.jboss.logging.Logger;
@@ -75,6 +75,9 @@ public class RestAuditStore implements IRestAuditStore {
 
     /** Hard ceiling on one page of audit entries, whatever the caller asks for. */
     static final int MAX_READ_LIMIT = 1_000;
+
+    /** Conversations per question for the first signed entry. */
+    static final int FIRST_SIGNED_BATCH = 100;
 
     @Override
     public List<AuditEntry> getAuditTrail(String conversationId, int skip, int limit) {
@@ -216,11 +219,27 @@ public class RestAuditStore implements IRestAuditStore {
         var recoveryBudget = auditLedgerService.newRecoveryBudget();
         Instant signingSince = signingEnabled ? auditLedgerService.signingSince().orElse(null) : null;
         Map<String, Long> firstSigned = firstSignedSequences(entries);
-        Map<String, OptionalLong> firstSignedStored = new HashMap<>();
-
+        List<AuditVerificationStatus> statuses = new ArrayList<>(entries.size());
+        Set<String> undecided = new LinkedHashSet<>();
         for (AuditEntry entry : entries) {
             AuditVerificationStatus status = auditLedgerService.verifyEntry(entry, recoveryBudget);
-            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned, firstSignedStored)) {
+            statuses.add(status);
+            if (status == AuditVerificationStatus.UNSIGNED && entry.conversationId() != null && entry.sequence() > 0
+                    && !shouldBeSigned(entry, signingSince, firstSigned)) {
+                undecided.add(entry.conversationId());
+            }
+        }
+        // The signed entry may lie outside the entries that were asked for.
+        List<String> asked = List.copyOf(undecided);
+        for (int from = 0; from < asked.size(); from += FIRST_SIGNED_BATCH) {
+            auditStore.firstSignedSequences(asked.subList(from, Math.min(from + FIRST_SIGNED_BATCH, asked.size())))
+                    .forEach((conversationId, sequence) -> firstSigned.merge(conversationId, sequence, Math::min));
+        }
+
+        for (int i = 0; i < entries.size(); i++) {
+            AuditEntry entry = entries.get(i);
+            AuditVerificationStatus status = statuses.get(i);
+            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned)) {
                 status = AuditVerificationStatus.SIGNATURE_REMOVED;
             }
             switch (status) {
@@ -274,24 +293,13 @@ public class RestAuditStore implements IRestAuditStore {
      * An entry a GDPR erasure redacted is no exception: an erasure signs a verified
      * row afresh and leaves only a row unsigned that was unsigned before, whose
      * timestamp and sequence it keeps.
-     * <p>
-     * The signed entry may lie outside the entries that were asked for. The store
-     * is asked for it only when they do not decide, once per conversation.
      */
-    private boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned,
-                                   Map<String, OptionalLong> firstSignedStored) {
+    private static boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned) {
         if (signingSince != null && entry.timestamp() != null && entry.timestamp().isAfter(signingSince)) {
             return true;
         }
-        if (entry.conversationId() == null || entry.sequence() <= 0) {
-            return false;
-        }
-        Long signed = firstSigned.get(entry.conversationId());
-        if (signed != null && entry.sequence() > signed) {
-            return true;
-        }
-        OptionalLong stored = firstSignedStored.computeIfAbsent(entry.conversationId(), auditStore::firstSignedSequence);
-        return stored.isPresent() && entry.sequence() > stored.getAsLong();
+        Long signed = entry.conversationId() == null ? null : firstSigned.get(entry.conversationId());
+        return signed != null && entry.sequence() > signed;
     }
 
     /**

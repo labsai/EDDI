@@ -13,6 +13,7 @@ import com.mongodb.WriteError;
 import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.bulk.WriteConcernError;
+import com.mongodb.client.AggregateIterable;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -20,7 +21,6 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.InsertManyOptions;
 import com.mongodb.client.result.UpdateResult;
 import jakarta.enterprise.inject.Instance;
-import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -31,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -61,22 +62,28 @@ class AuditStoreTest {
     }
 
     @Test
-    @DisplayName("firstSignedSequence — one bounded read of the conversation's signed entries, lowest first")
-    void firstSignedSequence() {
-        FindIterable<Document> found = mock(FindIterable.class);
-        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
-        when(collection.find(filter.capture())).thenReturn(found);
-        when(found.sort(new Document("sequence", 1))).thenReturn(found);
-        when(found.projection(any())).thenReturn(found);
-        when(found.limit(1)).thenReturn(found);
-        when(found.first()).thenReturn(new Document("sequence", 4L), (Document) null);
+    @DisplayName("firstSignedSequences — one aggregation, with a bounded branch per conversation")
+    void firstSignedSequences() {
+        AggregateIterable<Document> found = mock(AggregateIterable.class);
+        ArgumentCaptor<List<Document>> pipeline = ArgumentCaptor.captor();
+        when(collection.aggregate(pipeline.capture())).thenReturn(found);
+        doAnswer(call -> {
+            call.<Consumer<Document>>getArgument(0).accept(new Document("conversationId", "conv-2").append("sequence", 4L));
+            return null;
+        }).when(found).forEach(any());
 
-        assertEquals(OptionalLong.of(4), store.firstSignedSequence("conv-1"));
-        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv-1"));
-        BsonArray asked = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).getArray("$and");
-        assertEquals("conv-1", asked.get(0).asDocument().getString("conversationId").getValue());
-        assertEquals(0L, asked.get(1).asDocument().getDocument("sequence").getInt64("$gte").getValue());
-        assertEquals("\\S", asked.get(2).asDocument().getRegularExpression("hmac").getPattern());
+        assertEquals(Map.of("conv-2", 4L), store.firstSignedSequences(List.of("conv-1", "conv-2", "conv-2")));
+
+        List<Document> asked = pipeline.getValue();
+        assertEquals("conv-1", asked.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(asked.contains(new Document("$limit", 1)));
+        assertEquals(1, asked.stream().filter(stage -> stage.containsKey("$unionWith")).count());
+        List<Document> second = asked.getLast().get("$unionWith", Document.class).getList("pipeline", Document.class);
+        assertEquals("conv-2", second.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(second.contains(new Document("$limit", 1)));
+
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(collection, times(1)).aggregate(anyList());
     }
 
     // ==================== appendBatch ====================

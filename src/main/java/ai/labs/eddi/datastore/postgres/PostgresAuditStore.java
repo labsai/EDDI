@@ -513,20 +513,30 @@ public class PostgresAuditStore implements IAuditStore {
     }
 
     /**
-     * Walks idx_audit_conv_seq from the start of the conversation and stops at the
-     * first signed entry.
+     * One subquery per conversation: each walks idx_audit_conv_seq from the start
+     * of its conversation and stops at the first signed entry.
      */
     @Override
-    public OptionalLong firstSignedSequence(String conversationId) {
+    public Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        Map<String, Long> result = new HashMap<>();
+        if (conversationIds.isEmpty()) {
+            return result;
+        }
         ensureSchema();
-        String sql = "SELECT sequence FROM audit_ledger WHERE conversation_id = ? AND sequence >= 0 AND hmac ~ '\\S' ORDER BY sequence LIMIT 1";
+        String sql = "SELECT c.id, (SELECT a.sequence FROM audit_ledger a WHERE a.conversation_id = c.id AND a.sequence >= 0 "
+                + "AND a.hmac ~ '\\S' ORDER BY a.sequence LIMIT 1) FROM unnest(?::text[]) AS c(id)";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, conversationId);
+            ps.setArray(1, conn.createArrayOf("text", conversationIds.toArray()));
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? OptionalLong.of(rs.getLong(1)) : OptionalLong.empty();
+                while (rs.next()) {
+                    if (rs.getObject(2) instanceof Number first) {
+                        result.put(rs.getString(1), first.longValue());
+                    }
+                }
             }
+            return result;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to read the first signed audit sequence", e);
+            throw new RuntimeException("Failed to read the first signed audit sequences", e);
         }
     }
 
