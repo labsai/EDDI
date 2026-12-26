@@ -31,6 +31,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,5 +100,30 @@ class SharedDiscussionMarkPersistenceTest extends MongoTestBase {
         DiscussionAudience.markShared(partly, false);
         DiscussionAudience.markShared(partly, true);
         assertFalse(sharedAfterTheStore(store, partly), backend + ": the second turn began with only the starter");
+    }
+
+    /**
+     * The same for a member's own conversation, before and after somebody joined.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    void aMembersTurnsSurviveTheStore(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        for (boolean sharedFromTheStart : new boolean[]{true, false}) {
+            var memory = new ConversationMemory("agent-member", 1, "alice");
+            memberTurn(memory, sharedFromTheStart);
+            memory.startNextStep();
+            memberTurn(memory, true);
+
+            String id = store.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+            var loaded = store.loadConversationMemorySnapshot(id);
+
+            assertEquals(sharedFromTheStart, DiscussionAudience.everyMemberTurnSharedWith(loaded, Set.of("gc-1")), backend);
+        }
+    }
+
+    private static void memberTurn(ConversationMemory memory, boolean shared) {
+        memory.getCurrentStep().storeData(new Data<>("context:groupConversationId", new Context(Context.ContextType.string, "gc-1")));
+        DiscussionAudience.markShared(memory, shared);
     }
 }

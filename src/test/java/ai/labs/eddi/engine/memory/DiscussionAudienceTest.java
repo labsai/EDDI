@@ -158,4 +158,25 @@ class DiscussionAudienceTest {
         DiscussionAudience.markShared(direct, true);
         assertFalse(sharedWith(direct, "gc-1"), "not handed over");
     }
+
+    private static boolean memberSharedWith(ConversationMemory memory, String discussion) {
+        return DiscussionAudience.everyMemberTurnSharedWith(ConversationMemoryUtilities.convertConversationMemory(memory), Set.of(discussion));
+    }
+
+    @Test
+    @DisplayName("a member's conversation goes on in a shared discussion while every turn was that discussion's and ran as shared")
+    void everyMemberTurnSharedWith() {
+        var memory = turn("groupConversationId", "gc-1");
+        assertFalse(memberSharedWith(memory, "gc-1"), "stored before turns recorded who reads them");
+
+        DiscussionAudience.markShared(memory, true);
+        assertTrue(memberSharedWith(memory, "gc-1"));
+        assertFalse(memberSharedWith(memory, "gc-other"));
+        assertFalse(sharedWith(memory, "gc-1"), "a member's turn is not one handed over");
+
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>("context:groupConversationId", new Context(Context.ContextType.string, "gc-1")));
+        DiscussionAudience.markShared(memory, false);
+        assertFalse(memberSharedWith(memory, "gc-1"), "one turn ran for the starter alone");
+    }
 }

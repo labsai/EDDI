@@ -119,6 +119,16 @@ class ConversationSharedDiscussionTest {
     }
 
     @Test
+    @DisplayName("the start step of a member's conversation counts as a shared turn, so a discussion shared from the start keeps one conversation")
+    void theStartStepIsAMemberTurnOfTheSharedDiscussion() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        conversation().init(memberContext());
+
+        assertTrue(DiscussionAudience.everyMemberTurnSharedWith(ConversationMemoryUtilities.convertConversationMemory(memory), Set.of(DISCUSSION)));
+    }
+
+    @Test
     @DisplayName("with only the starter in the discussion everything is loaded as before")
     void personalMemoriesLoadedWithOnlyTheStarter() throws Exception {
         when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);

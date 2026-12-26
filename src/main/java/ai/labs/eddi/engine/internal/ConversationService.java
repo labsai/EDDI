@@ -106,6 +106,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -868,6 +869,17 @@ public class ConversationService implements IConversationService, UserErasurePar
             return ceilingRefreshFailed.get();
         }
 
+        /** Set when the turn was refused before it ran because of its history. */
+        private volatile boolean historyRefused;
+
+        void markHistoryRefused() {
+            historyRefused = true;
+        }
+
+        boolean historyRefused() {
+            return historyRefused;
+        }
+
         private volatile Predicate<IConversationMemory> historyRefusal = memory -> false;
 
         /** What {@link #refusesHistory} asks. */
@@ -880,7 +892,11 @@ public class ConversationService implements IConversationService, UserErasurePar
          * ({@code InputData#getHistoryAudience}). Asked when it is about to start.
          */
         boolean refusesHistory(IConversationMemory memory) {
-            return historyRefusal.test(memory);
+            if (!historyRefusal.test(memory)) {
+                return false;
+            }
+            markHistoryRefused();
+            return true;
         }
 
         /** Gives the capacity permit back, exactly once. */
@@ -2577,6 +2593,9 @@ public class ConversationService implements IConversationService, UserErasurePar
                 if (processingTurn.ceilingRefreshFailed()) {
                     memorySnapshot.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null,
                             "The turn was not run: its tool authorization could not be refreshed"));
+                } else if (processingTurn.historyRefused()) {
+                    memorySnapshot.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null,
+                            "The turn was not run: the conversation holds a turn that is not for the people who read the discussion"));
                 }
                 recordMetrics(timerConversationProcessing, counterConversationProcessing, startTime);
                 processingTurn.release();
@@ -2596,8 +2615,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                     ? inputData.getIdempotencyKey()
                     : null;
             ConversationStepRunner.TurnBuilder turnBuilder = memory -> {
-                // A delegation from a discussion other people read continues this
-                // conversation only if every turn stored in it was handed over from that
+                // Work of a discussion other people read (a member's turn, a delegation)
+                // continues this conversation only if every turn stored in it belongs to that
                 // discussion and ran as a shared one. Checked on the memory the turn will run
                 // on: on the first
                 // build the refusal reaches the caller synchronously; when another turn
@@ -2605,6 +2624,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // document under the conversation's turn order and checked again there,
                 // so a turn its user sent in between is seen before anything runs.
                 if (historyNotForAudience(memory, inputData)) {
+                    processingTurn.markHistoryRefused();
                     throw new ConversationHistoryAudienceException(conversationId);
                 }
                 // A permanent key already stored in the conversation this turn would run on:
@@ -2793,11 +2813,20 @@ public class ConversationService implements IConversationService, UserErasurePar
      * Whether a turn bound to an audience ({@link InputData#getHistoryAudience})
      * may not run on the history of {@code memory}: other people take part in the
      * discussion it answers into, and a stored turn is not one they may read. The
-     * roster is read only when there is such a turn.
+     * roster is read only when there is such a turn. A member's turn is held
+     * against its own conversation of the discussion, any other against a
+     * conversation the discussion handed work to.
      */
     private boolean historyNotForAudience(IConversationMemory memory, InputData inputData) {
-        if (inputData == null || inputData.getHistoryAudience() == null
-                || DiscussionAudience.everyTurnSharedWith(convertConversationMemory(memory), inputData.getHistoryAudience())) {
+        if (inputData == null || inputData.getHistoryAudience() == null) {
+            return false;
+        }
+        boolean membersTurn = inputData.getContext() != null
+                && inputData.getContext().containsKey(ClientContextGuard.KEY_GROUP_CONVERSATION_ID);
+        var stored = convertConversationMemory(memory);
+        if (membersTurn
+                ? DiscussionAudience.everyMemberTurnSharedWith(stored, inputData.getHistoryAudience())
+                : DiscussionAudience.everyTurnSharedWith(stored, inputData.getHistoryAudience())) {
             return false;
         }
         String discussionId = DiscussionAudience.idOf(inputData.getContext());

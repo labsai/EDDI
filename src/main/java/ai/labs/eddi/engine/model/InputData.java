@@ -185,9 +185,10 @@ public class InputData {
     }
 
     /**
-     * Set only by a delegation from a group discussion: while other people take
-     * part in it, this turn runs only if every turn stored in the conversation was
-     * handed over from one of these discussions and ran as a shared one
+     * Set only for work of a group discussion, a member's turn or a delegation from
+     * one: while other people take part in it, this turn runs only if every turn
+     * stored in the conversation belongs to one of these discussions (a member's
+     * turn of it, or handed over from it) and ran as a shared one
      * ({@code DiscussionAudience}). Checked on the history the turn will run on,
      * under the conversation's turn order and again when it is about to start, so a
      * turn its user sends in between and a person who joins in between are both

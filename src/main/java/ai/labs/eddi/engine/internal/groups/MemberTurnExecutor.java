@@ -42,6 +42,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -112,6 +113,12 @@ public class MemberTurnExecutor {
     public static final String REASON_NOT_DEPLOYED = "Agent not deployed";
     /** The deployment lookup for the member agent failed. */
     public static final String REASON_UNAVAILABLE = "Agent unavailable";
+    /**
+     * How often one turn may move to a fresh conversation because its history was
+     * refused ({@code InputData#getHistoryAudience}): once for the history, once
+     * more when somebody joins just as the fresh one starts.
+     */
+    static final int MAX_REFUSED_HISTORIES = 2;
     /** The member's private conversation could not be started. */
     public static final String REASON_START_FAILED = "Failed to start conversation";
     /** A task's selected file part could not be given to the member. */
@@ -539,9 +546,16 @@ public class MemberTurnExecutor {
         GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
 
         inputData.setContext(context);
+        // A person can join while the discussion goes on. The member's conversation is
+        // then refused if it holds a turn made for the starter alone, and the turn
+        // moves to a fresh one below.
+        if (gc.getId() != null) {
+            inputData.setHistoryAudience(Set.of(gc.getId()));
+        }
 
         // Call through ConversationService with retry
         int retries = 0;
+        int refusedHistories = 0;
         boolean replacedEndedConversation = false;
         // Keep both normalisations in step with parallelBatchBudgetSeconds(), which
         // sizes the orchestrator's batch deadline from exactly these two values.
@@ -578,6 +592,8 @@ public class MemberTurnExecutor {
                 // busy or paused by the time it ran): the snapshot is the persisted state,
                 // so there is no contribution and the shared files are still owed.
                 final boolean[] memberSkipped = {false};
+                // ... because somebody joined the discussion while the turn was queued.
+                final boolean[] historyRefused = {false};
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
                 // What the turn spent and created, booked whether it ran or was skipped.
@@ -654,6 +670,8 @@ public class MemberTurnExecutor {
                             memberPaused[0] = true;
                         }
                         memberSkipped[0] = true;
+                        historyRefused[0] = snapshot != null && snapshot.getError() != null
+                                && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code());
                         bookTurn.accept(snapshot);
                         responseFuture.complete(null);
                     }
@@ -684,6 +702,11 @@ public class MemberTurnExecutor {
                     if (cancellation != null) {
                         cancellation.unregister(responseFuture);
                     }
+                }
+
+                if (historyRefused[0]) {
+                    // As when say() refuses it at once: continued in a fresh conversation.
+                    throw new IConversationService.ConversationHistoryAudienceException(convId);
                 }
 
                 // #3 / Task 13: member requested human approval mid-turn. A TOOL_CALL
@@ -807,29 +830,39 @@ public class MemberTurnExecutor {
                 // every remaining turn. Give it a fresh conversation, once: it loses only
                 // its private history, since the group transcript rides in with every
                 // turn's context.
-                if (cause instanceof IConversationService.ConversationEndedException && !replacedEndedConversation) {
+                // The same when somebody joined and the conversation holds a turn made for
+                // the starter alone: what it was given then must not reach the model of a
+                // turn other people read. Bounded, since a conversation can also be refused
+                // because its start recorded nothing.
+                boolean ended = cause instanceof IConversationService.ConversationEndedException && !replacedEndedConversation;
+                boolean notForReaders = cause instanceof IConversationService.ConversationHistoryAudienceException
+                        && refusedHistories < MAX_REFUSED_HISTORIES;
+                if (ended || notForReaders) {
                     // K2: a deleted or ended discussion ends its members' conversations
                     // first — that is no reason to start fresh ones for it.
                     if (groupConversationService != null && groupConversationService.discussionEnded(gc.getId())) {
                         throw new GroupConversationService.MemberTurnCancelledException();
                     }
-                    replacedEndedConversation = true;
+                    if (ended) {
+                        replacedEndedConversation = true;
+                    } else {
+                        refusedHistories++;
+                    }
                     try {
-                        String endedConvId = privateConvId;
-                        // Before the fresh conversation's first harvest replaces the
-                        // ended one's total under the same key.
-                        GroupCostLedger.retireConversation(gc, convKey, endedConvId);
-                        privateConvId = startMemberConversation(gc, member, convKey);
+                        String replacedConvId = privateConvId;
+                        privateConvId = replaceMemberConversation(gc, member, convKey, replacedConvId);
                         pendingMarks.clear();
                         if (injectAttachments(gc, privateConvId, context, true, taskAttachments, pendingMarks) > 0) {
                             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                                     REASON_PARTS_UNDELIVERED, targetAgentId);
                         }
-                        // Computed again for the new conversation: what the ended one had
+                        // Computed again for the new conversation: what the replaced one had
                         // shared reaches this one as another conversation's file.
                         GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
-                        LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
-                                LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
+                        LOGGER.infof("Member %s's conversation %s %s; continuing in %s", LogSanitizer.sanitize(member.agentId()),
+                                LogSanitizer.sanitize(replacedConvId),
+                                ended ? "had ended" : "holds a turn made before other people took part in the discussion",
+                                LogSanitizer.sanitize(privateConvId));
                         continue;
                     } catch (Exception restartFailure) {
                         if (restartFailure instanceof QuotaRefusal refusal) {
@@ -972,6 +1005,50 @@ public class MemberTurnExecutor {
         // conversation's memory and gets serialised there.
         context.put("dynamicCreatedAgentIds",
                 new Context(Context.ContextType.object, List.copyOf(gc.getCreatedAgentIds())));
+    }
+
+    /**
+     * Starts a fresh private conversation for a member whose conversation
+     * {@code replacedConvId} cannot go on. The replaced one stays on the
+     * discussion, under {@link #replacedKey}: closing, deleting and erasing the
+     * discussion cover it like the others, and its spend stays in the total.
+     */
+    private String replaceMemberConversation(GroupConversation gc, GroupMember member, String convKey, String replacedConvId)
+            throws Exception {
+        // Before the fresh conversation's first harvest replaces the total under the
+        // same key.
+        GroupCostLedger.retireConversation(gc, convKey, replacedConvId);
+        String fresh = startMemberConversation(gc, member, convKey);
+        gc.getMemberConversationIds().put(replacedKey(convKey, replacedConvId), replacedConvId);
+        return fresh;
+    }
+
+    /** The key a member's replaced conversation is kept under. */
+    private static String replacedKey(String convKey, String conversationId) {
+        return convKey + ":" + conversationId;
+    }
+
+    /**
+     * Whether {@code key} names a replaced conversation of a member rather than a
+     * member.
+     */
+    static boolean isReplacedKey(GroupConversation gc, String key) {
+        String conversationId = gc.getMemberConversationIds().get(key);
+        return conversationId != null && key.endsWith(":" + conversationId);
+    }
+
+    /**
+     * {@link #replaceMemberConversation} for a follow-up: also gives the fresh
+     * conversation the discussion's files, as a member's first turn has them.
+     */
+    public String replaceForFollowUp(GroupConversation gc, GroupMember member, String replacedConvId, Map<String, Context> context,
+                                     List<AttachmentSelector> pendingMarks)
+            throws Exception {
+        String fresh = replaceMemberConversation(gc, member, member.agentId(), replacedConvId);
+        pendingMarks.clear();
+        injectAttachments(gc, fresh, context, true, List.of(), pendingMarks);
+        GroupAttachmentBinder.putShareHops(gc, fresh, context);
+        return fresh;
     }
 
     /**

@@ -3456,6 +3456,18 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     /**
+     * A follow-up whose member conversation holds a turn made before other people
+     * took part in the discussion: continued in a fresh one, as a phase turn is.
+     *
+     * @return the fresh conversation's id
+     */
+    public String replaceFollowUpConversation(GroupConversation gc, String agentId, String displayName, String convId,
+                                              Map<String, Context> context, List<AttachmentSelector> pendingMarks)
+            throws Exception {
+        return memberTurnExecutor.replaceForFollowUp(gc, new GroupMember(agentId, displayName, null, null), convId, context, pendingMarks);
+    }
+
+    /**
      * A follow-up turn of a discussion under the email approval gate paused for
      * approval: handled as a phase turn's pause. The group rejects a gated tool
      * call and the member answers without it; any other pause, or a rejection that

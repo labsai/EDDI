@@ -38,10 +38,12 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapsho
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
@@ -725,6 +727,74 @@ class ConversationServiceContinuationTest {
             verify(conversation, never()).say(anyString(), any());
             verify(handler, timeout(2000)).onSkipped(any());
             verify(handler, never()).onComplete(any());
+        }
+
+        /**
+         * A member's own conversation of the discussion: per turn, whether others read.
+         */
+        private static ConversationMemorySnapshot membersOwn(boolean... sharedPerStep) {
+            var snapshot = snapshot(sharedPerStep.length);
+            for (int i = 0; i < sharedPerStep.length; i++) {
+                var data = snapshot.getConversationSteps().get(i).getWorkflows().getFirst().getLifecycleTasks();
+                data.add(new ResultSnapshot("context:groupConversationId", new Context(Context.ContextType.string, "gc-1"), null, new Date(), null,
+                        true));
+                data.add(new ResultSnapshot("discussion:sharedWithOtherHumans", sharedPerStep[i], null, new Date(), null, false));
+                if (!sharedPerStep[i]) {
+                    data.add(new ResultSnapshot("discussion:ranForStarterAlone", true, null, new Date(), null, false));
+                }
+            }
+            return snapshot;
+        }
+
+        private InputData membersTurn(TeamLibraryEnvironment roster) {
+            var input = fromDiscussion(roster);
+            input.getContext().remove("originGroupConversationId");
+            input.getContext().put("groupConversationId", new Context(Context.ContextType.string, "gc-1"));
+            return input;
+        }
+
+        private TeamLibraryEnvironment othersRead() {
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.isShared("gc-1")).thenReturn(true);
+            return roster;
+        }
+
+        @Test
+        @DisplayName("a member's turn goes on in its conversation while every turn of it was shared")
+        void aMembersTurnRunsOnASharedHistory() throws Exception {
+            doReturn(membersOwn(true, true)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            say(membersTurn(othersRead()));
+            runQueuedTurns(1);
+
+            verify(conversation, times(1)).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a member's turn is refused on a conversation that holds a turn made for the starter alone")
+        void aMembersTurnIsRefusedOnceSomebodyJoined() throws Exception {
+            doReturn(membersOwn(false, true)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            assertThrows(IConversationService.ConversationHistoryAudienceException.class, () -> say(membersTurn(othersRead())));
+
+            verify(conversationCoordinator, never()).submitInOrder(eq(CONVERSATION_ID), any());
+        }
+
+        @Test
+        @DisplayName("somebody joins while a member's turn is queued: skipped, and the answer says why")
+        void aQueuedMembersTurnSaysWhyItWasSkipped() throws Exception {
+            doReturn(membersOwn(false)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            var roster = mock(TeamLibraryEnvironment.class);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(CONVERSATION_ID, false, true, List.of(), membersTurn(roster), false, handler);
+
+            when(roster.isShared("gc-1")).thenReturn(true);
+            runQueuedTurns(1);
+
+            ArgumentCaptor<SimpleConversationMemorySnapshot> answer = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, timeout(2000)).onSkipped(answer.capture());
+            assertEquals(TurnError.HISTORY_NOT_FOR_AUDIENCE, answer.getValue().getError().code());
+            verify(conversation, never()).say(anyString(), any());
         }
     }
 

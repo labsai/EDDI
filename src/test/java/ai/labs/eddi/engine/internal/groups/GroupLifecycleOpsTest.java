@@ -1458,6 +1458,42 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void followUp_onAHistoryMadeForTheStarterAlone_isAskedInAFreshConversation() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.replaceFollowUpConversation(eq(gc), eq(AGENT_A), eq("Agent A"), eq("member-conv"), any(), any()))
+                .thenReturn("fresh-conv");
+        doThrow(new IConversationService.ConversationHistoryAudienceException("member-conv"))
+                .when(followUpConversationService).say(any(), any(), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+        var sent = new InputData[1];
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("fresh-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        ops.followUpWithMember("gc-1", AGENT_A, "one more?");
+
+        assertEquals(Set.of("gc-1"), sent[0].getHistoryAudience());
+        assertEquals("the answer", gc.getTranscript().getLast().content());
+    }
+
+    /** A conversation a member no longer uses is not somebody to ask. */
+    @Test
+    void followUp_toAReplacedConversation_isAnUnknownMember() throws Exception {
+        var gc = completedGc();
+        gc.getMemberConversationIds().put(AGENT_A + ":old-conv", "old-conv");
+        var ops = followUpOps(gc);
+
+        assertThrows(IGroupConversationService.GroupMemberNotFoundException.class,
+                () -> ops.followUpWithMember("gc-1", AGENT_A + ":old-conv", "one more?"));
+
+        verify(followUpConversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
     void followUp_pastTheCostCeiling_isRefusedBeforeTheMemberRuns() throws Exception {
         var gc = completedGc();
         gc.setTotalCost(2.0);

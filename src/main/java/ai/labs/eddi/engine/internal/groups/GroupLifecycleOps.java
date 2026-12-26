@@ -68,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -390,7 +391,9 @@ public class GroupLifecycleOps {
 
                 // Resolve targetAgentId — accept either agent ID or display name
                 String resolvedAgentId = targetAgentId;
-                String privateConvId = gc.getMemberConversationIds().get(targetAgentId);
+                String privateConvId = MemberTurnExecutor.isReplacedKey(gc, targetAgentId)
+                        ? null
+                        : gc.getMemberConversationIds().get(targetAgentId);
                 if (privateConvId == null) {
                     // Try resolving as display name
                     for (var entry : gc.getMemberDisplayNames().entrySet()) {
@@ -449,6 +452,9 @@ public class GroupLifecycleOps {
                 GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
                 EmailApprovalGate.putGate(context, gc.getEmailApprovalGate());
                 inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
+                // As a phase turn: what the member was given while only the starter read
+                // the discussion is not continued once other people do.
+                inputData.setHistoryAudience(Set.of(groupConversationId));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
                 final GroupConversation followUpGc = gc;
@@ -466,15 +472,16 @@ public class GroupLifecycleOps {
                 // the chatting user's credentials only when an author saved the group.
                 boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
                 final String memberAgentId = resolvedAgentId;
-                final String memberConversationId = privateConvId;
-                try {
+                // Replaced below when its history is refused.
+                final String[] memberConversationId = {privateConvId};
+                Callable<Void> ask = () -> {
                     CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
-                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId, true, true, null, inputData, false,
+                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId[0], true, true, null, inputData, false,
                                 new ConversationResponseHandler() {
                                     @Override
                                     public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                                         // The turn was processed: only now are the shared files delivered.
-                                        GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId, pendingMarks);
+                                        GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId[0], pendingMarks);
                                         book(snapshot);
                                         if (followUpGc.getEmailApprovalGate() != null && snapshot != null
                                                 && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
@@ -512,6 +519,17 @@ public class GroupLifecycleOps {
                                 });
                         return null;
                     });
+                    return null;
+                };
+                try {
+                    try {
+                        ask.call();
+                    } catch (IConversationService.ConversationHistoryAudienceException e) {
+                        memberConversationId[0] = groupConversationService.replaceFollowUpConversation(gc, memberAgentId, displayName,
+                                privateConvId, context, pendingMarks);
+                        inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
+                        ask.call();
+                    }
                 } catch (Exception e) {
                     throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
                 }
@@ -527,7 +545,7 @@ public class GroupLifecycleOps {
                     // on this follow-up's copy of the discussion after that copy was
                     // stored for the last time, so they never reached the stored one.
                     try {
-                        conversationService.cancelConversation(privateConvId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+                        conversationService.cancelConversation(memberConversationId[0], ControlSignal.CANCEL_GRACEFUL, "system:group");
                     } catch (Exception cancelFailure) {
                         LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
                                 LogSanitizer.sanitize(cancelFailure.getMessage()));
@@ -568,7 +586,7 @@ public class GroupLifecycleOps {
                     // answer the member gives without the tool is the follow-up's (signed).
                     TranscriptEntry toolless = CallerIdentityContext.withCredentialsWithheldIf(withhold,
                             () -> groupConversationService.rejectGatedFollowUpPause(followUpGc, memberAgentId, displayName,
-                                    memberConversationId, gatedPause[0], timeoutSeconds));
+                                    memberConversationId[0], gatedPause[0], timeoutSeconds));
                     if (toolless == null) {
                         throw new GroupExecutionException(
                                 "Follow-up failed for agent '%s': it asked for an approval, which a discussion under the email approval gate refuses, and gave no answer without it"

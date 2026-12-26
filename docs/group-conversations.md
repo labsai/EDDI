@@ -489,6 +489,17 @@ no part in, and files it named go to the new conversation. If it cannot be check
 was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
 `conversationId`.
 
+**When somebody joins later.** A member agent has one conversation per discussion. What it was given while the
+starter was the only reader (tool results, opened library files, the rolling summary) stays in that conversation, so
+the member's next turn after somebody joined runs in a fresh one: with the discussion so far and its files, as on a
+first turn, but without the member's own earlier notes. Follow-up questions after the discussion follow the same rule.
+Every turn stored in the conversation must have been this discussion's and have run while other people already read it;
+a conversation stored by a version that did not record this counts as not shared. The earlier conversation stays on the
+discussion (`memberConversationIds`, key `<agentId>:<conversationId>`, its spend in `memberCosts` under the same key),
+so the cost ceiling and the team budget still count it, and closing, deleting or erasing covers it. A turn that is
+running while somebody joins is finished. A discussion shared from the start, or read by its starter alone, keeps one
+conversation per member.
+
 **No self-continuation.** A conversation the discussion handed work to does not
 [continue by itself](long-jobs.md#when-a-continuation-does-not-run) while other people read the discussion: that next
 turn would be a private one of the starter.
