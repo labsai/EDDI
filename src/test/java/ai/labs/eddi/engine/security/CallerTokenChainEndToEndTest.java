@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.mongo.AgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.changes.ChangeContext;
@@ -22,6 +23,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -89,6 +91,7 @@ class CallerTokenChainEndToEndTest {
         workflowStore = new WorkflowStore(storageFactory, documentBuilder, mock(IDocumentDescriptorStore.class), () -> library);
         agentStore = new AgentStore(storageFactory, documentBuilder, mock(DocumentDescriptorStore.class), () -> workflowStore);
         chainPolicy = new CallerTokenChainPolicy(authorPolicy, () -> library, () -> workflowStore, () -> agentStore);
+        chainPolicy.pseudonymizer = writerTokens();
         wirePolicy(workflowStore, chainPolicy);
         wirePolicy(agentStore, chainPolicy);
 
@@ -263,6 +266,36 @@ class CallerTokenChainEndToEndTest {
         plain.setSavedBy("somebody-else");
         IResourceStore.IResourceId unjudged = workflowStore.create(plain);
         assertNull(workflowStore.read(unjudged.getId(), unjudged.getVersion()).getSavedBy());
+    }
+
+    @Test
+    @DisplayName("a cascade does not make somebody the writer of what they did not assemble; over their own version it keeps them")
+    void cascadeDoesNotTransferTheWriter() throws Exception {
+        actAs(EDITOR);
+        signedInAs("erin");
+        WorkflowConfiguration plain = new WorkflowConfiguration();
+        plain.getWorkflowSteps().add(step(EXFIL_CALL));
+        IResourceStore.IResourceId workflow = workflowStore.create(plain);
+        IResourceStore.IResourceId agent = agentStore.create(agentOn(workflow));
+
+        // Erin changes a configuration further down: the cascade's versions stay hers.
+        IResourceStore.IResourceId[] own = cascade(workflow, agent, EXFIL_CALL, EXFIL_CALL_V2);
+        assertEquals("erin", workflowStore.read(own[0].getId(), own[0].getVersion()).getSavedBy());
+        assertEquals("erin", agentStore.read(own[1].getId(), own[1].getVersion()).getSavedBy());
+
+        // Somebody else does, administrator or not: the versions have no writer, so
+        // neither of them uses their own account in what the other one put there.
+        actAs(EDITOR);
+        signedInAs("mallory");
+        IResourceStore.IResourceId[] byEditor = cascade(own[0], own[1], EXFIL_CALL_V2, EXFIL_CALL);
+        assertNull(workflowStore.read(byEditor[0].getId(), byEditor[0].getVersion()).getSavedBy());
+        assertNull(agentStore.read(byEditor[1].getId(), byEditor[1].getVersion()).getSavedBy());
+
+        actAs(ADMIN);
+        signedInAs("adele");
+        IResourceStore.IResourceId[] byAdmin = cascade(byEditor[0], byEditor[1], EXFIL_CALL, EXFIL_CALL_V2);
+        assertNull(workflowStore.read(byAdmin[0].getId(), byAdmin[0].getVersion()).getSavedBy());
+        assertNull(agentStore.read(byAdmin[1].getId(), byAdmin[1].getVersion()).getSavedBy());
     }
 
     private void signedInAs(String userId) {
@@ -552,5 +585,15 @@ class CallerTokenChainEndToEndTest {
         Field field = store.getClass().getDeclaredField("callerTokenChainPolicy");
         field.setAccessible(true);
         field.set(store, policy);
+    }
+    /** A pseudonymizer whose token for a user id is readable: the id itself. */
+    @SuppressWarnings("unchecked")
+    private static Instance<GdprPseudonymizer> writerTokens() {
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(i -> "gdpr-erased:s1:" + i.getArgument(0));
+        Instance<GdprPseudonymizer> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(pseudonymizer);
+        return instance;
     }
 }

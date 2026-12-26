@@ -218,7 +218,7 @@ public class WorkflowStore extends AbstractResourceStore<WorkflowConfiguration> 
         }
         callerTokenChainPolicy.requireMayAssembleWorkflow(workflowConfiguration);
         workflowConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.workflowMark(previous));
-        workflowConfiguration.setSavedBy(callerTokenChainPolicy.saver());
+        workflowConfiguration.setSavedBy(callerTokenChainPolicy.workflowSaver(previous));
     }
 
     @Override

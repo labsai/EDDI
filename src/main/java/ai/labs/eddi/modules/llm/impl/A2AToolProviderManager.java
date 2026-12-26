@@ -1507,6 +1507,10 @@ public class A2AToolProviderManager {
         A2ACredentialRefusedException() {
             super("Error: the A2A agent could not be called: its credential cannot be used for this agent. See the server log for details.");
         }
+
+        A2ACredentialRefusedException(String message) {
+            super(message);
+        }
     }
 
     /** The JSON-RPC request for one message, in the peer's dialect. */
@@ -1720,6 +1724,11 @@ public class A2AToolProviderManager {
             LOGGER.warnf("A2A call to %s refused before it was sent: %s", LogSanitizer.sanitize(agentUrl), LogSanitizer.sanitize(e.getMessage()));
             // Thrown, not returned: a returned string is a result, which the tool cache
             // keeps for its TTL, so a refusal would outlive a grant restored meanwhile.
+            if (e instanceof ConnectionException refused && refused.getReason() == ConnectionException.Reason.NOT_PERMITTED) {
+                // Not used on purpose: the sentence is written for the person and says
+                // who can change it.
+                throw new A2ACredentialRefusedException("Error: " + refused.getMessage());
+            }
             throw new A2ACredentialRefusedException();
         }
 

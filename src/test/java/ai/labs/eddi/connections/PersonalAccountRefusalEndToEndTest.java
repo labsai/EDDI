@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections;
 
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
@@ -38,12 +39,14 @@ import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -110,6 +113,7 @@ class PersonalAccountRefusalEndToEndTest {
         var resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secretResolver, variables), callerIdentityContext,
                 new SimpleMeterRegistry(), tokens, true);
         resolver.resolutionPrincipalContext = principals;
+        PersonalAccountRefusalEndToEndTest.wire(chainPolicy);
         resolver.personalAccountPolicy = chainPolicy;
 
         IHttpClient httpClient = mock(IHttpClient.class);
@@ -212,5 +216,18 @@ class PersonalAccountRefusalEndToEndTest {
         Map<String, Object> templateData = new HashMap<>();
         templateData.put("userInfo", new HashMap<String, Object>(Map.of("userId", userId)));
         return templateData;
+    }
+
+    /** Writer tokens that can be read: the id itself. */
+    @SuppressWarnings("unchecked")
+    private static void wire(CallerTokenChainPolicy policy) throws Exception {
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(i -> "gdpr-erased:s1:" + i.getArgument(0));
+        Instance<GdprPseudonymizer> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(pseudonymizer);
+        Field field = CallerTokenChainPolicy.class.getDeclaredField("pseudonymizer");
+        field.setAccessible(true);
+        field.set(policy, instance);
     }
 }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -19,6 +20,7 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -83,7 +85,20 @@ class CallerTokenChainPolicyTest {
         var mapper = new ObjectMapper();
         when(json.serialize(any())).thenAnswer(i -> mapper.writeValueAsString(i.getArgument(0)));
         var authorPolicy = new CallerTokenAuthorPolicy(identity, json, authorizationEnabled, List.of("eddi-admin"));
-        return new CallerTokenChainPolicy(authorPolicy, () -> library, () -> workflowStore, () -> agentStore);
+        var policy = new CallerTokenChainPolicy(authorPolicy, () -> library, () -> workflowStore, () -> agentStore);
+        policy.pseudonymizer = writerTokens();
+        return policy;
+    }
+
+    /** A pseudonymizer whose token for a user id is readable: the id itself. */
+    @SuppressWarnings("unchecked")
+    private static Instance<GdprPseudonymizer> writerTokens() {
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(i -> "gdpr-erased:s1:" + i.getArgument(0));
+        Instance<GdprPseudonymizer> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(pseudonymizer);
+        return instance;
     }
 
     private static WorkflowConfiguration workflowRunning(String... configUris) {
@@ -297,8 +312,17 @@ class CallerTokenChainPolicyTest {
             when(principal.getName()).thenReturn("alice");
             when(identity.getPrincipal()).thenReturn(principal);
 
+            // A keyed token, never the id itself.
             assertEquals("alice", policy(true).saver());
             assertNull(policy(false).saver());
+
+            // No token can be made (no salt): nobody is recorded, and nobody matches.
+            var unkeyed = policy(true);
+            when(unkeyed.pseudonymizer.get().stableTokenFor(anyString())).thenThrow(new IllegalStateException("no salt"));
+            assertNull(unkeyed.saver());
+            unkeyed.pseudonymizer = null;
+            assertNull(unkeyed.saver());
+
             when(identity.isAnonymous()).thenReturn(true);
             assertNull(policy(true).saver());
         }

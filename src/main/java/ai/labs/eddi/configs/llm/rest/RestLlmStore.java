@@ -31,6 +31,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * @author ginccc
@@ -168,13 +169,16 @@ public class RestLlmStore implements IRestLlmStore {
     @Override
     public Response patchLlm(String id, Integer version, String jsonPatch) {
         final Integer target = restVersionInfo.validateParameters(id, version);
-        return restVersionInfo.patch(id, target, jsonPatch, LlmConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
+        AtomicReference<LlmConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, target, jsonPatch, LlmConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
             // The same pre-write checks updateLlm runs.
             requireMayAuthorCallerToken(patched);
             requireMayAuthorProvider(patched, id, target);
             warnOnPlaintextSecrets(patched);
+            saved.set(patched);
             return null;
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override
@@ -228,7 +232,7 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, null, null);
         // A copy of a config that exists: the save-time checks only warn.
-        return LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration));
+        return withSaveNotice(LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration)), llmConfiguration);
     }
 
     /**

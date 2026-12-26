@@ -438,6 +438,11 @@ each of their conversations, and every node drains its asynchronous writers — 
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
 
+    **Who saved a version** — an agent or workflow version records its writer (`savedBy`) as a keyed
+    one-way token of the user id from the start, never the id, so these documents and their exports
+    hold nothing an erasure would have to rewrite. See
+    [Connections](connections.md#who-may-build-agents-that-use-them).
+
     **Configuration ownership** (`configurationOwnership`) — **pseudonymized** the same way, by the
     `configurationOwnership` participant, so that a configuration's descriptor does not undo what the
     change log just did: on every configuration descriptor, current and historic versions and

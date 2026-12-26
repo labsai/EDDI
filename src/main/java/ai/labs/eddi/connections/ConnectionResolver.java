@@ -180,6 +180,10 @@ public class ConnectionResolver {
             personalAccountPolicy.requireAuthorAssembledForConnection(CallerIdentityContext.currentExecutingChain(), connection.getName(),
                     ownAccountOf(binding));
         } catch (CallerTokenChainPolicy.PersonalAccountRefusedException e) {
+            // Every refusal, not only the first of a cached verdict: the person is told
+            // one plain sentence, and this line is where an operator finds the reason.
+            LOGGER.infof("[PERSONAL-ACCOUNT] Connection '%s' was not used (%s): %s", LogSanitizer.sanitize(connection.getName()),
+                    CallerIdentityContext.currentExecutingChain(), LogSanitizer.sanitize(e.detail()));
             throw new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, e.getMessage());
         }
     }

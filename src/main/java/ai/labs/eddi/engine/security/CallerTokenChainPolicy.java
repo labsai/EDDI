@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -24,6 +25,7 @@ import ai.labs.eddi.utils.RestUtilities;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.ForbiddenException;
@@ -271,19 +273,73 @@ public class CallerTokenChainPolicy {
     private static final Set<String> WRITER_FIELDS = Set.of("callerTokenAuthor", "savedBy");
 
     /**
-     * Who is writing now: the signed-in caller's user id, {@code null} when nobody
-     * is.
+     * Makes the token a version's writer is recorded as. Field-injected and looked
+     * up lazily so the constructors keep their shape; unresolvable in a policy
+     * built by hand, where no writer is recorded.
+     */
+    @Inject
+    Instance<GdprPseudonymizer> pseudonymizer;
+
+    /**
+     * The token {@code userId} is recorded and compared as: a keyed, one-way token
+     * (the deployment's erasure token, {@link GdprPseudonymizer#stableTokenFor}),
+     * never the id itself, so that stored versions and exports hold no user id and
+     * an erasure has nothing to rewrite. {@code null} when there is no user, or the
+     * token cannot be made — nobody is then recorded, and nobody matches.
+     */
+    String writerToken(String userId) {
+        if (userId == null || userId.isBlank() || pseudonymizer == null) {
+            return null;
+        }
+        try {
+            if (!pseudonymizer.isResolvable()) {
+                return null;
+            }
+            String token = pseudonymizer.get().stableTokenFor(userId);
+            // The token's own hex part: its prefix says "erased", which a writer is not.
+            return token == null || token.isBlank() ? null : token.substring(token.lastIndexOf(':') + 1);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("No writer token could be made (%s); the version records no writer", sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
+     * Who is writing now, as a {@linkplain #writerToken token}: {@code null} when
+     * nobody is signed in.
      */
     public String saver() {
-        return authorPolicy.callerUserId();
+        return writerToken(authorPolicy.callerUserId());
+    }
+
+    /**
+     * The writer of a version the agent cascade writes over
+     * {@code previousWriter}'s. A cascade moves reference versions and nothing
+     * else: whoever runs one has not looked at what the version assembles, so it
+     * does not become theirs. It stays the previous writer's when that is the
+     * caller (their own change, further down), and has no writer otherwise. Like
+     * the mark ({@link #carriedMark}), it is never more than what {@code previous}
+     * had.
+     */
+    private String carriedWriter(String previousWriter) {
+        String caller = saver();
+        return caller != null && caller.equals(previousWriter) ? caller : null;
+    }
+
+    /**
+     * Who wrote the workflow version replacing {@code previous} ({@code null} for a
+     * create): the caller, except in a cascade ({@link #carriedWriter}).
+     */
+    public String workflowSaver(WorkflowConfiguration previous) {
+        return isCascadeWrite() ? carriedWriter(previous == null ? null : previous.getSavedBy()) : saver();
     }
 
     /**
      * Who wrote the agent version replacing {@code previous}: the caller, except
      * that a version differing only in its signing identity keeps
      * {@code previous}'s writer, as it keeps its mark ({@link #agentMark}) — a
-     * rotated key assembles nothing. A cascade's version is the caller's: it
-     * carries the change the caller made further down.
+     * rotated key assembles nothing. A cascade's version keeps its writer only when
+     * that is the caller ({@link #carriedWriter}).
      */
     public String agentSaver(AgentConfiguration previous, AgentConfiguration next) {
         if (previous != null && next != null
@@ -295,7 +351,7 @@ public class CallerTokenChainPolicy {
                 return previous.getSavedBy();
             }
         }
-        return saver();
+        return isCascadeWrite() ? carriedWriter(previous == null ? null : previous.getSavedBy()) : saver();
     }
 
     /**
@@ -972,7 +1028,11 @@ public class CallerTokenChainPolicy {
      * running and the others alike (an LLM step's tools come from all of them). A
      * part that cannot be read answers no.
      */
-    private boolean writtenEntirelyBy(ExecutingChain chain, String userId) {
+    private boolean writtenEntirelyBy(ExecutingChain chain, String accountOwner) {
+        String userId = writerToken(accountOwner);
+        if (userId == null) {
+            return false;
+        }
         try {
             return ownUseVerdicts.get(new OwnUse(chain, userId), key -> {
                 try {

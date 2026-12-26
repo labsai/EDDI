@@ -852,8 +852,14 @@ the conversation's user id is authenticated as theirs. Nobody else's
 configuration is then involved in where that account's data goes, so an editor
 can build an agent and try it with their own linked account. Each agent and
 workflow version records who saved it (`savedBy`, set by the store, whatever the
-body says); a version saved by somebody else, by nobody signed in, or before the
-field existed does not count. Anybody else chatting with the same agent is
+body says). The value is a keyed one-way token of the user id (the deployment's
+erasure token), never the id itself, so stored versions and exports name nobody
+and an erasure has nothing to rewrite; without the deployment's salt nobody is
+recorded. A version saved by somebody else, by nobody signed in, or before the
+field existed does not count. Nor does a version the cascade wrote when somebody
+else changed a configuration further down: a cascade only moves version numbers,
+so it keeps the writer when that is the caller and records none otherwise. The
+writer then saves the agent again to go on trying it. Anybody else chatting with the same agent is
 refused until it is approved. This does not apply to `CALLER_SUPPLIED`
 credentials, which belong to whoever sent the request.
 

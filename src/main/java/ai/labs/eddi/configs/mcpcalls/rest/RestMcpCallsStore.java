@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -141,11 +142,14 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
 
     @Override
     public Response patchMcpCalls(String id, Integer version, String jsonPatch) {
-        return restVersionInfo.patch(id, version, jsonPatch, McpCallsConfiguration.class, jsonPatcher, patched -> {
+        AtomicReference<McpCallsConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, version, jsonPatch, McpCallsConfiguration.class, jsonPatcher, patched -> {
             // The same pre-write check updateMcpCalls runs.
             validateForWrite(patched);
+            saved.set(patched);
             return null;
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override
@@ -165,7 +169,7 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
         McpCallsConfiguration config = restVersionInfo.read(id, version);
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(config);
-        return restVersionInfo.create(config);
+        return withSaveNotice(restVersionInfo.create(config), config);
     }
 
     /**

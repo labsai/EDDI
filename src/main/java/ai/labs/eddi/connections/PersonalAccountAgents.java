@@ -128,10 +128,11 @@ public class PersonalAccountAgents {
         String named = "'" + String.join("', '", connections) + "'";
         return new Assessment(agentId, version, connections, blockers, true, forwardsToken,
                 "This agent acts with people's own accounts (" + (connections.size() == 1 ? "connection " : "connections ") + named
-                        + "). Until an administrator has approved this agent version, calls with "
-                        + (connections.size() == 1 ? "it" : "them") + " work only for the person who saved the agent and its workflows, "
-                        + "with their own account, so it can be built and tried out; for everybody else they are refused, because "
-                        + "whoever builds the agent decides where the answers go. An administrator "
+                        + "). Until an administrator has approved this agent version, a linked account (a PER_USER connection) "
+                        + "is used only for the person who saved the agent and its workflows, so it can be built and tried out; "
+                        + "for everybody else, and for a credential a caller hands over (CALLER_SUPPLIED), calls with "
+                        + (connections.size() == 1 ? "it" : "them") + " are refused, because whoever builds the agent decides "
+                        + "where the answers go. An administrator "
                         + "checks what the agent runs and approves it with POST /agentstore/agents/" + agentId
                         + "/personal-accounts/approval?version=" + version + "; the approved version is then deployed. Everything "
                         + "else in the agent works without approval." + (forwardsToken ? " " + SIGN_IN_TOKEN_NOTE : ""));
@@ -168,8 +169,9 @@ public class PersonalAccountAgents {
         }
         boolean one = personal.size() == 1;
         return "Saved. This configuration uses " + (one ? "a connection that carries" : "connections that carry") + " people's own accounts ('"
-                + String.join("', '", personal) + "'). You can try it out yourself with your own linked account, in an agent whose parts "
-                + "you saved yourself. For everybody else, calls with " + (one ? "it" : "them") + " work only in an agent version an "
+                + String.join("', '", personal) + "'). You can try it out yourself with your own linked account (a PER_USER connection), in an "
+                + "agent whose parts you saved yourself. For everybody else, calls with " + (one ? "it" : "them")
+                + " work only in an agent version an "
                 + "administrator has approved, because whoever builds the agent decides where the answers go. Once the agent is ready, "
                 + "ask an administrator to approve it (they see what it runs first); nothing else has to change.";
     }

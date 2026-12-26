@@ -256,12 +256,13 @@ public class AgentConfiguration {
     }
 
     /**
-     * The user id of whoever wrote this version, absent when nobody was signed in
-     * (and on a version saved before the field existed). Owned by the store like
-     * {@code callerTokenAuthor}: set on every create and update, whatever the body
-     * says. Read by {@code CallerTokenChainPolicy}, which lets a person use their
-     * own linked account in a version they wrote themselves before anyone has
-     * approved it.
+     * Who wrote this version, as a keyed one-way token of their user id (never the
+     * id itself); absent when nobody was signed in, on a version the agent cascade
+     * wrote over somebody else's, and on a version saved before the field existed.
+     * Owned by the store like {@code callerTokenAuthor}: set on every create and
+     * update, whatever the body says. Read by {@code CallerTokenChainPolicy}, which
+     * lets a person use their own linked account in a version they wrote themselves
+     * before anyone has approved it.
      *
      * @since 6.8.0
      */

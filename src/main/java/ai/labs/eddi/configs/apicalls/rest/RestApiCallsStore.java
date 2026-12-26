@@ -41,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -179,10 +180,13 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     @Override
     public Response patchApiCalls(String id, Integer version, String jsonPatch) {
         // The same pre-write check updateApiCalls runs.
-        return restVersionInfo.patch(id, version, jsonPatch, ApiCallsConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
+        AtomicReference<ApiCallsConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, version, jsonPatch, ApiCallsConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
             requireMayAuthorCallerToken(patched);
+            saved.set(patched);
             return validateBatchLimits(patched);
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override

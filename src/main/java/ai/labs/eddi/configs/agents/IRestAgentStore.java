@@ -111,7 +111,9 @@ public interface IRestAgentStore extends IRestVersionInfo {
     @Operation(operationId = "readAgentPersonalAccountUse", description = "Whether this agent version acts with people's own "
             + "accounts and may: the PER_USER and CALLER_SUPPLIED connections its configuration names, and the agent and workflow "
             + "versions that were not saved by an author role (eddi.caller-identity.author-roles). With needsApproval true, calls "
-            + "with those connections are refused until the version is approved. Needs edit access to the agent.")
+            + "with those connections are refused until the version is approved, except a PER_USER one for the person who saved "
+            + "the agent version and its workflows. alsoForwardsSignInToken says that the agent also forwards the caller's "
+            + "sign-in token, which the same approval releases. Needs edit access to the agent.")
     PersonalAccountAgents.Assessment readPersonalAccountUse(@PathParam("id") String id,
                                                             @Parameter(name = "version", required = true, example = "1")
                                                             @QueryParam("version") Integer version);
@@ -124,8 +126,11 @@ public interface IRestAgentStore extends IRestVersionInfo {
             + "and where each one sends its data — so it takes an author role (eddi.caller-identity.author-roles, default "
             + "eddi-admin). Nothing is changed in place: each of the agent's workflows that no author saved is saved again "
             + "unchanged as a new version, and the agent is saved as a new version that uses them. The answer names the approved "
-            + "version, which is not deployed by this call. The version must be the agent's current one, and each workflow it uses "
-            + "must be at that workflow's current version (409 otherwise). Never called automatically.")
+            + "version, which is not deployed by this call. Everything is read and checked before anything is written: the "
+            + "version must be the agent's current one, and each workflow it uses must be at that workflow's current version or "
+            + "that current version must be the same workflow already saved again by an author (409 otherwise; 503 when a "
+            + "workflow cannot be read; nothing is changed in either case). If a write fails afterwards, the answer carries "
+            + "approved=false and workflowsSavedAgain, and repeating the call is safe. Never called automatically.")
     Response approvePersonalAccountUse(@PathParam("id") String id,
                                        @Parameter(name = "version", required = true, example = "1")
                                        @QueryParam("version") Integer version);
