@@ -915,10 +915,6 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     /**
-     * Whether the operator's setting or the vault's own record now refuses unbound
-     * values.
-     */
-    /**
      * Who to tell that a last pass is owed: called from a read that accepted a row
      * only because that pass has not finished, so it must return at once.
      */
@@ -972,6 +968,10 @@ public class VaultSecretProvider implements ISecretProvider {
         return clock.get();
     }
 
+    /**
+     * Whether the operator's setting or the vault's own record now refuses unbound
+     * values.
+     */
     public boolean unboundDataRetired() {
         return unboundRetirement.explicitSetting().map(accepts -> !accepts).orElseGet(unboundRetirement::retiredByRecord);
     }
