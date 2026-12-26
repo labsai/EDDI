@@ -381,6 +381,7 @@ public class EmailInboundSweeper {
             if (snapshot != null && (step < 0 || unrecordedHeldStart) && idle) {
                 if (ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, now, RESUBMIT, false, now)) {
                     resolved++;
+                    EmailInboundProcessor.clearRoleNotice(ledger, row.id(), now);
                     metrics.stranded("resubmitted");
                     LOGGER.warnf("Email integration %s: the turn of inbound mail %s never ran in conversation %s (the node stopped after "
                             + "starting it); the next poll submits it again", sanitize(row.integrationId()), row.id(),

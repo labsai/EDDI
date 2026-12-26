@@ -1741,8 +1741,8 @@ What the reason means. The category is the part before the first `:`:
 A row belongs to a Message-ID only once the mail is proven to carry it (an aligned DKIM pass whose signature covers
 the `Message-ID`). A mail without that proof gets a row of its own, so it cannot stand in for the genuine mail with the
 same id, whichever of the two arrives first; the log shows both under that id. Once the genuine mail has run, such a
-copy is refused as `unauthenticated:<verdict>` without a turn or a review. At most 20 mails are recorded for one Message-ID;
-further copies are only counted (`eddi_email_inbound_total{outcome="duplicate"}`).
+copy is refused as `unauthenticated:<verdict>` without a turn or a review. Once 20 mails are recorded under that
+Message-ID, further copies are only counted (`eddi_email_inbound_total{outcome="duplicate"}`).
 
 When **no row is found**, first rule out the filters and paging (clear the filters, load more). Then: the row may
 have expired (`eddi.email.ledger-retention`, 30 days by default — a mail fetched and processed earlier leaves no

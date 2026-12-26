@@ -307,7 +307,7 @@ public class EmailInboundProcessor {
                 // It was read before and would start a turn: no need to fetch it again.
                 return defer(ctx, row, now.plus(RETRY_BUDGET), REASON_DAILY_LIMIT, EmailMetrics.THROTTLED, now);
             }
-            clearRoleNotice(row, now);
+            clearRoleNotice(ledger, row.id(), now);
         }
 
         // 2. Size, from RFC822.SIZE, before fetching.
@@ -2858,7 +2858,7 @@ public class EmailInboundProcessor {
      */
     private void release(LedgerEntry row, Instant until, String reason, Instant now) {
         ledger.transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, until, reason, false, now);
-        ledger.findById(row.id()).ifPresent(current -> clearRoleNotice(current, now));
+        clearRoleNotice(ledger, row.id(), now);
     }
 
     /**
@@ -2883,9 +2883,12 @@ public class EmailInboundProcessor {
      * Drops what an earlier attempt said about the sender's role: it says how the
      * mail ran, and this mail has not run. Any other notice stays.
      */
-    private void clearRoleNotice(LedgerEntry row, Instant now) {
-        if (row.state() == State.RECEIVED && row.notice() != null && row.notice().startsWith(NOTICE_ROLE_WITHHELD + ":")) {
-            ledger.setNotice(row.id(), null, now);
+    static void clearRoleNotice(IEmailMessageLedger ledger, String rowId, Instant now) {
+        boolean stale = ledger.findById(rowId)
+                .filter(row -> row.state() == State.RECEIVED && row.notice() != null && row.notice().startsWith(NOTICE_ROLE_WITHHELD + ":"))
+                .isPresent();
+        if (stale) {
+            ledger.setNotice(rowId, null, now);
         }
     }
 
