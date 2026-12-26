@@ -2559,6 +2559,7 @@
     "grantUnverifiedHint": "Os agentes ou destinos permitidos deste segredo foram alterados fora do EDDI. Ele não será usado até que você confirme que o que é mostrado aqui está correto, ou o altere.",
     "confirmGrant": "Confirmar como mostrado",
     "confirmGrantSuccess": "Acesso a \"{{key}}\" confirmado",
+    "confirmGrantChanged": "O acesso de \"{{key}}\" foi alterado entretanto e não foi confirmado. A linha agora mostra o que está armazenado: verifique novamente.",
     "grantTitle": "Quem pode usar “{{key}}”",
     "grantValueUntouched": "O valor do segredo não é alterado e não precisa de ser introduzido novamente. Muda apenas quem o pode usar e para onde pode ser enviado.",
     "allowedHostsTightened": "Isto restringe para onde o segredo pode ser enviado. Um agente implementado, uma base de conhecimento ou uma configuração MCP/A2A que o envie para outro host deixa de funcionar na próxima chamada — isto não é verificado antecipadamente.",

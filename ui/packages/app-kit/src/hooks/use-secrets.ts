@@ -239,7 +239,9 @@ export function useRotateSecret() {
 export function useAcceptStoredGrant() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (args: { tenantId: string; keyName: string }) => acceptStoredGrant(args.tenantId, args.keyName),
+    mutationFn: (args: { tenantId: string; keyName: string; allowedAgents: string[]; allowedHosts: string[] }) =>
+      acceptStoredGrant(args.tenantId, args.keyName, { allowedAgents: args.allowedAgents, allowedHosts: args.allowedHosts }),
+    // Also when the answer is "changed": the row has to show what is stored now.
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({
         queryKey: secretKeys.list(vars.tenantId),

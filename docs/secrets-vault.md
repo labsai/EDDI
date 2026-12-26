@@ -563,11 +563,25 @@ leave the tags valid.
   agent that uses it fails as it does for a secret that cannot be read.
 - **How to settle it.** Check the allowed agents and hosts shown. If they are right,
   confirm them: the **Confirm as shown** button on the row, or
-  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept`. If they are not,
-  change them with `PUT …/grant` as usual; saving a grant confirms the whole grant.
-  After restoring the secrets from another copy,
-  `POST /secretstore/secrets/admin/accept-stored-grants` confirms every secret in one
-  call and returns the lists that now count, so you can read through them.
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept` with the two lists you
+  looked at as the body (`{"allowedAgents": […], "allowedHosts": […]}`). The grant is
+  confirmed only if those are still the stored lists; if they changed meanwhile the
+  answer is `409` with the lists as they are now and nothing is confirmed. If the lists
+  are not right, change them with `PUT …/grant` as usual. A save confirms **the lists
+  it carries and no other**: a request that sends only `allowedAgents` leaves a changed
+  `allowedHosts` awaiting confirmation, and the answer says so (`grantUnverified` and a
+  note naming the call). The Manager's access dialog shows both lists and sends both
+  for such a secret, so one save there settles it. After restoring the secrets from
+  another copy, `POST /secretstore/secrets/admin/accept-stored-grants` confirms every
+  secret in one call and returns the lists that now count, so you can read through
+  them.
+- **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
+  is damaged, missing, or does not open with the node's master key), tagged secrets are
+  refused, the listing still works and marks them, and the confirm calls answer `409`
+  with what to do: `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`
+  replaces the key and tags every grant as it is stored. Under `enforce` nothing is
+  handed out without a verified tag, so this also applies to a store that keeps no
+  vault metadata.
 - **Upgrading.** Nothing to run. The first node that starts with this check records
   when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
@@ -580,9 +594,10 @@ leave the tags valid.
 - **`eddi.vault.grant-binding`**: `auto` (default, as described), `enforce` (checked,
   and no upgrade window is ever opened), `off` (tags are written, nothing is checked).
   The record of when the window opened lives in the same database as the secrets.
-  Removing it while tagged secrets exist does not open a new window (that is refused
-  and logged), but somebody who can write the database could remove the record *and*
-  every tag, which looks like a deployment that has not been upgraded. `enforce`
+  Removing it while any secret carries a tag does not open a new window, with or
+  without the tag key (that is refused and logged), but somebody who can write the
+  database could remove the record *and* every tag, which looks like a deployment
+  that has not been upgraded. `enforce`
   closes that: set it once the upgrade has settled.
 - **What a tag does not show.** That a list is the newest one. An older list put back
   together with its own older tag still verifies.
@@ -958,7 +973,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | -------- | ---------------------------- | ------------------------------------------------------ |
 | `PUT`    | `/{tenantId}/{keyName}`      | Store a secret (JSON body: `{"value": …, "description": …, "allowedAgents": …, "allowedHosts": …}`). A create under `enforce` must carry `allowedAgents` and `allowedHosts` |
 | `PUT`    | `/{tenantId}/{keyName}/grant` | Replace `allowedAgents` (and optionally the description and `allowedHosts`) **without** the value — see [Changing a grant](#changing-a-grant-without-the-secrets-value) and [Destination allow-list](#destination-allow-list-allowedhosts). `?dryRun=true` previews the impact without writing |
-| `POST`   | `/{tenantId}/{keyName}/grant/accept` | Confirm the stored `allowedAgents` and `allowedHosts` of a secret the listing marks `grantUnverified` — see [Grant lists are tagged](#grant-lists-are-tagged) |
+| `POST`   | `/{tenantId}/{keyName}/grant/accept` | Confirm the `allowedAgents` and `allowedHosts` of a secret the listing marks `grantUnverified`. Body (optional): the two lists you reviewed; `409` with the current lists if they are no longer the stored ones — see [Grant lists are tagged](#grant-lists-are-tagged) |
 | `POST`   | `/admin/accept-stored-grants` | Confirm the stored grant of every secret that needs it, in every tenant, and return them — for after a restore |
 | `POST`   | `/{tenantId}/{keyName}/grant/agents/{agentId}` | Add one agent to `allowedAgents`, atomically and idempotently; never changes a `*` grant — see [Adding one agent](#adding-one-agent-to-a-grant). `?dryRun=true` previews |
 | `DELETE` | `/{tenantId}/{keyName}`      | Delete a secret                                        |

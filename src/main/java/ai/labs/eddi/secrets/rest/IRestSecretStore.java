@@ -193,7 +193,7 @@ public interface IRestSecretStore {
     Response listSecrets(@PathParam("tenantId") String tenantId);
 
     /**
-     * Confirm the grant of one secret as it is stored.
+     * Confirm the grant of one secret.
      * <p>
      * A secret whose {@code allowedAgents} or {@code allowedHosts} was changed
      * outside EDDI is not handed out (the listing marks it
@@ -201,18 +201,35 @@ public interface IRestSecretStore {
      * confirms them here and the secret works again with exactly those lists. To
      * change a list instead, use {@code PUT …/grant}. A secret that needs no
      * confirmation is left as it is.
+     * <p>
+     * Send the lists that were looked at as the body. The grant is then confirmed
+     * only if the stored lists still mean the same; if they changed meanwhile the
+     * answer is 409 with the lists as they are now, and nothing is confirmed.
+     * Without a body, whatever is stored is confirmed.
      *
+     * @param shown
+     *            optional: the {@code allowedAgents} and {@code allowedHosts} the
+     *            caller was shown. An absent agent list reads as "all agents", an
+     *            absent host list as "any destination"
      * @return 200 with {@code accepted} (whether anything had to be confirmed) and
-     *         the secret's metadata, 404 if it does not exist
+     *         the secret's metadata; 404 if it does not exist; 409 with the current
+     *         lists when they are not the ones shown, or when nothing can be
+     *         confirmed right now (the message says what to do)
      */
     @POST
     @Path("/{tenantId}/{keyName}/grant/accept")
+    @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed("eddi-admin")
     @Operation(summary = "Confirm a secret's stored grant",
                description = "For a secret the listing marks grantUnverified: its allowedAgents or allowedHosts were changed outside "
-                       + "EDDI, so it is not handed out. Confirms both lists as stored. Review them first (GET on the secret).")
-    Response acceptStoredGrant(@PathParam("tenantId") String tenantId, @PathParam("keyName") String keyName);
+                       + "EDDI, so it is not handed out. Send the two lists you reviewed; they are confirmed only if they are still "
+                       + "what is stored (409 with the current lists otherwise).")
+    Response acceptStoredGrant(@PathParam("tenantId") String tenantId, @PathParam("keyName") String keyName, GrantShown shown);
+
+    /** The lists an administrator reviewed before confirming a grant. */
+    record GrantShown(List<String> allowedAgents, List<String> allowedHosts) {
+    }
 
     /**
      * Confirm the stored grant of every secret that needs it, in every tenant — for

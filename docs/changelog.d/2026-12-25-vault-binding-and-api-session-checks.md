@@ -102,6 +102,11 @@ principal when one exists, so the refusal's own advice works.
 | Old-version node edits after the window | refused until confirmed; the edit is kept | `MixedCluster.oldNodeAfterTheWindow` |
 | Second new node starts later | shares the first node's window | `MixedCluster.theWindowIsTheDeploymentsNotTheNodes` |
 | Record removed, tagged rows exist | no new window, refused | `Record.removedRecordDoesNotReopen` |
+| Record and tag key removed | no new window either: the rows still carry tags | `Record.removedRecordAndKeyDoNotReopen` |
+| Record removed, tag key damaged | tagged row refused, message names `adopt-master-key` | `Record.removedRecordAndDamagedKeyRefuse` |
+| `enforce`, store without metadata | refused | `NoMetadata.enforceRefusesWithoutMetadata` |
+| Tagging loses its race to an untagged change | not reported as tagged or accepted, stays refused | `OldRow.lostRaceIsNotReported` |
+| Confirming lists that are no longer stored | `CHANGED`, nothing tagged | `OldRow.confirmOnlyWhatWasShown` |
 | Record forged | not believed | `Record.forgedRecordIsNotBelieved` |
 | Whole store restored from before the upgrade | migrated again, without a restart | `Record.restoredOlderStoreIsMigratedAgain` |
 | Record and every tag removed | indistinguishable from "not upgraded"; only `enforce` refuses | `Record.everythingRemovedLooksLikeAFirstUpgrade` |
@@ -114,6 +119,23 @@ principal when one exists, so the refusal's own advice works.
 | Unbound value appears inside the settle period | accepted, record withdrawn | `anOlderNodeStillWriting` |
 | Something could not be re-sealed | nothing recorded, everything keeps opening | `notCleanMeansNotRetired` |
 | Copy restored from before the binding, after retirement | refused; `=true` + restart brings it back | `restoredCopyIsRecoverable` |
+
+**8. What a confirmation covers.** `PUT …/grant` confirms the lists the request carries
+and no other; when the other list still awaits confirmation the answer carries
+`grantUnverified` and a note. `POST …/grant/accept` takes the lists that were reviewed
+and answers `409` with the current ones if they changed. A confirmation or a startup
+pass reports a secret only when its tags were really written. The Manager sends the
+row's lists with "Confirm as shown" and both lists from the access dialog.
+
+**9. When the tag key is unusable.** Tagged secrets are refused whether or not the
+record is present, the listing keeps working and marks them, and the confirm calls
+answer `409` naming `adopt-master-key`. A record that is missing while any secret
+carries a tag, valid or not, opens no new window. Under `enforce` nothing passes
+unverified, a store without vault metadata included.
+
+**10. MCP with lazy authentication.** The session check resolves a deferred identity
+instead of reading "nobody", and a request whose credentials nothing resolved owns
+no session.
 
 ### Design decisions
 
@@ -155,9 +177,10 @@ docs: [`secrets-vault.md`](../secrets-vault.md), [`mcp-server.md`](../mcp-server
 
 ### Not run locally
 
-The MongoDB and PostgreSQL statements are covered by the mocked persistence unit tests
-only; the integration tests (`*IT`) need Docker and run in CI. The MCP filter and the
-session check were not run against a live MCP server.
+The new MongoDB and PostgreSQL statements run against real databases in
+`MongoSecretPersistenceTest` and `PostgresSecretPersistenceTest` (Testcontainers).
+`McpCallerIdentityIT` drives the listing and the session check through the real MCP
+transport with two accounts; like every `*IT` it runs in CI and was not run locally.
 
 ```decision-log
 | 2026-12-25 | A secret's grant lists are believed only with a keyed tag; rows from before are tagged during a 24 h settle period, after which a list without a valid tag is refused until an administrator confirms it | The ciphertext was bound to its row, the grant lists were not | AAD over the grant (needs the DEK and a re-seal on every grant edit; a mixed cluster would make secrets unreadable); one tag over both lists (broken by two concurrent legitimate edits); flipping `accept-unbound-legacy-data` to false (breaks upgrades) |

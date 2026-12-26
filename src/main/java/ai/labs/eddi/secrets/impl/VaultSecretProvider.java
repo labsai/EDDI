@@ -740,9 +740,21 @@ public class VaultSecretProvider implements ISecretProvider {
                 }
             }
             return keys;
-        } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
+        } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not check the grants of tenant " + sanitize(tenantId), e);
+        }
+    }
+
+    @Override
+    public boolean isGrantUnverified(SecretReference reference) {
+        if (!available) {
+            return false;
+        }
+        try {
+            return persistence.findSecret(reference.tenantId(), reference.keyName()).map(grantGuard::wouldRefuse).orElse(false);
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 
@@ -758,6 +770,23 @@ public class VaultSecretProvider implements ISecretProvider {
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not confirm the stored grants", e);
+        }
+    }
+
+    @Override
+    public GrantAcceptance acceptStoredGrant(SecretReference reference, ShownGrant shown) throws SecretNotFoundException, SecretProviderException {
+        ensureAvailable();
+        try {
+            return switch (grantGuard.acceptOne(reference.tenantId(), reference.keyName(), shown != null,
+                    shown == null ? null : shown.allowedAgents(), shown == null ? null : shown.allowedHosts())) {
+                case ACCEPTED -> GrantAcceptance.ACCEPTED;
+                case NOTHING_TO_CONFIRM -> GrantAcceptance.NOTHING_TO_CONFIRM;
+                case CHANGED -> GrantAcceptance.CHANGED;
+                case NOT_FOUND -> throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            };
+        } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("Could not confirm the stored grant of " + describe(reference), e);
         }
     }
 

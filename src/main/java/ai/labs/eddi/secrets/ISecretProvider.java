@@ -9,8 +9,8 @@ import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.List;
-import java.util.Set;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -541,8 +541,6 @@ public interface ISecretProvider {
         }
     }
 
-    // === Exception types ===
-
     /**
      * The metadata of a secret exactly as it is stored, without the check
      * {@link #getMetadata} makes on its grant.
@@ -565,6 +563,15 @@ public interface ISecretProvider {
     }
 
     /**
+     * Whether this one secret is in the state {@link #unverifiedGrantKeys}
+     * describes. Never throws for a secret that cannot be checked: that is
+     * {@code true}.
+     */
+    default boolean isGrantUnverified(SecretReference reference) {
+        return false;
+    }
+
+    /**
      * An administrator's confirmation that grants are right as they are stored: the
      * secrets named become usable again with exactly the stored
      * {@code allowedAgents} and {@code allowedHosts}.
@@ -574,11 +581,50 @@ public interface ISecretProvider {
      * @param keyName
      *            one key of {@code tenantId}, or {@code null} for all of its keys
      * @return the metadata of every secret whose grant was confirmed by this call;
-     *         empty when none needed it
+     *         empty when none needed it. A secret whose lists changed while it was
+     *         being confirmed is not among them, and stays unconfirmed
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
      */
     default List<SecretMetadata> acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
         return List.of();
     }
+
+    /** What an administrator was shown when confirming one secret's grant. */
+    record ShownGrant(List<String> allowedAgents, List<String> allowedHosts) {
+    }
+
+    /** The outcome of {@link #acceptStoredGrant}. */
+    enum GrantAcceptance {
+        /** The stored grant was confirmed and the secret is handed out again. */
+        ACCEPTED,
+        /** The grant was verified already; nothing was done. */
+        NOTHING_TO_CONFIRM,
+        /**
+         * The stored lists are not, or no longer, the ones shown; nothing was
+         * confirmed.
+         */
+        CHANGED
+    }
+
+    /**
+     * An administrator's confirmation of one secret's grant.
+     *
+     * @param shown
+     *            the lists the administrator looked at, or {@code null} to confirm
+     *            whatever is stored. When given, the grant is confirmed only if the
+     *            stored lists still mean the same (an absent agent list means all
+     *            agents, an absent host list means any destination)
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
+     */
+    default GrantAcceptance acceptStoredGrant(SecretReference reference, ShownGrant shown) throws SecretNotFoundException, SecretProviderException {
+        return GrantAcceptance.NOTHING_TO_CONFIRM;
+    }
+
+    // === Exception types ===
 
     class SecretNotFoundException extends Exception {
         public SecretNotFoundException(String message) {
@@ -597,11 +643,6 @@ public interface ISecretProvider {
     }
 
     /**
-     * A conditional grant update found the grant already changed by somebody else.
-     * Carries the grant as it now stands, so the caller can show it rather than
-     * re-read it.
-     */
-    /**
      * A secret's grant — who may use it, or where it may be sent — is stored in a
      * state this deployment did not write, so it is not believed and the secret is
      * not handed out. The message is written for an administrator and names the
@@ -613,6 +654,11 @@ public interface ISecretProvider {
         }
     }
 
+    /**
+     * A conditional grant update found the grant already changed by somebody else.
+     * Carries the grant as it now stands, so the caller can show it rather than
+     * re-read it.
+     */
     class GrantConflictException extends SecretProviderException {
         private final List<String> currentAllowedAgents;
 

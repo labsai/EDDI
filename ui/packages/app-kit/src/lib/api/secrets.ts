@@ -635,18 +635,34 @@ export async function findSecret(
 /* ─── Key lifecycle (crypto-key operations) ─── */
 
 /**
- * Confirm a secret's grant as it is stored, for a secret the listing marks
- * `grantUnverified`. The secret is handed out again to exactly the allowed
- * agents and hosts it shows. Maps to `POST /{tenantId}/{keyName}/grant/accept`.
+ * Confirm a secret's grant, for a secret the listing marks `grantUnverified`.
+ * Maps to `POST /{tenantId}/{keyName}/grant/accept`.
+ *
+ * `shown` is what the administrator was looking at. The backend confirms only
+ * if the stored lists still mean the same; when they changed meanwhile it
+ * confirms nothing and this resolves `"changed"`, so the caller reloads the row
+ * instead of approving lists nobody saw.
  */
-export async function acceptStoredGrant(tenantId: string, keyName: string): Promise<void> {
+export async function acceptStoredGrant(
+  tenantId: string,
+  keyName: string,
+  shown: { allowedAgents: string[]; allowedHosts: string[] },
+): Promise<"accepted" | "changed"> {
   const res = await api.authorizedFetch(
     `${api.getBaseUrl()}${secretPath(tenantId, keyName)}/grant/accept`,
-    { method: "POST", headers: api.getAuthHeader() },
+    {
+      method: "POST",
+      headers: { ...api.getAuthHeader(), "Content-Type": "application/json" },
+      body: JSON.stringify(shown),
+    },
   );
+  if (res.status === 409) {
+    return "changed";
+  }
   if (!res.ok) {
     await throwVaultError(res, "confirm the grant");
   }
+  return "accepted";
 }
 
 /**
