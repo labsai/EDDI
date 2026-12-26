@@ -41,9 +41,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -195,18 +195,18 @@ public final class ToolArgumentBodyEscaper {
     /** The boundary parameter of a multipart content type, quoted or not. */
     private static final Pattern MULTIPART_BOUNDARY = Pattern.compile("(?i);\\s*+boundary\\s*+=\\s*+(?:\"([^\"]++)\"|([^;\\s\"]++))");
     /**
-     * {@code {json:serialize(name)}} with a plain name, as a form or XML has it.
-     */
-    private static final Pattern PLAIN_SERIALIZE = Pattern.compile("\\{\\s*+json:serialize\\(\\s*+([A-Za-z_][A-Za-z0-9_]*+)\\s*+\\)\\s*+}");
-    /**
      * A dotted path as an expression reads data: {@code name}, {@code user.name}.
      */
     private static final String DATA_PATH = "(?:data:)?+[\\p{L}\\p{N}_$-]++(?:\\.[\\p{L}\\p{N}_$-]++|\\[[0-9]++])*+";
-    private static final Pattern PLAIN_PATH = Pattern.compile(DATA_PATH);
+    static final Pattern PLAIN_PATH = Pattern.compile(DATA_PATH);
+    /**
+     * {@code {json:serialize(path)}} of one plain path, as a form or XML has it.
+     */
+    static final Pattern PLAIN_SERIALIZE = Pattern.compile("\\{\\s*+json:serialize\\(\\s*+(" + DATA_PATH + ")\\s*+\\)\\s*+}");
     /**
      * An expression that prints a path as it is, or a default when it is absent.
      */
-    private static final Pattern PLAIN_OUTPUT = Pattern
+    static final Pattern PLAIN_OUTPUT = Pattern
             .compile(DATA_PATH + "(?:\\?\\?)?+(?:\\s*+\\?:\\s*+(?:'[^']*+'|\"[^\"]*+\"|" + DATA_PATH + "))?+");
     /** Longest construct quoted in a deployment warning. */
     private static final int MAX_NAMED_CONSTRUCT = 120;
@@ -244,7 +244,7 @@ public final class ToolArgumentBodyEscaper {
      * sees an opener in it.
      */
     private static final String BRACE_ESCAPE = "\\u007b";
-    private static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
+    static final Set<String> BLOCK_LABELS = Set.of("else", "is", "case");
     /**
      * What a {@code data:} read can name that is the whole data map, or a view of
      * it, rather than one root entry: it reaches every argument without naming one.
@@ -525,6 +525,8 @@ public final class ToolArgumentBodyEscaper {
         private final String perItem;
         /** The body's analysis: the body and the names are fixed, so computed once. */
         private volatile Analysis analysis;
+        /** The same for a body that is not JSON. */
+        private volatile EncodedBodyTemplate template;
         /**
          * The guarded twins of bindings that are the same object for every element of a
          * {@code forEach} (the array itself, the other arguments), by identity: built
@@ -625,7 +627,7 @@ public final class ToolArgumentBodyEscaper {
                 return;
             }
             if (kind != BodyKind.JSON) {
-                encodedData(data);
+                encodedData(data, new HashMap<>());
                 return;
             }
             requireNoAliasedRawRead();
@@ -701,23 +703,37 @@ public final class ToolArgumentBodyEscaper {
          * written the way that format carries text, so the receiver decodes exactly
          * what the model sent and none of it is read as markup or as a delimiter.
          */
-        private Map<String, Object> encodedData(Map<String, Object> data) {
+        private Map<String, Object> encodedData(Map<String, Object> data, Map<String, String> rawByEncoded) {
             Map<String, Object> encoded = withoutReservedKeys(data);
             for (String name : names) {
                 if (data.containsKey(name)) {
-                    encoded.put(name, mapLeaves(data.get(name), text -> encodeText(name, text)));
+                    encoded.put(name, mapLeaves(data.get(name), null, (at, value, text) -> {
+                        String result = encodeText(name, text,
+                                () -> kind == BodyKind.MULTIPART && template().printedInHeader(name, keysOf(at), value));
+                        rawByEncoded.put(result, text);
+                        return result;
+                    }));
                 }
             }
             return encoded;
         }
 
-        private String encodeText(String name, String text) {
+        private EncodedBodyTemplate template() {
+            EncodedBodyTemplate read = template;
+            if (read == null) {
+                read = new EncodedBodyTemplate(body, names);
+                template = read;
+            }
+            return read;
+        }
+
+        private String encodeText(String name, String text, BooleanSupplier inPartHeader) {
             return switch (kind) {
                 // A dot means something in a path only. A literal "%2E" in the text is
                 // "%252E" here, so this never touches it.
                 case FORM -> ApiCallExecutor.encodePathSegment(text).replace("%2E", ".");
                 case XML -> xmlText(name, text);
-                default -> multipartText(name, text);
+                default -> multipartText(name, text, inPartHeader);
             };
         }
 
@@ -726,57 +742,45 @@ public final class ToolArgumentBodyEscaper {
          * value with a part delimiter would end its part, and one with a line break
          * would do so too when the boundary is not known here.
          */
-        private String multipartText(String name, String text) {
+        private String multipartText(String name, String text, BooleanSupplier inPartHeader) {
             boolean endsItsPart = boundary != null
-                    ? text.contains("--" + boundary) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader(name)
+                    ? text.contains("--" + boundary) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader.getAsBoolean()
                     : text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0;
-            if (endsItsPart || text.indexOf('"') >= 0 && inPartHeader(name)) {
+            if (endsItsPart || text.indexOf('"') >= 0 && inPartHeader.getAsBoolean()) {
                 throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a line break, a quote or a part "
                         + "delimiter where the multipart request body cannot carry one. Send the value without it.");
             }
             return text;
         }
 
-        /**
-         * Whether the template reads {@code name} in the header lines of a part: from a
-         * delimiter to the first empty line. A read the scan cannot place (a section
-         * alias) counts by its name only.
-         */
-        private boolean inPartHeader(String name) {
-            Pattern read = Pattern.compile("\\{[^{}]*\\b" + Pattern.quote(name) + "\\b[^{}]*}");
-            boolean header = false;
-            for (String line : body.split("\\r\\n|\\n|\\r", -1)) {
-                if (line.startsWith("--")) {
-                    header = true;
-                } else if (line.isBlank()) {
-                    header = false;
-                } else if (header && read.matcher(line).find()) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         private String renderEncoded(Map<String, Object> data, Renderer renderer) throws ITemplatingEngine.TemplateEngineException {
-            Map<String, Object> encoded = encodedData(data);
-            // {json:serialize(name)}: the JSON of the argument, encoded as a whole. Left
-            // to the template it would serialise the encoded values, and a quote in one
+            Map<String, String> rawByEncoded = new HashMap<>();
+            Map<String, Object> encoded = encodedData(data, rawByEncoded);
+            EncodedBodyTemplate read = template();
+            // {json:serialize(…)}: the JSON of the argument, encoded as a whole. Left to
+            // the template it would serialise the encoded values, and a quote in one
             // would reach the receiver unescaped inside that JSON.
-            Matcher serialized = PLAIN_SERIALIZE.matcher(body);
-            StringBuilder template = new StringBuilder(body.length());
-            while (serialized.find()) {
-                String name = serialized.group(1);
-                String replacement = serialized.group();
-                if (names.contains(name)) {
-                    Object live = data.get(name);
-                    JsonNode node = typedFor(name, live);
-                    encoded.put(VALUE_PREFIX + name, encodeText(name, canonicalText(node != null ? node : live)));
-                    replacement = "{" + VALUE_PREFIX + name + "}";
+            read.serializedArguments().forEach((name, header) -> {
+                Object live = data.get(name);
+                JsonNode node = typedFor(name, live);
+                encoded.put(EncodedBodyTemplate.serializedKey(name), encodeText(name, canonicalText(node != null ? node : live), () -> header));
+            });
+            String any = String.join("', '", names);
+            encoded.put(SerializedValues.KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> false)));
+            encoded.put(SerializedValues.HEADER_KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> true)));
+            try {
+                return renderer.render(read.template(), encoded);
+            } catch (ITemplatingEngine.TemplateEngineException | RuntimeException e) {
+                // A value judged while the template prints it: the refusal, not a template
+                // error.
+                Throwable cause = e;
+                for (int depth = 0; cause != null && depth < 20; cause = cause.getCause(), depth++) {
+                    if (cause instanceof ArgumentRefusedException refusal) {
+                        throw refusal;
+                    }
                 }
-                serialized.appendReplacement(template, Matcher.quoteReplacement(replacement));
+                throw e;
             }
-            serialized.appendTail(template);
-            return renderer.render(template.toString(), encoded);
         }
 
         /**
@@ -1112,7 +1116,7 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /** {@code text} with every quoted literal emptied. */
-    private static String withoutLiterals(String text) {
+    static String withoutLiterals(String text) {
         StringBuilder out = new StringBuilder(text.length());
         char literal = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -1639,7 +1643,7 @@ public final class ToolArgumentBodyEscaper {
      * The closing brace of the tag that starts at {@code from}, skipping braces
      * inside a single- or double-quoted literal, as Qute does; -1 when none.
      */
-    private static int tagEnd(String body, int from) {
+    static int tagEnd(String body, int from) {
         char literal = 0;
         for (int k = from; k < body.length(); k++) {
             char ch = body.charAt(k);
@@ -1686,7 +1690,7 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /** Section parameters split on whitespace outside quoted literals. */
-    private static List<String> splitParams(String params) {
+    static List<String> splitParams(String params) {
         List<String> parts = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char literal = 0;
@@ -1717,7 +1721,7 @@ public final class ToolArgumentBodyEscaper {
      * of a {@code for}, the right-hand sides of a {@code let}/{@code set} — the
      * names an alias declares are not reads.
      */
-    private static String readPart(String sectionName, String params) {
+    static String readPart(String sectionName, String params) {
         if ("for".equals(sectionName)) {
             int in = params.indexOf(" in ");
             return in < 0 ? params : params.substring(in + 4);
@@ -2040,7 +2044,7 @@ public final class ToolArgumentBodyEscaper {
         return Character.isWhitespace(c) || c == '.' || c == '[' || c == '(' || c == ')' || c == ',';
     }
 
-    private static boolean isPlainIdentifier(String name) {
+    static boolean isPlainIdentifier(String name) {
         return !name.isEmpty() && leadingIdentifier(name).length() == name.length();
     }
 
@@ -2124,7 +2128,7 @@ public final class ToolArgumentBodyEscaper {
         return false;
     }
 
-    private static String leadingIdentifier(String text) {
+    static String leadingIdentifier(String text) {
         int end = 0;
         while (end < text.length() && isIdentifierPart(text.charAt(end))) {
             end++;
@@ -2132,7 +2136,7 @@ public final class ToolArgumentBodyEscaper {
         return end > 0 && isIdentifierStart(text.charAt(0)) ? text.substring(0, end) : "";
     }
 
-    private static boolean isIdentifierStart(char c) {
+    static boolean isIdentifierStart(char c) {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
@@ -2158,31 +2162,57 @@ public final class ToolArgumentBodyEscaper {
      * backslash or control character survives unescaped.
      */
     static Object escapeLeaves(Object value) {
-        return mapLeaves(value, ToolArgumentBodyEscaper::escapeContent);
+        return mapLeaves(value, null, (at, leaf, text) -> escapeContent(text));
     }
 
     /**
-     * The argument with {@code encode} applied to every string, every map key and
+     * A place inside an argument; {@code key} is null for a position in a list, and
+     * the argument itself is {@code null}.
+     */
+    private record Place(Place parent, String key) {
+    }
+
+    /** The keys from the argument down to {@code place}. */
+    private static List<String> keysOf(Place place) {
+        List<String> keys = new ArrayList<>();
+        for (Place at = place; at != null; at = at.parent()) {
+            keys.add(at.key());
+        }
+        Collections.reverse(keys);
+        return keys;
+    }
+
+    /** Encodes one text of an argument. */
+    private interface LeafEncoder {
+        /**
+         * @param value
+         *            what {@code text} is the text of; null for a map key
+         */
+        String encode(Place at, Object value, String text);
+    }
+
+    /**
+     * The argument with {@code encoder} applied to every string, every map key and
      * the text a map or list prints.
      */
-    private static Object mapLeaves(Object value, UnaryOperator<String> encode) {
+    private static Object mapLeaves(Object value, Place at, LeafEncoder encoder) {
         if (value == null || value instanceof Number || value instanceof Boolean) {
             return value;
         }
-        if (value instanceof String s) {
-            return encode.apply(s);
-        }
         if (value instanceof Map<?, ?> map) {
-            TextMap copy = new TextMap(() -> encode.apply(canonicalText(map)));
-            map.forEach((k, v) -> copy.put(encode.apply(String.valueOf(k)), mapLeaves(v, encode)));
+            TextMap copy = new TextMap(() -> encoder.encode(at, map, canonicalText(map)));
+            map.forEach((k, v) -> {
+                Place entry = new Place(at, String.valueOf(k));
+                copy.put(encoder.encode(entry, null, entry.key()), mapLeaves(v, entry, encoder));
+            });
             return copy;
         }
         if (value instanceof Iterable<?> items) {
-            TextList copy = new TextList(() -> encode.apply(canonicalText(items)));
-            items.forEach(item -> copy.add(mapLeaves(item, encode)));
+            TextList copy = new TextList(() -> encoder.encode(at, items, canonicalText(items)));
+            items.forEach(item -> copy.add(mapLeaves(item, new Place(at, null), encoder)));
             return copy;
         }
-        return encode.apply(String.valueOf(value));
+        return encoder.encode(at, value, String.valueOf(value));
     }
 
     /**
@@ -2233,7 +2263,7 @@ public final class ToolArgumentBodyEscaper {
         return quoted.indexOf('{') < 0 ? quoted : quoted.replace("{", BRACE_ESCAPE);
     }
 
-    private static String canonicalText(Object value) {
+    static String canonicalText(Object value) {
         try {
             return PLAIN_JSON.writeValueAsString(value);
         } catch (Exception e) {

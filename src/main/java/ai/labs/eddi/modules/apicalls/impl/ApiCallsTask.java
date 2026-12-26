@@ -378,9 +378,9 @@ public class ApiCallsTask implements ILifecycleTask {
             });
         }
         ForEachInstruction forEach = call.getForEach();
-        if (forEach != null && forEach.getPathToTargetArray() != null && !isNullOrEmpty(forEach.getIterationObjectName())
+        if (forEach != null && forEach.getPathToTargetArray() != null
                 && names.contains(ToolArgumentBodyEscaper.rootKey(forEach.getPathToTargetArray()))) {
-            names.add(forEach.getIterationObjectName().trim());
+            names.add(ForEachItems.iterationName(forEach));
         }
         return names;
     }

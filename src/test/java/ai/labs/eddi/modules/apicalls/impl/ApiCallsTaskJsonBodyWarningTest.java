@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.apicalls.impl;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -124,7 +125,7 @@ class ApiCallsTaskJsonBodyWarningTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{encoder:urlEncode(q)}", "{str:upper(q)}", "{q.replace(' ', '+')}", "{json:serialize(q.name)}", "{q ? 'a' : 'b'}"})
+    @ValueSource(strings = {"{encoder:urlEncode(q)}", "{str:upper(q)}", "{q.replace(' ', '+')}", "{json:serialize(q.trim())}", "{q ? 'a' : 'b'}"})
     @DisplayName("a form or XML body that computes with an argument is named, and what to do")
     void computedArgumentIsNamed(String expression) {
         assertNamed(FORM, "a=1&q=" + expression, expression, "Remove the template's own encoding");
@@ -147,6 +148,20 @@ class ApiCallsTaskJsonBodyWarningTest {
         assertNamed(FORM, "{#let t=q}t={t.trim()}{/let}", "{t.trim()}", "encoded text");
     }
 
+    @Test
+    @DisplayName("the item of a forEach counts under the name the run binds it to, the default included")
+    void forEachItemIsNamed() {
+        for (String name : new String[]{null, " ", "item", " item "}) {
+            var call = toolCall(FORM, "a={str:upper(item)}");
+            var forEach = new ForEachInstruction();
+            forEach.setPathToTargetArray("q");
+            forEach.setIterationObjectName(name);
+            call.setForEach(forEach);
+
+            assertEquals(1, warningsOf(call).size(), "name: " + name);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"a=b&{q}", "{q}&a=b", "{q}=b", "a=b{#if q}&{q}{/if}"})
     @DisplayName("an argument that stands where a form field's name is expected is named; XML has no such place")
@@ -158,7 +173,8 @@ class ApiCallsTaskJsonBodyWarningTest {
     @Test
     @DisplayName("ordinary form and XML bodies log nothing")
     void ordinaryBodiesAreQuiet() {
-        for (String body : List.of("q={q}&user={q.name}&key=${vault:q}", "q={json:serialize(q)}", "a=1{#if q}&q={q}{/if}", "q={q ?: 'none'}",
+        for (String body : List.of("q={q}&user={q.name}&key=${vault:q}", "q={json:serialize(q)}", "q={json:serialize(q.name)}",
+                "q={#let v=q}{json:serialize(v)}{/let}", "a=1{#if q}&q={q}{/if}", "q={q ?: 'none'}",
                 "{#for t in q}&t={t}{/for}", "a={str:upper(memory.current.input)}&q={q}", "a={encoder:base64('q')}", "{properties.base}&q={q}")) {
             assertEquals(List.of(), warningsOf(toolCall(FORM, body)), body);
         }
