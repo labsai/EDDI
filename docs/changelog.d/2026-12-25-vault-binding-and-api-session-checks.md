@@ -233,8 +233,8 @@ with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
   cover what such a server writes.
 - `eddi.vault.grant-binding` is read once at startup, and an unknown value stops the start.
 - A grant list with an entry that is not text is refused and marked on its own; the
-  listing, the bulk confirmation and the passes go on, and `PUT …/grant` (or a save in the
-  Manager's access dialog) replaces it.
+  listing, the bulk confirmation and the passes go on, and `PUT …/grant` replaces it (a save
+  in the Manager's access dialog does too when the entry is `null`).
 - A session of the older MCP transport is recorded for its first caller only once the
   endpoint accepted the message, and ids over 256 characters are refused.
 - Every confirmation names its actor in the log and in the audit ledger

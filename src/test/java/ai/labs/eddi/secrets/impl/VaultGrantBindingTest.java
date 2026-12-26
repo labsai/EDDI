@@ -1008,6 +1008,17 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("on a node with another master key the message is about the master key, also for a row without tags")
+        void anotherMasterKeySaysSo() {
+            persistence.stripTags(TENANT, KEY.keyName());
+            VaultSecretProvider other = node("another-master-key-5544332211");
+
+            var refused = assertThrows(ISecretProvider.SecretProviderException.class, () -> other.resolve(KEY));
+
+            assertFalse(refused instanceof GrantIntegrityException, refused.getMessage());
+        }
+
+        @Test
         @DisplayName("a new vault has no key yet: it is created, and the first secret resolves")
         void aNewVault() throws Exception {
             persistence = new InMemorySecretPersistence();

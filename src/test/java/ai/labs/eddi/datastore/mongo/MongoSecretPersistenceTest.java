@@ -334,6 +334,9 @@ class MongoSecretPersistenceTest extends MongoTestBase {
             writeRaw("k1", "[\"agent-a\", null]", "\"api.example.com\"");
             assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", Arrays.asList("agent-a", null), List.of("agent-a"), null, "g1:a"));
             assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("api.example.com"), "g1:h"));
+            writeRaw("k1", "[\"agent-a\"]", "[\"api.example.com\", null]");
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", Arrays.asList("api.example.com", null),
+                    List.of("api.example.com"), "g1:h"));
             assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
             assertEquals(List.of("api.example.com"), row("k1").getAllowedHosts());
         }

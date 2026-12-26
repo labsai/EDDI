@@ -804,12 +804,15 @@ class RestSecretStoreTest {
     @DisplayName("a stored list with an entry that is not text can be replaced by an edit that names it as it was shown")
     void updateGrant_repairsAListWithANullEntry() throws Exception {
         List<String> stored = Arrays.asList("agent-a", null);
-        givenStoredGrant(stored, null);
+        List<String> storedHosts = Arrays.asList("api.example.com", null);
+        givenStoredGrant(stored, storedHosts);
         when(secretProvider.updateGrant(any(), any(), any(), any())).thenReturn(TAGGED);
 
-        Response resp = rest.updateGrant("default", "changed", false, new IRestSecretStore.GrantRequest(List.of("agent-a"), null, stored));
+        Response resp = rest.updateGrant("default", "changed", false,
+                new IRestSecretStore.GrantRequest(List.of("agent-a"), null, stored, List.of("api.example.com"), storedHosts));
 
         assertEquals(200, resp.getStatus());
+        verify(secretProvider).updateAllowedHosts(CHANGED_KEY, List.of("api.example.com"), storedHosts);
         verify(secretProvider).updateGrant(CHANGED_KEY, List.of("agent-a"), null, stored);
     }
 

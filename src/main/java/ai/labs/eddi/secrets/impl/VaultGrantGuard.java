@@ -412,7 +412,8 @@ final class VaultGrantGuard {
 
     private static String wayBack(Checker checker) {
         return checker.unusable() == Unusable.STORE_FAILED
-                ? "The vault's metadata could not be read just now. Nothing has to be repaired: try again once the database answers."
+                ? "The vault's metadata could not be read just now, or a master key rotation has left this node on the old key. No key has "
+                        + "to be replaced: try again once the database answers, and restart this node with the new master key after a rotation."
                 : NO_KEY;
     }
 

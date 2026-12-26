@@ -599,7 +599,10 @@ leave the tags valid.
   upgrade period, and marked `grantUnverified`; the listing and every other secret are not
   affected. The confirm call answers `409` (`conflict: grantMalformed`), and
   `accept-stored-grants` returns it under `unresolved`. Replace the lists with
-  `PUT …/grant`; the listing shows such an entry as `null`. An agent list that contains
+  `PUT …/grant`; the listing shows such an entry as `null`. For a `null` entry a save in
+  the Manager's access dialog does it. A number, or a value that is not a list at all, is
+  shown as `null` too but does not match it, so there send the `PUT` without
+  `expectedAllowedAgents` and `expectedAllowedHosts`. An agent list that contains
   `*` means every agent whatever else it holds, and is not affected.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
   is stored but damaged, or does not open with the node's master key), nothing can be
