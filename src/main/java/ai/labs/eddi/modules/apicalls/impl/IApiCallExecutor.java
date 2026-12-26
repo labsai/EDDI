@@ -99,6 +99,18 @@ public interface IApiCallExecutor {
             throws LifecycleException;
 
     /**
+     * Whether what this call sends identifies one person: a {@code ${caller:…}}
+     * value, a {@code ${context:…}} secret supplied with the request, or a
+     * connection that is not a {@code SERVICE} one. The answer to such a call is
+     * that person's own, so it must not be kept for a later one. Decided from the
+     * configured request with its global variables expanded; no secret is resolved
+     * and nothing is sent.
+     *
+     * @return {@code true} also when it cannot be told
+     */
+    boolean carriesPersonalCredential(ApiCall httpCall, String targetServerUrl);
+
+    /**
      * Refuses a target URL whose host or port is a template when the deployment
      * does not validate rendered hosts (SSRF protection off). Called at deploy time
      * so the agent fails to deploy with a clear message instead of failing every

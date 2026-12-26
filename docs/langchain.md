@@ -2919,6 +2919,19 @@ narrower conversation partition. When neither identity is available the cache is
 bypassed entirely for that call — nothing is read and nothing is stored, and the
 `eddi.tool.cache.bypassed` counter is incremented.
 
+**An HTTP call that carries one person's credential is never cached**, also when
+`toolCacheScopes` names it: a `${caller:…}` value or a `${context:…}` secret anywhere
+in the request, or a [connection](connections.md) that is not a `SERVICE` one. A
+`${vars:…}` value is judged by what it expands to; when that cannot be told, the call is
+not cached. MCP and A2A tools follow the same rule for a caller's or a personal
+credential. Calls with a vault secret or a `SERVICE` connection are cached as named.
+
+**In a group discussion that people other than its starter read**, `user` and
+`conversation` entries are additionally kept per discussion: the tool is not answered
+from the starter's private chats, nor from what was cached before somebody joined, and
+those chats are not answered from the discussion. The `global` scope is unaffected. See
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in).
+
 An unrecognized token never fails the agent load, and it never widens a tool's
 audience either. A `toolCacheScopes` entry whose value does not parse
 (`"usr"`, `""`, `null`) resolves to `user` — **not** to `defaultToolCacheScope`,

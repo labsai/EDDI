@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.configs.apicalls.model.*;
 import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -2653,6 +2654,48 @@ public class ApiCallExecutor implements IApiCallExecutor {
         } else {
             UrlValidationUtils.rejectCloudMetadataTarget(target, resolver);
         }
+    }
+
+    @Override
+    public boolean carriesPersonalCredential(ApiCall httpCall, String targetServerUrl) {
+        Request request = httpCall.getRequest();
+        List<String> configured = new ArrayList<>();
+        configured.add(targetServerUrl);
+        if (request != null) {
+            configured.add(request.getPath());
+            configured.add(request.getBody());
+            if (request.getHeaders() != null) {
+                configured.addAll(request.getHeaders().values());
+            }
+            if (request.getQueryParams() != null) {
+                configured.addAll(request.getQueryParams().values());
+            }
+        }
+        try {
+            return configured.stream().anyMatch(this::namesPersonalCredential);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("ApiCall (%s): cannot tell whose credential it carries: %s", LogSanitizer.sanitize(httpCall.getName()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    /**
+     * The configured value is enough: a reference that only conversation data put
+     * into the rendered one is refused ({@link ConfigReferenceGuard}).
+     */
+    private boolean namesPersonalCredential(String configured) {
+        if (configured == null || !configured.contains("${")) {
+            return false;
+        }
+        // A variable can hold any of the references below.
+        String value = GlobalVariableResolver.expandFully(globalVariableResolver, configured);
+        if (GlobalVariableResolver.containsReference(value) || CallerIdentityResolver.containsReference(value)
+                || CallerIdentityResolver.containsTokenReference(value) || SecretContextReferences.containsReference(value)) {
+            return true;
+        }
+        return ConnectionResolver.containsReference(value)
+                && connectionResolver.bindingOf(value.trim()).filter(binding -> binding == Binding.SERVICE).isEmpty();
     }
 
     @Override

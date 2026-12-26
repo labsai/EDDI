@@ -6,7 +6,14 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
@@ -30,6 +37,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -364,6 +372,62 @@ class ToolLoopRunnerCachePolicyTest {
         assertTrue(result.contains("turn deadline has passed"), result);
         assertEquals(0, lookups.get(), "the grant was looked up for a turn that was already over");
         assertEquals(0, tool.ran.get());
+    }
+
+    /** A turn of {@code user-1} that answers into {@code discussionId}. */
+    private static IConversationMemory inDiscussion(String discussionId, Boolean sharedAtStart) {
+        var step = mock(IWritableConversationStep.class);
+        IData<Object> discussion = new Data<>("context:groupConversationId", new Context(Context.ContextType.string, discussionId));
+        when(step.getData("context:groupConversationId")).thenReturn(discussion);
+        if (sharedAtStart != null) {
+            IData<Object> mark = new Data<>(DiscussionAudience.KEY_SHARED, sharedAtStart);
+            when(step.getData(DiscussionAudience.KEY_SHARED)).thenReturn(mark);
+        }
+        IConversationMemory memory = memory("agent-a");
+        when(memory.getCurrentStep()).thenReturn(step);
+        return memory;
+    }
+
+    private void roster(boolean shared) {
+        var roster = mock(TeamLibraryEnvironment.class);
+        when(roster.audience(any(), any())).thenReturn(Optional.of(
+                new GroupFacts("user-1", null, shared ? List.of("user-1", "user-2") : List.of("user-1"), false, false)));
+        runner.teamLibraryEnvironment = roster;
+    }
+
+    @Test
+    @DisplayName("a discussion other people read is not answered from the starter's own entries, nor from its own before they joined")
+    void sharedDiscussionHasItsOwnEntries() {
+        roster(true);
+        for (String scope : List.of("user", "conversation")) {
+            task.setToolCacheScopes(Map.of("lookup", scope));
+            assertEquals(2, executions("lookup", "http", memory("agent-a"), inDiscussion("gc-" + scope, true)), scope);
+        }
+        // The same conversation, before and after somebody joined.
+        task.setToolCacheScopes(Map.of("orders", "conversation"));
+        roster(false);
+        var before = inDiscussion("gc-1", false);
+        assertEquals(1, executions("orders", "http", before, before));
+        roster(true);
+        var after = inDiscussion("gc-1", false);
+        assertEquals(1, executions("orders", "http", after, after), "run once more, then answered from the discussion's own entry");
+    }
+
+    @Test
+    @DisplayName("what a shared discussion cached does not answer the starter's private chat")
+    void privateChatIsNotAnsweredFromTheDiscussion() {
+        roster(true);
+        assertEquals(2, executions("calculate", "builtin", inDiscussion("gc-1", true), memory("agent-a")));
+    }
+
+    @Test
+    @DisplayName("without other readers, and on the global scope, a discussion shares entries as before")
+    void otherEntriesAreSharedAsBefore() {
+        roster(false);
+        assertEquals(1, executions("calculate", "builtin", memory("agent-a"), inDiscussion("gc-1", false)));
+        roster(true);
+        task.setToolCacheScopes(Map.of("rates", "global"));
+        assertEquals(1, executions("rates", "http", memory("agent-a"), inDiscussion("gc-1", true)));
     }
 
     @Test

@@ -460,6 +460,7 @@ parent discussion cancels the wait.
 | Document library cards | Not loaded | — |
 | Linked accounts (`PER_USER` [connections](connections.md)) | Refused with a message that names the reason | `SERVICE` connections |
 | Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
+| [Cached tool results](langchain.md#tool-cache-scoping) (`user` and `conversation` scope) from private chats, or from before others joined | Not used: the first such call runs live | Results cached in this discussion since others read it; the `global` scope |
 | Check-backs (`schedule_followup`, `list_followups`, `cancel_followup`) | Not booked. Those booked in another conversation are not listed (the answer says that there may be some) and cannot be cancelled here | Listing and cancelling what was booked from this same conversation |
 | Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
 | Other teams' numbers (`read_team_scorecard`, the budget proposal tools): read with the starter's right to view them | Left out, and the answer says so | The discussion's own group |

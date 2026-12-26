@@ -543,6 +543,16 @@ class AgentOrchestrator implements IAgentOrchestrator {
     }
 
     /**
+     * Hands the tool loop what tells who reads a discussion, for the same reason as
+     * {@link #setToolCallGuardrails}. Without it every turn in a discussion counts
+     * as read by other people there.
+     */
+    @Inject
+    void setToolLoopTeamEnvironment(TeamLibraryEnvironment environment) {
+        toolLoopRunner.teamLibraryEnvironment = environment;
+    }
+
+    /**
      * Test seam for supplying the attachment services to a directly-constructed
      * orchestrator (CDI populates the fields above in production). Previously this
      * was the sole wiring path, pushed in by {@code LlmTask}'s

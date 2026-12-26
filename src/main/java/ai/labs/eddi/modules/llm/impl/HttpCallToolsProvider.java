@@ -294,6 +294,17 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                         public Outcome executeJudged(ToolExecutionRequest toolRequest, ToolMockRegistry.MockResult mock) {
                             return executeHttpCallTool(apiCall, memory, toolRequest, targetServerUrl, mock);
                         }
+
+                        @Override
+                        public String requireGrant() {
+                            // Only the result cache asks. The call checks its own references.
+                            return apiCallExecutor.carriesPersonalCredential(apiCall, targetServerUrl) ? PERSONAL_CREDENTIAL : null;
+                        }
+
+                        @Override
+                        public boolean cacheable(String checkedBinding) {
+                            return !PERSONAL_CREDENTIAL.equals(checkedBinding);
+                        }
                     });
                 }
             }
@@ -457,9 +468,18 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
         return guard;
     }
 
-    /** An httpcall tool: mock-aware and able to judge its arguments up front. */
-    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor {
+    /**
+     * An httpcall tool: mock-aware, able to judge its arguments up front, and able
+     * to say that its result must not be cached.
+     */
+    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor, GrantCheckedToolExecutor {
     }
+
+    /**
+     * What an httpcall tool answers {@link GrantCheckedToolExecutor#requireGrant()}
+     * when its request carries one person's credential: never cached.
+     */
+    private static final String PERSONAL_CREDENTIAL = "personal";
 
     /**
      * Whether the call declares a non-empty {@code argumentSchema}. Every typed
