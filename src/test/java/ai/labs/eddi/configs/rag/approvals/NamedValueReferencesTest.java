@@ -105,10 +105,19 @@ class NamedValueReferencesTest {
         assertEquals(expected, NamedValueReferences.filled(text, VALUES));
     }
 
+    @ParameterizedTest
+    @DisplayName("a long text of braces is not read brace by brace to its end")
+    @Timeout(5)
+    @ValueSource(strings = {" vars}", "}"})
+    void aLongTextOfBracesEnds(String end) {
+        assertTrue(NamedValueReferences.in("{a".repeat(100_000) + end).unnamed());
+    }
+
     @Test
-    @Timeout(20)
-    void aLongTextOfBracesEnds() {
-        assertTrue(NamedValueReferences.in("{a".repeat(100_000) + " vars}").unnamed());
+    @DisplayName("a few expressions too long to follow are no reason to refuse when none of the words is there")
+    void aFewLongExpressions() {
+        assertFalse(NamedValueReferences.in(("{a" + " b".repeat(3_000) + "}").repeat(20)).unnamed());
+        assertTrue(NamedValueReferences.in(("{a" + " b".repeat(3_000) + "}").repeat(20) + "vars").unnamed());
     }
 
     @ParameterizedTest

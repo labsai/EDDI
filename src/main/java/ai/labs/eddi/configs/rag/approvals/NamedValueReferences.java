@@ -42,6 +42,8 @@ final class NamedValueReferences {
 
     /** Longer than any expression a person writes. */
     private static final int MAX_EXPRESSION = 4_000;
+    /** So many longer ones in one text are not read to the end. */
+    private static final int MAX_TOO_LONG = 1_000;
 
     /** What a variable reference looks like to the resolver and to a template. */
     private static final Pattern VARIABLE = Pattern.compile("\\$?\\{vars:(?:([\\w.\\-]+)/)?([\\w.\\-]+)}");
@@ -137,22 +139,36 @@ final class NamedValueReferences {
 
     private void add(String text) {
         int lastEnd = text.lastIndexOf('}');
+        if (lastEnd < 0) {
+            return;
+        }
+        // Asked once for a text, not for each of its braces.
+        boolean holdsAWord = text.contains(VARS) || text.contains(SNIPPETS) || text.contains(ALL_DATA);
+        int tooLong = 0;
         for (int open = text.indexOf('{'); open >= 0 && open < lastEnd; open = text.indexOf('{', open + 1)) {
             char next = text.charAt(open + 1);
             // Text to a template: JSON, a script, a blank after the brace, a comment.
             if (!Character.isWhitespace(next) && "\"'{}!|".indexOf(next) < 0) {
-                addExpression(text, open + 1);
+                if (addExpression(text, open + 1)) {
+                    continue;
+                }
+                unnamed |= holdsAWord;
+                if (++tooLong > MAX_TOO_LONG) {
+                    unnamed = true;
+                    return;
+                }
             }
         }
     }
 
-    private void addExpression(String text, int start) {
+    /** @return whether it could be followed to its end */
+    private boolean addExpression(String text, int start) {
         int limit = Math.min(text.length(), start + MAX_EXPRESSION);
         int at = start;
         while (at < limit) {
             char c = text.charAt(at);
             if (c == '}') {
-                return;
+                return true;
             }
             if (c == '\'' || c == '"') {
                 int close = text.indexOf(c, at + 1);
@@ -175,10 +191,7 @@ final class NamedValueReferences {
             }
             at++;
         }
-        if (limit < text.length() && (text.contains(VARS) || text.contains(SNIPPETS) || text.contains(ALL_DATA))) {
-            // Too long to follow, and one of the words is somewhere in this text.
-            unnamed = true;
-        }
+        return limit == text.length();
     }
 
     /**
