@@ -36,6 +36,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -89,6 +91,43 @@ class ModelDestinationsTest {
         assertEquals(RealModelBuilders.all().size() - NOT_BUILT.size(), checked.size());
     }
 
+    @Test
+    @DisplayName("without an address the one shown is in the built client too, so the provider's own")
+    void theProvidersOwnAddress() {
+        Set<String> notInClient = new TreeSet<>();
+        Set<String> needsOne = new TreeSet<>();
+        RealModelBuilders.all().forEach((provider, builder) -> {
+            if (NOT_BUILT.contains(provider)) {
+                return;
+            }
+            Map<String, String> parameters = everyAddress();
+            parameters.keySet().removeAll(ADDRESSES);
+            if ("bedrock".equals(provider)) {
+                parameters.put("region", "eu-west-1");
+            }
+            String address = destinations.targetOf(provider, parameters).address();
+            Object client;
+            try {
+                client = "gemini-vertex".equals(provider) ? vertex(parameters) : builder.get().build(parameters);
+            } catch (IllegalArgumentException e) {
+                needsOne.add(provider);
+                return;
+            }
+            // Vertex is not built here: its settings hold the location the host is made of.
+            String host = address == null ? null : URI.create(address).getHost().replace("us-central1-aiplatform.googleapis.com", "us-central1");
+            if (host == null || !holds(client, host)) {
+                notInClient.add(provider + " " + address);
+            }
+        });
+        assertEquals(Set.of(), notInClient);
+        assertEquals(new TreeSet<>(Set.of("azure-openai", "ollama", "openai-compatible")), needsOne, "not called without an address");
+
+        Map<String, String> direct = Map.of("endpoint", "https://a.example.com", "nonAzureApiKey", "key", "deploymentName", "d");
+        Object client = RealModelBuilders.all().get("azure-openai").get().build(direct);
+        assertTrue(holds(client, URI.create(destinations.targetOf("azure-openai", direct).address()).getHost()));
+        assertFalse(holds(client, "a.example.com"));
+    }
+
     /** Building the client needs credentials; its settings do not. */
     private static Object vertex(Map<String, String> parameters) {
         try {
@@ -110,6 +149,22 @@ class ModelDestinationsTest {
     /** The marked hosts in everything the model refers to. */
     private static Set<String> markersIn(Object model) {
         Set<String> found = new TreeSet<>();
+        eachText(model, text -> {
+            Matcher matcher = MARKED.matcher(text);
+            while (matcher.find()) {
+                found.add(matcher.group(1));
+            }
+        });
+        return found;
+    }
+
+    private static boolean holds(Object model, String host) {
+        AtomicBoolean found = new AtomicBoolean();
+        eachText(model, text -> found.compareAndSet(false, text.contains(host)));
+        return found.get();
+    }
+
+    private static void eachText(Object model, Consumer<String> texts) {
         Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<Object> open = new ArrayDeque<>(List.of(model));
         while (!open.isEmpty() && seen.size() < 200_000) {
@@ -118,10 +173,7 @@ class ModelDestinationsTest {
                 continue;
             }
             if (next instanceof CharSequence || next instanceof URI || next instanceof URL) {
-                Matcher matcher = MARKED.matcher(next.toString());
-                while (matcher.find()) {
-                    found.add(matcher.group(1));
-                }
+                texts.accept(next.toString());
             } else if (next instanceof Map<?, ?> map) {
                 map.forEach((key, value) -> Arrays.asList(key, value).forEach(e -> push(open, e)));
             } else if (next instanceof Collection<?> all) {
@@ -146,7 +198,6 @@ class ModelDestinationsTest {
                 }
             }
         }
-        return found;
     }
 
     private static void push(Deque<Object> open, Object value) {
