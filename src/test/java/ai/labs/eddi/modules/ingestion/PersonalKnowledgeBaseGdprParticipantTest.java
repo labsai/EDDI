@@ -18,10 +18,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
+
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,7 +95,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void refusedGrantFinishesAndIsListed() throws Exception {
         when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
-        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(ALICES));
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.GRANT)));
 
         var erased = participant.eraseReporting("alice");
 
@@ -114,7 +117,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     @DisplayName("a repeated erasure, which finds no knowledge base any more, names the vectors until they are gone")
     void repeatedErasureNamesWhatIsOwed() throws Exception {
         when(store.readNewestIncludingDeleted(ALICES)).thenReturn(PersonalKnowledgeBases.ownedBy(null));
-        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(ALICES));
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.GRANT)));
 
         var repeated = participant.eraseReporting("alice");
 
@@ -122,8 +125,25 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         assertEquals(1, repeated.outstanding().size());
         assertTrue(repeated.outstanding().get(0).contains(ALICES), repeated.outstanding().get(0));
 
-        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of());
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of());
         assertEquals(new IGdprParticipant.Erased(0, List.of()), participant.eraseReporting("alice"));
+    }
+
+    @Test
+    @DisplayName("vectors a permanent delete had to leave are outstanding and up for review, with the step that clears them")
+    void vectorsOwedByHandNameTheStep() throws Exception {
+        when(store.readNewestIncludingDeleted(ALICES)).thenReturn(null);
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.PERMITTED_CALLER)));
+        when(sources.knowledgeBasesOwedByHand()).thenReturn(List.of(ALICES));
+
+        List<String> outstanding = participant.eraseReporting("alice").outstanding();
+        List<String> review = participant.reviewItems("alice");
+
+        for (List<String> said : List.of(outstanding, review)) {
+            assertEquals(1, said.size());
+            assertTrue(said.get(0).contains(ALICES) && said.get(0).contains("an administrator repeats the permanent delete")
+                    && !said.get(0).contains("alice"), said.get(0));
+        }
     }
 
     @Test
@@ -140,7 +160,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     @DisplayName("a failed knowledge base does not hide what an earlier erasure still owes")
     void failureKeepsWhatIsOutstanding() throws Exception {
         doThrow(new IllegalStateException("store down")).when(sources).eraseContent(anyString(), any());
-        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(BOBS));
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(BOBS, Set.of(WaitsFor.GRANT)));
 
         var failed = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice"));
 

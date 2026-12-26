@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -46,6 +47,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,11 +55,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -382,7 +386,7 @@ public class RagSourceIngestionService {
         retryPendingCleanups(ragConfigId);
         RagConfiguration current;
         try {
-            current = currentKnowledgeBase(ragConfigId).orElse(null);
+            current = keepingItsSources(ragConfigId).orElse(null);
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not re-read knowledge base %s after a run of source '%s'; if the source was "
                     + "removed while it ran, what it wrote in the meantime stays",
@@ -716,6 +720,15 @@ public class RagSourceIngestionService {
         } catch (IResourceStore.ResourceStoreException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * {@link #currentKnowledgeBase} for deciding what happens to content that was
+     * ingested: one whose owner is being erased still lists its sources, but keeps
+     * nothing of theirs.
+     */
+    private Optional<RagConfiguration> keepingItsSources(String ragConfigId) {
+        return currentKnowledgeBase(ragConfigId).filter(current -> !KnowledgeBaseAudience.isBeingErased(current));
     }
 
     /**
@@ -1784,8 +1797,7 @@ public class RagSourceIngestionService {
         VECTORS_OWED_UNTIL_GRANTED,
         /**
          * Schedules, ingestion state and uploaded files are gone; the vector store was
-         * not opened and nothing is on record for it. See
-         * {@link #eraseContentWithoutStore}.
+         * not opened. See {@link #eraseContentWithoutStore}.
          */
         VECTORS_LEFT_IN_STORE
     }
@@ -1821,11 +1833,12 @@ public class RagSourceIngestionService {
         IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(ragConfigId, knowledgeBase);
         try {
             pipeline.removeAllVectors(ragConfigId, knowledgeBase, pinned);
+            clearOwedByHandAt(ragConfigId, pinned.destination());
         } catch (SecretResolver.SecretNotGrantedException e) {
             // Refused before anything was opened. On record for the whole knowledge
             // base: what was ingested directly belongs to no source, so no source's
             // record would ever remove it.
-            if (!recordWholeKnowledgeBaseCleanup(ragConfigId, knowledgeBase, pinned.destination())) {
+            if (!recordWholeRemoval(WHOLE_KNOWLEDGE_BASE, ragConfigId, knowledgeBase, pinned.destination(), linkOf(ragConfigId, knowledgeBase))) {
                 throw new IllegalStateException("The removal of what knowledge base " + ragConfigId + " holds was refused by the vault "
                         + "grant and could not be recorded for a retry", e);
             }
@@ -1837,7 +1850,9 @@ public class RagSourceIngestionService {
         retryPendingCleanups(ragConfigId);
         // Every source of an update that was not stored was removed above.
         dropUnstoredAnnouncements(ragConfigId);
-        List<PendingCleanup> left = stateStore.pendingCleanups(ragConfigId);
+        // One owed by hand at another destination is not this removal's to make: it is
+        // reported from its record.
+        List<PendingCleanup> left = stateStore.pendingCleanups(ragConfigId).stream().filter(cleanup -> !cleanup.isByHand()).toList();
         if (complete && left.isEmpty()) {
             return Erasure.COMPLETE;
         }
@@ -1854,7 +1869,9 @@ public class RagSourceIngestionService {
      * to remove; the store is never asked and no removal of vectors is recorded,
      * because a retry runs with no caller to hold to that rule. Files that could
      * not be deleted are recorded on their own: that retry opens no vector store.
-     * Removals already on record for this knowledge base are left as they are.
+     * Removals already on record for this knowledge base are left as they are. Who
+     * makes the last configuration go records what is left with
+     * {@link #oweRemovalByHand}.
      *
      * @return {@link Erasure#VECTORS_LEFT_IN_STORE}, always
      * @throws IllegalStateException
@@ -1891,7 +1908,88 @@ public class RagSourceIngestionService {
      * the removal ({@link Erasure#VECTORS_OWED_UNTIL_GRANTED}). Ids only.
      */
     public List<String> knowledgeBasesOwedARemoval() {
-        return stateStore.knowledgeBasesOwedWholeRemoval().stream().sorted().toList();
+        return stateStore.knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).stream().sorted().toList();
+    }
+
+    /**
+     * The knowledge bases whose vectors wait for somebody who may open their store
+     * ({@link #oweRemovalByHand}). Ids only.
+     */
+    public List<String> knowledgeBasesOwedByHand() {
+        return stateStore.knowledgeBasesOwed(PendingCleanup.BY_HAND).stream().sorted().toList();
+    }
+
+    /**
+     * Puts on record that the vectors of a personal knowledge base are still in its
+     * store, for a permanent delete whose caller may not make the server open it.
+     * No retry acts on the record; {@link #settleOwedByHand} does, for a caller who
+     * may.
+     *
+     * @throws RuntimeException
+     *             when it could not be recorded, or not linked to the owner; the
+     *             caller must not finish then
+     */
+    public void oweRemovalByHand(String ragConfigId, RagConfiguration knowledgeBase) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        String token = person == null ? null : erasureTokenOf(person);
+        String destination = pipeline.pinDestination(ragConfigId, knowledgeBase).destination();
+        if (!recordWholeRemoval(PendingCleanup.BY_HAND, ragConfigId, knowledgeBase, destination, token)) {
+            throw new IllegalStateException("What is left in the vector store of knowledge base " + ragConfigId + " could not be recorded");
+        }
+    }
+
+    /**
+     * What {@link #settleOwedByHand} could not remove.
+     *
+     * @param knowledgeBase
+     *            the store, as recorded: no owner, sources or embedding settings
+     * @param notGranted
+     *            the vault grant refused it; otherwise the caller may not open it
+     */
+    public record StillByHand(RagConfiguration knowledgeBase, boolean notGranted) {
+    }
+
+    /**
+     * Makes the removals {@link #oweRemovalByHand} recorded, for a request whose
+     * caller may open the store concerned, and drops each record once its removal
+     * succeeded. Entries somebody already deleted in the store are no obstacle: the
+     * removal then finds none.
+     *
+     * @param mayOpenStore
+     *            whether the caller may open the store of a recorded knowledge
+     *            base; asked before anything connects
+     * @throws IllegalStateException
+     *             when a permitted removal failed; it stays on record
+     */
+    public List<StillByHand> settleOwedByHand(String ragConfigId, Predicate<RagConfiguration> mayOpenStore) {
+        List<StillByHand> left = new ArrayList<>();
+        for (PendingCleanup owed : stateStore.pendingCleanups(ragConfigId)) {
+            if (!owed.isByHand()) {
+                continue;
+            }
+            RagConfiguration target = readTargetOrNull(owed);
+            if (target != null && !mayOpenStore.test(target)) {
+                left.add(new StillByHand(target, false));
+                continue;
+            }
+            settleWholeKnowledgeBase(owed);
+            if (stillRecorded(owed).isEmpty()) {
+                continue;
+            }
+            if (!waitsForGrantOnly(owed)) {
+                throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
+            }
+            left.add(new StillByHand(target, true));
+        }
+        return left;
+    }
+
+    /** Drops what is owed by hand at a destination that has just been emptied. */
+    private void clearOwedByHandAt(String ragConfigId, String destination) {
+        stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isByHand)
+                .filter(owed -> owed.destination() != null && IngestionPipeline.compareDestinations(owed.destination(),
+                        destination) == IngestionPipeline.DestinationMatch.SAME)
+                .forEach(this::clearPendingCleanup);
     }
 
     /**
@@ -1913,9 +2011,31 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * The token of the person whose personal knowledge base this is, or
+     * {@code null}. Every removal is recorded with it, from the configuration it is
+     * about: a run still going when its knowledge base was erased holds that
+     * configuration, so what it records afterwards is found as well.
+     */
+    private String linkOf(String ragConfigId, RagConfiguration knowledgeBase) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        if (person == null) {
+            return null;
+        }
+        try {
+            return erasureTokenOf(person);
+        } catch (RuntimeException e) {
+            // The debt matters more than its link: without a record nothing would ever
+            // make the removal.
+            LOGGER.errorf(e, "An owed removal of knowledge base %s is recorded without the link to its owner; an erasure of the owner "
+                    + "will not name it", LogSanitizer.sanitize(ragConfigId));
+            return null;
+        }
+    }
+
+    /**
      * Links what {@code ragConfigId} still owes to {@code userId}, whose personal
-     * knowledge base it was, by a keyed token. Called before the knowledge base
-     * stops naming them, so a (repeated) erasure can still say what is left. The
+     * knowledge base it was, by a keyed token: for records written before
+     * {@link #linkOf} was. Called before the knowledge base stops naming them. The
      * link goes with the owed removal.
      *
      * @throws RuntimeException
@@ -1925,13 +2045,30 @@ public class RagSourceIngestionService {
         stateStore.linkPendingCleanupsToErasure(ragConfigId, erasureTokenOf(userId));
     }
 
+    /** What an owed removal waits for. */
+    public enum WaitsFor {
+        /** The vault grant of the store's secret; then EDDI makes it by itself. */
+        GRANT,
+        /** A caller who may open the store: {@link #settleOwedByHand}. */
+        PERMITTED_CALLER,
+        /** The next retry: the last attempt failed. */
+        RETRY
+    }
+
     /**
-     * The knowledge bases that were {@code userId}'s and still owe a removal
-     * ({@link #linkOwedRemovalsTo}). Ids only. A removal recorded before the link
-     * existed is not among them; {@link #knowledgeBasesOwedARemoval} has it.
+     * The knowledge bases that were {@code userId}'s and still owe a removal, by
+     * id, with what each waits for. A removal recorded without the link to its
+     * owner is not among them; {@link #knowledgeBasesOwedARemoval} has it.
      */
-    public List<String> knowledgeBasesOwedTo(String userId) {
-        return stateStore.knowledgeBasesOwedToErasure(erasureTokenOf(userId)).stream().sorted().toList();
+    public Map<String, Set<WaitsFor>> knowledgeBasesOwedTo(String userId) {
+        Map<String, Set<WaitsFor>> owed = new TreeMap<>();
+        for (String id : stateStore.knowledgeBasesOwedToErasure(erasureTokenOf(userId))) {
+            for (PendingCleanup cleanup : stateStore.pendingCleanups(id)) {
+                WaitsFor reason = cleanup.isByHand() ? WaitsFor.PERMITTED_CALLER : waitsForGrantOnly(cleanup) ? WaitsFor.GRANT : WaitsFor.RETRY;
+                owed.computeIfAbsent(id, key -> EnumSet.noneOf(WaitsFor.class)).add(reason);
+            }
+        }
+        return owed;
     }
 
     /** See {@link PendingCleanup#WHOLE_KNOWLEDGE_BASE}. */
@@ -1944,11 +2081,12 @@ public class RagSourceIngestionService {
     /**
      * Records that every vector of the knowledge base is owed a removal, pinned to
      * the {@code destination} the refused attempt addressed. The record names no
-     * source and no person: the store's type, parameters, name and layout
+     * source and nobody's id: the store's type, parameters, name and layout
      * ({@link #deletionTarget}) and the destination digest, which is all the
      * removal needs once the knowledge base itself is gone.
      */
-    private boolean recordWholeKnowledgeBaseCleanup(String ragConfigId, RagConfiguration knowledgeBase, String destination) {
+    private boolean recordWholeRemoval(String keyPrefix, String ragConfigId, RagConfiguration knowledgeBase, String destination,
+                                       String erasureToken) {
         try {
             RagConfiguration target = deletionTarget(knowledgeBase);
             if (KnowledgeBaseStorage.usesIdNamespace(knowledgeBase)) {
@@ -1956,9 +2094,9 @@ public class RagSourceIngestionService {
                 // is the owner's own words, and this record outlives the erasure.
                 target.setName(null);
             }
-            stateStore.recordPendingCleanup(new PendingCleanup(WHOLE_KNOWLEDGE_BASE + ragConfigId + "@" + destination, ragConfigId,
+            stateStore.recordPendingCleanup(new PendingCleanup(keyPrefix + ragConfigId + "@" + destination, ragConfigId,
                     jsonSerialization.serialize(target), null, Instant.now(), destination, 0, null, false, UUID.randomUUID().toString(),
-                    null));
+                    null, erasureToken));
             return true;
         } catch (IOException | RuntimeException e) {
             LOGGER.errorf(e, "Could not record the refused removal of what knowledge base %s holds for a retry",
@@ -2084,6 +2222,7 @@ public class RagSourceIngestionService {
         }
         LOGGER.infof("The vectors of knowledge base %s, owed since its deletion, were removed", LogSanitizer.sanitize(ragConfigId));
         clearPendingCleanup(recorded);
+        clearOwedByHandAt(ragConfigId, pinned.destination());
         return null;
     }
 
@@ -2227,7 +2366,8 @@ public class RagSourceIngestionService {
         String recordId = ANNOUNCED + version + ":" + UUID.randomUUID();
         return new PendingCleanup(pendingCleanupKey(ragConfigId, previous, source, destination) + "#" + recordId, ragConfigId,
                 jsonSerialization.serialize(deletionTarget(previous)), jsonSerialization.serialize(sourceIdentity(source)),
-                Instant.now(), destination, 0, null, false, recordId, generationAt(ragConfigId, source, destination));
+                Instant.now(), destination, 0, null, false, recordId, generationAt(ragConfigId, source, destination),
+                linkOf(ragConfigId, previous));
     }
 
     private static boolean isAnnounced(PendingCleanup cleanup) {
@@ -2440,7 +2580,7 @@ public class RagSourceIngestionService {
         if (run == null) {
             return;
         }
-        RagConfiguration current = currentKnowledgeBase(ragConfigId).orElse(null);
+        RagConfiguration current = keepingItsSources(ragConfigId).orElse(null);
         IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
         if (now != null && now.sameTypeAs(source)) {
             return;
@@ -2617,7 +2757,7 @@ public class RagSourceIngestionService {
             PendingCleanup owed = new PendingCleanup(key,
                     ragConfigId, jsonSerialization.serialize(remaining ? filesOnlyTarget(knowledgeBase) : deletionTarget(knowledgeBase)),
                     jsonSerialization.serialize(identity), Instant.now(), destination, 0, null, remaining,
-                    UUID.randomUUID().toString(), owedGeneration);
+                    UUID.randomUUID().toString(), owedGeneration, linkOf(ragConfigId, knowledgeBase));
             stateStore.recordPendingCleanup(owed);
             return true;
         } catch (IOException | RuntimeException e) {
@@ -2791,6 +2931,11 @@ public class RagSourceIngestionService {
     }
 
     private void settleOwed(PendingCleanup recorded) {
+        if (recorded.isByHand()) {
+            // Looked at, not tried: moves it behind the others in the bounded sweep.
+            noteAttempt(recorded);
+            return;
+        }
         if (isWholeKnowledgeBase(recorded)) {
             settleWholeKnowledgeBase(recorded);
             return;
@@ -2973,7 +3118,7 @@ public class RagSourceIngestionService {
         List<StoredFile> files = source.isUpload()
                 ? listFilesOrNull(ragConfigId, source)
                 : List.of();
-        RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
+        RagConfiguration knowledgeBase = keepingItsSources(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
         if (now == null) {
             return removeOwed(cleanup, target, pinned, source, files, lease, true);
@@ -3193,7 +3338,7 @@ public class RagSourceIngestionService {
         List<StoredFile> files = source.isUpload()
                 ? listFilesOrNull(ragConfigId, source)
                 : List.of();
-        RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
+        RagConfiguration knowledgeBase = keepingItsSources(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
         if (cleanup.recordId() == null) {
             // Written before records carried ids — and before the state was purged with

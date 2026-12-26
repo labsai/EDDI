@@ -17,6 +17,8 @@ import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
@@ -35,6 +37,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -195,22 +198,22 @@ class KnowledgeBaseErasureGrantTest {
     void owedRemovalIsLinkedToThePerson() {
         var pseudonymizer = mock(GdprPseudonymizer.class);
         when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(inv -> "token-of-" + inv.getArgument(0).hashCode());
-        service.usePseudonymizer(pseudonymizer);
         grantRefuses();
-        service.eraseContent(KB, personal());
-        assertEquals(List.of(), service.knowledgeBasesOwedTo("alice"), "recorded without a link");
+        service.eraseContent(KB, personal()); // As a version without the link recorded it.
+        service.usePseudonymizer(pseudonymizer);
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"), "recorded without a link");
         assertEquals(List.of(KB), service.knowledgeBasesOwedARemoval());
 
         service.linkOwedRemovalsTo(KB, "alice");
         service.retryAllPendingCleanups();
-        assertEquals(List.of(KB), service.knowledgeBasesOwedTo("alice"));
-        assertEquals(List.of(), service.knowledgeBasesOwedTo("bob"));
+        assertEquals(Map.of(KB, Set.of(WaitsFor.GRANT)), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("bob"));
         verify(pseudonymizer, atLeastOnce()).stableTokenFor("alice");
         assertEquals(List.of(), stateStore.knowledgeBasesOwedToErasure("alice"), "the record does not hold the user id");
 
         grantAllows();
         service.retryAllPendingCleanups();
-        assertEquals(List.of(), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
     }
 
     @Test
@@ -294,6 +297,108 @@ class KnowledgeBaseErasureGrantTest {
         service.retryAllPendingCleanups();
 
         assertEquals(1, nested.get());
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+    }
+
+    private void tokens() {
+        var pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(inv -> "token-of-" + inv.getArgument(0).hashCode());
+        service.usePseudonymizer(pseudonymizer);
+    }
+
+    private void storeFails() {
+        var down = new IllegalStateException("connection refused");
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenThrow(down);
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenThrow(down);
+    }
+
+    @Test
+    @DisplayName("what a run could not take back after its knowledge base was erased is owed to the person all the same")
+    void lateWriteIsOwedToThePerson() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        assertEquals(Erasure.COMPLETE, service.eraseContent(KB, personal()));
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
+
+        // The run held the configuration from before the erasure, and wrote after it.
+        storeFails();
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        assertEquals(1, stateStore.pendingCleanups(KB).size());
+        assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    @Test
+    @DisplayName("a run that ends while its owner is being erased takes back what it wrote, though the source is still listed")
+    void runEndingDuringTheErasureKeepsNothing() throws Exception {
+        tokens();
+        RagConfiguration held = personal(crawl());
+        held.setOwner(KnowledgeBaseAudience.beingErased("alice"));
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(ragStore.getCurrentResourceId(KB)).thenReturn(current);
+        when(ragStore.read(KB, 1)).thenReturn(held);
+        storeFails();
+
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    @Test
+    @DisplayName("vectors left for a permitted caller are owed to the person, no retry opens the store, and that caller clears them")
+    void owedByHandUntilAPermittedCaller() {
+        tokens();
+        service.oweRemovalByHand(KB, personal(crawl()));
+
+        PendingCleanup owed = stateStore.pendingCleanups(KB).get(0);
+        assertFalse((owed.knowledgeBase() + owed.erasureToken()).contains("alice"), "the record names nobody");
+        service.retryAllPendingCleanups();
+        assertEquals(1, service.settleOwedByHand(KB, target -> false).size());
+        verify(stores, never()).removeKnowledgeBaseVectors(anyString(), any(), any());
+        verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any());
+        assertEquals(Map.of(KB, Set.of(WaitsFor.PERMITTED_CALLER)), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
+        var guard = new VectorSpaceGuard(stateStore, mock(GlobalVariableResolver.class));
+        assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireNoRemovalOwed(KB));
+
+        assertEquals(List.of(), service.settleOwedByHand(KB, target -> true));
+
+        verify(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(List.of(), service.knowledgeBasesOwedByHand());
+    }
+
+    @Test
+    @DisplayName("a permitted caller's removal that is refused or fails stays on record")
+    void owedByHandStaysUntilRemoved() {
+        tokens();
+        service.oweRemovalByHand(KB, personal());
+        grantRefuses();
+        assertEquals(List.of(true), service.settleOwedByHand(KB, target -> true).stream().map(StillByHand::notGranted).toList());
+
+        grantAllows();
+        doThrow(new IllegalStateException("connection refused")).when(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+        assertThrows(IllegalStateException.class, () -> service.settleOwedByHand(KB, target -> true));
+
+        assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
+    }
+
+    @Test
+    @DisplayName("emptying the same store another way settles what was owed by hand")
+    void anotherRemovalSettlesWhatIsOwedByHand() {
+        tokens();
+        service.oweRemovalByHand(KB, personal());
+
+        assertEquals(Erasure.COMPLETE, service.eraseContent(KB, personal()));
+
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+    }
+
+    @Test
+    @DisplayName("without the owner's token nothing is recorded by hand, so the delete does not go on")
+    void owedByHandNeedsTheToken() {
+        assertThrows(IllegalStateException.class, () -> service.oweRemovalByHand(KB, personal()));
         assertTrue(stateStore.pendingCleanups(KB).isEmpty());
     }
 

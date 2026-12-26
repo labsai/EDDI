@@ -217,8 +217,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             // which a purge reads as "state with no generation recorded".
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS record_id TEXT",
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS state_generation TEXT",
-            // The keyed token of the person whose erasure still owes the removal. NULL
-            // for every other removal, and on a row written before the column.
+            // The keyed token of the person whose personal knowledge base is owed the
+            // removal. NULL for any other, and on a row written before the column.
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS erasure_token TEXT",
             // The generation of a source's state and where its vectors are. NULL on a
             // source whose state predates them — see IngestionPipeline for what a run
@@ -1349,8 +1349,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     public void recordPendingCleanup(PendingCleanup cleanup) {
         String sql = """
                 INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, knowledge_base, source, recorded_at,
-                    destination, attempts, last_attempt_at, vectors_removed, record_id, state_generation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    destination, attempts, last_attempt_at, vectors_removed, record_id, state_generation, erasure_token)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (cleanup_key) DO UPDATE SET
                     rag_config_id = EXCLUDED.rag_config_id,
                     knowledge_base = EXCLUDED.knowledge_base,
@@ -1361,7 +1361,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     last_attempt_at = EXCLUDED.last_attempt_at,
                     vectors_removed = EXCLUDED.vectors_removed,
                     record_id = EXCLUDED.record_id,
-                    state_generation = EXCLUDED.state_generation
+                    state_generation = EXCLUDED.state_generation,
+                    erasure_token = COALESCE(EXCLUDED.erasure_token, rag_ingestion_pending_cleanups.erasure_token)
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, cleanup.cleanupKey());
@@ -1375,6 +1376,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setBoolean(9, cleanup.vectorsRemoved());
             statement.setString(10, cleanup.recordId());
             statement.setString(11, cleanup.stateGeneration());
+            statement.setString(12, cleanup.erasureToken());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to record a pending cleanup", e);
@@ -1465,10 +1467,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public List<String> knowledgeBasesOwedWholeRemoval() {
+    public List<String> knowledgeBasesOwed(String cleanupKeyPrefix) {
         String sql = "SELECT DISTINCT rag_config_id FROM rag_ingestion_pending_cleanups WHERE starts_with(cleanup_key, ?)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, PendingCleanup.WHOLE_KNOWLEDGE_BASE);
+            statement.setString(1, cleanupKeyPrefix);
             List<String> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
@@ -1519,7 +1521,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                         toInstant(resultSet.getTimestamp("recorded_at")), resultSet.getString("destination"),
                         resultSet.getInt("attempts"), toInstant(resultSet.getTimestamp("last_attempt_at")),
                         resultSet.getBoolean("vectors_removed"), resultSet.getString("record_id"),
-                        resultSet.getString("state_generation")));
+                        resultSet.getString("state_generation"), resultSet.getString("erasure_token")));
             }
         }
         return found;

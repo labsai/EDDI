@@ -1225,13 +1225,16 @@ public interface IngestionStateStoreContract {
     @DisplayName("the knowledge bases owed a removal as a whole are named once each; records of sources do not count")
     default void knowledgeBasesOwedAWholeRemoval() {
         Instant at = Instant.parse("2026-01-01T00:00:00Z");
-        assertTrue(store().knowledgeBasesOwedWholeRemoval().isEmpty());
+        assertTrue(store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).isEmpty());
         store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@loc", "kb-1", "{}", "{}", at));
         store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d1", "kb-2", "{}", null, at));
         store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d2", "kb-2", "{}", null, at));
         store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-3@d1", "kb-3", "{}", null, at));
 
-        assertEquals(List.of("kb-2", "kb-3"), store().knowledgeBasesOwedWholeRemoval().stream().sorted().toList());
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.BY_HAND + "kb-4@d1", "kb-4", "{}", null, at));
+
+        assertEquals(List.of("kb-2", "kb-3"), store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).stream().sorted().toList());
+        assertEquals(List.of("kb-4"), store().knowledgeBasesOwed(PendingCleanup.BY_HAND));
     }
 
     @Test
@@ -1258,6 +1261,23 @@ public interface IngestionStateStoreContract {
 
         store().clearPendingCleanup(whole, null);
         assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty(), "the link goes with the debt");
+    }
+
+    @Test
+    @DisplayName("a cleanup recorded with its owner's token is found by it, and recording it again without one, or retrying it, keeps the token")
+    default void aCleanupCarriesItsOwnersToken() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        var late = new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at, "d", 0, null, false, "r1", null, "token-1");
+        store().recordPendingCleanup(late);
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+
+        assertTrue(store().notePendingCleanupAttempt(late, at.plusSeconds(60)));
+        assertEquals("token-1", store().pendingCleanups("kb-1").get(0).erasureToken());
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        assertEquals("token-1", store().pendingCleanup("kb-1:src-a@d").orElseThrow().erasureToken());
+
+        store().clearPendingCleanup("kb-1:src-a@d", null);
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty());
     }
 
     private static PendingCleanup identified(String key, String recordId, String generation) {

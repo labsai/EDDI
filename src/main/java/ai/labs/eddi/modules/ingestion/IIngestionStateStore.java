@@ -902,7 +902,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      * {@link #clearPendingCleanup} removes it. Recording the same
      * {@link PendingCleanup#cleanupKey()} again replaces the earlier record with a
      * new one — a new {@link PendingCleanup#recordId()}, which late writes of a
-     * retry of the earlier one no longer match.
+     * retry of the earlier one no longer match. A null
+     * {@link PendingCleanup#erasureToken()} keeps the token already stored.
      */
     void recordPendingCleanup(PendingCleanup cleanup);
 
@@ -925,19 +926,21 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     List<PendingCleanup> listPendingCleanups(int limit);
 
     /**
-     * The ids of every knowledge base that is owed a removal as a whole
-     * ({@link PendingCleanup#isWholeKnowledgeBase()}), each once and in no
-     * particular order. Not limited: who asks has to name all of them, and the
-     * records of sources must not push one out of a bounded listing.
+     * The ids of every knowledge base with a cleanup whose key starts with
+     * {@code cleanupKeyPrefix} ({@link PendingCleanup#WHOLE_KNOWLEDGE_BASE} or
+     * {@link PendingCleanup#BY_HAND}), each once and in no particular order. Not
+     * limited: who asks has to name all of them, and the records of sources must
+     * not push one out of a bounded listing.
      */
-    List<String> knowledgeBasesOwedWholeRemoval();
+    List<String> knowledgeBasesOwed(String cleanupKeyPrefix);
 
     /**
      * Links every cleanup on record for {@code ragConfigId} to the erasure of one
      * person, so that a repeated erasure still finds what it owes once the
      * knowledge base names nobody. The link lives on the record: it is gone when
      * the record is cleared, and recording the cleanup again under its key keeps
-     * it.
+     * it. For records written without a {@link PendingCleanup#erasureToken()}; one
+     * written with it needs no link.
      *
      * @param erasureToken
      *            the person's keyed one-way token, never their id
@@ -946,8 +949,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
 
     /**
      * The ids of the knowledge bases with a cleanup linked to {@code erasureToken}
-     * ({@link #linkPendingCleanupsToErasure}), each once and in no particular
-     * order. A cleanup recorded without a link is not found here.
+     * (recorded with it, or {@link #linkPendingCleanupsToErasure}), each once and
+     * in no particular order. A cleanup recorded without a link is not found here.
      */
     List<String> knowledgeBasesOwedToErasure(String erasureToken);
 
@@ -1041,10 +1044,14 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            had state of no recorded generation, or none at all (a record of
      *            files only, written after the state was already purged); see
      *            {@link #purgeSourceGeneration} for what {@code null} matches
+     * @param erasureToken
+     *            the keyed one-way token of the person whose personal knowledge
+     *            base this is, never their id; {@code null} for any other knowledge
+     *            base and for a record written before it was kept
      */
     record PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source,
             Instant recordedAt, String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved,
-            String recordId, String stateGeneration) {
+            String recordId, String stateGeneration, String erasureToken) {
 
         /**
          * Key prefix of a removal owed for a knowledge base as a whole — everything
@@ -1056,6 +1063,25 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
         /** Whether this record owes the removal of a whole knowledge base's vectors. */
         public boolean isWholeKnowledgeBase() {
             return cleanupKey != null && cleanupKey.startsWith(WHOLE_KNOWLEDGE_BASE);
+        }
+
+        /**
+         * Key prefix of the vectors of a whole knowledge base that only a request may
+         * remove: whoever deleted it could not make the server open its store, so no
+         * retry without a caller opens it either.
+         */
+        public static final String BY_HAND = "by-hand/";
+
+        /** Whether this record waits for a permitted caller, never for a retry. */
+        public boolean isByHand() {
+            return cleanupKey != null && cleanupKey.startsWith(BY_HAND);
+        }
+
+        /** A record without an erasure token. */
+        public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt,
+                String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved, String recordId, String stateGeneration) {
+            this(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts, lastAttemptAt, vectorsRemoved,
+                    recordId, stateGeneration, null);
         }
 
         /** A record nothing has retried yet, with no pinned destination. */
@@ -1073,19 +1099,19 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
         /** This record after a retry at {@code at} that did not settle it. */
         public PendingCleanup attempted(Instant at) {
             return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts + 1, at,
-                    vectorsRemoved, recordId, stateGeneration);
+                    vectorsRemoved, recordId, stateGeneration, erasureToken);
         }
 
         /** This record once its vectors are gone. */
         public PendingCleanup withVectorsRemoved() {
             return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
-                    lastAttemptAt, true, recordId, stateGeneration);
+                    lastAttemptAt, true, recordId, stateGeneration, erasureToken);
         }
 
         /** This record with what it owes rewritten: its content and destination. */
         public PendingCleanup rewritten(String knowledgeBase, String source, String destination) {
             return new PendingCleanup(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, destination, attempts,
-                    lastAttemptAt, vectorsRemoved, recordId, stateGeneration);
+                    lastAttemptAt, vectorsRemoved, recordId, stateGeneration, erasureToken);
         }
 
         /** Whether {@code other} is this very record: the same key and id. */

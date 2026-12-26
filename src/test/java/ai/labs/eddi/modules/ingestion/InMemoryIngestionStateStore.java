@@ -631,7 +631,15 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public synchronized void recordPendingCleanup(PendingCleanup cleanup) {
-        pendingCleanups.put(cleanup.cleanupKey(), cleanup);
+        PendingCleanup earlier = pendingCleanups.get(cleanup.cleanupKey());
+        pendingCleanups.put(cleanup.cleanupKey(),
+                cleanup.erasureToken() == null && earlier != null ? linked(cleanup, earlier.erasureToken()) : cleanup);
+    }
+
+    private static PendingCleanup linked(PendingCleanup cleanup, String token) {
+        return new PendingCleanup(cleanup.cleanupKey(), cleanup.ragConfigId(), cleanup.knowledgeBase(), cleanup.source(),
+                cleanup.recordedAt(), cleanup.destination(), cleanup.attempts(), cleanup.lastAttemptAt(), cleanup.vectorsRemoved(),
+                cleanup.recordId(), cleanup.stateGeneration(), token);
     }
 
     @Override
@@ -654,22 +662,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public synchronized List<String> knowledgeBasesOwedWholeRemoval() {
-        return pendingCleanups.values().stream().filter(PendingCleanup::isWholeKnowledgeBase).map(PendingCleanup::ragConfigId).distinct()
-                .toList();
+    public synchronized List<String> knowledgeBasesOwed(String cleanupKeyPrefix) {
+        return pendingCleanups.values().stream().filter(cleanup -> cleanup.cleanupKey().startsWith(cleanupKeyPrefix))
+                .map(PendingCleanup::ragConfigId).distinct().toList();
     }
-
-    /** Cleanup key to the token of the erasure that owes it. */
-    private final Map<String, String> erasureTokens = new HashMap<>();
 
     @Override
     public synchronized void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
-        pendingCleanups(ragConfigId).forEach(cleanup -> erasureTokens.put(cleanup.cleanupKey(), erasureToken));
+        pendingCleanups(ragConfigId).forEach(cleanup -> pendingCleanups.put(cleanup.cleanupKey(), linked(cleanup, erasureToken)));
     }
 
     @Override
     public synchronized List<String> knowledgeBasesOwedToErasure(String erasureToken) {
-        return pendingCleanups.values().stream().filter(cleanup -> erasureToken.equals(erasureTokens.get(cleanup.cleanupKey())))
+        return pendingCleanups.values().stream().filter(cleanup -> erasureToken.equals(cleanup.erasureToken()))
                 .map(PendingCleanup::ragConfigId).distinct().toList();
     }
 
@@ -697,7 +702,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 cleanup.knowledgeBase(), cleanup.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts() + 1, at,
-                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration()));
+                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(), existing.erasureToken()));
         return true;
     }
 
@@ -715,7 +720,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 existing.knowledgeBase(), existing.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
-                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration()));
+                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration(), existing.erasureToken()));
         return true;
     }
 
@@ -728,7 +733,6 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         PendingCleanup existing = pendingCleanups.get(cleanupKey);
         if (existing != null && Objects.equals(existing.recordId(), recordId)) {
             pendingCleanups.remove(cleanupKey);
-            erasureTokens.remove(cleanupKey);
         }
     }
 

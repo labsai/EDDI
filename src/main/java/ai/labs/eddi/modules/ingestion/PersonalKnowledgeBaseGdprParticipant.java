@@ -37,12 +37,13 @@ import java.util.Set;
  * <p>
  * One thing does not fail the erasure: a vector store whose vault secret is
  * granted to particular agents only. Knowledge-base work may not use that
- * secret, so nothing connects; the removal is put on record, linked to the
- * person by a keyed token only, and made as soon as the grant allows it. The
- * erasure's own answer names the knowledge base as outstanding
+ * secret, so nothing connects; the removal is put on record and made as soon as
+ * the grant allows it. Every removal owed for a personal knowledge base is
+ * recorded with a keyed token of its owner, whoever records it and when, so the
+ * erasure's own answer names each of them as outstanding
  * ({@link #eraseReporting}), and so does every repeated erasure until the
- * vectors are gone. {@link #reviewItems} lists every knowledge base that is
- * still owed a removal, whoever it belonged to.
+ * content is gone. {@link #reviewItems} lists the knowledge bases that are owed
+ * one as a whole, whoever they belonged to.
  */
 @ApplicationScoped
 public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
@@ -51,6 +52,11 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     private static final int PAGE_SIZE = 500;
     /** One click each: nobody reaches it. */
     private static final int MAX_EXPORTED_APPROVALS = 100_000;
+
+    /** What clears a removal that waits for somebody who may open the store. */
+    private static final String BY_HAND_STEP = "Nothing retries this: an administrator repeats the permanent delete (DELETE "
+            + "/ragstore/rags/{id}?version=1&permanent=true with that id), which removes them and drops this item, also when they were "
+            + "already deleted in the store.";
 
     private final IRagStore ragStore;
     private final IDocumentDescriptorStore descriptorStore;
@@ -105,8 +111,8 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                 // writing its descriptor, with the name it read before.
                 blankDescriptor(owned.getKey());
                 if (outcome == RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED) {
-                    // Before the person's name goes: a repeated erasure finds the debt by
-                    // this link alone.
+                    // Before the person's name goes, for a record written before removals
+                    // were recorded with the link.
                     sources.linkOwedRemovalsTo(owned.getKey(), userId);
                 }
                 // Last, once everything is gone: afterwards nothing names the person.
@@ -120,17 +126,26 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             // Again: until its knowledge base was held, the person could still approve.
             approvals.deleteByOwner(userId);
         }
-        // Read from the records, so this erasure's debts and those of an earlier one
-        // are answered the same way.
-        List<String> outstanding = sources.knowledgeBasesOwedTo(userId).stream()
-                .map(id -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
-                        + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
-                        + "(allowedAgents [\"*\"]) and EDDI removes them by itself; the erasure need not be repeated.")
-                .toList();
+        // Read from the records, so this erasure's debts, those of an earlier one and
+        // those of a permanent delete are answered the same way.
+        List<String> outstanding = new ArrayList<>();
+        sources.knowledgeBasesOwedTo(userId).forEach((id, reasons) -> reasons.forEach(reason -> outstanding.add(outstandingItem(id, reason))));
         if (!failed.isEmpty()) {
             throw new PartlyErasedException("Personal knowledge bases not fully erased: " + String.join(", ", failed), outstanding, null);
         }
         return new Erased(erased, outstanding);
+    }
+
+    private static String outstandingItem(String id, RagSourceIngestionService.WaitsFor reason) {
+        return switch (reason) {
+            case GRANT -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
+                    + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
+                    + "(allowedAgents [\"*\"]) and EDDI removes them by itself; the erasure need not be repeated.";
+            case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
+                    + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + " The erasure need not be repeated.";
+            case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
+                    + "store failed. The removal is on record and EDDI retries it by itself; the server log says why it failed.";
+        };
     }
 
     /**
@@ -162,18 +177,24 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
 
     /**
      * The knowledge bases whose vectors are still in their store because the vault
-     * grant refused the removal. Read from the removals on record, which name no
-     * person: every such knowledge base of the deployment is listed, whoever it
-     * belonged to.
+     * grant refused the removal, or because whoever deleted them may not open it.
+     * Read from the removals on record, which name no person: every such knowledge
+     * base of the deployment is listed, whoever it belonged to.
      */
     @Override
     public List<String> reviewItems(String userId) {
-        return sources.knowledgeBasesOwedARemoval().stream()
+        List<String> items = new ArrayList<>(sources.knowledgeBasesOwedByHand().stream()
+                .map(id -> "knowledge base " + id + " (deleted; its vectors are still in its vector store, because whoever deleted it is no "
+                        + "member of the space whose secret the store uses. " + BY_HAND_STEP + " The removals on record name no person, so "
+                        + "this entry may be about another person's knowledge base)")
+                .toList());
+        sources.knowledgeBasesOwedARemoval().stream()
                 .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because the store secret's "
                         + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
                         + "removes them by itself. The removals on record name no person, so this entry may belong to another "
                         + "person's earlier erasure or to a deleted knowledge base)")
-                .toList();
+                .forEach(items::add);
+        return items;
     }
 
     @Override

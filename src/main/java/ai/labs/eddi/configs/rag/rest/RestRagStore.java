@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -1213,7 +1214,7 @@ public class RestRagStore implements IRestRagStore {
                 // shared knowledge base was handed directly is kept by every delete.
                 boolean hasSources = deleted.getSources() != null && !deleted.getSources().isEmpty();
                 if (leftBehind.isEmpty() && holdsVectorsElsewhere(deleted) && (personal || hasSources)) {
-                    leftBehind.add(leftInStore(id, deleted));
+                    leftBehind.add(leftInStore(id, deleted, null));
                 }
             } else if (leftBehind.isEmpty()) {
                 // Not after a permanent delete that already answered for the content.
@@ -1267,12 +1268,18 @@ public class RestRagStore implements IRestRagStore {
      * The sentence for vectors a deletion left because its caller may not make the
      * server open the store; logged and put on the audit record as well, since no
      * retry will ever remove them.
+     *
+     * @param permanentVersion
+     *            the version a permanent delete named: what is left is then on
+     *            record and the same delete by a permitted caller removes it.
+     *            {@code null} when nothing is on record
      */
-    private String leftInStore(String id, RagConfiguration knowledgeBase) {
+    private String leftInStore(String id, RagConfiguration knowledgeBase, Integer permanentVersion) {
         String where = whereVectorsAre(id, knowledgeBase);
         LOGGER.errorf("Knowledge base %s was deleted by a caller who is not a member of a space its vector store's secrets or variables "
-                + "belong to, so the store was not opened and its vectors were NOT removed. They remain in %s and have to be removed by "
-                + "hand; nothing retries this.", LogSanitizer.sanitize(id), LogSanitizer.sanitize(where));
+                + "belong to, so the store was not opened and its vectors were NOT removed. They remain in %s; nothing "
+                + "retries this. %s", LogSanitizer.sanitize(id), LogSanitizer.sanitize(where),
+                permanentVersion == null ? "They have to be removed by hand." : "An administrator repeats the permanent delete to remove them.");
         if (adminActions != null) {
             String place;
             try {
@@ -1284,9 +1291,13 @@ public class RestRagStore implements IRestRagStore {
                     "RestRagStore#deleteRag");
         }
         return "The knowledge base is deleted, but its vectors were not removed: its vector store uses secrets or variables of a space "
-                + "you are not a member of, so EDDI did not connect to it for you. They remain in " + where + ". Ask a member of that "
-                + "space or an administrator to delete those entries in the store; this is also written to the server log and the "
-                + "audit ledger.";
+                + "you are not a member of, so EDDI did not connect to it for you. They remain in " + where + ". "
+                + (permanentVersion == null
+                        ? "Ask a member of that space or an administrator to delete those entries in the store"
+                        : "Ask an administrator, or a member of that space who may delete this knowledge base, to repeat this delete (DELETE "
+                                + "/ragstore/rags/" + id + "?version=" + permanentVersion + "&permanent=true), which removes them; until "
+                                + "then a data erasure of the owner names them as outstanding")
+                + "; this is also written to the server log and the audit ledger.";
     }
 
     /**
@@ -1340,7 +1351,8 @@ public class RestRagStore implements IRestRagStore {
      * <p>
      * Two cases do not fail it, because repeating would never help the caller: the
      * vault grant refuses the removal (it is then on record and made once the grant
-     * allows it), or the caller may not make the server open the store at all. Each
+     * allows it), or the caller may not make the server open the store at all (what
+     * is left is then on record until a permitted caller repeats the delete). Each
      * adds a sentence to {@code leftBehind}, which the answer carries.
      */
     private void removePersonalContentFirst(String id, Integer version, boolean force, List<String> leftBehind) {
@@ -1349,6 +1361,11 @@ public class RestRagStore implements IRestRagStore {
             newest = ragStore.readNewestIncludingDeleted(id);
         } catch (IResourceStore.ResourceStoreException e) {
             throw new IllegalStateException("Could not read knowledge base " + id + " to remove its content", e);
+        }
+        if (newest == null) {
+            // Deleted for good already: what an earlier permanent delete had to leave.
+            removingContent(id, () -> settleOwedByHand(id, version, leftBehind));
+            return;
         }
         if (!KnowledgeBaseAudience.isOwnerOnly(newest)) {
             return;
@@ -1361,25 +1378,57 @@ public class RestRagStore implements IRestRagStore {
         if (hasCurrentVersion(id)) {
             restVersionInfo.delete(id, version, false, force);
         }
-        try {
+        removingContent(id, () -> {
             // What cannot be removed for want of a permission is not a reason to keep
             // the request failing: nothing connects, the delete goes on, and the answer
             // says what is left and who can remove it. A store that is unreachable
             // still fails the request, which can then be repeated.
             if (!mayOpenStoreOf(newest)) {
                 sourceIngestionService.eraseContentWithoutStore(id, newest);
+                linkOwedToOwner(id, newest);
                 if (holdsVectorsElsewhere(newest)) {
-                    leftBehind.add(leftInStore(id, newest));
+                    sourceIngestionService.oweRemovalByHand(id, newest);
+                    leftBehind.add(leftInStore(id, newest, version));
                 }
             } else if (sourceIngestionService.eraseContent(id, newest) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
-                String person = KnowledgeBaseAudience.personOf(newest);
-                if (person != null) {
-                    // The knowledge base is about to go; an erasure of its owner must still
-                    // find what is owed.
-                    sourceIngestionService.linkOwedRemovalsTo(id, person);
-                }
+                linkOwedToOwner(id, newest);
                 leftBehind.add(owedUntilGranted(id, newest));
+            } else {
+                settleOwedByHand(id, version, leftBehind);
             }
+        });
+    }
+
+    /**
+     * The knowledge base is about to go; an erasure of its owner must still find
+     * what is owed.
+     */
+    private void linkOwedToOwner(String id, RagConfiguration knowledgeBase) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        if (person != null) {
+            sourceIngestionService.linkOwedRemovalsTo(id, person);
+        }
+    }
+
+    /**
+     * Removes, for a caller who may open the store, what an earlier permanent
+     * delete had to leave there.
+     */
+    private void settleOwedByHand(String id, Integer version, List<String> leftBehind) {
+        for (StillByHand left : sourceIngestionService.settleOwedByHand(id, this::mayOpenStoreOf)) {
+            leftBehind.add(left.notGranted()
+                    ? "The vectors of this deleted knowledge base are still there: the vault secret of its vector store is granted to "
+                            + "particular agents only, which does not cover knowledge-base maintenance. They remain in "
+                            + whereVectorsAre(id, left.knowledgeBase()) + ". Open that secret's grant (allowedAgents [\"*\"]), then "
+                            + "repeat this delete."
+                    : leftInStore(id, left.knowledgeBase(), version));
+        }
+    }
+
+    /** Runs {@code removal}; a failure answers 503, and the delete is repeated. */
+    private static void removingContent(String id, Runnable removal) {
+        try {
+            removal.run();
         } catch (RuntimeException e) {
             LOGGER.errorf("Could not remove the content of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
