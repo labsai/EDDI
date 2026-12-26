@@ -600,8 +600,7 @@ class MimeMessageParserTest {
         @DisplayName("a mail whose hidden text cannot be told apart in time is refused with its own reason, in both body forms")
         void undecidedHiddenContent() {
             var converter = mock(HtmlToMarkdownConverter.class);
-            when(converter.convertMail(anyString(), anyInt())).thenThrow(new HiddenContentUndecidedException("took too long"));
-            when(converter.convertMail(any(Document.class), anyInt())).thenThrow(new HiddenContentUndecidedException("took too long"));
+            when(converter.convertMail(any(Document.class), anyInt(), any())).thenThrow(new HiddenContentUndecidedException("took too long"));
             byte[] htmlOnly = message("From: a@example.com\nContent-Type: text/html\n\n<p>Hi</p>");
             byte[] both = message("""
                     From: a@example.com

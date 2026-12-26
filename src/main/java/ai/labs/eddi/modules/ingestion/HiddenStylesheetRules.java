@@ -10,7 +10,6 @@ import org.jsoup.nodes.Node;
 import org.jsoup.select.NodeFilter;
 import org.jsoup.select.NodeTraversor;
 
-import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -42,21 +40,22 @@ import java.util.stream.Collectors;
  * browser does, and a selector it cannot judge applies to nothing. Nothing is
  * capped in a way that would let a rule placed "after the limit" go unread: an
  * element that more than {@link #MAX_CANDIDATES} hiding rules could apply to is
- * treated as hidden, and a document that takes longer than
- * {@link #MAX_MATCHING_TIME} is refused, not passed on unread.</li>
+ * treated as hidden, and a document that takes more work than {@link HtmlWork}
+ * allows is refused, not passed on unread.</li>
  * </ul>
  * An element is hidden when any rule that matches it hides it, whatever another
- * rule says. The font size and the colour follow the cascade, because wrappers
- * with a zero font size are common and their children set their own.
+ * rule says. {@code display}, the font size and the colour follow the cascade:
+ * two versions of one content are often switched by {@code display}, and
+ * wrappers with a zero font size are common and their children set their own.
  * <p>
  * Rules inside an at-block that holds on every screen are read as if written at
  * the top level, however deeply such blocks nest: {@code @layer},
- * {@code @supports} (whatever it tests), and {@code @media} with no query or a
- * query of type {@code all} or {@code screen} ({@code only} allowed) or
- * {@code not} another type. Otherwise a hiding rule wrapped in
- * {@code @media screen} would hide text from every reader and still reach the
- * model. Rules inside every other at-block are skipped: a media query with a
- * feature such as {@code (max-width:600px)} depends on the viewport, and
+ * {@code @supports} with a condition known to hold ({@link #supports}), and
+ * {@code @media} with no query or a query of type {@code all} or {@code screen}
+ * ({@code only} allowed) or {@code not} another type. Otherwise a hiding rule
+ * wrapped in {@code @media screen} would hide text from every reader and still
+ * reach the model. Rules inside every other at-block are skipped: a media query
+ * with a feature such as {@code (max-width:600px)} depends on the viewport, and
  * responsive mail hides one copy of its content there and the other copy
  * everywhere else, so applying it would remove both; {@code print} is not what
  * a reader sees; and {@code @font-face} or {@code @keyframes} hold no
@@ -77,18 +76,9 @@ final class HiddenStylesheetRules {
      */
     static final int MAX_CANDIDATES = 1000;
 
-    /**
-     * How long matching one document against its style blocks may take. Ordinary
-     * mail needs a few milliseconds.
-     */
-    static final Duration MAX_MATCHING_TIME = Duration.ofSeconds(5);
-
-    /** The clock is read once per this many elements. */
-    private static final int ELEMENTS_PER_CLOCK_READ = 256;
-
     /** What the rules can say about an element that they do not hide. */
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
-            "background-clip", "background-size", "display", "position");
+            "background-color", "background-clip", "background-size", "display", "position");
 
     private HiddenStylesheetRules() {
     }
@@ -110,9 +100,10 @@ final class HiddenStylesheetRules {
     /**
      * One selector of a rule that hides, and which
      * {@linkplain HiddenContentFilter#DISPLAY_KINDS kinds} of element it hides: a
-     * vertical margin, for one, does not move an inline element.
+     * vertical margin, for one, does not move an inline element. {@code byDisplay}
+     * says that {@code display:none} is all that hides it.
      */
-    private record HidingRule(CssSelector selector, Set<String> displayKinds) implements Rule {
+    private record HidingRule(CssSelector selector, Set<String> displayKinds, boolean byDisplay) implements Rule {
     }
 
     /**
@@ -171,7 +162,7 @@ final class HiddenStylesheetRules {
             candidates.add(universal);
             candidates.add(byTag.getOrDefault(element.normalName(), List.of()));
             if (!element.id().isEmpty()) {
-                candidates.add(byId.getOrDefault(element.id().toLowerCase(Locale.ROOT), List.of()));
+                candidates.add(byId.getOrDefault(matching.id(element), List.of()));
             }
             for (String name : byClass.isEmpty() ? Set.<String>of() : matching.classes(element)) {
                 candidates.add(byClass.getOrDefault(name, List.of()));
@@ -185,8 +176,7 @@ final class HiddenStylesheetRules {
     }
 
     /** A rule that waits for all {@code @keyframes} to be read. */
-    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, boolean supports,
-            int order) {
+    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, int order) {
     }
 
     /** What the style blocks of one document say. */
@@ -194,7 +184,7 @@ final class HiddenStylesheetRules {
         private final Index<HidingRule> hiding = new Index<>();
         private final Index<TextRule> text = new Index<>();
         private final List<Unread> textRules = new ArrayList<>();
-        /** Whether a hiding rule hides some kinds of element only. */
+        /** Whether what a hiding rule does depends on the element's display. */
         private boolean dependsOnDisplay;
         /** Whether a rule or an inline style makes text tiny or transparent. */
         private boolean hidesText;
@@ -204,8 +194,13 @@ final class HiddenStylesheetRules {
         /** The at-blocks that are open, and how many of them are of these kinds. */
         private final Deque<String> blocks = new ArrayDeque<>();
         private int layers;
-        private int supports;
         private int order;
+        /** Whether class names and ids are compared without case. */
+        private final boolean quirks;
+
+        private Sheet(boolean quirks) {
+            this.quirks = quirks;
+        }
 
         /** {@code remote} says that other style sheets can hold more of them. */
         Keyframes keyframes(boolean remote) {
@@ -230,46 +225,46 @@ final class HiddenStylesheetRules {
 
         private void count(String keyword, int by) {
             layers += keyword.equals("layer") ? by : 0;
-            supports += keyword.equals("supports") ? by : 0;
         }
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
             boolean layered = layers > 0;
-            boolean supports = this.supports > 0;
             order++;
             if (declarations.containsKey("animation") || declarations.containsKey("animation-name")) {
-                animated.add(new Animated(selectors, declarations, important, layered, supports, order));
+                animated.add(new Animated(selectors, declarations, important, layered, order));
             } else {
-                add(selectors, declarations, important, layered, supports, order);
+                add(selectors, declarations, important, layered, order);
             }
         }
 
-        private void add(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, boolean supports, int place) {
-            Map<String, Declared> text = textDeclarations(declarations, important, supports, keyframes(false));
+        private void add(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, int place) {
+            Map<String, Declared> text = textDeclarations(declarations, important, keyframes(false));
             Set<String> hidden = hiddenKinds(declarations, keyframes(false));
             if (!text.isEmpty()) {
                 textRules.add(new Unread(selectors, text, layered, place));
-                hidesText = hidesText || text.entrySet().stream().anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue().value()));
+                hidesText = hidesText || text.containsKey("background-color") || text.containsKey("background-image")
+                        || text.entrySet().stream().anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue().value()));
             }
             if (hidden.isEmpty()) {
                 return;
             }
-            dependsOnDisplay |= hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
-            for (CssSelector selector : CssSelector.readList(selectors)) {
+            boolean byDisplay = hidesByDisplayOnly(declarations, keyframes(false));
+            dependsOnDisplay |= byDisplay || hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
+            for (CssSelector selector : CssSelector.readList(selectors, quirks)) {
                 if (!selector.isUsable()) {
                     continue;
                 }
-                hiding.add(new HidingRule(selector, hidden));
+                hiding.add(new HidingRule(selector, hidden, byDisplay));
             }
         }
 
         private void finish() {
-            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layered(), rule.supports(), rule.order()));
+            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layered(), rule.order()));
             if (!hidesText && !dependsOnDisplay) {
                 return;
             }
             for (Unread rule : textRules) {
-                CssSelector.readList(rule.selectors()).stream().filter(CssSelector::isUsable)
+                CssSelector.readList(rule.selectors(), quirks).stream().filter(CssSelector::isUsable)
                         .forEach(selector -> text.add(new TextRule(selector, rule.declarations(), rule.layered(), rule.order())));
             }
         }
@@ -284,6 +279,9 @@ final class HiddenStylesheetRules {
             for (List<HidingRule> rules : candidates) {
                 for (HidingRule rule : rules) {
                     if (kind != null && !rule.displayKinds().contains(kind) || !rule.selector().matches(element, matching)) {
+                        continue;
+                    }
+                    if (rule.byDisplay() && HiddenContentFilter.isDisplayed(element, cascaded(element, matching))) {
                         continue;
                     }
                     if (rule.displayKinds().containsAll(HiddenContentFilter.DISPLAY_KINDS)) {
@@ -304,6 +302,7 @@ final class HiddenStylesheetRules {
             for (List<TextRule> rules : text.candidates(element, matching)) {
                 for (TextRule rule : rules) {
                     if (rule.selector().matches(element, matching)) {
+                        matching.tick(rule.declarations().size());
                         rule.declarations().keySet()
                                 .forEach(property -> winners.merge(property, rule, (a, b) -> b.beats(a, property) ? b : a));
                     }
@@ -317,7 +316,7 @@ final class HiddenStylesheetRules {
 
     /** Reads the style blocks of {@code doc}. */
     static Sheet read(Document doc) {
-        Sheet sheet = new Sheet();
+        Sheet sheet = new Sheet(doc.quirksMode() == Document.QuirksMode.quirks);
         for (Element style : doc.select("style")) {
             readRules(style.data(), sheet);
             while (!sheet.blocks.isEmpty()) {
@@ -325,10 +324,12 @@ final class HiddenStylesheetRules {
                 sheet.leave();
             }
         }
-        // A rule can show what an inline style around it hides, and the reverse.
-        sheet.hidesText |= !sheet.textRules.isEmpty() && doc.select("[style]").stream()
+        // A rule can show what an inline style around it, or an attribute, hides, and
+        // the
+        // reverse.
+        sheet.hidesText |= !sheet.textRules.isEmpty() && (!doc.select("[hidden]").isEmpty() || doc.select("[style]").stream()
                 .flatMap(element -> HiddenContentFilter.declarations(element.attr("style")).entrySet().stream())
-                .anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue()));
+                .anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue())));
         sheet.finish();
         return sheet;
     }
@@ -339,25 +340,16 @@ final class HiddenStylesheetRules {
      * @param text
      *            receives, per element left, what the rules say about its text;
      *            stays empty when nothing makes text tiny or transparent
-     */
-    static int removeMatching(Document doc, Sheet sheet, Map<Element, Map<String, Declared>> text) {
-        return removeMatching(doc, sheet, text, System::nanoTime);
-    }
-
-    /**
-     * The same, reading the time from {@code nanoTime}.
-     *
      * @throws HiddenContentUndecidedException
-     *             when matching takes longer than {@link #MAX_MATCHING_TIME}. The
+     *             when matching takes more than is left of {@code work}. The
      *             document is not returned as if nothing in it were hidden.
      */
-    static int removeMatching(Document doc, Sheet sheet, Map<Element, Map<String, Declared>> text, LongSupplier nanoTime) {
+    static int removeMatching(Document doc, Sheet sheet, Map<Element, Map<String, Declared>> text, HtmlWork work) {
         if (sheet.hiding.isEmpty() && !sheet.hidesText) {
             return 0;
         }
-        var matching = new CssSelector.Matching(nanoTime, MAX_MATCHING_TIME);
+        var matching = new CssSelector.Matching(work, sheet.quirks);
         List<Element> hidden = new ArrayList<>();
-        int[] visited = new int[1];
         // Removed only at the end, so that every element keeps its place meanwhile.
         NodeTraversor.filter(new NodeFilter() {
             @Override
@@ -366,9 +358,7 @@ final class HiddenStylesheetRules {
                     return FilterResult.SKIP_ENTIRELY;
                 }
                 if (node instanceof Element element && !(node instanceof Document)) {
-                    if (visited[0]++ % ELEMENTS_PER_CLOCK_READ == 0) {
-                        matching.checkTime();
-                    }
+                    matching.tick();
                     if (sheet.hides(element, matching)) {
                         hidden.add(element.nameIs("html") ? doc.body() : element);
                         return FilterResult.SKIP_ENTIRELY;
@@ -502,14 +492,21 @@ final class HiddenStylesheetRules {
         }
     }
 
+    private static final Keyframes NO_KEYFRAMES = new Keyframes(Set.of(), true);
+
     private static final Pattern KEYFRAMES = Pattern.compile("@(?:-webkit-)?keyframes(?![\\w-])", Pattern.CASE_INSENSITIVE);
 
-    /** Of several with one name, the last one counts. */
+    /**
+     * Of several with one name, the last one counts. A frame that hides the text
+     * itself shows none.
+     */
     private static void readKeyframes(String name, String frames, Sheet sheet) {
         for (int open = frames.indexOf('{'); open >= 0; open = frames.indexOf('{', open)) {
             int close = skipBlock(frames, open);
             Map<String, String> declared = HiddenContentFilter.declarations(inside(frames, open, close));
-            if (declared.keySet().stream().anyMatch(HiddenContentFilter.REVEALING::contains)) {
+            if (declared.keySet().stream().anyMatch(HiddenContentFilter.REVEALING::contains)
+                    && hiddenKinds(declared, NO_KEYFRAMES).isEmpty()
+                    && declared.entrySet().stream().noneMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue()))) {
                 sheet.keyframes.add(name);
                 return;
             }
@@ -520,15 +517,71 @@ final class HiddenStylesheetRules {
     /**
      * Whether the rules of an at-block apply on every screen, given its lower-cased
      * keyword and its prelude without comments. {@code @layer} only orders the
-     * cascade, and {@code @supports} is taken to hold whatever it tests: assuming
-     * so can only remove more than a browser would hide.
+     * cascade.
      */
     private static boolean appliesOnScreen(String keyword, String prelude) {
         return switch (keyword) {
-            case "layer", "supports" -> true;
+            case "layer" -> true;
+            case "supports" -> Boolean.TRUE.equals(supports(prelude, 0));
             case "media" -> prelude.isBlank() || splitTopLevel(prelude).stream().anyMatch(HiddenStylesheetRules::isScreenQuery);
             default -> false;
         };
+    }
+
+    /**
+     * Whether a browser meets the condition of an {@code @supports} block, null
+     * when this class cannot tell. Blocks written for one mail program test
+     * something other programs do not have, and hide what those are to show, so a
+     * condition that is not known to hold counts for nothing.
+     */
+    private static Boolean supports(String condition, int nesting) {
+        List<String> words = HiddenContentFilter.items(HiddenContentFilter.normalised(condition));
+        if (nesting > CssSelector.MAX_NESTING) {
+            return null;
+        }
+        if (words.size() == 2 && words.getFirst().equals("not")) {
+            Boolean negated = supportsTerm(words.getLast(), nesting);
+            return negated == null ? null : Boolean.valueOf(!negated);
+        }
+        String connector = words.size() > 1 ? words.get(1) : "and";
+        // One false term decides "and", one true term decides "or".
+        boolean decisive = connector.equals("or");
+        Boolean result = !decisive;
+        for (int i = 0; i < words.size(); i++) {
+            if (i % 2 == 1) {
+                if (!words.get(i).equals(connector) || !decisive && !connector.equals("and") || i == words.size() - 1) {
+                    return null;
+                }
+                continue;
+            }
+            Boolean term = supportsTerm(words.get(i), nesting);
+            if (term == null) {
+                result = result != null && result == decisive ? result : null;
+            } else if (term == decisive) {
+                result = decisive;
+            }
+        }
+        return result;
+    }
+
+    private static Boolean supportsTerm(String term, int nesting) {
+        if (term.startsWith("selector(") && term.endsWith(")")) {
+            // One read here is one every browser knows.
+            var read = CssSelector.readList(term.substring(term.indexOf('(') + 1, term.length() - 1), false);
+            return !read.isEmpty() && read.stream().allMatch(CssSelector::isUsable) ? Boolean.TRUE : null;
+        }
+        if (!term.startsWith("(") || !term.endsWith(")")) {
+            return null;
+        }
+        String inner = HiddenContentFilter.normalised(term.substring(1, term.length() - 1));
+        int colon = inner.indexOf(':');
+        if (inner.startsWith("(") || inner.startsWith("not ") || colon < 0) {
+            return supports(inner, nesting + 1);
+        }
+        String property = HiddenContentFilter.normalised(inner.substring(0, colon));
+        return property.startsWith("--")
+                ? Boolean.TRUE
+                : HiddenContentFilter.validValue(property, HiddenContentFilter.normalised(inner.substring(colon + 1)));
     }
 
     /**
@@ -718,7 +771,7 @@ final class HiddenStylesheetRules {
                 || "all".equals(declarations.get("mso-hide"))) {
             return HiddenContentFilter.DISPLAY_KINDS;
         }
-        if (HiddenContentFilter.animates(declarations, keyframes) || HiddenContentFilter.changesGradually(declarations)) {
+        if (HiddenContentFilter.animates(declarations, keyframes)) {
             return Set.of();
         }
         if (declarations.containsKey("display")) {
@@ -731,23 +784,30 @@ final class HiddenStylesheetRules {
         }).collect(Collectors.toSet());
     }
 
+    /** Whether {@code display:none} is the only thing in a rule that hides. */
+    private static boolean hidesByDisplayOnly(Map<String, String> declarations, Keyframes keyframes) {
+        Map<String, String> others = new HashMap<>(declarations);
+        return "none".equals(others.remove("display")) && hiddenKinds(others, keyframes).isEmpty();
+    }
+
     /**
      * The {@link #TEXT_PROPERTIES} of a rule. A tiny or transparent value does not
-     * count beside an animation, and one that shows text not in {@code @supports},
-     * which may not hold.
+     * count beside an animation.
      */
-    private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important, boolean supports,
-                                                          Keyframes keyframes) {
+    private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important, Keyframes keyframes) {
         Map<String, String> read = new HashMap<>(declarations);
         String background = declarations.get("background");
         if (background != null) {
             read.putIfAbsent("background-image", background);
             read.putIfAbsent("background-clip", HiddenContentFilter.clipOf(background));
+            if (HiddenContentFilter.namesColour(background)) {
+                read.putIfAbsent("background-color", background);
+            }
         }
         boolean animates = HiddenContentFilter.animates(declarations, keyframes);
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
-            boolean dropped = HiddenContentFilter.hidesText(property, value) ? animates : supports;
+            boolean dropped = animates && HiddenContentFilter.hidesText(property, value);
             if (TEXT_PROPERTIES.contains(property) && !dropped) {
                 boolean first = important.contains(property) || !declarations.containsKey(property) && important.contains("background");
                 text.put(property, new Declared(value, first));
@@ -811,6 +871,11 @@ final class HiddenStylesheetRules {
      * ({@code \61} is {@code a}) so an escaped class name cannot slip past.
      */
     static String readName(String text, int from, int[] end) {
+        return readIdentifier(text, from, end).toLowerCase(Locale.ROOT);
+    }
+
+    /** The same as written. */
+    static String readIdentifier(String text, int from, int[] end) {
         StringBuilder name = new StringBuilder();
         int i = from;
         while (i < text.length()) {
@@ -839,7 +904,7 @@ final class HiddenStylesheetRules {
             }
         }
         end[0] = i;
-        return name.toString().toLowerCase(Locale.ROOT);
+        return name.toString();
     }
 
     /**

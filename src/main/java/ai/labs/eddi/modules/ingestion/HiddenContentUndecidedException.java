@@ -5,9 +5,9 @@
 package ai.labs.eddi.modules.ingestion;
 
 /**
- * Telling a document's hidden text from its visible text took too long, so the
- * document is refused rather than passed on with hidden text in it. The message
- * never quotes the document.
+ * Telling a document's hidden text from its visible text took too much work, so
+ * the document is refused rather than passed on with hidden text in it. The
+ * message never quotes the document.
  */
 public class HiddenContentUndecidedException extends RuntimeException {
 

@@ -9,7 +9,6 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,8 +26,8 @@ import java.util.regex.Pattern;
  * One selector of a mail's style block, matched as a browser matches it: tags,
  * ids, classes, attributes, combinators, positions, {@code :is()},
  * {@code :where()}, {@code :not()} and the few other pseudo-classes that the
- * markup alone decides. Names are compared without case, as in the quirks mode
- * most mail is shown in.
+ * markup alone decides. Class names and ids are compared without case only in a
+ * document in quirks mode, as one without a doctype is.
  * <p>
  * A mail is looked at rather than used, so no element is hovered, focused or
  * visited. A selector with a part this class cannot judge ({@code :has()}, a
@@ -75,12 +73,16 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
     record Part(Compound compound, char combinator) {
     }
 
-    /** What one compound selector asks of an element; the names lower-case. */
+    /**
+     * What one compound selector asks of an element; class names and id lower-case
+     * in quirks mode.
+     */
     record Compound(String tag, String id, Set<String> classes, List<Condition> conditions) {
 
         boolean matches(Element element, Matching matching) {
             matching.tick();
-            if (tag != null && !tag.equals(element.normalName()) || id != null && !id.equals(element.id().toLowerCase(Locale.ROOT))
+            matching.tick(id == null ? 0 : element.id().length() / 16);
+            if (tag != null && !tag.equals(element.normalName()) || id != null && !id.equals(matching.id(element))
                     || !classes.isEmpty() && !matching.classes(element).containsAll(classes)) {
                 return false;
             }
@@ -109,6 +111,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
                 return element.hasAttr(name);
             }
             String actual = element.attr(name).toLowerCase(Locale.ROOT);
+            matching.tick(actual.length() / 16);
             return switch (operator) {
                 case '=' -> actual.equals(value);
                 case '|' -> actual.equals(value) || actual.startsWith(value + "-");
@@ -150,6 +153,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
                 matching.tick();
                 if (at.hasAttr(attribute)) {
                     String actual = at.attr(attribute).toLowerCase(Locale.ROOT);
+                    matching.tick(actual.length() / 16);
                     return actual.equals(value) || attribute.equals("lang") && actual.startsWith(value + "-");
                 }
             }
@@ -163,6 +167,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             @Override
             public boolean matches(Element element, Matching matching) {
                 for (Node child : element.childNodes()) {
+                    matching.tick();
                     if (!(child instanceof Comment)) {
                         return false;
                     }
@@ -206,46 +211,37 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
     record Place(List<Element> siblings, int index, int typeIndex, int[] typeTotal) {
     }
 
-    /**
-     * What matching one document has found out so far, and how long it has taken.
-     */
+    /** What matching one document has found out so far, and what it may cost. */
     static final class Matching {
 
-        /** The clock is read once per this many comparisons. */
-        private static final int TICKS_PER_CLOCK_READ = 4096;
-
-        private final LongSupplier nanoTime;
-        private final Duration limit;
-        private final long started;
-        private int ticks;
+        private final HtmlWork work;
+        private final boolean quirks;
         private final Map<Element, Set<String>> classes = new IdentityHashMap<>();
         private final Map<Element, Place> places = new IdentityHashMap<>();
 
-        Matching(LongSupplier nanoTime, Duration limit) {
-            this.nanoTime = nanoTime;
-            this.limit = limit;
-            this.started = nanoTime.getAsLong();
+        Matching(HtmlWork work, boolean quirks) {
+            this.work = work;
+            this.quirks = quirks;
         }
 
         void tick() {
-            if (++ticks % TICKS_PER_CLOCK_READ == 0) {
-                checkTime();
-            }
+            work.spend(1);
         }
 
-        void checkTime() {
-            if (nanoTime.getAsLong() - started > limit.toNanos()) {
-                throw new HiddenContentUndecidedException(
-                        "Matching the document against its style blocks took longer than " + limit.toSeconds() + " seconds.");
-            }
+        void tick(int steps) {
+            work.spend(steps);
         }
 
         Set<String> classes(Element element) {
             return classes.computeIfAbsent(element, e -> {
                 Set<String> names = new HashSet<>();
-                e.classNames().forEach(name -> names.add(name.toLowerCase(Locale.ROOT)));
+                e.classNames().forEach(name -> names.add(inCase(name, quirks)));
                 return names;
             });
+        }
+
+        String id(Element element) {
+            return inCase(element.id(), quirks);
         }
 
         Place place(Element element) {
@@ -307,20 +303,25 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         return element.parent() instanceof Document ? null : element.parent();
     }
 
+    /** A class name or an id as it is compared. */
+    private static String inCase(String name, boolean quirks) {
+        return quirks ? name.toLowerCase(Locale.ROOT) : name;
+    }
+
     /** The selectors of a list, each read by itself. */
-    static List<CssSelector> readList(String selectors) {
-        return readList(selectors, 0);
+    static List<CssSelector> readList(String selectors, boolean quirks) {
+        return readList(selectors, quirks, 0);
     }
 
-    private static List<CssSelector> readList(String selectors, int nesting) {
-        return HiddenStylesheetRules.splitTopLevel(selectors).stream().map(selector -> read(selector, nesting)).toList();
+    private static List<CssSelector> readList(String selectors, boolean quirks, int nesting) {
+        return HiddenStylesheetRules.splitTopLevel(selectors).stream().map(selector -> read(selector, quirks, nesting)).toList();
     }
 
-    private static CssSelector read(String selector, int nesting) {
+    private static CssSelector read(String selector, boolean quirks, int nesting) {
         if (nesting > MAX_NESTING) {
             return UNKNOWN;
         }
-        Reader reader = new Reader(selector.strip(), nesting);
+        Reader reader = new Reader(selector.strip(), quirks, nesting);
         List<Part> parts = new ArrayList<>();
         char combinator = 0;
         do {
@@ -346,6 +347,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
 
     private static final class Reader {
         private final String text;
+        private final boolean quirks;
         private final int nesting;
         private final int[] end = new int[1];
         private int at;
@@ -356,8 +358,9 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         /** Why {@link #compound()} returned nothing. */
         private CssSelector failure = UNKNOWN;
 
-        Reader(String text, int nesting) {
+        Reader(String text, boolean quirks, int nesting) {
             this.text = text;
+            this.quirks = quirks;
             this.nesting = nesting;
         }
 
@@ -392,12 +395,17 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
 
         /** An identifier, {@code null} when there is none here. */
         private String name() {
+            String name = identifier();
+            return name == null ? null : name.toLowerCase(Locale.ROOT);
+        }
+
+        private String identifier() {
             char first = at < text.length() ? text.charAt(at) : 0;
             char second = at + 1 < text.length() ? text.charAt(at + 1) : 0;
             if (Character.isDigit(first) || first == '-' && Character.isDigit(second)) {
                 return null;
             }
-            String name = HiddenStylesheetRules.readName(text, at, end);
+            String name = HiddenStylesheetRules.readIdentifier(text, at, end);
             at = end[0];
             return name.isEmpty() ? null : name;
         }
@@ -421,10 +429,11 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             while (at < text.length() && !Character.isWhitespace(text.charAt(at)) && ">+~".indexOf(text.charAt(at)) < 0) {
                 char c = text.charAt(at++);
                 if (c == '.' || c == '#') {
-                    String name = name();
+                    String name = identifier();
                     if (name == null) {
                         return null;
                     }
+                    name = inCase(name, quirks);
                     if (c == '.') {
                         names++;
                         classes.add(name);
@@ -551,7 +560,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         }
 
         private Condition anyOf(String argument, boolean where) {
-            List<CssSelector> all = readList(argument, nesting + 1);
+            List<CssSelector> all = readList(argument, quirks, nesting + 1);
             List<CssSelector> usable = all.stream().filter(CssSelector::isUsable).toList();
             partlyKnown |= all.stream().anyMatch(selector -> selector.verdict() == Verdict.UNKNOWN || selector.verdict() == Verdict.PARTLY_KNOWN);
             if (usable.isEmpty()) {
@@ -566,7 +575,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         }
 
         private Condition not(String argument) {
-            List<CssSelector> all = readList(argument, nesting + 1);
+            List<CssSelector> all = readList(argument, quirks, nesting + 1);
             if (all.stream().anyMatch(selector -> selector.verdict() == Verdict.UNKNOWN || selector.verdict() == Verdict.PARTLY_KNOWN)) {
                 return null;
             }

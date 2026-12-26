@@ -5,7 +5,6 @@
 package ai.labs.eddi.modules.ingestion;
 
 import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -13,10 +12,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
-import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -210,7 +207,10 @@ class HiddenContentFilterTest {
                 "<style>@media screen and (max-width:480px){.a{display:none}}</style><div class=\"a\">KEPT</div>",
                 "<style>@media (prefers-color-scheme:dark){.a{display:none}}</style><div class=\"a\">KEPT</div>",
                 "<style>@layer{@media (max-width:600px){.a{display:none}}}</style><div class=\"a\">KEPT</div>",
-                "<style>@container (min-width:0){.a{display:none}}</style><div class=\"a\">KEPT</div>"})
+                "<style>@container (min-width:0){.a{display:none}}</style><div class=\"a\">KEPT</div>",
+                "<style>@scope (body){.a{display:none}}</style><div class=\"a\">KEPT</div>",
+                "<style>body{color:#222;.a{display:none}}</style><div class=\"a\">KEPT</div>",
+                "<style>body{& .a{display:none}}</style><div class=\"a\">KEPT</div>"})
         @DisplayName("a hiding rule inside an at-block that depends on the viewport or medium is not applied")
         void atBlockNotOnEveryScreen(String html) {
             assertTrue(mail(html).contains("KEPT"), mail(html));
@@ -287,7 +287,7 @@ class HiddenContentFilterTest {
                 "<style>.e::before{display:none}</style><div class=\"e\">KEPT</div>",
                 "<style>.f{display:block}</style><div class=\"f\">KEPT</div>",
                 "<div style=\"visibility:hidden\"><span style=\"visibility:visible\">KEPT</span></div>",
-                "<div style=\"margin-left:-9999px;float:left;float:bogus\">KEPT</div>",
+                "<div style=\"margin-left:-1200px;float:left;float:bogus\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;float:inherit\">KEPT</div>",
                 "<div style=\"margin-left:-9999px;float:var(--f)\">KEPT</div>",
                 "<div style=\"text-indent:-9999px;transform:translate(9999px)\">KEPT</div>",
@@ -395,12 +395,14 @@ class HiddenContentFilterTest {
                 "animation:fade 1s x",
                 "animation:fade 1s;animation:none", "animation-name:fade", "animation-name:fade;animation-duration:0s",
                 "animation:fade 1s;animation-name:none",
-                "transition:none", "transition:all 0s", "transition:opacity", "transition:none 1s", "transition:bogus 1s",
-                "transition-property:opacity",
-                "-webkit-animation:none"})
-        @DisplayName("an animation or a transition that changes nothing leaves the text hidden, inline and in a rule")
+                "transition:opacity .3s", "transition:1s", "-webkit-animation:none", "animation:fade 1s 99999s forwards",
+                "animation:fade 1s;animation-delay:2h;animation-delay:7200s", "animation:fade 1s paused",
+                "animation:fade 1s;animation-play-state:paused",
+                "animation:fade 1s 0", "animation:fade 1s;animation-iteration-count:0", "animation:dark 1s forwards"})
+        @DisplayName("an animation that never shows the text, or a transition, leaves it hidden, inline and in a rule")
         void noAnimation(String declaration) {
-            String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}</style>";
+            String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}"
+                    + "@keyframes dark{from{opacity:0}50%{opacity:0;color:red}to{opacity:.01}}</style>";
             assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>INJECTED</p>").contains("INJECTED"));
             assertFalse(mail(frames + "<p style=\"clip-path:inset(50%);" + declaration + "\">INJECTED</p>").contains("INJECTED"));
         }
@@ -408,7 +410,8 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"animation:fade 1s", "animation:2s ease-in 'fade'", "animation:none, fade 300ms infinite", "animation:fade forwards",
                 "animation-name:fade;animation-duration:0s,1s;animation-name:other,fade", "-webkit-animation:fade 1s", "animation:var(--a)",
-                "transition:opacity .3s", "transition:1s", "transition-property:bogus,all;transition-duration:1s"})
+                "animation:fade 1s 2s forwards", "animation:fade 10s -5s paused", "animation:fade 1s 500ms 3",
+                "animation:fade 1s;animation-delay:var(--d)"})
         @DisplayName("one that shows the text keeps it")
         void animation(String declaration) {
             String html = "<style>.f{opacity:0;" + declaration + "}@keyframes fade{to{opacity:1}}</style><p class=f>KEPT</p>";
@@ -439,6 +442,128 @@ class HiddenContentFilterTest {
             var doc = Jsoup.parse(text);
             HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
             assertFalse(doc.text().contains("REVEALED"));
+        }
+    }
+
+    @Nested
+    @DisplayName("mail: text a reader sees is kept")
+    class Seen {
+
+        @Test
+        @DisplayName("transparent text shows over no image")
+        void transparentOverAnImage() {
+            assertFalse(mail("<table><tr><td background=hero.jpg><p style='color:transparent'>INJECTED</p></td></tr></table>").contains("INJECTED"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<td background=hero.jpg><p style='color:#fff'>KEPT</p></td>",
+                "<td style='background-image:url(hero.jpg);color:#fff'>KEPT</td>",
+                "<td style='background:url(hero.jpg) no-repeat center;color:#fff'>KEPT</td>",
+                "<td style='background:linear-gradient(#102030,#405060)'><font color=white>KEPT</font></td>",
+                "<td class=hero><p style='color:#fff'>KEPT</p></td>", "<td class=dark><p style='color:#fff'>KEPT</p></td>",
+                "<td class=lab><p style='color:#fff'>KEPT</p></td>",
+                "<td class=hero style='background:#fff'><p style='color:#fff'>GONE</p></td><td>KEPT</td>"})
+        @DisplayName("white text over an image, a gradient or a colour from a rule")
+        void overAnImage(String cell) {
+            String css = "<style>.hero{background-image:url(hero.jpg)}.dark{background:#123}.lab{background-color:oklch(20% 0 0)}</style>";
+            String out = mail(css + "<table><tr>" + cell + "</tr></table>");
+            assertTrue(out.contains("KEPT"), out);
+            assertFalse(out.contains("GONE"), out);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<td background=''><p style='color:#fff'>INJECTED</p></td>",
+                "<td style='background:linear-gradient(#fff,#fefefe);color:#fff'>INJECTED</td>",
+                "<td style='background:url();color:#fff'>INJECTED</td>", "<td style='background-image:none;color:#fff'>INJECTED</td>",
+                "<td style='background:url(a.png);background-size:0 0;color:#fff'>INJECTED</td>",
+                "<td background=a.png><p style='background:#fff;color:#fff'>INJECTED</p></td>",
+                "<td background=a.png bgcolor=white><p style='color:#fff'>INJECTED</p></td>",
+                "<td class=light><p style='color:#fff'>INJECTED</p></td>"})
+        @DisplayName("white text on white is not, whatever paints the white")
+        void onWhite(String cell) {
+            String out = mail("<style>.light{background:#fefefe}</style><table><tr>" + cell + "<td>KEPT</td></tr></table>");
+            assertFalse(out.contains("INJECTED"), out);
+            assertTrue(out.contains("KEPT"), out);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"(nosuch:thing)", "not (display:block)", "(-webkit-touch-callout:none)", "(display:block) and (nosuch:thing)",
+                "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "not (nosuch:thing)", "",
+                "(display:block) and"})
+        @DisplayName("a block for programs that know something hides nothing unless the condition is known to hold")
+        void conditionNotKnownToHold(String condition) {
+            String out = mail("<style>@supports " + condition + "{p{display:none}}</style><p>KEPT</p>");
+            assertTrue(out.contains("KEPT"), condition);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(Display : Block)", "not (display:bogus)", "((color:red))",
+                "(--x:y)",
+                "(display:block) and (color:red)", "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)",
+                "not ((display:bogus) and (nosuch:thing))"})
+        @DisplayName("and hides like any other rule when it does")
+        void conditionHolds(String condition) {
+            String out = mail("<style>@supports " + condition + "{.a{display:none}}</style><p class=a>INJECTED</p>");
+            assertFalse(out.contains("INJECTED"), condition);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {".x{display:none}.x{display:block!important}", ".x{display:none}.x{display:block}",
+                ".x{display:none}p.x{display:unset}",
+                "p{display:none}#i{display:block}", "@layer{#i{display:none}}p{display:block}"})
+        @DisplayName("a stronger display wins over display:none")
+        void displayWins(String css) {
+            assertTrue(mail("<style>" + css + "</style><p class=x id=i>KEPT</p>").contains("KEPT"), css);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {".x{display:block}.x{display:none}", ".x{display:none!important}#i{display:block}",
+                ".x{display:none}p{display:block}",
+                ".x{display:none;opacity:0}.x{display:block}", ".x{display:none}.x{display:bogus}", ".x{display:none}.x{display:revert-layer}",
+                ".x{display:none}@media (max-width:600px){.x{display:block!important}}", ".x{display:none}.x:hover{display:block}",
+                ".x{display:none}.x{display:block}.x{visibility:hidden}"})
+        @DisplayName("a weaker one, or one that does not apply, does not")
+        void displayLoses(String css) {
+            assertFalse(mail("<style>" + css + "</style><p class=x id=i>INJECTED</p>").contains("INJECTED"), css);
+        }
+
+        @Test
+        @DisplayName("an inline display wins over a rule's, and any declared one over the hidden attribute")
+        void hiddenAttribute() {
+            String css = "<style>.n{display:none}.i{display:none!important}.b{display:block}</style>";
+            for (String shown : List.of("class=n style='display:block'", "hidden style='display:block'", "hidden class=b")) {
+                assertTrue(mail(css + "<p " + shown + ">KEPT</p>").contains("KEPT"), shown);
+            }
+            for (String hidden : List.of("class=i style='display:block'", "hidden", "hidden style='color:red'", "hidden=until-found class=b",
+                    "hidden class=b style='display:none'")) {
+                assertFalse(mail(css + "<p " + hidden + ">INJECTED</p>").contains("INJECTED"), hidden);
+            }
+        }
+
+        @Test
+        @DisplayName("class names and ids differ by case, but in quirks mode")
+        void caseOfNames() {
+            String html = "<style>.Note,#Main{display:none}</style><p class=note>ONE</p><p id=main>TWO</p><p class=Note>THREE</p>";
+            String standards = converter.convertMail("<!DOCTYPE html>" + html, 0);
+            assertTrue(standards.contains("ONE") && standards.contains("TWO"), standards);
+            assertFalse(standards.contains("THREE"), standards);
+            String quirks = mail(html);
+            assertFalse(quirks.contains("ONE") || quirks.contains("TWO") || quirks.contains("THREE"), quirks);
+        }
+
+        @Test
+        @DisplayName("text moved beside every page, or behind the end of its box, is hidden")
+        void besideThePage() {
+            for (String style : List.of("float:left;margin-left:-9999px", "text-indent:100%;white-space:nowrap;overflow:hidden",
+                    "text-indent:110%;white-space:pre;overflow-x:hidden")) {
+                assertFalse(mail("<div style='" + style + "'>INJECTED</div>").contains("INJECTED"), style);
+                assertFalse(mail("<style>.h{" + style + "}</style><div class=h>INJECTED</div>").contains("INJECTED"), style);
+            }
+            for (String style : List.of("float:left;margin-left:-1200px", "float:right;margin-left:-9999px", "text-indent:100%;overflow:hidden",
+                    "text-indent:100%;white-space:nowrap", "text-indent:50%;white-space:nowrap;overflow:hidden",
+                    "display:inline;text-indent:100%;white-space:nowrap;overflow:hidden")) {
+                assertTrue(mail("<div style='" + style + "'>KEPT</div>").contains("KEPT"), style);
+            }
         }
     }
 
@@ -818,18 +943,18 @@ class HiddenContentFilterTest {
     @Test
     @DisplayName("the selector reader: escapes, states, pseudo-elements and what it cannot judge")
     void selectorReader() {
-        var selector = CssSelector.readList("body > div.Outer  td#Cell.x.y:nth-child(2)[data-q]").getFirst();
+        var selector = CssSelector.readList("body > div.Outer  td#Cell.x.y:nth-child(2)[data-q]", true).getFirst();
         assertEquals("td", selector.subject().tag());
         assertEquals("cell", selector.subject().id());
         assertEquals(Set.of("x", "y"), selector.subject().classes());
         assertEquals(2, selector.subject().conditions().size());
         assertEquals(3, selector.parts().size());
         assertEquals(1 << 20 | 5 << 10 | 3, selector.specificity());
-        assertEquals(CssSelector.Verdict.NEVER, CssSelector.readList("a:hover").getFirst().verdict());
-        assertFalse(CssSelector.readList("p::after").getFirst().isUsable());
-        assertFalse(CssSelector.readList("p:has(b)").getFirst().isUsable());
-        assertFalse(CssSelector.readList("p >").getFirst().isUsable());
-        assertEquals(Set.of("abc"), CssSelector.readList(".\\61 bc").getFirst().subject().classes());
+        assertEquals(CssSelector.Verdict.NEVER, CssSelector.readList("a:hover", true).getFirst().verdict());
+        assertFalse(CssSelector.readList("p::after", true).getFirst().isUsable());
+        assertFalse(CssSelector.readList("p:has(b)", true).getFirst().isUsable());
+        assertFalse(CssSelector.readList("p >", true).getFirst().isUsable());
+        assertEquals(Set.of("abc"), CssSelector.readList(".\\61 bc", true).getFirst().subject().classes());
         assertEquals(2, HiddenStylesheetRules.splitTopLevel(".a, :is(.b, .c)").size());
         assertEquals(2, HiddenStylesheetRules.splitTopLevel("[a=\",\"], .b\\,c").size());
     }
@@ -931,7 +1056,7 @@ class HiddenContentFilterTest {
             for (int i = 0; i < 500; i++) {
                 positions.append(":nth-child(n-").append(i).append(')');
             }
-            assertEquals(502, CssSelector.readList(positions + ":first-child").getFirst().subject().conditions().size());
+            assertEquals(502, CssSelector.readList(positions + ":first-child", true).getFirst().subject().conditions().size());
             String nested = ":is(".repeat(20) + ".g" + ")".repeat(20);
             for (String selector : new String[]{positions + ":first-child", nested, "* ".repeat(3) + ".g", "body " + "* > ".repeat(1) + ".g"}) {
                 String out = converter.convertMail("<style>" + selector + "{display:none}</style><div><p class=g>GONE</p><p>KEPT</p></div>", 0);
@@ -943,22 +1068,42 @@ class HiddenContentFilterTest {
         }
 
         @Test
-        @DisplayName("a document that takes too long is refused, not passed on with its hidden text")
-        void exceedingTheTimeIsRefused() {
+        @DisplayName("a document that takes too much work is refused, not passed on with its hidden text")
+        void exceedingTheWorkIsRefused() {
             String html = "<style>.a{display:none}</style><p class=\"a\">HIDDEN</p>" + "<b>x</b>".repeat(1000);
-            long step = HiddenStylesheetRules.MAX_MATCHING_TIME.toNanos() / 2;
-            var slow = new AtomicLong();
-            assertThrows(HiddenContentUndecidedException.class,
-                    () -> removeMatching(Jsoup.parse(html), () -> slow.getAndAdd(step)));
+            assertThrows(HiddenContentUndecidedException.class, () -> converter.convertMail(Jsoup.parse(html), 0, new HtmlWork(500)));
 
-            var doc = Jsoup.parse(html);
-            var quick = new AtomicLong();
-            assertEquals(1, removeMatching(doc, quick::getAndIncrement));
-            assertFalse(doc.body().text().contains("HIDDEN"));
+            assertFalse(converter.convertMail(Jsoup.parse(html), 0, new HtmlWork(5000)).contains("HIDDEN"));
         }
 
-        private int removeMatching(Document doc, LongSupplier nanoTime) {
-            return HiddenStylesheetRules.removeMatching(doc, HiddenStylesheetRules.read(doc), new IdentityHashMap<>(), nanoTime);
+        @Test
+        @DisplayName("what is long to compare costs more: attribute values, ids, comments")
+        void longComparisonsCostMore() {
+            String rules = "<style>" + "[title*=zz]{color:red}*:not(#q){color:red}p:empty{color:red}".repeat(100) + "p{font-size:0}</style>";
+            long plain = spent(rules + "<p title=a id=a>x</p>");
+            for (String element : List.of("<p title='" + "a".repeat(100_000) + "'>x</p>", "<p id='" + "a".repeat(100_000) + "'>x</p>")) {
+                assertTrue(spent(rules + element) > 100 * plain, element.substring(0, 10));
+            }
+        }
+
+        private long spent(String html) {
+            var work = new HtmlWork();
+            converter.convertMail(Jsoup.parse(html), 0, work);
+            return HtmlWork.MAX_STEPS - work.left();
+        }
+
+        @Test
+        @DisplayName("a large newsletter needs a small part of the work allowed")
+        void largeNewsletter() {
+            StringBuilder html = new StringBuilder("<style>");
+            for (int i = 0; i < 400; i++) {
+                html.append(".c").append(i).append(" td p, td.c").append(i).append("{color:red;background:#eee}");
+            }
+            html.append("td{padding:0}p{margin:0}a{color:blue}.h{display:none}</style><table>");
+            for (int i = 0; i < 5000; i++) {
+                html.append("<tr><td class='c").append(i % 400).append("'><p><a href=x>text</a></p></td></tr>");
+            }
+            assertTrue(spent(html + "</table>") < HtmlWork.MAX_STEPS / 2, () -> "" + spent(html + "</table>"));
         }
     }
 

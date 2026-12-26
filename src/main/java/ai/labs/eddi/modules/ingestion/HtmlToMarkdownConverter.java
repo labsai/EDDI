@@ -212,15 +212,18 @@ public class HtmlToMarkdownConverter {
         if (html == null || html.isBlank()) {
             return "";
         }
-        return convertMail(Jsoup.parse(html), maxLength);
+        return convertMail(Jsoup.parse(html), maxLength, new HtmlWork());
     }
 
     /**
      * {@link #convertMail(String, int)} on an already parsed document, which it
      * modifies.
+     *
+     * @param work
+     *            what is left for all HTML of the mail together
      */
-    public String convertMail(Document doc, int maxLength) {
-        HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.MAIL);
+    public String convertMail(Document doc, int maxLength, HtmlWork work) {
+        HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.MAIL, work);
         return convertDocument(doc, null, maxLength, false);
     }
 
