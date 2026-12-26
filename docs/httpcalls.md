@@ -424,13 +424,15 @@ default `true`). What is done depends on the `contentType` (or a literal
 | JSON: `application/json`, `text/json`, any `+json` | JSON-escaped and checked, as described below |
 | Form: `application/x-www-form-urlencoded` | Percent-encoded. `Tom & Jerry` or `50% off` reaches the receiver as exactly that text. Do not ask the model to encode values itself; they would be encoded twice |
 | XML: `application/xml`, `text/xml`, any `+xml` | Written with XML entities, so text and quoted attribute values arrive unchanged. A control character XML cannot carry is refused |
-| `multipart/*` | Sent as it is. Refused when it contains the part delimiter, or a line break or quote in a value that a part's header lines print (any line break when the content type names no `boundary`). With `filename="{file.name}"` only `name` is held to the header rule; `{file.content}` below it may have both. A header read that is not a plain path (`{file.get('name')}`) holds the whole argument to it; deploying the agent logs a warning |
+| `multipart/*` | Sent as it is. Refused when it contains the part delimiter, or a line break or quote in a value that a part's header lines print (any line break when the content type names no `boundary`). With `filename="{file.name}"` only `name` is held to the header rule; `{file.content}` below it may have both. A header read that is not a plain path (`{file.get('name')}`) holds the whole argument to it; deploying the agent logs a warning. Where the parts of an `{#if}`, `{#when}` or loop end differently, the stricter place counts. References are handled after this check: a `${vars:…}` in the text is still replaced by the variable's value, and a call is refused when a value brings in a credential reference the template does not have |
 | Anything else (`text/plain`, `application/x-ndjson`, …) | Sent as it is; deploying the agent logs a warning naming the argument |
 
 A body that is a single `{variable}` is the model's own document and is not
 touched. In an XML body, an argument used as an element or attribute name, in
 an unquoted position, inside CDATA or inside a comment is not covered: put it
-in an element's text or a quoted attribute. In a form or XML body a template
+in an element's text or a quoted attribute. CDATA does not decode entities, so
+`Tom & Jerry` would arrive there as `Tom &amp; Jerry`; deploying the agent logs a
+warning. In a form or XML body a template
 that compares, cuts or base64-encodes an argument (`{#if q == 'a b'}`) sees the
 encoded text; `{json:serialize(q)}`, also of a field, a loop variable or a
 `{#let}`, is the JSON of the original value, encoded as a whole. Set `escapeToolArguments: false` on a call that needs the

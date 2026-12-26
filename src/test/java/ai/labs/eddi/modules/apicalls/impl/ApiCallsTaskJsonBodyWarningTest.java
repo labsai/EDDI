@@ -164,6 +164,39 @@ class ApiCallsTaskJsonBodyWarningTest {
     }
 
     @Test
+    @DisplayName("an argument in a CDATA section is named; element text, attributes and comments are not")
+    void argumentsInCdata() {
+        for (String cdata : List.of("<r><![CDATA[{q}]]></r>", "<r><!-- a --><a>{q}</a><![CDATA[x {q} y]]></r>",
+                "<r><![CDATA[{#if q}{q}{/if}]]></r>")) {
+            var warnings = warningsOf(toolCall(XML, cdata));
+            assertEquals(1, warnings.size(), cdata + warnings);
+            assertTrue(warnings.getFirst().contains("{q} stands in a CDATA section"), warnings.getFirst());
+        }
+        assertTrue(warningsOf(toolCall(XML, "<r>{#let v=q}<![CDATA[{v}]]>{/let}</r>")).getFirst().contains("{v} stands in a CDATA section"));
+        for (String quiet : List.of("<r>{q}</r>", "<r a=\"{q}\"/>", "<r><![CDATA[fixed]]>{q}</r>", "<r><![CDATA[{properties.x}]]></r>",
+                "<r><!-- <![CDATA[ -->{q}</r>")) {
+            assertEquals(List.of(), warningsOf(toolCall(XML, quiet)), quiet);
+        }
+    }
+
+    @Test
+    @DisplayName("a computed read of an argument's property inside a with is named; plain reads and other data are not")
+    void propertiesInsideWith() {
+        for (String body : List.of("v={#with q}{str:upper(name)}{/with}", "v={#with q}{name.trim()}{/with}",
+                "v={#with q}{#let n=name}{str:upper(n)}{/let}{/with}",
+                "v={#with q}{#with address}{str:upper(city)}{/with}{/with}", "v={#with q}{#for t in tags}{str:upper(t)}{/for}{/with}",
+                "v={#with q}{#if name == 'a b'}x{/if}{/with}")) {
+            assertEquals(1, warningsOf(toolCall(FORM, body)).size(), body);
+        }
+        for (String quiet : List.of("v={#with q}{name}{/with}", "v={#with q}{name}{/with}&w={str:upper(other)}",
+                "v={#with q}{name}{/}&w={str:upper(other)}",
+                "v={#with q}{str:upper(properties.x)}{str:upper('name')}{/with}", "v={#with properties}{str:upper(name)}{/with}",
+                "v={#with q}{#let n='a'}{str:upper(n)}{/let}{/with}", "v={#with q}{#if name}{name}{/if}{/with}")) {
+            assertEquals(List.of(), warningsOf(toolCall(FORM, quiet)), quiet);
+        }
+    }
+
+    @Test
     @DisplayName("the item of a forEach counts under the name the run binds it to, the default included")
     void forEachItemIsNamed() {
         for (String name : new String[]{null, " ", "item", " item "}) {

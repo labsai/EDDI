@@ -466,7 +466,7 @@ public final class ToolArgumentBodyEscaper {
         if (names.isEmpty()) {
             return null;
         }
-        String multipartBoundary = kind == BodyKind.MULTIPART ? multipartBoundary(effectiveContentType(request)) : null;
+        String multipartBoundary = kind == BodyKind.MULTIPART ? multipartBoundary(request) : null;
         return new Guard(bodyGuarded ? body : null, kind, multipartBoundary, Set.copyOf(names), Map.copyOf(typedValues), null);
     }
 
@@ -476,8 +476,8 @@ public final class ToolArgumentBodyEscaper {
     }
 
     /** The {@code boundary} parameter of a multipart content type, or null. */
-    private static String multipartBoundary(String contentType) {
-        Matcher parameter = MULTIPART_BOUNDARY.matcher(contentType);
+    static String multipartBoundary(Request request) {
+        Matcher parameter = MULTIPART_BOUNDARY.matcher(effectiveContentType(request));
         if (!parameter.find()) {
             return null;
         }
@@ -721,7 +721,7 @@ public final class ToolArgumentBodyEscaper {
         private EncodedBodyTemplate template() {
             EncodedBodyTemplate read = template;
             if (read == null) {
-                read = new EncodedBodyTemplate(body, names);
+                read = new EncodedBodyTemplate(body, names, boundary);
                 template = read;
             }
             return read;
@@ -998,8 +998,10 @@ public final class ToolArgumentBodyEscaper {
      * @param asFields
      *            stand where a form field's name is expected, so the argument is
      *            one encoded name and adds no {@code key=value} part
+     * @param inCdata
+     *            expressions in a CDATA section, where XML entities are not decoded
      */
-    record EncodedReads(List<String> transformed, List<String> asFields) {
+    record EncodedReads(List<String> transformed, List<String> asFields, List<String> inCdata) {
     }
 
     /**
@@ -1011,8 +1013,10 @@ public final class ToolArgumentBodyEscaper {
     static EncodedReads encodedReads(String body, Set<String> argumentNames, boolean form) {
         Set<String> transformed = new LinkedHashSet<>();
         Set<String> asFields = new LinkedHashSet<>();
-        // An alias of an argument holds the encoded text as well.
-        Set<String> names = new HashSet<>(argumentNames);
+        Set<String> inCdata = new LinkedHashSet<>();
+        var scan = new ArgumentScan(argumentNames);
+        // What the CDATA section or comment around the place read now ends with.
+        String xmlEnd = null;
         Matcher reference = REFERENCE_OPENER.matcher(body);
         boolean inFieldName = form;
         for (int i = 0; i < body.length(); i++) {
@@ -1022,6 +1026,13 @@ public final class ToolArgumentBodyEscaper {
                 // an escaped brace, or a ${ns:…} reference, which is not an expression
                 i++;
                 continue;
+            }
+            if (!form && c != '{') {
+                if (xmlEnd == null) {
+                    xmlEnd = body.startsWith("<![CDATA[", i) ? "]]>" : body.startsWith("<!--", i) ? "-->" : null;
+                } else if (body.startsWith(xmlEnd, i)) {
+                    xmlEnd = null;
+                }
             }
             if (c != '{') {
                 inFieldName = form && (c == '&' || c != '=' && inFieldName);
@@ -1043,61 +1054,133 @@ public final class ToolArgumentBodyEscaper {
             String tag = body.substring(i + 1, end).trim();
             i = end;
             if (section) {
-                if (sectionTransforms(tag.substring(1).trim(), names)) {
+                if (scan.openSection(tag.substring(1).trim())) {
                     transformed.add(namedConstruct(tag));
                 }
-            } else if (next != '/' && mentionsAny(withoutLiterals(tag), names, new ArrayDeque<>())) {
+            } else if (next == '/') {
+                scan.closeSection(tag.substring(1).trim());
+            } else if (scan.readsArgument(tag)) {
                 if (!PLAIN_OUTPUT.matcher(tag).matches() && !PLAIN_SERIALIZE.matcher("{" + tag + "}").matches()) {
                     transformed.add(namedConstruct(tag));
                 } else if (inFieldName) {
                     asFields.add(namedConstruct(tag));
+                } else if ("]]>".equals(xmlEnd)) {
+                    inCdata.add(namedConstruct(tag));
                 }
             }
         }
-        return new EncodedReads(List.copyOf(transformed), List.copyOf(asFields));
+        return new EncodedReads(List.copyOf(transformed), List.copyOf(asFields), List.copyOf(inCdata));
     }
 
-    /**
-     * Whether a section tag computes with an argument instead of only testing its
-     * presence or walking it. The names it binds to an argument join {@code names}.
-     */
-    private static boolean sectionTransforms(String content, Set<String> names) {
-        String sectionName = leadingIdentifier(content);
-        String params = content.substring(sectionName.length()).trim();
-        if (!mentionsAny(withoutLiterals(readPart(sectionName, params)), names, new ArrayDeque<>())) {
-            return false;
+    /** What the names in a template mean while {@link #encodedReads} walks it. */
+    private static final class ArgumentScan {
+        /** Template data that is not an argument, nor a property of one. */
+        private static final Set<String> DATA_ROOTS = Set.of("properties", "context", "memory", "snippets", "vars", "userInfo",
+                "conversationInfo", "conversationLog");
+        private static final Set<String> WORDS = Set.of("true", "false", "null", "and", "or", "eq", "ne", "gt", "ge", "lt", "le", "is",
+                "in", "ni", "if");
+
+        /**
+         * An open section; {@code locals}: names it binds to something else than an
+         * argument.
+         */
+        private record Open(String section, boolean withArgument, Set<String> locals) {
         }
-        switch (sectionName) {
-            case "for", "each" -> {
-                if (!PLAIN_PATH.matcher(readPart(sectionName, params).trim()).matches()) {
-                    return true;
-                }
-                names.add("each".equals(sectionName) ? "it" : leadingIdentifier(params));
+
+        /** The arguments and their aliases: an alias holds the encoded text as well. */
+        private final Set<String> names;
+        private final Deque<Open> open = new ArrayDeque<>();
+
+        ArgumentScan(Set<String> argumentNames) {
+            names = new HashSet<>(argumentNames);
+        }
+
+        boolean readsArgument(String expression) {
+            String text = withoutLiterals(expression);
+            return mentionsAny(text, names, new ArrayDeque<>()) || readsScopedProperty(text);
+        }
+
+        /**
+         * Whether {@code text} reads a name that a {@code {#with argument}} around it
+         * can resolve to a property of the argument.
+         */
+        private boolean readsScopedProperty(String text) {
+            if (open.stream().noneMatch(Open::withArgument)) {
                 return false;
             }
-            case "let", "set" -> {
-                boolean computes = false;
-                for (String assignment : splitParams(params)) {
-                    int eq = assignment.indexOf('=');
-                    String value = assignment.substring(eq + 1);
-                    if (eq > 0 && mentionsAny(withoutLiterals(value), names, new ArrayDeque<>())) {
-                        computes |= !PLAIN_OUTPUT.matcher(value).matches();
-                        names.add(leadingIdentifier(assignment));
+            for (int i = 0; i < text.length(); i++) {
+                if (!isIdentifierPart(text.charAt(i))) {
+                    continue;
+                }
+                int start = i;
+                while (i < text.length() && isIdentifierPart(text.charAt(i))) {
+                    i++;
+                }
+                char before = start == 0 ? 0 : text.charAt(start - 1);
+                char after = i < text.length() ? text.charAt(i) : 0;
+                String word = text.substring(start, i);
+                if (before != '.' && before != ':' && after != ':' && after != '(' && !Character.isDigit(word.charAt(0))
+                        && !WORDS.contains(word) && !DATA_ROOTS.contains(word)
+                        && open.stream().noneMatch(section -> section.locals().contains(word))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Reads a section tag. Whether it computes with an argument instead of only
+         * testing its presence or walking it.
+         */
+        boolean openSection(String content) {
+            String section = leadingIdentifier(content);
+            String params = content.substring(section.length()).trim();
+            String source = readPart(section, params);
+            boolean reads = readsArgument(source);
+            boolean transforms = false;
+            Set<String> locals = new HashSet<>();
+            switch (section) {
+                case "for", "each" -> {
+                    bind("each".equals(section) ? "it" : leadingIdentifier(params), reads, locals);
+                    transforms = reads && !PLAIN_PATH.matcher(source.trim()).matches();
+                }
+                case "let", "set" -> {
+                    for (String assignment : splitParams(params)) {
+                        int eq = assignment.indexOf('=');
+                        if (eq > 0) {
+                            String value = assignment.substring(eq + 1);
+                            boolean readsHere = readsArgument(value);
+                            bind(leadingIdentifier(assignment), readsHere, locals);
+                            transforms |= readsHere && !PLAIN_OUTPUT.matcher(value).matches();
+                        }
                     }
                 }
-                return computes;
+                case "with" -> transforms = reads && !PLAIN_PATH.matcher(params).matches();
+                case "if" -> transforms = reads && !testsPresenceOnly(params);
+                case "else" -> transforms = reads && !testsPresenceOnly(params.startsWith("if ") ? params.substring(3) : params);
+                default -> transforms = reads;
             }
-            case "with" -> {
-                return !PLAIN_PATH.matcher(params).matches();
+            if (!BLOCK_LABELS.contains(section) && !params.endsWith("/")) {
+                open.push(new Open(section, reads && "with".equals(section), locals));
             }
-            case "if" -> {
-                return !testsPresenceOnly(params);
+            return transforms;
+        }
+
+        private void bind(String name, boolean toArgument, Set<String> locals) {
+            if (toArgument) {
+                names.add(name);
+            } else {
+                locals.add(name);
             }
-            case "else" -> {
-                return !testsPresenceOnly(params.startsWith("if ") ? params.substring(3) : params);
-            }
-            default -> {
-                return true;
+        }
+
+        void closeSection(String section) {
+            if (section.isEmpty()) {
+                open.poll();
+            } else if (open.stream().anyMatch(candidate -> candidate.section().equals(section))) {
+                while (!open.pop().section().equals(section)) {
+                    // a section left open inside the one that is closed
+                }
             }
         }
     }

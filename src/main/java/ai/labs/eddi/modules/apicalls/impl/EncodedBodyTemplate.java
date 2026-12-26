@@ -13,6 +13,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntPredicate;
+import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 
 /**
@@ -32,7 +34,6 @@ final class EncodedBodyTemplate {
     private static final String EVERY = "\0";
     /** Reads of a map that give its entries rather than one of its values. */
     private static final Set<String> MAP_VIEWS = Set.of("this", "keys", "keySet", "values", "entrySet", "get", "getOrDefault");
-    private static final Set<String> CONDITIONS = Set.of("if", "when", "switch");
 
     /** Where an expression reads: an argument and the path below it. */
     private record Read(String argument, List<String> path) {
@@ -53,24 +54,124 @@ final class EncodedBodyTemplate {
         final Map<String, Set<Read>> locals = new HashMap<>();
         /** What a {@code with} makes the current object, else null. */
         Set<Read> with;
-        final boolean startsInHeader;
-        /** Whether an alternative closed so far ended in a header. */
-        boolean endedInHeader;
+        /**
+         * The {@link LineStates} each alternative starts in, before a loop's first
+         * pass.
+         */
+        final int before;
+        /** The same with those a loop's pass can end in: where its next pass starts. */
+        int entry;
+        /** Where the alternatives closed so far can end. */
+        int ends;
+        /** Whether one of the alternatives, or a loop's else, is always taken. */
         boolean hasDefault;
+        /** Whether what is read now is a loop's body rather than its else. */
+        boolean inLoopBody;
+        /** Where the section's content starts, in the body and in the rewritten one. */
+        int bodyStart;
+        int rewrittenStart;
 
-        Scope(String section, boolean startsInHeader) {
+        Scope(String section, int before) {
             this.section = section;
-            this.startsInHeader = startsInHeader;
+            this.before = before;
+            this.entry = before;
+            this.inLoopBody = "for".equals(section) || "each".equals(section);
         }
 
-        boolean loop() {
-            return "for".equals(section) || "each".equals(section);
+        /** Whether what the section holds may be left out. */
+        boolean optional() {
+            return !"let".equals(section) && !"set".equals(section) && !"with".equals(section);
         }
 
-        boolean branching() {
-            return loop() || CONDITIONS.contains(section);
+        boolean choosesOneCase() {
+            return "when".equals(section) || "switch".equals(section);
         }
     }
+
+    /**
+     * Where in a line, and whether among a part's header lines, the text read next
+     * can stand. Alternatives of a section can end differently, so this is a set,
+     * one bit for each state; a value counts as printed in a header line when one
+     * of them is.
+     */
+    private static final class LineStates {
+        private static final int HEADER = 1;
+        private static final int AFTER_CARRIAGE_RETURN = 2;
+        /** Only whitespace so far in this line. */
+        private static final int BLANK = 4;
+        /**
+         * Times the number of dashes the line starts with; {@link #NO_DELIMITER}: other
+         * text.
+         */
+        private static final int DASH = 8;
+        private static final int NO_DELIMITER = 2;
+        private static final int COUNT = 24;
+        static final int ALL = (1 << COUNT) - 1;
+        static final int START = 1 << BLANK;
+
+        private static int each(int states, IntUnaryOperator change) {
+            int changed = 0;
+            for (int left = states; left != 0; left &= left - 1) {
+                changed |= 1 << change.applyAsInt(Integer.numberOfTrailingZeros(left));
+            }
+            return changed;
+        }
+
+        static boolean anyInHeader(int states) {
+            for (int left = states; left != 0; left &= left - 1) {
+                if ((Integer.numberOfTrailingZeros(left) & HEADER) != 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * After {@code c}. A part's header lines run from its delimiter line to the
+         * first empty line.
+         */
+        static int after(int states, char c) {
+            return each(states, state -> after1(state, c));
+        }
+
+        private static int after1(int state, char c) {
+            int header = state & HEADER;
+            boolean blank = (state & BLANK) != 0;
+            if (c == '\r' || c == '\n') {
+                boolean second = c == '\n' && (state & AFTER_CARRIAGE_RETURN) != 0;
+                int kept = second ? state & ~AFTER_CARRIAGE_RETURN : (blank ? 0 : header) | BLANK;
+                return kept | (c == '\r' ? AFTER_CARRIAGE_RETURN : 0);
+            }
+            int dashes = state / DASH;
+            if (dashes != NO_DELIMITER) {
+                dashes = c == '-' ? dashes + 1 : NO_DELIMITER;
+                if (c == '-' && dashes == NO_DELIMITER) {
+                    header = HEADER;
+                }
+            }
+            return header | (blank && Character.isWhitespace(c) ? BLANK : 0) | dashes * DASH;
+        }
+
+        /**
+         * After a tag: a line that holds only sections is not an empty line, Qute
+         * removes it.
+         */
+        static int afterTag(int states) {
+            return each(states, state -> state & ~(BLANK | AFTER_CARRIAGE_RETURN));
+        }
+
+        /**
+         * After a printed value. When the text that follows continues a delimiter, the
+         * value may also be empty, and that text start the line.
+         */
+        static int afterOutput(int states, IntPredicate delimiterFollows) {
+            return each(states, state -> state % DASH | NO_DELIMITER * DASH)
+                    | each(states, state -> delimiterFollows.test(state / DASH) ? state : state % DASH | NO_DELIMITER * DASH);
+        }
+    }
+
+    /** Loop bodies read again before every loop is taken to start anywhere. */
+    private static final int MAX_REREADS = 1000;
 
     private final Set<String> names;
     private final StringBuilder rewritten;
@@ -83,16 +184,25 @@ final class EncodedBodyTemplate {
     private final Map<String, Boolean> serialized = new LinkedHashMap<>();
     private final Deque<Scope> scopes = new ArrayDeque<>();
 
-    // The state of the line being read.
-    private boolean header;
-    private int dashes;
-    private boolean blank = true;
-    private boolean afterCarriageReturn;
+    /**
+     * The delimiter line of a part, or just its dashes when the boundary is
+     * unknown.
+     */
+    private final String delimiter;
+    private final String body;
+    private int states = LineStates.START;
+    private int rereads;
 
-    EncodedBodyTemplate(String body, Set<String> names) {
+    /**
+     * @param boundary
+     *            the boundary the content type names, or null
+     */
+    EncodedBodyTemplate(String body, Set<String> names, String boundary) {
+        this.body = body;
         this.names = names;
+        this.delimiter = boundary == null ? "--" : "--" + boundary;
         this.rewritten = new StringBuilder(body.length() + 32);
-        read(body);
+        read();
     }
 
     /**
@@ -166,7 +276,29 @@ final class EncodedBodyTemplate {
         return value != null;
     }
 
-    private void read(String body) {
+    private boolean header() {
+        return LineStates.anyInHeader(states);
+    }
+
+    private void literal(char c) {
+        states = LineStates.after(states, c);
+    }
+
+    /**
+     * Whether the literal text at {@code from} goes on with a delimiter
+     * {@code dashes} of which were read.
+     */
+    private boolean delimiterFollows(int from, int dashes) {
+        if (dashes >= LineStates.NO_DELIMITER) {
+            return false;
+        }
+        int tag = body.indexOf('{', from);
+        int length = Math.min(delimiter.length() - dashes, (tag < 0 ? body.length() : tag) - from);
+        return body.startsWith(delimiter.substring(dashes, dashes + length), from)
+                && (tag == from + length || length == delimiter.length() - dashes);
+    }
+
+    private void read() {
         int n = body.length();
         int i = 0;
         while (i < n) {
@@ -190,7 +322,7 @@ final class EncodedBodyTemplate {
                 for (int k = i + 2; next == '|' && k < (close < 0 ? n : close); k++) {
                     literal(body.charAt(k));
                 }
-                blank = false;
+                states = LineStates.afterTag(states);
                 rewritten.append(body, i, stop);
                 i = stop;
                 continue;
@@ -208,46 +340,20 @@ final class EncodedBodyTemplate {
                 continue;
             }
             String text = body.substring(i + 1, end).trim();
-            // A line that holds only sections is not an empty line: Qute removes it.
-            blank = false;
+            states = LineStates.afterTag(states);
+            rewritten.append(next == '#' || next == '/' ? body.substring(i, end + 1) : output(text, body.substring(i, end + 1)));
+            i = end + 1;
             if (next == '#') {
-                open(text.substring(1).trim());
-                rewritten.append(body, i, end + 1);
+                i = open(text.substring(1).trim(), i);
             } else if (next == '/') {
-                close(text.substring(1).trim());
-                rewritten.append(body, i, end + 1);
+                i = close(text.substring(1).trim(), i);
             } else {
-                dashes = -1;
-                if (header) {
+                if (header()) {
                     printInHeader(reads(text));
                     noteUnfollowed(text, "{" + text + "}");
                 }
-                rewritten.append(output(text, body.substring(i, end + 1)));
-            }
-            i = end + 1;
-        }
-    }
-
-    /**
-     * A part's header lines run from its delimiter line to the first empty line.
-     */
-    private void literal(char c) {
-        if (c == '\r' || c == '\n') {
-            if (!(c == '\n' && afterCarriageReturn)) {
-                header &= !blank;
-                blank = true;
-                dashes = 0;
-            }
-            afterCarriageReturn = c == '\r';
-            return;
-        }
-        afterCarriageReturn = false;
-        blank &= Character.isWhitespace(c);
-        if (dashes >= 0) {
-            dashes = c == '-' ? dashes + 1 : -1;
-            if (dashes == 2) {
-                header = true;
-                dashes = -1;
+                int from = i;
+                states = LineStates.afterOutput(states, dashes -> delimiterFollows(from, dashes));
             }
         }
     }
@@ -271,19 +377,28 @@ final class EncodedBodyTemplate {
         }
     }
 
-    private void open(String content) {
+    /** Opens a section, or its next alternative; returns where to read on. */
+    private int open(String content, int next) {
         String section = ToolArgumentBodyEscaper.leadingIdentifier(content);
         String params = content.substring(section.length()).trim();
         if (ToolArgumentBodyEscaper.BLOCK_LABELS.contains(section)) {
             Scope owner = scopes.peek();
-            if (owner != null && owner.branching()) {
-                owner.endedInHeader |= header;
+            if (owner != null && owner.optional()) {
+                if (loopStartsElsewhere(owner)) {
+                    return rereadLoop(owner);
+                }
+                if (owner.bodyStart >= 0 && owner.choosesOneCase()) {
+                    owner.bodyStart = -1; // what stands before the first case is never printed
+                } else {
+                    owner.ends |= states;
+                }
+                owner.inLoopBody = false;
                 owner.hasDefault |= "else".equals(section) && params.isEmpty();
-                header = owner.startsInHeader;
+                states = owner.before;
             }
-            return;
+            return next;
         }
-        Scope scope = new Scope(section, header);
+        Scope scope = new Scope(section, states);
         String source = ToolArgumentBodyEscaper.readPart(section, params);
         switch (section) {
             case "for", "each" -> {
@@ -310,34 +425,56 @@ final class EncodedBodyTemplate {
                 // decides what is printed, prints nothing itself
             }
             default -> {
-                if (header) {
+                if (header()) {
                     printInHeader(reads(source));
                 }
             }
         }
         if (!params.endsWith("/")) {
             scopes.push(scope);
+            scope.bodyStart = next;
+            scope.rewrittenStart = rewritten.length();
+            if (scope.inLoopBody && rereads >= MAX_REREADS) {
+                scope.entry = LineStates.ALL;
+                states = scope.entry;
+            }
         }
+        return next;
     }
 
-    private void close(String section) {
+    /** Whether the loop pass read last ends where no pass was taken to start. */
+    private boolean loopStartsElsewhere(Scope scope) {
+        return scope.inLoopBody && (LineStates.afterTag(states) & ~scope.entry) != 0;
+    }
+
+    /** Reads the body again as the pass after the one read last. */
+    private int rereadLoop(Scope scope) {
+        rereads++;
+        scope.entry = rereads >= MAX_REREADS ? LineStates.ALL : scope.entry | LineStates.afterTag(states);
+        states = scope.entry;
+        rewritten.setLength(scope.rewrittenStart);
+        return scope.bodyStart;
+    }
+
+    /** Closes a section; returns where to read on. */
+    private int close(String section, int next) {
         if (!section.isEmpty() && scopes.stream().noneMatch(scope -> scope.section.equals(section))) {
-            return;
+            return next;
         }
         while (!scopes.isEmpty()) {
-            Scope scope = scopes.pop();
-            if (scope.loop() && header && !scope.startsInHeader) {
-                // The next pass starts in a header the first one did not start in.
-                unfollowed.add("{#" + scope.section + "}");
-                names.forEach(name -> printInHeader(Set.of(new Read(name, List.of()))));
+            Scope scope = scopes.peek();
+            if (loopStartsElsewhere(scope)) {
+                return rereadLoop(scope);
             }
-            if (scope.branching()) {
-                header |= scope.endedInHeader || !scope.hasDefault && scope.startsInHeader;
+            scopes.pop();
+            if (scope.optional()) {
+                states |= scope.ends | (scope.hasDefault ? 0 : scope.before);
             }
             if (section.isEmpty() || scope.section.equals(section)) {
-                return;
+                return next;
             }
         }
+        return next;
     }
 
     /** What an expression reads of the arguments, directly or by another name. */
@@ -405,9 +542,9 @@ final class EncodedBodyTemplate {
         String name = data ? path.substring("data:".length()) : path;
         boolean sections = scopes.stream().anyMatch(scope -> scope.with != null || scope.locals.containsKey(name));
         if (names.contains(name) && ToolArgumentBodyEscaper.isPlainIdentifier(name) && (data || !sections)) {
-            serialized.merge(name, header, Boolean::logicalOr);
+            serialized.merge(name, header(), Boolean::logicalOr);
             return "{" + (scopes.stream().anyMatch(scope -> scope.with != null) ? "data:" : "") + serializedKey(name) + "}";
         }
-        return "{" + (header ? SerializedValues.HEADER_KEY : SerializedValues.KEY) + ".get(" + path + ")}";
+        return "{" + (header() ? SerializedValues.HEADER_KEY : SerializedValues.KEY) + ".get(" + path + ")}";
     }
 }

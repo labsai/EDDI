@@ -350,6 +350,12 @@ public class ApiCallsTask implements ILifecycleTask {
                     + "\"escapeToolArguments\": false on this call to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj,
                     String.join(", ", reads.asFields()));
         }
+        if (!reads.inCdata().isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: %s stands in a CDATA section of this XML body. EDDI now writes the "
+                    + "argument with XML entities, which a receiver does not decode there, so \"Tom & Jerry\" arrives as \"Tom &amp; Jerry\". "
+                    + "Remove the CDATA section around it, or set \"escapeToolArguments\": false on this call to get the raw text (see "
+                    + "docs/httpcalls.md).", call.getName(), uriObj, String.join(", ", reads.inCdata()));
+        }
     }
 
     private static Set<String> unfollowedHeaderReads(ApiCall call) {
@@ -358,7 +364,8 @@ public class ApiCallsTask implements ILifecycleTask {
                 || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.MULTIPART) {
             return Set.of();
         }
-        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call)).unfollowedHeaderReads();
+        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call), ToolArgumentBodyEscaper.multipartBoundary(request))
+                .unfollowedHeaderReads();
     }
 
     /**
@@ -373,7 +380,7 @@ public class ApiCallsTask implements ILifecycleTask {
         Set<String> names = encodedArgumentNames(call);
         if (request == null || request.getBody() == null || !call.escapesToolArguments() || names.isEmpty()
                 || !form && kind != ToolArgumentBodyEscaper.BodyKind.XML || ToolArgumentBodyEscaper.isWholeBodyVariable(request.getBody())) {
-            return new ToolArgumentBodyEscaper.EncodedReads(List.of(), List.of());
+            return new ToolArgumentBodyEscaper.EncodedReads(List.of(), List.of(), List.of());
         }
         return ToolArgumentBodyEscaper.encodedReads(request.getBody(), names, form);
     }

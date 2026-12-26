@@ -1082,4 +1082,88 @@ class ToolArgumentBodyEscaperTest {
         assertEquals("{\"k\":[\"a \\\"b\\\"\",5]}", formPairs(rendered(FORM_TYPE, "p={#let v=q}{json:serialize(v)}{/let}", "q",
                 Map.of("k", List.of("a \"b\"", 5)))).getFirst().getValue());
     }
+
+    private static final String FILE_PART = "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{file.name}\"\r\n\r\n{file.content}\r\n";
+    private static final String TEXT_PART = "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\ntext";
+
+    /**
+     * Sends {@code body} with a file whose name and content are given, beside
+     * {@code other} data.
+     */
+    private static String withFile(String body, String name, String content, Map<String, Object> other) throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, MULTIPART), Set.of("file"), Map.of());
+        Map<String, Object> file = Map.of("name", name, "content", content);
+        var data = new HashMap<>(other);
+        data.put("file", Map.of("name", name, "content", content, "items", List.of(file, file)));
+        return guard.renderBody(data, jsonRender());
+    }
+
+    @Test
+    void everyAlternativeOfASectionStartsWhereTheSectionDoes() throws Exception {
+        for (String body : List.of("{#if other??}" + TEXT_PART + "{#else}" + FILE_PART + "{/if}",
+                "{#if other??}" + TEXT_PART + "{#else if third??}" + TEXT_PART + "{#else}" + FILE_PART + "{/if}",
+                "{#if other??}" + TEXT_PART + "{#else if file.name}" + FILE_PART + "{/if}",
+                "{#when kind}{#is 'a'}" + TEXT_PART + "{#is 'b'}" + FILE_PART + "{/when}",
+                "{#when kind}\r\n{#is 'a'}" + TEXT_PART + "{#else}" + FILE_PART + "{/when}",
+                "{#for x in none.orEmpty}" + TEXT_PART + "{#else}" + FILE_PART + "{/for}",
+                "{#if other??}" + TEXT_PART + "\r\n{/if}" + FILE_PART,
+                "{#if other??}{#if third??}" + TEXT_PART + "{/if}{#else}" + FILE_PART + "{/if}",
+                "{#for f in file.items}" + FILE_PART.replace("{file.", "{f.") + "{/for}",
+                "{#if other??}text\r\n{/if}{missing}" + FILE_PART)) {
+            Map<String, Object> other = Map.of("kind", "b");
+            String sent = withFile(body, "a.txt", "one\r\ntwo \"x\"", other);
+            assertTrue(sent.contains("filename=\"a.txt\"\r\n\r\none\r\ntwo \"x\""), body + "\n" + sent);
+            for (String name : List.of("a\"\r\nX-Role: \"admin", "a\"; x=\"")) {
+                assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(body, name, "x", other), body);
+            }
+        }
+    }
+
+    @Test
+    void afterASectionTheStricterEndCounts() throws Exception {
+        String header = "--XyZ\r\nContent-Disposition: form-data; name=\"f\"";
+        for (String open : List.of("{#if other??}" + header + "{#else}text{/if}", "{#if other??}text{#else}" + header + "{/if}",
+                header + "\r\n{#if other??}\r\n{/if}X-Name: ", header + "{#if other??}\r\n\r\n{#else if third??}\r\n\r\n{/if}",
+                "{#if third??}text{#else if other??}" + header + "{/if}", "{#when kind}{#is 'a'}" + header + "{#else}text{/when}",
+                "{#for x in none.orEmpty}" + header + "{/for}", "{#for x in none.orEmpty}text{#else}" + header + "{/for}")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                    () -> withFile(open + "{file.name}\r\n\r\nx", "a\r\nX-Role: admin", "x", Map.of("kind", "b")), open);
+            assertTrue(withFile(open + "{file.name}\r\n\r\n{file.content}", "a.txt", "one\r\ntwo", Map.of("kind", "b")).contains("one\r\ntwo"),
+                    open);
+        }
+        // Every alternative ends its headers: what follows is content.
+        assertTrue(
+                withFile(header + "{#if other??}\r\n\r\na{#else}\r\n\r\nb{/if}{file.content}", "a", "one\r\ntwo", Map.of()).contains("one\r\ntwo"));
+        assertTrue(withFile(header + "\r\n\r\n{file.name} -- {file.content}", "a", "one\r\ntwo", Map.of()).contains("a -- one\r\ntwo"));
+        // An empty first value leaves the dashes at the start of the line.
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> withFile(header + "\r\n\r\n{file.name}--{file.content}", "", "XyZ\r\nX-Role: admin", Map.of()));
+    }
+
+    @Test
+    void aLaterPassOfALoopCanStartInAHeader() throws Exception {
+        String loop = "{#for f in file.items}; filename=\"{f.name}\"\r\n\r\n{f.content}\r\n--XyZ\r\nContent-Disposition: form-data; name=\"f\"{/for}";
+        assertTrue(withFile(loop, "a.txt", "one\r\ntwo", Map.of()).contains("one\r\ntwo"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(loop, "a\"; x=\"", "x", Map.of()));
+
+        String byDashes = "{#for f in file.items}-XyZ\r\nX-Name: {f.name}\r\n\r\nx\r\n-{/for}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(byDashes, "a\"; x=\"", "x", Map.of()));
+
+        String serialized = "{#for f in file.items}\"{json:serialize(f)}\"\r\n--XyZ\r\nX-Name: {/for}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(serialized, "a", "x", Map.of()));
+    }
+
+    @Test
+    void manyNestedLoopsAreReadInBoundedTime() {
+        var body = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            body.append("{#for a").append(i).append(" in file}-\r\n");
+        }
+        body.append("{file.name}");
+        for (int i = 0; i < 40; i++) {
+            body.append("-{/for}\r");
+        }
+        var read = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new EncodedBodyTemplate(body.toString(), Set.of("file"), "XyZ"));
+        assertEquals(body.toString(), read.template());
+    }
 }
