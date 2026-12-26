@@ -421,7 +421,8 @@ class HiddenContentFilterTest {
             String narrow = "@media (max-width:600px){.x{color:red}@KEYFRAMES /* a */ fade{to{%s:1}}}";
             String rule = ".f{opacity:0;animation:fade 1s forwards}";
             assertTrue(mail("<style>" + rule + narrow.formatted("opacity") + "</style><p class=f>KEPT</p>").contains("KEPT"));
-            assertTrue(mail("<style>" + rule + "@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + "</style><p class=f>KEPT</p>").contains("KEPT"));
+            assertTrue(mail("<style>" + rule + "@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + "</style><p class=f>KEPT</p>")
+                    .contains("KEPT"));
             assertFalse(mail("<style>" + rule + narrow.formatted("zoom") + "</style><p class=f>GONE</p>").contains("GONE"));
         }
 
