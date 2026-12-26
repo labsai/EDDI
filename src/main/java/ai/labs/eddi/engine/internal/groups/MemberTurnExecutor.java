@@ -1017,7 +1017,7 @@ public class MemberTurnExecutor {
             throws Exception {
         // Before the fresh conversation's first harvest replaces the total under the
         // same key.
-        bookUnharvestedSpend(gc, convKey, replacedConvId);
+        bookUnreportedStart(gc, convKey, replacedConvId);
         GroupCostLedger.retireConversation(gc, convKey, replacedConvId);
         String fresh = startMemberConversation(gc, member, convKey);
         gc.getMemberConversationIds().put(replacedKey(convKey, replacedConvId), replacedConvId);
@@ -1025,18 +1025,23 @@ public class MemberTurnExecutor {
     }
 
     /**
-     * Records what a conversation spent that is replaced before any turn of it
-     * reported its total: its start can run a model too. One that has reported is
-     * left alone, its entry already covers the start.
+     * Books what a turn would have reported for a conversation that is replaced
+     * before any turn of it did: what it spent, and the agents it created, which
+     * the discussion's clean-up only knows from here. Its start can run a model
+     * too. One that has reported is left alone: cost and agents are booked
+     * together.
      */
-    private void bookUnharvestedSpend(GroupConversation gc, String convKey, String convId) {
+    private void bookUnreportedStart(GroupConversation gc, String convKey, String convId) {
         if (gc.getMemberCosts().containsKey(convKey)) {
             return;
         }
         try {
-            GroupCostLedger.accumulateMemberCost(gc, convKey, conversationService.readConversation(convId, false, true, List.of()));
+            // Detailed: the default view leaves out the dynamic agent tracking.
+            var snapshot = conversationService.readConversation(convId, true, true, List.of());
+            GroupConversationService.propagateDynamicAgentTracking(snapshot, gc);
+            GroupCostLedger.accumulateMemberCost(gc, convKey, snapshot);
         } catch (Exception e) {
-            LOGGER.debugf("Could not read what replaced conversation %s spent: %s", LogSanitizer.sanitize(convId),
+            LOGGER.debugf("Could not read what replaced conversation %s spent and created: %s", LogSanitizer.sanitize(convId),
                     LogSanitizer.sanitize(e.getMessage()));
         }
     }

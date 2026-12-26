@@ -1475,6 +1475,36 @@ class MemberTurnExecutorTest {
         verify(conversationService, never()).readConversation(eq("conv-old"), any(), any(), any());
     }
 
+    /**
+     * The start of the first fresh conversation created an agent and is refused
+     * before any turn: the discussion knows the agent, so its clean-up covers it.
+     */
+    @Test
+    void executeAgentTurn_aFreshConversationRefusedBeforeAnyTurn_keepsTheAgentsItsStartCreated() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        for (String refused : List.of("conv-old", "conv-1")) {
+            doThrow(new IConversationService.ConversationHistoryAudienceException(refused))
+                    .when(conversationService).say(any(), any(), eq(refused), any(), any(), any(), any(), anyBoolean(), any());
+        }
+        var step = new SimpleConversationMemorySnapshot.SimpleConversationStep();
+        step.setConversationStep(new ArrayList<>(List.of(new SimpleConversationMemorySnapshot.ConversationStepData(
+                MemoryKeys.DYNAMIC_CREATED_AGENT_IDS, List.of("agent-new"), null, null))));
+        // A start that ran no priced model still created the agent.
+        var detailed = spent("conv-1", 0.0);
+        detailed.setConversationCost(null);
+        detailed.setConversationSteps(new ArrayList<>(List.of(step)));
+        // Only the detailed view carries the tracking.
+        when(conversationService.readConversation(eq("conv-1"), eq(false), any(), any())).thenReturn(spent("conv-1", 0.02));
+        when(conversationService.readConversation(eq("conv-1"), eq(true), any(), any())).thenReturn(detailed);
+        answers(conversationService, "conv-2", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals(List.of("agent-new"), List.copyOf(gc.getCreatedAgentIds()));
+    }
+
     @Test
     void executeAgentTurn_spendThatCannotBeRead_doesNotStopTheTurn() throws Exception {
         var conversationService = Mockito.mock(IConversationService.class);
