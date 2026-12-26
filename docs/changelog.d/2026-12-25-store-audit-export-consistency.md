@@ -30,6 +30,8 @@
   it ended is remembered until its temporary conversations are deleted, also when its server stops first (new field
   `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
+- **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
+  as `ABORTED` a few minutes later, also when its server did not restart.
   and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
   Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
 - **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it

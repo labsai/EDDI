@@ -301,8 +301,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         int deleted = 0;
         // Bounded sweep: anything beyond one page of surplus is caught by the next run.
         for (var id : idsByAgent(agentId, keep, IResourceStorage.MAX_RESULT_LIMIT)) {
-            if (mayAwaitCleanup(id.getId())) {
-                // Its conversations are found through this record only.
+            if (mustStay(id.getId())) {
                 continue;
             }
             storage.removeAllPermanently(id.getId());
@@ -311,13 +310,17 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         return deleted;
     }
 
-    private boolean mayAwaitCleanup(String runId) {
+    /**
+     * A run that executes stores its result here, and the conversations of a closed
+     * run are found through its record only.
+     */
+    private boolean mustStay(String runId) {
         try {
             AgentTestRun run = readIfPresent(runId);
-            return run != null && run.conversationCleanup() != null;
+            return run != null && (run.status() == AgentTestRun.Status.RUNNING || run.conversationCleanup() != null);
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            LOGGER.warnf("Agent test run %s is older than the runs to keep, but was not deleted: whether its test conversations are deleted could "
-                    + "not be read: %s", sanitize(runId), sanitize(e.getMessage()));
+            LOGGER.warnf("Agent test run %s is older than the runs to keep, but was not deleted: whether it has ended could not be "
+                    + "read: %s", sanitize(runId), sanitize(e.getMessage()));
             return true;
         }
     }

@@ -158,11 +158,20 @@ class AgentTestRunRecoveryTest {
     }
 
     @Test
-    @DisplayName("this boot's own run, and a run active in this JVM, are never touched")
-    void ownLiveRunIsLeftAlone() throws Exception {
-        listed(owned(false, SELF.toString(), 1_000L));
+    @DisplayName("a run of this boot that no longer executes is closed like any other")
+    void ownDeadRunIsClosed() throws Exception {
+        listed(owned(true, SELF.toString(), 1_000L));
+        when(runner.isActive(RUN_ID)).thenReturn(true);
         assertEquals(0, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1));
 
+        when(runner.isActive(RUN_ID)).thenReturn(false);
+        assertEquals(1, sweepTwice(AgentTestRunRecovery.SAME_NODE_STALE_AFTER_MS + 1));
+        verify(runStore).updateIfHeartbeat(any(), eq(1_000L));
+    }
+
+    @Test
+    @DisplayName("a run active in this JVM is never touched")
+    void ownLiveRunIsLeftAlone() throws Exception {
         listed(owned(false, "node-b/boot0001", 1_000L));
         when(runner.isActive(RUN_ID)).thenReturn(true);
         assertEquals(0, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1));

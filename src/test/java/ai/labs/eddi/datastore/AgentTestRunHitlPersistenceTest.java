@@ -134,6 +134,25 @@ class AgentTestRunHitlPersistenceTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
+    @DisplayName("a running run is kept beside newer finished ones, and pruned after it ended")
+    void runningRunIsPrunedAfterItEnded(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        String agentId = "123456123456123456123456";
+        String running = store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", agentId, 2, AgentTestRun.Status.RUNNING, "bob",
+                1000L, null, null, null, 1.0, null, null, null, null, null, null, false, null, "node/boot", 2000L));
+        store.create(new AgentTestRun(null, "bbbbbbbbbbbbbbbbbbbbbbbb", 1, "s", agentId, 2, AgentTestRun.Status.PASSED, "bob", 1500L, 2000L, 500L,
+                0.0, 1.0, false, List.of(), 0, 0, 0, List.of(), false, null, "node/boot", 2000L));
+
+        assertEquals(0, store.pruneOlderRuns(agentId, 1), backend);
+        AgentTestRun closed = store.read(running).aborted("closed", 3000L).withoutPendingCleanup();
+        store.updateIfHeartbeat(closed, 2000L);
+
+        assertEquals(1, store.pruneOlderRuns(agentId, 1), backend);
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.read(running), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
     @DisplayName("a turn without the new fields loads with them absent")
     void oldTurnLoads(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
         var store = factory.get();

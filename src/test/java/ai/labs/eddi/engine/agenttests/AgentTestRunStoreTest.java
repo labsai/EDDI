@@ -183,6 +183,20 @@ class AgentTestRunStoreTest {
     }
 
     @Test
+    @DisplayName("pruning keeps a run that is still running")
+    void pruneKeepsARunningRun() throws Exception {
+        var id = mock(IResourceStore.IResourceId.class);
+        when(id.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(1), anyInt())).thenReturn(List.of(id));
+        var running = resource(RUN_ID, run(null));
+        when(storage.read(RUN_ID, 1)).thenReturn(running);
+
+        assertEquals(0, store.pruneOlderRuns(AGENT_ID, 1));
+
+        verify(storage, never()).removeAllPermanently(anyString());
+    }
+
+    @Test
     @DisplayName("pruning keeps a run whose record cannot be read, and goes on with the others")
     void pruneKeepsAnUnreadableRun() throws Exception {
         String undecodable = "cccccccccccccccccccccccc";
@@ -198,7 +212,7 @@ class AgentTestRunStoreTest {
         when(broken.getData()).thenThrow(new IOException("not a run"));
         when(storage.read(undecodable, 1)).thenReturn(broken);
         when(storage.read(unreachable, 1)).thenThrow(new IllegalStateException("database down"));
-        var finished = resource(RUN_ID, run(null));
+        var finished = resource(RUN_ID, run(null).aborted("closed", 2000L).withoutPendingCleanup());
         when(storage.read(RUN_ID, 1)).thenReturn(finished);
 
         assertEquals(1, store.pruneOlderRuns(AGENT_ID, 5));

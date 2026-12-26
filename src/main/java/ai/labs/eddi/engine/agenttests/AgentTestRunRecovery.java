@@ -46,11 +46,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * executes ({@link AgentTestRunner}). A run is an orphan only when its
  * heartbeat has <em>stopped changing</em>: unchanged across this node's own
  * sweeps for {@link #STALE_AFTER_MS} — or {@link #SAME_NODE_STALE_AFTER_MS}
- * when the owner has this node's id but another boot, the likely restart of
- * this very process. The time is measured on this node's monotonic clock
- * between its own observations; the owner's timestamp is only compared for
- * equality, so clock skew between nodes cannot make a live run look stale. A
- * run of this very boot, or one executing in this JVM, is never touched.
+ * when the owner has this node's id, the likely restart of this very process.
+ * The time is measured on this node's monotonic clock between its own
+ * observations; the owner's timestamp is only compared for equality, so clock
+ * skew between nodes cannot make a live run look stale. A run executing in this
+ * JVM is never touched. One of this boot that no longer executes, because its
+ * result could not be stored, is an orphan like any other.
  * <p>
  * The abort is a compare-and-swap on {@code heartbeatAt}: it lands only while
  * the record still holds the heartbeat that was seen to stop. A heartbeat that
@@ -80,8 +81,8 @@ public class AgentTestRunRecovery {
     /** Runs closed per sweep; anything beyond is closed at the next one. */
     static final int MAX_RUNS_PER_SWEEP = 500;
 
-    static final String ABORT_REASON = "The node executing this run stopped before it finished (restart or crash); "
-            + "its results are incomplete. Start the run again.";
+    static final String ABORT_REASON = "The run ended without a stored result, because its server stopped or could not reach the "
+            + "database; its results are incomplete. Start the run again.";
 
     /**
      * A heartbeat unchanged this long means its owner is gone: six missed beats of
@@ -90,9 +91,9 @@ public class AgentTestRunRecovery {
     static final long STALE_AFTER_MS = 6 * AgentTestRunner.HEARTBEAT_INTERVAL_MS;
 
     /**
-     * The same for an owner with this node's id and another boot — most likely this
-     * process before a restart, but possibly a second process on this host, which
-     * is why a stopped heartbeat is still required: three missed beats.
+     * The same for an owner with this node's id — most likely this process before a
+     * restart, but possibly a second process on this host, which is why a stopped
+     * heartbeat is still required: three missed beats.
      */
     static final long SAME_NODE_STALE_AFTER_MS = 3 * AgentTestRunner.HEARTBEAT_INTERVAL_MS;
 
@@ -142,7 +143,7 @@ public class AgentTestRunRecovery {
         try {
             int aborted = abortOrphanedRuns(System.nanoTime());
             if (aborted > 0) {
-                LOGGER.warnf("Marked %d agent test run(s) ABORTED %s: the node executing them stopped before they finished", aborted, when);
+                LOGGER.warnf("Marked %d agent test run(s) ABORTED %s: they ended without a stored result", aborted, when);
             }
         } catch (Exception e) {
             LOGGER.warnf("Could not close orphaned agent test runs %s: %s", when, e.getMessage());
@@ -203,11 +204,6 @@ public class AgentTestRunRecovery {
             return false;
         }
         String owner = run.ownerNode();
-        if (owner != null && nodeIdentity != null && owner.equals(nodeIdentity.toString())) {
-            // This boot's own run, between its record being created and its runner
-            // starting: live, not an orphan.
-            return false;
-        }
         Observation seen = observations.get(run.id());
         if (seen == null || !Objects.equals(seen.heartbeatAt(), run.heartbeatAt())) {
             observations.put(run.id(), new Observation(run.heartbeatAt(), nowNanos));

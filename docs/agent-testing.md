@@ -462,9 +462,10 @@ addition such a run can show is `toolCallDetails` on a turn that called a tool.
 
 `status` is `PASSED` when every case met its pass rate, `FAILED` otherwise (or when
 the cost ceiling stopped the run), `ERROR` when the run could not execute,
-`ABORTED` when the node running it stopped before it finished, and `CANCELLED`
+`ABORTED` when the node running it stopped before it finished or could not store its result, and `CANCELLED`
 when it was [cancelled](#cancelling-a-run). `error` gives the reason for the last
-three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept.
+three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept. A run
+that is still running is not removed before it has ended.
 
 ### Cancelling a run
 
