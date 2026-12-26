@@ -198,11 +198,13 @@ public class ConverseWithAgentTool {
     /**
      * What the answer starts with when other people take part in the discussion
      * this turn answers into and the conversation named holds a turn that was not
-     * handed over from it: the message went to a new conversation instead.
+     * handed over from it. It says only that the call uses a new conversation: at
+     * that point nothing has been sent yet, and the text after it reports the
+     * outcome (the answer with the new conversation's id, or why it failed).
      */
-    static final String PRIVATE_CONVERSATION_NOTE = "ℹ️ Conversation '%s' was not continued: other people take part in this discussion, and "
-            + "that conversation holds turns from outside it, which its user may have held in private. The message was sent to a new "
-            + "conversation with the agent instead; use the conversationId below from now on.\n";
+    static final String PRIVATE_CONVERSATION_NOTE = "ℹ️ Conversation '%s' is not continued from here: other people take part in this "
+            + "discussion, and that conversation holds turns from outside it, which its user may have held in private. This call uses a "
+            + "new conversation with the agent instead; what follows says how it went.\n";
 
     private BooleanSupplier sharedDiscussion = () -> false;
     private Supplier<Set<String>> discussionChain = () -> Set.of();
@@ -432,12 +434,32 @@ public class ConverseWithAgentTool {
      */
     String converse(String agentId, String message, String conversationId, List<String> attachments) {
         StringBuilder filesNote = new StringBuilder();
-        String result = converseAndShare(agentId, message, conversationId, attachments, filesNote);
+        String result = converseAndShare(agentId, message, conversationId, attachments, filesNote, false);
+        if (result == CONTINUE_IN_NEW_CONVERSATION) {
+            // The conversation named took a turn from outside the discussion between
+            // this call's check and its own turn: nothing ran there. The same call
+            // again, without the conversation.
+            filesNote = new StringBuilder(PRIVATE_CONVERSATION_NOTE.formatted(conversationId));
+            result = converseAndShare(agentId, message, null, attachments, filesNote, true);
+        }
         return filesNote.isEmpty() ? result : filesNote + result;
     }
 
+    /**
+     * What {@link #converseAndShare} answers, by identity, when the conversation it
+     * was to continue turned out to hold a turn from outside the discussion once
+     * its own turn came up: nothing ran, and the call is made again without it.
+     */
+    private static final String CONTINUE_IN_NEW_CONVERSATION = new String("continue in a new conversation");
+
+    /**
+     * @param retried
+     *            whether this is the second attempt of one call
+     *            ({@link #CONTINUE_IN_NEW_CONVERSATION}): it is one delegation, and
+     *            counted once
+     */
     private String converseAndShare(String agentId, String message, String conversationId, List<String> attachments,
-                                    StringBuilder filesNote) {
+                                    StringBuilder filesNote, boolean retried) {
         // Whether the model named a conversation to continue, before the start branch
         // below fills conversationId in.
         boolean continuation = conversationId != null && !conversationId.isBlank();
@@ -528,7 +550,7 @@ public class ConverseWithAgentTool {
             }
 
             // --- Guardrail: delegations per task (finding I4) ---
-            if (delegationCount.increment() > config.getMaxDelegationsPerTask()) {
+            if (!retried && delegationCount.increment() > config.getMaxDelegationsPerTask()) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: maxDelegationsPerTask=%d exhausted",
                         agentId, config.getMaxDelegationsPerTask());
                 return "⚠️ Maximum delegations for this task (%d) reached.".formatted(config.getMaxDelegationsPerTask());
@@ -700,6 +722,12 @@ public class ConverseWithAgentTool {
             // downstream turn processing may add context entries of its own.
             inputData.setContext(new HashMap<>(delegationContext));
             DelegationBudget.addCeiling(inputData.getContext(), messageAllowance);
+            // A continuation from a discussion other people read: the check above read
+            // the conversation before this turn was queued. The turn carries the
+            // condition and is checked again on the history it actually runs on.
+            if (continuation && sharedDiscussion.getAsBoolean()) {
+                inputData.setHistoryAudience(discussionChain.get());
+            }
 
             // Settled against this conversation from here on only if it was started here
             // (its start turn is this delegation's spend) or once the message has been
@@ -811,6 +839,11 @@ public class ConverseWithAgentTool {
             // longer active). Return an actionable "retry"/"not active" result — not
             // the stale previous-turn output.
             if (skipped.get()) {
+                // Not run because its user wrote into the conversation while this turn
+                // waited: the message goes to a new conversation instead.
+                if (inputData.getHistoryAudience() != null && checkOwnedByBoundUser(convId, agentId).startFresh()) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
                 ConversationState state = snapshot != null ? snapshot.getConversationState() : null;
                 if (state == ConversationState.ENDED || state == ConversationState.EXECUTION_INTERRUPTED) {
                     return ("⚠️ Agent conversation %s is no longer active (state: %s); the message was not "
@@ -892,6 +925,9 @@ public class ConverseWithAgentTool {
             // a stale "(60s limit)" survived the timeout becoming configurable.
             return "⚠️ Timeout waiting for agent '%s' to respond (%ds limit).".formatted(agentId,
                     config.getDelegationTimeoutSeconds());
+        } catch (IConversationService.ConversationHistoryAudienceException e) {
+            // The conversation holds a turn from outside the discussion: nothing ran.
+            return CONTINUE_IN_NEW_CONVERSATION;
         } catch (Exception e) {
             LOGGER.errorf("[CONVERSE] Error conversing with agent '%s': %s", agentId, e.getMessage());
             return "❌ Error conversing with agent '%s': %s".formatted(agentId, e.getMessage());

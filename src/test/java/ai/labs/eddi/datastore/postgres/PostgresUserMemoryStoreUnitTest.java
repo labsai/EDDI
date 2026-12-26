@@ -1075,4 +1075,74 @@ class PostgresUserMemoryStoreUnitTest {
 
         assertThrows(IllegalStateException.class, () -> sut.readProperties("user-1"));
     }
+
+    // ─── the group's entries ────────────────────────────────────
+
+    @Test
+    void searchGroupEntries_bindsTheScopeThenTheTerms_boundedPage_noAccessCount() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        sut.searchGroupEntries("user1", "agent1", List.of("g1"), "dog name", false, true);
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String query = sql.getAllValues().getLast();
+        assertTrue(query.startsWith(PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), true, false)), query);
+        assertTrue(query.endsWith(" ORDER BY updated_at DESC LIMIT " + IUserMemoryStore.MAX_FILTER_RESULTS), query);
+        assertFalse(sql.getAllValues().stream().anyMatch(statement -> statement.contains("access_count = access_count + 1")),
+                "a search is not an access");
+        // As many values bound as the statement leaves open, in the order it names
+        // them.
+        long placeholders = query.replace("??|", "").chars().filter(c -> c == '?').count();
+        assertEquals(13, placeholders);
+        var inOrder = inOrder(preparedStatement);
+        inOrder.verify(preparedStatement).setString(1, "user1");
+        inOrder.verify(preparedStatement).setString(2, "agent1");
+        inOrder.verify(preparedStatement).setString(3, "g1");
+        inOrder.verify(preparedStatement).setString(4, "agent1");
+        inOrder.verify(preparedStatement).setString(5, "agent1");
+        inOrder.verify(preparedStatement).setString(6, IUserMemoryStore.TEAM_OWNER_PREFIX + "g1");
+        inOrder.verify(preparedStatement).setString(7, "g1");
+        for (int i = 8; i <= 10; i++) {
+            inOrder.verify(preparedStatement).setString(i, "%dog%");
+        }
+        for (int i = 11; i <= 13; i++) {
+            inOrder.verify(preparedStatement).setString(i, "%name%");
+        }
+        verify(preparedStatement, never()).setString(eq(14), anyString());
+    }
+
+    @Test
+    void searchGroupEntries_blankQuery_isOneBoundedPageOfTheGroupsEntries() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        sut.searchGroupEntries("user1", "agent1", List.of("g1"), "  ", true, false);
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertEquals(PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), false, true) + " ORDER BY updated_at DESC LIMIT "
+                + IUserMemoryStore.MAX_FILTER_RESULTS, sql.getAllValues().getLast());
+    }
+
+    @Test
+    void groupEntries_withoutATermOrAGroup_askNothing() throws Exception {
+        assertTrue(sut.searchGroupEntries("user1", "agent1", List.of("g1"), "?!", false, false).isEmpty());
+        assertTrue(sut.searchGroupEntries("user1", "agent1", List.of(), "dog", false, false).isEmpty());
+        assertTrue(sut.getGroupEntries("user1", "agent1", null, "most_accessed", 10, false, false).isEmpty());
+
+        verify(preparedStatement, never()).executeQuery();
+    }
+
+    @Test
+    void getGroupEntries_mostAccessed_keepsBothBoundedQueriesOverTheGroupsEntries() throws Exception {
+        when(resultSet.next()).thenReturn(false);
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+
+        sut.getGroupEntries("user1", "agent1", List.of("g1"), "most_accessed", 10, false, false);
+
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String scope = PostgresUserMemoryStore.groupEntriesQuery(List.of("g1"), false, false);
+        List<String> recalls = sql.getAllValues().stream().filter(statement -> statement.startsWith(scope)).toList();
+        assertEquals(List.of(scope + " ORDER BY access_count DESC LIMIT ?", scope + " ORDER BY updated_at DESC LIMIT ?"), recalls);
+    }
 }

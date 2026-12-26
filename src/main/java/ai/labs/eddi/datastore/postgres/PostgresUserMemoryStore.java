@@ -596,28 +596,89 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, false);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, false, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
                                                    boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, includeTainted);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, false, includeTainted, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                                      int maxEntries)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, false);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, false, false);
     }
 
     @Override
     public List<UserMemoryEntry> getVisibleEntriesForVerifyingReader(String userId, String agentId, List<String> groupIds, String recallOrder,
                                                                      int maxEntries, boolean includeTainted)
             throws IResourceStore.ResourceStoreException {
-        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, includeTainted);
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true, includeTainted, false);
+    }
+
+    @Override
+    public List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                 boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return visibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, verifyingReader, includeTainted, true);
+    }
+
+    @Override
+    public List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                    boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        boolean everything = query == null || query.isBlank();
+        List<String> terms = everything ? List.of() : MemorySearchTerms.tokenize(query);
+        if (!everything && terms.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // A plain select: a search raises no access count. One page, also for a blank
+        // query: what a model is handed stays bounded.
+        String sql = groupEntriesQuery(groupIds, verifyingReader, includeTainted) + (" AND " + TERM_MATCH).repeat(terms.size()) + ORDER_BY_RECENCY
+                + " LIMIT " + MAX_FILTER_RESULTS;
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            int parameterIndex = bindVisibility(ps, 1, userId, agentId, groupIds, verifyingReader);
+            for (String term : terms) {
+                String pattern = "%" + term + "%";
+                for (int i = 0; i < TERM_MATCH_PARAMETERS; i++) {
+                    ps.setString(parameterIndex++, pattern);
+                }
+            }
+            List<UserMemoryEntry> entries = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(resultSetToEntry(rs));
+                }
+            }
+            return entries;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to search group entries", e);
+        }
+    }
+
+    /** Keeps only the rows the groups share; binds nothing. */
+    static final String GROUP_ENTRIES_ONLY = " AND visibility = 'group'";
+
+    /**
+     * The recall query of {@link #buildVisibilityQuery} narrowed to the rows the
+     * groups share: the user's own {@code group} rows and the team's lessons,
+     * without document cards. Part of the query, so every {@code LIMIT} after it
+     * counts those alone. Binds what {@link #buildVisibilityQuery} binds.
+     * Package-private static so the SQL shape is directly assertable.
+     */
+    static String groupEntriesQuery(List<String> groupIds, boolean verifyingReader, boolean includeTainted) {
+        return withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD + GROUP_ENTRIES_ONLY, includeTainted);
     }
 
     /**
@@ -631,14 +692,16 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     }
 
     private List<UserMemoryEntry> visibleEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
-                                                 boolean verifyingReader, boolean includeTainted)
+                                                 boolean verifyingReader, boolean includeTainted, boolean groupEntriesOnly)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
         // A document library's memory cards are not recalled as memories: they would
         // take places in the recall window, and Conversation loads them on their own,
         // capped, through getEntriesByCategory (WP-5a.3). Same rule as the MongoDB
         // store. The origin clause still applies on top.
-        String visibilityQuery = withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
+        String visibilityQuery = groupEntriesOnly
+                ? groupEntriesQuery(groupIds, verifyingReader, includeTainted)
+                : withOriginClause(buildVisibilityQuery(groupIds, verifyingReader) + NOT_A_DOCUMENT_CARD, includeTainted);
 
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
@@ -775,30 +838,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
         }
         String sql = visibilityQuery + (seen.isEmpty() ? "" : NOT_YET_RECALLED) + orderBy + (limit > 0 ? " LIMIT ?" : "");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            int paramIndex = 1;
-            ps.setString(paramIndex++, userId);
-            ps.setString(paramIndex++, agentId);
-            boolean hasGroups = groupIds != null && !groupIds.isEmpty();
-            // Bind order must mirror buildVisibilityQuery exactly: the user scope's
-            // group overlap, the writer clause of a verifying reader, then the
-            // derived team owners (I8) and the team scope's group overlap.
-            if (hasGroups) {
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, gid);
-                }
-            }
-            if (verifyingReader) {
-                ps.setString(paramIndex++, agentId);
-                ps.setString(paramIndex++, agentId);
-            }
-            if (hasGroups) {
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, IUserMemoryStore.TEAM_OWNER_PREFIX + gid);
-                }
-                for (String gid : groupIds) {
-                    ps.setString(paramIndex++, gid);
-                }
-            }
+            int paramIndex = bindVisibility(ps, 1, userId, agentId, groupIds, verifyingReader);
             if (!seen.isEmpty()) {
                 ps.setArray(paramIndex++, conn.createArrayOf("varchar", seen.toArray(new String[0])));
             }
@@ -814,6 +854,39 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 }
             }
         }
+    }
+
+    /**
+     * Binds what {@link #buildVisibilityQuery} leaves open, from {@code paramIndex}
+     * on, and returns the index after the last one.
+     */
+    private static int bindVisibility(PreparedStatement ps, int paramIndex, String userId, String agentId, List<String> groupIds,
+                                      boolean verifyingReader)
+            throws SQLException {
+        ps.setString(paramIndex++, userId);
+        ps.setString(paramIndex++, agentId);
+        boolean hasGroups = groupIds != null && !groupIds.isEmpty();
+        // Bind order must mirror buildVisibilityQuery exactly: the user scope's
+        // group overlap, the writer clause of a verifying reader, then the
+        // derived team owners (I8) and the team scope's group overlap.
+        if (hasGroups) {
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, gid);
+            }
+        }
+        if (verifyingReader) {
+            ps.setString(paramIndex++, agentId);
+            ps.setString(paramIndex++, agentId);
+        }
+        if (hasGroups) {
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, IUserMemoryStore.TEAM_OWNER_PREFIX + gid);
+            }
+            for (String gid : groupIds) {
+                ps.setString(paramIndex++, gid);
+            }
+        }
+        return paramIndex;
     }
 
     /**

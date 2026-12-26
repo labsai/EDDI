@@ -4,8 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.doAnswer;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.when;
+import java.util.List;
 import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import java.util.HashMap;
@@ -342,7 +345,7 @@ class ConverseWithAgentToolDepthPropagationTest {
 
         String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "what did we discuss?", "conv-private");
 
-        assertTrue(answer.contains("'conv-private' was not continued"), answer);
+        assertTrue(answer.contains("'conv-private' is not continued from here"), answer);
         assertTrue(answer.contains("conversationId: conv-b"), "the answer names the new conversation: " + answer);
         verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), any());
         assertEquals("conv-b", conversationSaidInto(), "never into the private conversation");
@@ -365,7 +368,7 @@ class ConverseWithAgentToolDepthPropagationTest {
 
         String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-mixed");
 
-        assertTrue(answer.contains("'conv-mixed' was not continued"), answer);
+        assertTrue(answer.contains("'conv-mixed' is not continued from here"), answer);
         assertEquals("conv-b", conversationSaidInto());
     }
 
@@ -376,7 +379,7 @@ class ConverseWithAgentToolDepthPropagationTest {
 
         String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
 
-        assertFalse(answer.contains("was not continued"), answer);
+        assertFalse(answer.contains("is not continued from here"), answer);
         verify(conversationService, never()).startConversation(any(), anyString(), any(), any());
         assertEquals("conv-ours", conversationSaidInto());
         assertEquals("gc-1", DiscussionAudience.idOf(capturedInputData().getContext()));
@@ -392,5 +395,69 @@ class ConverseWithAgentToolDepthPropagationTest {
         tool.converseWithAgent("agent-b", "more", "conv-private");
 
         verify(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /** The inputs of every {@code say}, in order. */
+    private List<InputData> saidInputs(int times) throws Exception {
+        ArgumentCaptor<InputData> captor = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService, times(times)).say(eq(Environment.production), anyString(), anyString(), anyBoolean(),
+                anyBoolean(), any(), captor.capture(), anyBoolean(), any());
+        return captor.getAllValues();
+    }
+
+    @Test
+    @DisplayName("a continuation from a shared discussion carries the audience its history must have; any other turn carries none")
+    void continuationCarriesTheHistoryAudience() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
+
+        toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertEquals(Set.of("gc-1", "gc-parent"), capturedInputData().getHistoryAudience());
+    }
+
+    @Test
+    @DisplayName("a new conversation, and a continuation outside a shared discussion, carry no such condition")
+    void noHistoryAudienceOtherwise() throws Exception {
+        toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "more", "conv-existing");
+
+        for (InputData input : saidInputs(2)) {
+            assertNull(input.getHistoryAudience());
+        }
+    }
+
+    @Test
+    @DisplayName("the user writes into the conversation after the check: its turn runs nothing, and the message goes to a new conversation")
+    void aPrivateTurnBetweenCheckAndTurnLeadsToANewConversation() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
+        // The turn finds the private turn on the history it would run on.
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-ours")).when(conversationService).say(any(), anyString(),
+                eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(answer.contains("'conv-ours' is not continued from here"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), "not an error: " + answer);
+        verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), any());
+        assertNull(saidInputs(2).getLast().getHistoryAudience(), "the new conversation has no history to check");
+    }
+
+    @Test
+    @DisplayName("...also when the turn was already queued and is answered as skipped")
+    void aSkippedTurnOfAConversationThatTookAPrivateTurnLeadsToANewConversation() throws Exception {
+        // The check before the turn saw only handed-over turns; by the time the skipped
+        // turn reports back, a private one is stored.
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"), ownConversation("gc-1", null));
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onSkipped(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(answer.contains("'conv-ours' is not continued from here"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), answer);
+        assertFalse(answer.contains("busy"), answer);
     }
 }

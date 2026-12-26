@@ -502,6 +502,61 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 maxEntries);
     }
 
+    @Override
+    public List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                 boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return visibleEntries(groupEntriesFilter(userId, agentId, groupIds, includeTainted, verifyingReader), recallOrder, maxEntries);
+    }
+
+    @Override
+    public List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                    boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
+        if (groupIds == null || groupIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Bson scope = and(groupEntriesFilter(userId, agentId, groupIds, includeTainted, verifyingReader),
+                ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
+        boolean everything = query == null || query.isBlank();
+        List<String> terms = everything ? List.of() : MemorySearchTerms.tokenize(query);
+        if (!everything && terms.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // A plain find: a search raises no access count. One page, also for a blank
+        // query: what a model is handed stays bounded.
+        Bson filter = everything ? scope : and(scope, and(termFilters(terms)));
+        List<UserMemoryEntry> entries = new ArrayList<>();
+        for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT)).limit(MAX_FILTER_RESULTS)) {
+            entries.add(documentToEntry(doc));
+        }
+        return entries;
+    }
+
+    /**
+     * The recall filter of {@link #buildVisibilityFilter} narrowed to the entries
+     * the groups share: the user's own {@code group} entries and the team's
+     * lessons. Part of the query, so every limit after it counts those alone.
+     * Package-private static so the filter's shape is directly assertable.
+     */
+    static Bson groupEntriesFilter(String userId, String agentId, List<String> groupIds, boolean includeTainted, boolean verifyingReader) {
+        return and(withOriginFilter(buildVisibilityFilter(userId, agentId, groupIds, verifyingReader), includeTainted),
+                eq(FIELD_VISIBILITY, Visibility.group.name()));
+    }
+
+    /** One filter per search term: it appears in the key or in the value. */
+    private static List<Bson> termFilters(List<String> terms) {
+        return terms.stream().map(term -> {
+            Pattern pattern = Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE);
+            return or(Filters.regex(FIELD_KEY, pattern), Filters.regex(FIELD_VALUE, pattern));
+        }).toList();
+    }
+
     /**
      * {@code filter} restricted to untainted entries unless {@code includeTainted}
      * — in the query, so the recall limit counts only entries the reader is shown.
@@ -653,11 +708,7 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         if (terms.isEmpty()) {
             return new ArrayList<>();
         }
-        List<Bson> termFilters = terms.stream().map(term -> {
-            Pattern pattern = Pattern.compile(Pattern.quote(term), Pattern.CASE_INSENSITIVE);
-            return or(Filters.regex(FIELD_KEY, pattern), Filters.regex(FIELD_VALUE, pattern));
-        }).toList();
-        Bson filter = and(eq(FIELD_USER_ID, userId), and(termFilters));
+        Bson filter = and(eq(FIELD_USER_ID, userId), and(termFilters(terms)));
 
         List<UserMemoryEntry> entries = new ArrayList<>();
         for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT)).limit(MAX_FILTER_RESULTS)) {

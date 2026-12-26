@@ -6,7 +6,6 @@ package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
-import ai.labs.eddi.configs.properties.MemorySearchTerms;
 import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
@@ -18,12 +17,10 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -141,30 +138,12 @@ public class UserMemoryTool {
     }
 
     /**
-     * The memories this turn's group shares, in the store's recall order, at most
-     * {@code maxEntries} ({@code 0}: no limit). The store is asked without a limit
-     * and the limit applied to the group's entries: a personal entry must not take
-     * the place of a group one.
+     * The memories this turn's group shares, as the store recalls them: the
+     * restriction is in the store's query, so the recall window (the limit, the
+     * recency reservation, the access counts) is the group's entries' alone.
      */
     private List<UserMemoryEntry> groupMemories(int maxEntries) throws IResourceStore.ResourceStoreException {
-        var shared = visibleEntries(0).stream().filter(this::sharedWithThisGroup);
-        return (maxEntries > 0 ? shared.limit(maxEntries) : shared).toList();
-    }
-
-    /**
-     * The store's search rule ({@code IUserMemoryStore#filterEntries}): every term
-     * of the query appears, ignoring case, in the key, in a string value, or in a
-     * string element of an array value. A query without a term matches everything.
-     */
-    private static boolean matches(UserMemoryEntry entry, String query) {
-        StringBuilder text = new StringBuilder(entry.key() == null ? "" : entry.key());
-        if (entry.value() instanceof String value) {
-            text.append('\n').append(value);
-        } else if (entry.value() instanceof Collection<?> values) {
-            values.stream().filter(String.class::isInstance).forEach(value -> text.append('\n').append(value));
-        }
-        String haystack = text.toString().toLowerCase(Locale.ROOT);
-        return MemorySearchTerms.tokenize(query).stream().allMatch(term -> haystack.contains(term.toLowerCase(Locale.ROOT)));
+        return store.getGroupEntries(userId, agentId, groupIds, config.getRecallOrder(), maxEntries, origin != null, peerVerification);
     }
 
     /**
@@ -517,11 +496,10 @@ public class UserMemoryTool {
             // agent's visibility:self entries about the same user. Re-apply the same
             // visibility rules the recall path uses before the LLM ever sees them.
             boolean shared = sharedDiscussion.getAsBoolean();
-            // In a shared discussion the search runs over the group's memories, not over
-            // the store's capped search of everything: a page full of personal matches
-            // must not hide a group one.
+            // In a shared discussion the store searches the group's memories only: a page
+            // full of personal matches must not hide a group one.
             List<UserMemoryEntry> entries = shared
-                    ? groupMemories(0).stream().filter(entry -> matches(entry, query)).limit(IUserMemoryStore.MAX_FILTER_RESULTS).toList()
+                    ? store.searchGroupEntries(userId, agentId, groupIds, query, origin != null, peerVerification)
                     : store.filterEntries(userId, query).stream().filter(this::isVisibleToThisAgent).toList();
 
             if (entries.isEmpty()) {

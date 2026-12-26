@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import java.util.Set;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property;
@@ -70,6 +74,11 @@ class ConversationSharedDiscussionTest {
         when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt())).thenReturn(List.of(
                 entry("private_note", Visibility.global, List.of()), entry("own_note", Visibility.self, List.of()),
                 entry("team_fact", Visibility.group, List.of("group-1"))));
+        // What the store answers when asked for the group's entries only.
+        when(store.getGroupEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt(), anyBoolean(), anyBoolean()))
+                .thenAnswer(invocation -> ((List<?>) invocation.getArgument(2)).isEmpty()
+                        ? List.of()
+                        : List.of(entry("team_fact", Visibility.group, List.of("group-1"))));
     }
 
     private static UserMemoryEntry entry(String key, Visibility visibility, List<String> groups) {
@@ -209,26 +218,86 @@ class ConversationSharedDiscussionTest {
     }
 
     @Test
-    @DisplayName("the recall limit counts the group's memories: a newer personal one does not take the place of a group one")
-    void recallLimitCountsGroupMemoriesOnly() throws Exception {
+    @DisplayName("a shared discussion asks the store for the group's entries, with the agent's limit, and never for the personal ones")
+    void sharedDiscussionRecallsThroughTheGroupQuery() throws Exception {
         when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
         var config = new AgentConfiguration.UserMemoryConfig();
         config.setMaxRecallEntries(1);
         memory.setUserMemoryConfig(config);
-        // As the stores answer: the newest entry first, cut at the limit when there is
-        // one.
-        List<UserMemoryEntry> newestFirst = List.of(entry("private_note", Visibility.global, List.of()),
-                entry("team_fact", Visibility.group, List.of("group-1")), entry("older_team_fact", Visibility.group, List.of("group-1")));
-        when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt())).thenAnswer(invocation -> {
-            int limit = invocation.getArgument(4);
-            return limit > 0 ? newestFirst.subList(0, limit) : newestFirst;
-        });
 
         conversation().init(memberContext());
 
-        assertTrue(memory.getConversationProperties().containsKey("team_fact"), "the newest group memory is loaded");
-        assertFalse(memory.getConversationProperties().containsKey("older_team_fact"), "and the limit still holds");
+        // The limit goes to the store with the restriction: its window counts group
+        // entries alone.
+        verify(store).getGroupEntries(eq("alice"), eq("agent-1"), eq(List.of("group-1")), anyString(), eq(1), eq(false), eq(false));
+        verify(store, never()).getVisibleEntries(anyString(), anyString(), anyList(), anyString(), anyInt());
+        verify(store, never()).getVisibleEntries(anyString(), anyString(), anyList(), anyString(), anyInt(), anyBoolean());
+        assertTrue(memory.getConversationProperties().containsKey("team_fact"));
+    }
+
+    @Test
+    @DisplayName("recalled userInfo is given up like any other personal memory once somebody else has joined, unless it is the group's")
+    void recalledUserInfoIsDroppedWhenSomebodyJoinsLater() throws Exception {
+        for (Visibility stored : List.of(Visibility.global, Visibility.group)) {
+            memory = new ConversationMemory("aabbccddeeff112233445566", "agent-1", 1, "alice");
+            var userInfo = new UserMemoryEntry("id-userInfo", "alice", "userInfo", Map.of("city", "Vienna"), "fact", stored, "agent-1",
+                    List.of("group-1"), "conv-0", false, 0, Instant.now(), Instant.now());
+            when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt())).thenReturn(List.of(userInfo));
+            when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+            conversation().init(memberContext());
+            commit();
+            assertEquals(stored, memory.getConversationProperties().get("userInfo").getVisibility(), "kept from the stored entry");
+
+            when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+            conversation().say("next round", memberContext());
+
+            assertEquals(stored == Visibility.group, memory.getConversationProperties().containsKey("userInfo"), "stored as " + stored);
+        }
+    }
+
+    @Test
+    @DisplayName("somebody joins while a turn waits for a decision: the resumed turn gives up its user's own memories too")
+    void resumedTurnReadsTheRosterAgain() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+        assertTrue(memory.getConversationProperties().containsKey("private_note"), "only the starter so far");
+
+        // The turn pauses; a second person joins before it is decided.
+        memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        memory.setHitlPausedWorkflowId("wf-1");
+        memory.setHitlPausedAbsoluteTaskIndex(0);
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        conversation().resume(decision);
+
         assertFalse(memory.getConversationProperties().containsKey("private_note"));
+        assertTrue(memory.getConversationProperties().containsKey("team_fact"));
+        assertEquals(Boolean.TRUE, DiscussionAudience.markedShared(memory));
+    }
+
+    @Test
+    @DisplayName("the note of contested memories keeps only the entries that stay")
+    void contestedNoteFollowsTheMemoriesGivenUp() throws Exception {
+        when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt()))
+                .thenReturn(List.of(contested("private_note", Visibility.global, List.of()),
+                        contested("team_fact", Visibility.group, List.of("group-1"))));
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+        assertEquals(Set.of("private_note", "team_fact"),
+                memory.getConversationProperties().get(Conversation.KEY_CONTESTED_MEMORIES).getValueObject().keySet(), "as init recalls them");
+
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().say("next round", memberContext());
+
+        assertEquals(Set.of("team_fact"), memory.getConversationProperties().get(Conversation.KEY_CONTESTED_MEMORIES).getValueObject().keySet());
+    }
+
+    private static UserMemoryEntry contested(String key, Visibility visibility, List<String> groups) {
+        return new UserMemoryEntry("id-" + key, "alice", key, "value", "fact", visibility, "agent-1", groups, "conv-0", true, 0, Instant.now(),
+                Instant.now(), UserMemoryEntry.Assessment.CONTESTED, null);
     }
 
     @Test

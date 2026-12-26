@@ -485,24 +485,21 @@ public class Conversation implements IConversation {
             // A conversation that answers into a discussion somebody other than its
             // starter reads (a member's, or one the work was handed to from there) is
             // given none of the user's own memories: only those shared with the group.
-            // What it is told ends up in front of the other people. The store is then
-            // asked without a limit and the limit applied to what is left, in the
-            // store's order: a personal entry must not take the place of a group one.
+            // What it is told ends up in front of the other people. The store applies
+            // that restriction in its query, so the recall window counts the group's
+            // entries alone: a personal entry never takes the place of a group one.
             boolean shared = propertiesHandler.isSharedDiscussion(DiscussionAudience.idOf(context));
-            int storeLimit = shared ? 0 : maxEntries;
             List<UserMemoryEntry> visible;
-            if (tainted) {
+            if (shared) {
+                visible = store.getGroupEntries(userId, agentId, groupIds, recallOrder, maxEntries, tainted, memory.isPeerVerificationRequired());
+            } else if (tainted) {
                 visible = memory.isPeerVerificationRequired()
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, storeLimit, true)
-                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, storeLimit, true);
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
             } else {
                 visible = memory.isPeerVerificationRequired()
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, storeLimit)
-                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, storeLimit);
-            }
-            if (shared) {
-                var groupOnly = visible.stream().filter(entry -> entry.visibility() == Visibility.group);
-                visible = (maxEntries > 0 ? groupOnly.limit(maxEntries) : groupOnly).toList();
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
             }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
@@ -525,7 +522,12 @@ public class Conversation implements IConversation {
                 if (KEY_USER_INFO.equals(entry.key()) && entry.value() instanceof Map<?, ?>) {
                     @SuppressWarnings("unchecked")
                     var userInfoMap = (Map<String, Object>) entry.value();
-                    memory.getConversationProperties().put(KEY_USER_INFO, new Property(KEY_USER_INFO, userInfoMap, Scope.conversation));
+                    // Conversation-scoped, but still a recalled memory: it keeps the
+                    // visibility it is stored with, so a conversation that becomes shared
+                    // later can tell whether it is the group's (recordSharedDiscussion).
+                    var userInfo = new Property(KEY_USER_INFO, userInfoMap, Scope.conversation);
+                    userInfo.setVisibility(entry.visibility());
+                    memory.getConversationProperties().put(KEY_USER_INFO, userInfo);
                 } else {
                     memory.getConversationProperties().put(entry.key(), prop);
                 }
@@ -2159,7 +2161,10 @@ public class Conversation implements IConversation {
             }
             boolean ownMemory = property.getScope() == Scope.longTerm
                     && ConversationGroups.persistedVisibility(property, memoryConfig, groupIds) != Visibility.group;
-            if (ownMemory || KEY_DOCUMENT_LIBRARY.equals(entry.getKey())) {
+            // What init recalled from the user's memories into a property of another
+            // scope: userInfo (unless it is the group's) and the library's cards.
+            boolean recalledUserInfo = KEY_USER_INFO.equals(entry.getKey()) && property.getVisibility() != Visibility.group;
+            if (ownMemory || recalledUserInfo || KEY_DOCUMENT_LIBRARY.equals(entry.getKey())) {
                 personal.add(entry.getKey());
             }
         }
@@ -2167,6 +2172,8 @@ public class Conversation implements IConversation {
             properties.remove(key);
             longTermBaseline.remove(key);
         });
+        // ... and the marker that names the contested ones among them.
+        ContestedMemoryMarker.lift(properties, personal);
         if (!personal.isEmpty()) {
             LOGGER.debugf("[MEMORY] Conversation %s answers into a discussion other people read: %d of its user's own memories are no "
                     + "longer available to it", sanitize(conversationMemory.getConversationId()), personal.size());
@@ -2893,6 +2900,10 @@ public class Conversation implements IConversation {
         try {
             setConversationState(ConversationState.IN_PROGRESS);
             injectResumeSecretContext(resumeSecretContext);
+            // Somebody may have joined the discussion while the turn waited: what the
+            // resumed turn is offered, and what it keeps of its user's own memories,
+            // follows the roster as it is now.
+            recordSharedDiscussion();
 
             // Store decision in step data (internal — not template-visible via colon keys)
             conversationMemory.getCurrentStep().storeData(new Data<>("hitl:decision_verdict", decision.getVerdict().name()));

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import java.util.Set;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -591,6 +593,76 @@ class ConversationServiceContinuationTest {
 
             verify(conversation, times(1)).say(anyString(), any());
             verify(duplicate, timeout(2000)).onSkipped(any());
+        }
+    }
+
+    /**
+     * A turn that may run only on a history written for a discussion's audience
+     * ({@code InputData#getHistoryAudience}): checked on the document the turn runs
+     * on, not on the one its sender looked at.
+     */
+    @Nested
+    @DisplayName("a turn bound to the audience of the history it continues")
+    class HistoryAudience {
+
+        private static ConversationMemorySnapshot handedOver(String... discussionPerStep) {
+            var snapshot = snapshot(discussionPerStep.length);
+            for (int i = 0; i < discussionPerStep.length; i++) {
+                if (discussionPerStep[i] != null) {
+                    snapshot.getConversationSteps().get(i).getWorkflows().getFirst().getLifecycleTasks()
+                            .add(new ResultSnapshot("context:originGroupConversationId",
+                                    new Context(Context.ContextType.string, discussionPerStep[i]), null, new Date(), null, true));
+                }
+            }
+            return snapshot;
+        }
+
+        private static InputData forAudience(String discussion) {
+            var input = new InputData("more", new HashMap<>());
+            input.setHistoryAudience(Set.of(discussion));
+            return input;
+        }
+
+        @Test
+        @DisplayName("every stored turn was handed over from the discussion: the turn runs")
+        void runsOnAHistoryOfItsAudience() throws Exception {
+            doReturn(handedOver("gc-1", "gc-1")).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            say(forAudience("gc-1"));
+            runQueuedTurns(1);
+
+            verify(conversation, times(1)).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a turn its user sent directly is already stored: refused before anything is queued")
+        void refusedOnTheFirstBuild() throws Exception {
+            doReturn(handedOver("gc-1", null)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            assertThrows(IConversationService.ConversationHistoryAudienceException.class, () -> say(forAudience("gc-1")));
+
+            verify(conversation, never()).say(anyString(), any());
+            verify(conversationCoordinator, never()).submitInOrder(eq(CONVERSATION_ID), any());
+        }
+
+        @Test
+        @DisplayName("its user writes into the conversation while the turn is queued: the turn finds it when its own turn comes up and runs nothing")
+        void refusedWhenAPrivateTurnCommittedMeanwhile() throws Exception {
+            // What the sender's check and the request-time load both saw.
+            doReturn(handedOver("gc-1")).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(CONVERSATION_ID, false, true, List.of(), forAudience("gc-1"), false, handler);
+
+            // The user's own turn commits before the queued one runs.
+            ConversationMemorySnapshot withPrivateTurn = handedOver("gc-1", null);
+            withPrivateTurn.setRevision(2L);
+            doReturn(withPrivateTurn).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn(2L).when(conversationMemoryStore).getRevision(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            verify(conversation, never()).say(anyString(), any());
+            verify(handler, timeout(2000)).onSkipped(any());
+            verify(handler, never()).onComplete(any());
         }
     }
 

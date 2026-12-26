@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
@@ -208,6 +209,9 @@ class SharedDiscussionGatesTest {
                         entry("team_fact", Visibility.group, List.of("group-1"))));
         when(store.filterEntries(anyString(), anyString())).thenReturn(
                 List.of(entry("private_note", Visibility.global, List.of()), entry("team_fact", Visibility.group, List.of("group-1"))));
+        when(store.getGroupEntries(anyString(), anyString(), any(), any(), anyInt(), anyBoolean(), anyBoolean()))
+                .thenReturn(List.of(entry("team_fact", Visibility.group, List.of("group-1"))));
+        when(store.searchGroupEntries(anyString(), anyString(), any(), anyString(), anyBoolean(), anyBoolean())).thenReturn(List.of());
         when(store.upsert(any())).thenReturn("id");
         var tool = new UserMemoryTool(store, "alice", AGENT, CONVERSATION, List.of("group-1"), memoryConfig()).onlyGroupMemoriesWhen(() -> true);
 
@@ -216,6 +220,9 @@ class SharedDiscussionGatesTest {
         assertFalse(recalled.contains("private_note") || recalled.contains("value-own"), recalled);
         String found = tool.searchMemory("note");
         assertFalse(found.contains("private_note"), found);
+        // Neither the unrestricted recall nor the unrestricted search is asked at all.
+        verify(store, never()).getVisibleEntries(anyString(), anyString(), any(), any(), anyInt());
+        verify(store, never()).filterEntries(anyString(), anyString());
 
         assertEquals(UserMemoryTool.SHARED_DISCUSSION_REFUSAL, tool.rememberFact("drink_note", "planted", "fact", "global"));
         assertEquals(UserMemoryTool.SHARED_DISCUSSION_REFUSAL, tool.rememberFact("drink_note", "planted", "fact", "self"));
@@ -228,28 +235,27 @@ class SharedDiscussionGatesTest {
     }
 
     @Test
-    @DisplayName("the recall limit and the search page count the group's memories: personal ones do not take their places")
+    @DisplayName("the recall limit and the search page are the store's, over the group's memories: the tool passes limit, taint and verification on")
     void groupMemoriesAreFilteredBeforeTheLimits() throws Exception {
         var store = mock(IUserMemoryStore.class);
-        List<UserMemoryEntry> newestFirst = new ArrayList<>();
-        // More personal matches than a search page holds, all newer than the group's
-        // one.
-        for (int i = 0; i < IUserMemoryStore.MAX_FILTER_RESULTS + 5; i++) {
-            newestFirst.add(entry("note_" + i, Visibility.global, List.of()));
-        }
-        newestFirst.add(entry("team_note", Visibility.group, List.of("group-1")));
-        when(store.getVisibleEntries(anyString(), anyString(), any(), any(), anyInt())).thenAnswer(invocation -> {
-            int limit = invocation.getArgument(4);
-            return limit > 0 ? newestFirst.subList(0, limit) : newestFirst;
-        });
-        when(store.filterEntries(anyString(), anyString())).thenReturn(newestFirst.subList(0, IUserMemoryStore.MAX_FILTER_RESULTS));
+        when(store.getGroupEntries(anyString(), anyString(), any(), any(), anyInt(), anyBoolean(), anyBoolean()))
+                .thenReturn(List.of(entry("team_note", Visibility.group, List.of("group-1"))));
+        when(store.searchGroupEntries(anyString(), anyString(), any(), anyString(), anyBoolean(), anyBoolean()))
+                .thenReturn(List.of(entry("team_note", Visibility.group, List.of("group-1"))));
         var config = memoryConfig();
         config.setMaxRecallEntries(1);
-        var tool = new UserMemoryTool(store, "alice", AGENT, CONVERSATION, List.of("group-1"), config).onlyGroupMemoriesWhen(() -> true);
+        var tool = new UserMemoryTool(store, "alice", AGENT, CONVERSATION, List.of("group-1"), config, () -> false, null, null, true, "email")
+                .onlyGroupMemoriesWhen(() -> true);
 
-        assertTrue(tool.recallMemories().contains("team_note"), "not crowded out of the recall window");
-        assertTrue(tool.searchMemory("note").contains("team_note"), "not crowded out of the search page");
-        assertTrue(tool.searchMemory("nothing-like-it").contains("No memories shared with this group"));
+        assertTrue(tool.recallMemories().contains("team_note"));
+        assertTrue(tool.searchMemory("note").contains("team_note"));
+
+        // A mail-started conversation of an agent that verifies its peers: both ride
+        // into the query.
+        verify(store).getGroupEntries("alice", AGENT, List.of("group-1"), config.getRecallOrder(), 1, true, true);
+        verify(store).searchGroupEntries("alice", AGENT, List.of("group-1"), "note", true, true);
+        verify(store, never()).getVisibleEntriesForVerifyingReader(anyString(), anyString(), any(), any(), anyInt(), anyBoolean());
+        verify(store, never()).filterEntries(anyString(), anyString());
     }
 
     @Test

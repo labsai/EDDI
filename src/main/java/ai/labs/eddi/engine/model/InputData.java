@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.model;
 import ai.labs.eddi.engine.memory.model.ContinuationArm;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
+import java.util.Set;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -181,6 +182,28 @@ public class InputData {
 
     public void setContext(Map<String, Context> context) {
         this.context = context;
+    }
+
+    /**
+     * Set only by a delegation that continues a conversation from a group
+     * discussion other people take part in: the discussions every turn stored in
+     * the conversation must have been handed over from ({@code DiscussionAudience})
+     * for this turn to run. Checked where the turn loads the history it will run
+     * on, under the conversation's turn order, so a turn its user sends into the
+     * conversation in between is seen. Never read from or written to a request
+     * body.
+     */
+    @JsonIgnore
+    private Set<String> historyAudience;
+
+    @JsonIgnore
+    public Set<String> getHistoryAudience() {
+        return historyAudience;
+    }
+
+    @JsonIgnore
+    public void setHistoryAudience(Set<String> historyAudience) {
+        this.historyAudience = historyAudience == null ? null : Set.copyOf(historyAudience);
     }
 
     @JsonIgnore

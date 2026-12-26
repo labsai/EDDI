@@ -469,7 +469,8 @@ discussion it does so only when every turn stored in that conversation was hande
 from one it was started from. A conversation the starter began themselves, or one handed over from here that
 they later wrote into directly, holds turns they held in private, and the model would answer from that history
 into the discussion. The message then goes to a new conversation with the same agent, and the answer says so
-and names the new conversation, so the work goes on.
+and names the new conversation, so the work goes on. The check is made again when the conversation's own turn
+comes up, so a message the starter sends into it in the meantime is seen as well.
 
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
 read once when a turn starts and again whenever a tool acts on personal data or a `PER_USER` credential is about

@@ -244,7 +244,9 @@ person's **group** memories only (see
 - At the end of the turn a `longTerm` property is persisted only when its visibility is `group`
   (`eddi_turn_long_term_writes_total{outcome="skipped_shared_discussion"}` counts the others).
 - A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
-  memory tool and loads no memories at all.
+  memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
+  the group, and the agent a member turns to need not be one. The member has the group's memories and puts what
+  the other agent needs into its message.
 
 A group whose only human is its starter, and every 1:1 conversation, uses the user's memories in full. For a
 team with several people, store what all of them should know with visibility `group`.

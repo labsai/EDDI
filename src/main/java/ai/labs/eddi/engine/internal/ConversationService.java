@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
@@ -2579,6 +2580,17 @@ public class ConversationService implements IConversationService, UserErasurePar
                     ? inputData.getIdempotencyKey()
                     : null;
             ConversationStepRunner.TurnBuilder turnBuilder = memory -> {
+                // A delegation from a discussion other people read continues this
+                // conversation only if every turn stored in it was handed over from that
+                // discussion. Checked on the memory the turn will run on: on the first
+                // build the refusal reaches the caller synchronously; when another turn
+                // committed while this one queued, the turn is rebuilt over the current
+                // document under the conversation's turn order and checked again there,
+                // so a turn its user sent in between is seen before anything runs.
+                if (inputData != null && inputData.getHistoryAudience() != null && !DiscussionAudience
+                        .everyTurnHandedOverFrom(convertConversationMemory(memory), inputData.getHistoryAudience())) {
+                    throw new ConversationHistoryAudienceException(conversationId);
+                }
                 // A permanent key already stored in the conversation this turn would run on:
                 // an earlier attempt of the same occurrence committed it. Checked on the
                 // first build too, not only on a rebuild: with the TTL at 0 nothing else
@@ -2743,9 +2755,10 @@ public class ConversationService implements IConversationService, UserErasurePar
             // fault worth an ERROR stack trace.
             releaseTurn(admittedTurn);
             throw e;
-        } catch (TurnIdempotencyService.TurnAlreadyRecordedException e) {
+        } catch (TurnIdempotencyService.TurnAlreadyRecordedException | ConversationHistoryAudienceException e) {
             // A permanent key already stored (a scheduled retry whose earlier attempt's
-            // turn committed): an expected answer to the caller, not a fault.
+            // turn committed), or a history that is not for this turn's audience: an
+            // expected answer to the caller, not a fault.
             releaseTurn(admittedTurn);
             throw e;
         } catch (Exception e) {
