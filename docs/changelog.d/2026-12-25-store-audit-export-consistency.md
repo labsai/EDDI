@@ -20,6 +20,7 @@
   erasure is not undone by it, and the export lists the test runs a person cancelled, too.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
   and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
+  Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
 - **A sync or import refuses a new workflow with a hidden credential** before it creates any of its resources.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.

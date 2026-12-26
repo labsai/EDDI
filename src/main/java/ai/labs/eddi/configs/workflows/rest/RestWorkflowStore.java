@@ -4,7 +4,6 @@
  */
 package ai.labs.eddi.configs.workflows.rest;
 
-import java.util.Arrays;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -53,7 +52,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class RestWorkflowStore implements IRestWorkflowStore {
     private static final String KEY_CONFIG = "config";
     private static final String KEY_URI = "uri";
-    private static final String RESOURCE_SCHEME = "eddi";
     private static final String KEY_TYPE = "type";
     private static final String KEY_DICTIONARIES = "dictionaries";
     private static final String DICTIONARY_TYPE_HOST = "ai.labs.parser.dictionaries.regular";
@@ -384,12 +382,12 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
         // A stored reference may be relative, but what replaces it is written for the
         // engine, which loads complete URIs only.
-        if (!RESOURCE_SCHEME.equals(resourceURI.getScheme()) || resourceURI.getHost() == null) {
+        if (!RestUtilities.isCompleteResourceUri(resourceURI)) {
             return Response.status(BAD_REQUEST)
                     .entity("resourceURI must be the complete URI of the resource, e.g. 'eddi://ai.labs.llm/llmstore/llms/<id>?version=2'")
                     .type(MediaType.TEXT_PLAIN).build();
         }
-        List<String> resource = resourcePath(resourceURI);
+        List<String> resource = RestUtilities.resourcePath(resourceURI);
 
         boolean updated = false;
         WorkflowConfiguration workflowConfig = readUnredacted(id, version);
@@ -433,23 +431,6 @@ public class RestWorkflowStore implements IRestWorkflowStore {
         }
     }
 
-    /**
-     * Store, type and id of the resource a URI names, whether it is written in full
-     * or relative ({@code /llmstore/llms/<id>}); the version and the host, which
-     * has older aliases, do not count. Empty when it names none.
-     */
-    private static List<String> resourcePath(Object uri) {
-        try {
-            URI parsed = URI.create(uri.toString().trim());
-            if (parsed.getRawPath() == null || parsed.getScheme() != null && !RESOURCE_SCHEME.equals(parsed.getScheme())) {
-                return List.of();
-            }
-            return Arrays.stream(parsed.getRawPath().split("/")).filter(segment -> !segment.isEmpty()).toList();
-        } catch (IllegalArgumentException e) {
-            return List.of();
-        }
-    }
-
     private static boolean updateResourceURI(URI resourceURI, List<String> resource, Map<String, Object> config) {
         // Null-tolerant on both sides: a step may have no config at all, and a
         // present-but-null "uri" (JSON `"uri": null`) used to NPE on uri.toString().
@@ -457,7 +438,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             return false;
         }
         Object uri = config.get(KEY_URI);
-        if (uri != null && !resource.isEmpty() && resource.equals(resourcePath(uri))) {
+        if (uri != null && !resource.isEmpty() && resource.equals(RestUtilities.resourcePath(uri))) {
             // found resource URI to update
             config.put(KEY_URI, resourceURI);
             return true;

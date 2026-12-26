@@ -420,19 +420,28 @@ public class RestAgentStore implements IRestAgentStore {
 
     @Override
     public Response updateResourceInAgent(String id, Integer version, URI resourceURI, Boolean compatible) {
-        // The supplied URI must carry a real version, not merely a '?'. Stored
-        // references are matched by "everything before the query" and then REPLACED by
-        // this URI, so '...?other=2' would match a versioned reference and overwrite it
-        // with a versionless one — silently unpinning the workflow the agent resolves.
+        // The supplied URI must carry a real version, not merely a '?'. A stored
+        // reference to the same workflow is REPLACED by this URI, so '...?other=2'
+        // would match a versioned reference and overwrite it with a versionless one —
+        // silently unpinning the workflow the agent resolves.
         // (Testing lastIndexOf('?') alone also made substring(0, -1) throw, turning
         // malformed input into a 500 on the re-point cascade an approval-gated agent
         // must walk to finish an edit.)
-        String resourceURIWithoutVersion = RestUtilities.pathWithoutVersionQuery(resourceURI);
-        if (resourceURIWithoutVersion == null) {
+        if (RestUtilities.pathWithoutVersionQuery(resourceURI) == null) {
             return Response.status(BAD_REQUEST)
                     .entity("resourceURI must carry a version, e.g. '...?version=2'")
                     .type(MediaType.TEXT_PLAIN).build();
         }
+
+        // A stored reference may be relative, but what replaces it is written for the
+        // engine, which loads complete URIs only.
+        if (!RestUtilities.isCompleteResourceUri(resourceURI)) {
+            return Response.status(BAD_REQUEST)
+                    .entity("resourceURI must be the complete URI of the workflow, e.g. "
+                            + "'eddi://ai.labs.workflow/workflowstore/workflows/<id>?version=2'")
+                    .type(MediaType.TEXT_PLAIN).build();
+        }
+        List<String> resource = RestUtilities.resourcePath(resourceURI);
 
         boolean updated = false;
         // Unredacted: the agent is written back, and the redacted copy would carry the
@@ -440,8 +449,7 @@ public class RestAgentStore implements IRestAgentStore {
         AgentConfiguration agentConfig = readUnredacted(id, version);
         List<URI> packages = agentConfig.getWorkflows();
         for (int index = 0; index < packages.size(); index++) {
-            URI workflowUri = packages.get(index);
-            if (workflowUri.toString().startsWith(resourceURIWithoutVersion)) {
+            if (!resource.isEmpty() && resource.equals(RestUtilities.resourcePath(packages.get(index)))) {
                 packages.set(index, resourceURI);
                 updated = true;
             }

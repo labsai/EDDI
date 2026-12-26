@@ -224,9 +224,9 @@ public class AgentCascadeService {
             if (repointed) {
                 // The agent's own workflow list may only move to another VERSION of the
                 // same workflow — exactly what PUT .../updateResourceUri allows (it matches
-                // on the path without the version). Re-pointing the agent at a DIFFERENT
-                // workflow id is not something the granted endpoints can do, so it is not
-                // something the cascade adds. Step references are different: PUT on the
+                // the workflow by its store, type and id). Re-pointing the agent at a
+                // DIFFERENT workflow id is not something the granted endpoints can do, so it
+                // is not something the cascade adds. Step references are different: PUT on the
                 // workflow can already set any step to any resource, so they stay free.
                 if (!Objects.equals(idOf(referenced.toString()), idOf(repointTo))) {
                     throw new CascadeException(CascadeException.Kind.BAD_REQUEST, "An agent's workflow reference can only move to another version"
