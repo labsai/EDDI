@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useIsFetching, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Rocket, ShieldCheck } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { AccessibleDialog } from "../ui/accessible-dialog";
@@ -26,6 +26,15 @@ function approvalIn(overview: ApprovalOverview | undefined, request: PersonalAcc
   return overview?.agents.find((agent) => agent.agentId === request.agentId && agent.version === request.version);
 }
 
+/** What the owner of a knowledge base sees of the agents that use it. */
+function overviewOf(ragId: string) {
+  return queryOptions({
+    queryKey: knowledgeBaseApprovalKeys.of(ragId),
+    queryFn: () => getKnowledgeBaseApprovals(ragId),
+    retry: false,
+  });
+}
+
 /**
  * "This agent uses your personal knowledge base and you have not approved it
  * yet." Asked where the owner deploys. One click approves and deploys the same
@@ -47,6 +56,11 @@ export function KnowledgeBaseApprovalDialog({
   const [error, setError] = useState<string | null>(null);
   const notices = request.knowledgeBases ?? [];
   const approvable = notices.filter((notice) => notice.knowledgeBase?.approvable);
+  // Nor what could not be read: without it nobody saw what they would approve.
+  const allShown = useQueries({
+    queries: approvable.map((notice) => overviewOf(notice.knowledgeBase!.id)),
+    combine: (overviews) => overviews.every((overview) => Boolean(approvalIn(overview.data, request)?.seen)),
+  });
 
   /** Only answer the request this dialog was opened for; a newer one must not inherit the answer. */
   const finish = (decision: PersonalAccountDecision) => {
@@ -119,7 +133,7 @@ export function KnowledgeBaseApprovalDialog({
               {t("personalAccounts.deployUnapproved", "Deploy without approval")}
             </Button>
             {approvable.length > 0 && (
-              <Button onClick={handleApprove} disabled={busy || reading} data-testid="kb-approval-approve">
+              <Button onClick={handleApprove} disabled={busy || reading || !allShown} data-testid="kb-approval-approve">
                 {busy ? (
                   <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
@@ -138,11 +152,7 @@ export function KnowledgeBaseApprovalDialog({
 function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; request: PersonalAccountRequest }) {
   const { t } = useTranslation();
   const knowledgeBase = notice.knowledgeBase!;
-  const overview = useQuery({
-    queryKey: knowledgeBaseApprovalKeys.of(knowledgeBase.id),
-    queryFn: () => getKnowledgeBaseApprovals(knowledgeBase.id),
-    retry: false,
-  });
+  const overview = useQuery(overviewOf(knowledgeBase.id));
   const approval = approvalIn(overview.data, request);
   return (
     <div className="space-y-2 rounded-lg border border-border px-3 py-2" data-testid={`kb-approval-${knowledgeBase.id}`}>
@@ -156,6 +166,16 @@ function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; req
         <AgentApprovalSummary approval={approval} />
       ) : (
         <p className="text-xs text-muted-foreground">{notice.message}</p>
+      )}
+      {knowledgeBase.approvable && !overview.isLoading && !approval?.seen && (
+        <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="kb-approval-not-shown">
+          <p className="text-xs text-destructive">
+            {t("kbApproval.notRead", "What you would approve could not be loaded, so you cannot approve it yet.")}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void overview.refetch()} disabled={overview.isFetching} data-testid="kb-approval-retry">
+            {t("kbApproval.tryAgain", "Try again")}
+          </Button>
+        </div>
       )}
     </div>
   );

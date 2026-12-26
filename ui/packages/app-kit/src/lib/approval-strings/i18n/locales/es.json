@@ -3,6 +3,8 @@
     "title": "¿Permitir que este agente responda a partir de tus documentos?",
     "intro": "«{{agent}}» usa una base de conocimiento de la que solo tú recibes respuestas. El agente decide qué modelo y qué herramientas reciben lo que encuentra, por lo que no se consulta hasta que lo apruebes. Solo se te volverá a preguntar si el agente hace algo distinto.",
     "approveAndDeploy": "Aprobar y desplegar",
+    "notRead": "No se pudo cargar lo que aprobaría, por lo que todavía no puede aprobarlo.",
+    "tryAgain": "Reintentar",
     "agents": "Agentes que la usan",
     "agentsHint": "Un agente decide qué modelo y qué herramientas reciben lo que encuentra aquí. Solo se consulta para los agentes que apruebes; solo se te vuelve a preguntar si un agente hace algo distinto.",
     "none": "Ningún agente usa todavía esta base de conocimiento.",

@@ -3,6 +3,8 @@
     "title": "Darf dieser Agent aus Ihren Dokumenten antworten?",
     "intro": "„{{agent}}“ verwendet eine Wissensdatenbank, aus der nur Sie Antworten erhalten. Der Agent bestimmt, welches Modell und welche Tools das Gefundene erhalten. Deshalb wird sie erst durchsucht, wenn Sie zustimmen. Sie werden nur dann erneut gefragt, wenn der Agent etwas anderes tut.",
     "approveAndDeploy": "Freigeben und bereitstellen",
+    "notRead": "Was Sie freigeben würden, konnte nicht geladen werden. Deshalb können Sie es noch nicht freigeben.",
+    "tryAgain": "Erneut versuchen",
     "agents": "Agenten, die sie verwenden",
     "agentsHint": "Ein Agent bestimmt, welches Modell und welche Tools erhalten, was er hier findet. Durchsucht wird sie nur für Agenten, die Sie freigeben. Sie werden nur dann erneut gefragt, wenn ein Agent etwas anderes tut.",
     "none": "Noch verwendet kein Agent diese Wissensdatenbank.",

@@ -3,6 +3,8 @@
     "title": "Autoriser cet agent à répondre à partir de vos documents ?",
     "intro": "« {{agent}} » utilise une base de connaissances dont vous seul recevez des réponses. L'agent détermine quel modèle et quels outils reçoivent ce qu'il y trouve ; elle n'est donc pas consultée tant que vous n'avez pas approuvé. La question ne vous sera reposée que si l'agent fait autre chose.",
     "approveAndDeploy": "Approuver et déployer",
+    "notRead": "Ce que vous approuveriez n’a pas pu être chargé. Vous ne pouvez donc pas encore l’approuver.",
+    "tryAgain": "Réessayer",
     "agents": "Agents qui l'utilisent",
     "agentsHint": "Un agent détermine quel modèle et quels outils reçoivent ce qu'il trouve ici. Elle n'est consultée que pour les agents que vous approuvez ; la question ne vous est reposée que si un agent fait autre chose.",
     "none": "Aucun agent n'utilise encore cette base de connaissances.",

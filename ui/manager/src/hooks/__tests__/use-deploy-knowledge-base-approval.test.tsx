@@ -98,6 +98,24 @@ describe("deploying an agent over a personal knowledge base", () => {
     expect(calls).toEqual(["approve v3 v1:abc", "deploy v3"]);
   });
 
+  it("nothing is approved while what it covers cannot be shown, and it can be read again", async () => {
+    serve([notice(true)]);
+    server.use(http.get("*/ragstore/rags/kb1/approvals", () => new HttpResponse(null, { status: 500 }), { once: true }));
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+
+    expect(await screen.findByTestId("kb-approval-not-shown")).toHaveTextContent("could not be loaded");
+    expect(screen.getByTestId("kb-approval-approve")).toBeDisabled();
+    expect(screen.getByTestId("kb-approval-deploy-unapproved")).toBeEnabled();
+
+    await user.click(screen.getByTestId("kb-approval-retry"));
+    await waitFor(() => expect(screen.getByTestId("kb-approval-approve")).toBeEnabled());
+    expect(screen.queryByTestId("kb-approval-not-shown")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("kb-approval-approve"));
+    await waitFor(() => expect(calls).toEqual(["approve v3 v1:abc", "deploy v3"]));
+  });
+
   it("without approval it deploys, says nothing twice, and does not ask about the same version again", async () => {
     serve([notice(true)]);
     const warned = vi.spyOn(toast, "warning");
