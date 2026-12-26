@@ -399,6 +399,9 @@ public class LifecycleManager implements ILifecycleManager {
         }
         long start = System.nanoTime();
         boolean revised;
+        // A revision calls the model and its tools again: under the same principal as
+        // the task's own run.
+        ResolutionPrincipal turnPrincipal = enterDiscussion(conversationMemory);
         try {
             revised = reviser.reviseAnswer(conversationMemory, component, request);
         } catch (ToolApprovalRequiredException tare) {
@@ -406,6 +409,8 @@ public class LifecycleManager implements ILifecycleManager {
             // tool pause as in a pipeline run (see executeTaskRange).
             throw new ConversationPauseException(workflowId.getId(), absoluteIndex, tare.getPauseReason(),
                     ConversationPauseException.PauseOrigin.TOOL_CALL);
+        } finally {
+            leaveDiscussion(turnPrincipal);
         }
         long durationMs = (System.nanoTime() - start) / 1_000_000;
         if (!revised) {
@@ -441,7 +446,43 @@ public class LifecycleManager implements ILifecycleManager {
         }
         var components = componentCache.getComponentMap(task.getId().name());
         var component = components.getOrDefault(createComponentKey(workflowId.getId(), workflowId.getVersion(), absoluteIndex), null);
-        return editor.replaceAnswer(conversationMemory, component, request);
+        ResolutionPrincipal turnPrincipal = enterDiscussion(conversationMemory);
+        try {
+            return editor.replaceAnswer(conversationMemory, component, request);
+        } finally {
+            leaveDiscussion(turnPrincipal);
+        }
+    }
+
+    /**
+     * Binds, for the work of one task, a principal that names the group discussion
+     * this turn answers into ({@link DiscussionAudience}) and whether the turn
+     * recorded it as read by other people. Whatever the task calls then knows it: a
+     * user's own linked account is not handed to such a turn
+     * ({@code ConnectionResolver}), and the discussion is asked again when the
+     * credential is about to be released, for a person who joined meanwhile. Every
+     * way a task's work runs goes through here: its execution, a revision of its
+     * answer, a reviewer's edit.
+     *
+     * @return the turn's own principal to restore with {@link #leaveDiscussion}, or
+     *         {@code null} when nothing was rebound (no principal, or no
+     *         discussion)
+     */
+    private static ResolutionPrincipal enterDiscussion(IConversationMemory conversationMemory) {
+        ResolutionPrincipal turnPrincipal = PRINCIPALS.current();
+        String discussionId = DiscussionAudience.idOf(conversationMemory);
+        boolean shared = Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        if (turnPrincipal == null || (discussionId == null && !shared)) {
+            return null;
+        }
+        PRINCIPALS.bind(turnPrincipal.inDiscussion(discussionId, shared));
+        return turnPrincipal;
+    }
+
+    private static void leaveDiscussion(ResolutionPrincipal turnPrincipal) {
+        if (turnPrincipal != null) {
+            PRINCIPALS.bind(turnPrincipal);
+        }
     }
 
     /**
@@ -578,21 +619,13 @@ public class LifecycleManager implements ILifecycleManager {
                 }
 
                 // Execute the task, transforming the conversation memory. A turn that
-                // answers into a discussion other people read runs its tasks under a
-                // principal that says so, so nothing they call is handed the user's own
-                // linked accounts (ConnectionResolver).
-                ResolutionPrincipal turnPrincipal = PRINCIPALS.current();
-                boolean narrowed = turnPrincipal != null && !turnPrincipal.sharedDiscussion()
-                        && Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
-                if (narrowed) {
-                    PRINCIPALS.bind(turnPrincipal.inSharedDiscussion());
-                }
+                // answers into a group discussion runs its tasks under a principal that
+                // says so (see enterDiscussion).
+                ResolutionPrincipal turnPrincipal = enterDiscussion(conversationMemory);
                 try {
                     task.execute(conversationMemory, component);
                 } finally {
-                    if (narrowed) {
-                        PRINCIPALS.bind(turnPrincipal);
-                    }
+                    leaveDiscussion(turnPrincipal);
                 }
                 if (isLlmTask(task)) {
                     stampRevisionCandidate(conversationMemory, absoluteIndex);

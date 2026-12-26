@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 /**
@@ -120,20 +121,32 @@ public final class DiscussionAudience {
     }
 
     /**
-     * The discussion a stored conversation was handed over from when it started:
-     * {@value #CONTEXT_KEY} on its first step, where the start context is kept.
-     * {@code null} for a conversation its user started themselves, whatever a later
-     * turn carried.
+     * Whether every turn stored in a conversation was handed over from one of
+     * {@code discussions}: each of its steps carries {@value #CONTEXT_KEY} naming
+     * one of them. A step without it is a turn somebody sent into the conversation
+     * directly (its user, or the conversation continuing by itself), written for
+     * that user alone. {@code false} for a conversation with no stored step, and
+     * for no discussions.
      */
-    public static String startedFromDiscussion(ConversationMemorySnapshot snapshot) {
-        if (snapshot == null || snapshot.getConversationSteps() == null || snapshot.getConversationSteps().isEmpty()) {
+    public static boolean everyTurnHandedOverFrom(ConversationMemorySnapshot snapshot, Set<String> discussions) {
+        if (snapshot == null || discussions == null || discussions.isEmpty() || snapshot.getConversationSteps() == null
+                || snapshot.getConversationSteps().isEmpty()) {
+            return false;
+        }
+        for (var step : snapshot.getConversationSteps()) {
+            String handedOverFrom = step == null ? null : handedOverFrom(step);
+            if (handedOverFrom == null || !discussions.contains(handedOverFrom)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String handedOverFrom(ConversationMemorySnapshot.ConversationStepSnapshot step) {
+        if (step.getWorkflows() == null) {
             return null;
         }
-        var first = snapshot.getConversationSteps().get(0);
-        if (first == null || first.getWorkflows() == null) {
-            return null;
-        }
-        for (var workflow : first.getWorkflows()) {
+        for (var workflow : step.getWorkflows()) {
             if (workflow == null || workflow.getLifecycleTasks() == null) {
                 continue;
             }

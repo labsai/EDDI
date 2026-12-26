@@ -228,6 +228,31 @@ class SharedDiscussionGatesTest {
     }
 
     @Test
+    @DisplayName("the recall limit and the search page count the group's memories: personal ones do not take their places")
+    void groupMemoriesAreFilteredBeforeTheLimits() throws Exception {
+        var store = mock(IUserMemoryStore.class);
+        List<UserMemoryEntry> newestFirst = new ArrayList<>();
+        // More personal matches than a search page holds, all newer than the group's
+        // one.
+        for (int i = 0; i < IUserMemoryStore.MAX_FILTER_RESULTS + 5; i++) {
+            newestFirst.add(entry("note_" + i, Visibility.global, List.of()));
+        }
+        newestFirst.add(entry("team_note", Visibility.group, List.of("group-1")));
+        when(store.getVisibleEntries(anyString(), anyString(), any(), any(), anyInt())).thenAnswer(invocation -> {
+            int limit = invocation.getArgument(4);
+            return limit > 0 ? newestFirst.subList(0, limit) : newestFirst;
+        });
+        when(store.filterEntries(anyString(), anyString())).thenReturn(newestFirst.subList(0, IUserMemoryStore.MAX_FILTER_RESULTS));
+        var config = memoryConfig();
+        config.setMaxRecallEntries(1);
+        var tool = new UserMemoryTool(store, "alice", AGENT, CONVERSATION, List.of("group-1"), config).onlyGroupMemoriesWhen(() -> true);
+
+        assertTrue(tool.recallMemories().contains("team_note"), "not crowded out of the recall window");
+        assertTrue(tool.searchMemory("note").contains("team_note"), "not crowded out of the search page");
+        assertTrue(tool.searchMemory("nothing-like-it").contains("No memories shared with this group"));
+    }
+
+    @Test
     @DisplayName("with only the starter the memory tool is unchanged")
     void memoryToolUnchangedWithoutOtherHumans() throws Exception {
         var store = mock(IUserMemoryStore.class);

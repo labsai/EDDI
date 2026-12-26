@@ -310,7 +310,7 @@ function ApprovalQueueRow({
                           })}
                     {item.pendingMemberRemoved && (
                       <span
-                        className="mt-0.5 block text-xs text-warn-700 dark:text-warn-400"
+                        className="mt-0.5 block whitespace-normal text-xs text-warn-700 dark:text-warn-400"
                         data-testid={`human-turn-member-removed-${item.conversationId}`}
                       >
                         {t(

@@ -4,6 +4,13 @@
  */
 package ai.labs.eddi.engine.lifecycle.internal;
 
+import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
+import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
+import static org.mockito.Mockito.withSettings;
+import ai.labs.eddi.engine.lifecycle.IAnswerEditingTask;
+import ai.labs.eddi.engine.lifecycle.IAnswerRevisingTask;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
 import ai.labs.eddi.engine.lifecycle.IComponentCache;
@@ -98,5 +105,52 @@ class LifecycleManagerSharedDiscussionTest {
 
         lifecycleManager.executeLifecycle(turn(null), null);
         assertEquals(owner, duringTask.get());
+    }
+
+    @Test
+    @DisplayName("a turn in a discussion runs its tasks under a principal that names it, shared or not")
+    void discussionTurnNamesItsDiscussion() throws Exception {
+        principals.bind(new ResolutionPrincipal("alice", Provenance.VERIFIED));
+        var memory = turn(false);
+        memory.getCurrentStep().storeData(new Data<>("context:groupConversationId", new Context(Context.ContextType.string, "gc-1")));
+
+        lifecycleManager.executeLifecycle(memory, null);
+
+        assertEquals("gc-1", duringTask.get().discussionId());
+        assertFalse(duringTask.get().sharedDiscussion());
+    }
+
+    @Test
+    @DisplayName("a revision of an answer and a reviewer's edit run under the same principal as the task")
+    void revisionAndEditRunUnderTheNarrowedPrincipal() throws Exception {
+        var componentCache = mock(IComponentCache.class);
+        when(componentCache.getComponentMap(anyString())).thenReturn(new HashMap<>());
+        var workflowId = mock(IResourceStore.IResourceId.class);
+        when(workflowId.getId()).thenReturn("wf1");
+        when(workflowId.getVersion()).thenReturn(1);
+        var manager = new LifecycleManager(componentCache, workflowId);
+        var task = mock(ILifecycleTask.class, withSettings().extraInterfaces(IAnswerRevisingTask.class, IAnswerEditingTask.class));
+        when(task.getId()).thenReturn(new TaskId("llm"));
+        when(task.getType()).thenReturn("llm");
+        var duringRevision = new AtomicReference<ResolutionPrincipal>();
+        var duringEdit = new AtomicReference<ResolutionPrincipal>();
+        when(((IAnswerRevisingTask) task).reviseAnswer(any(), any(), any())).thenAnswer(invocation -> {
+            duringRevision.set(principals.current());
+            return false;
+        });
+        when(((IAnswerEditingTask) task).replaceAnswer(any(), any(), any())).thenAnswer(invocation -> {
+            duringEdit.set(principals.current());
+            return null;
+        });
+        manager.addLifecycleTask(task);
+        var owner = new ResolutionPrincipal("alice", Provenance.VERIFIED);
+        principals.bind(owner);
+
+        manager.reviseAnswerAt(turn(true), 0, mock(HitlRevisionRequest.class));
+        manager.replaceAnswerAt(turn(true), 0, mock(ReviewerEditRequest.class));
+
+        assertTrue(duringRevision.get().sharedDiscussion());
+        assertTrue(duringEdit.get().sharedDiscussion());
+        assertEquals(owner, principals.current(), "restored afterwards");
     }
 }

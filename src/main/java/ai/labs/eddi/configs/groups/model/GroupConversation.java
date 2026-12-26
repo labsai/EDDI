@@ -140,13 +140,17 @@ public class GroupConversation {
     // v13: originGroupConversationId. Resume-consumed: a pod that drops it re-saves
     // a nested or delegated discussion without the link to the discussion it came
     // from, and its members are then judged without that discussion's human
-    // members. Only a discussion that carries the link claims it
-    // (requiredSchemaVersion), so every other document stays readable by a v12
-    // build. Identity hop: an older document was started from none.
+    // members. Also v13 (same release): followUpDepth, the check-back chain a
+    // discussion was started in; a pod that drops it lets the members start the
+    // count again. Only a discussion that carries one of the two claims the
+    // version (requiredSchemaVersion), so every other document stays readable by a
+    // v12 build. Identity hop: an older document was started from none, by no
+    // check-back.
     public static final int CURRENT_SCHEMA_VERSION = 13;
     /**
-     * The version only a discussion started from another one claims
-     * ({@link #getOriginGroupConversationId()}).
+     * The version only a discussion started from another one
+     * ({@link #getOriginGroupConversationId()}) or in a check-back chain
+     * ({@link #getFollowUpDepth()}) claims.
      */
     public static final int ORIGIN_DISCUSSION_SCHEMA_VERSION = 13;
     /**
@@ -356,6 +360,14 @@ public class GroupConversation {
      * every member turn and resume-consumed (schema 13).
      */
     private String originGroupConversationId;
+    /**
+     * Which check-back in a row ({@code schedule_followup}) the turn that started
+     * this discussion was; every member turn carries it, so a member's own booking
+     * counts on from it ({@code CheckBackChain}). {@code null}: no check-back led
+     * here - also every document stored before the field existed. Resume-consumed
+     * (schema 13).
+     */
+    private Integer followUpDepth;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -1564,7 +1576,7 @@ public class GroupConversation {
      * understand to touch it without losing a field a resume reads.
      */
     public int requiredSchemaVersion() {
-        if (originGroupConversationId != null) {
+        if (originGroupConversationId != null || followUpDepth != null) {
             return ORIGIN_DISCUSSION_SCHEMA_VERSION;
         }
         return emailApprovalGate != null ? EMAIL_GATE_SCHEMA_VERSION : UNGATED_SCHEMA_VERSION;
@@ -1997,6 +2009,15 @@ public class GroupConversation {
     /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
     public void setA2aPeer(boolean a2aPeer) {
         this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    public Integer getFollowUpDepth() {
+        return followUpDepth;
+    }
+
+    /** A depth below 1 reads as none. */
+    public void setFollowUpDepth(Integer followUpDepth) {
+        this.followUpDepth = followUpDepth == null || followUpDepth < 1 ? null : followUpDepth;
     }
 
     public String getOriginGroupConversationId() {

@@ -883,7 +883,10 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
         // The discussion this turn answers into: a discussion delegated to from here is
         // read there too, so it is recorded as started from it.
-        var tool = new DelegateToGroupTool(launcher.startedFrom(DiscussionAudience.idOf(memory)), memory.getUserId(),
+        // ... and in the check-back chain this turn runs in, so its members' own
+        // bookings count on from it.
+        var tool = new DelegateToGroupTool(
+                launcher.startedFrom(DiscussionAudience.idOf(memory)).inCheckBackChain(FollowUpTools.chainDepthOf(memory)), memory.getUserId(),
                 memory.getConversationId(), dynamicConfig, groupDepth,
                 resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
                 groupWaitMillis(dynamicConfig, toolTimeoutMs))

@@ -46,25 +46,24 @@ import java.util.Set;
  *            set by an email sender role; {@code null} for no ceiling.
  *            Inherited like {@code origin}, for the same reason.
  * @param sharedDiscussion
- *            whether the turn answers into a group discussion somebody other
- *            than this user reads ({@code DiscussionAudience}). Set for the
- *            tasks of such a turn by the lifecycle, from what the turn recorded
- *            when it started; it rides on the principal for the reason
+ *            whether the turn recorded, when it started, that it answers into a
+ *            group discussion somebody other than this user reads
+ *            ({@code DiscussionAudience}). Set for the work of the turn's tasks
+ *            by the lifecycle; it rides on the principal for the reason
  *            {@code origin} does. It only narrows: such a turn is not handed
  *            the user's own linked accounts.
+ * @param discussionId
+ *            the group discussion the turn answers into, or {@code null}. Set
+ *            with {@code sharedDiscussion}, so the roster can be read again at
+ *            the moment a credential would be released: a person can join while
+ *            the turn runs.
  */
-public record ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling, boolean sharedDiscussion) {
+public record ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling, boolean sharedDiscussion,
+        String discussionId) {
 
     /** A principal of a turn only its user reads. */
     public ResolutionPrincipal(String userId, Provenance provenance, String origin, Set<String> toolCeiling) {
-        this(userId, provenance, origin, toolCeiling, false);
-    }
-
-    /**
-     * This principal for a turn other people read; see {@link #sharedDiscussion()}.
-     */
-    public ResolutionPrincipal inSharedDiscussion() {
-        return sharedDiscussion ? this : new ResolutionPrincipal(userId, provenance, origin, toolCeiling, true);
+        this(userId, provenance, origin, toolCeiling, false, null);
     }
 
     /** A principal without an origin taint. */
@@ -79,6 +78,24 @@ public record ResolutionPrincipal(String userId, Provenance provenance, String o
 
     public ResolutionPrincipal {
         toolCeiling = toolCeiling == null ? null : Set.copyOf(toolCeiling);
+        discussionId = discussionId == null || discussionId.isBlank() ? null : discussionId;
+    }
+
+    /**
+     * This principal for a turn that answers into the discussion
+     * {@code discussionId}; see {@link #sharedDiscussion()} and
+     * {@link #discussionId()}. Never clears what is already recorded.
+     */
+    public ResolutionPrincipal inDiscussion(String discussionId, boolean sharedAtStart) {
+        return new ResolutionPrincipal(userId, provenance, origin, toolCeiling, sharedDiscussion || sharedAtStart,
+                discussionId != null && !discussionId.isBlank() ? discussionId : this.discussionId);
+    }
+
+    /**
+     * This principal for a turn other people read; see {@link #sharedDiscussion()}.
+     */
+    public ResolutionPrincipal inSharedDiscussion() {
+        return inDiscussion(null, true);
     }
 
     /**

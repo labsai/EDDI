@@ -584,12 +584,13 @@ public class CallerIdentityContext {
 
     /**
      * Wrap a group discussion that a tool call starts on a thread of its own. As
-     * {@link #propagate(Callable)}, except that under a bound approver the
-     * discussion carries neither the caller nor the approver: its member turns run
-     * with no caller, like any other turn the approved call starts.
+     * {@link #propagate(Callable)}, except that where started turns are callerless
+     * ({@link #startsTurnsCallerless()}: a bound approver, or a request that says
+     * so) the discussion carries neither the caller nor the approver: its member
+     * turns run with no caller, like any other turn started from there.
      */
     public <T> Callable<T> propagateToStartedDiscussion(Callable<T> work) {
-        if (APPROVER.get() == null) {
+        if (!startsTurnsCallerless()) {
             return propagate(work);
         }
         return propagate(withIdentity(null, withApprover(null, work)));

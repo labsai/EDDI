@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
@@ -1913,7 +1914,7 @@ public class ConnectionResolver {
         // A turn that answers into a group discussion other people take part in is
         // steered by what they wrote, and its result is read by them: the user's own
         // account is not spent on it.
-        if (principal.sharedDiscussion()) {
+        if (principal.sharedDiscussion() || sharedDiscussionNow(principal.discussionId())) {
             throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
                     "Connection '" + connection.getName() + "' uses each user's own linked account (PER_USER), and other people take part "
                             + "in this discussion: the account of the person who started it is not used on what others wrote, nor shown "
@@ -1937,6 +1938,28 @@ public class ConnectionResolver {
                             + "connection deliberately.");
         }
         return principal.userId();
+    }
+
+    /**
+     * Reads who takes part in a group discussion: the source the tool gates use.
+     * Field-injected like {@link #resolutionPrincipalContext}; a resolver built
+     * without a container has none, and a turn in a discussion then counts as read
+     * by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
+
+    /**
+     * Whether somebody other than its starter reads the discussion now. Asked when
+     * a {@code PER_USER} credential is about to be released, in addition to what
+     * the turn recorded when it started: a person can join while the turn runs.
+     * {@code null} is no discussion.
+     */
+    private boolean sharedDiscussionNow(String discussionId) {
+        if (discussionId == null) {
+            return false;
+        }
+        return teamLibraryEnvironment == null || !teamLibraryEnvironment.isResolvable() || teamLibraryEnvironment.get().isShared(discussionId);
     }
 
     /**

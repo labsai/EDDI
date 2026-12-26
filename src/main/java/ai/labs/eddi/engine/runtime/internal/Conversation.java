@@ -482,23 +482,27 @@ public class Conversation implements IConversation {
             // (UserMemoryEntry#origin); the store leaves those out before the limit
             // too. A tainted conversation reads everything: it can be tainted no more.
             boolean tainted = TurnOrigin.ofConversation(memory.getOrigin(), userId) != null;
-            List<UserMemoryEntry> visible;
-            if (tainted) {
-                visible = memory.isPeerVerificationRequired()
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, true)
-                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, true);
-            } else {
-                visible = memory.isPeerVerificationRequired()
-                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries)
-                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries);
-            }
             // A conversation that answers into a discussion somebody other than its
             // starter reads (a member's, or one the work was handed to from there) is
             // given none of the user's own memories: only those shared with the group.
-            // What it is told ends up in front of the other people.
+            // What it is told ends up in front of the other people. The store is then
+            // asked without a limit and the limit applied to what is left, in the
+            // store's order: a personal entry must not take the place of a group one.
             boolean shared = propertiesHandler.isSharedDiscussion(DiscussionAudience.idOf(context));
+            int storeLimit = shared ? 0 : maxEntries;
+            List<UserMemoryEntry> visible;
+            if (tainted) {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, storeLimit, true)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, storeLimit, true);
+            } else {
+                visible = memory.isPeerVerificationRequired()
+                        ? store.getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, storeLimit)
+                        : store.getVisibleEntries(userId, agentId, groupIds, recallOrder, storeLimit);
+            }
             if (shared) {
-                visible = visible.stream().filter(entry -> entry.visibility() == Visibility.group).toList();
+                var groupOnly = visible.stream().filter(entry -> entry.visibility() == Visibility.group);
+                visible = (maxEntries > 0 ? groupOnly.limit(maxEntries) : groupOnly).toList();
             }
             List<UserMemoryEntry> entries = mostSpecificPerKey(visible);
 
@@ -2142,13 +2146,19 @@ public class Conversation implements IConversation {
             return;
         }
         var properties = conversationMemory.getConversationProperties();
+        // The visibility a property is stored with, not the one written on it: one
+        // without a visibility of its own takes the agent's defaultVisibility, and is
+        // the group's when that says so.
+        AgentConfiguration.UserMemoryConfig memoryConfig = conversationMemory.getUserMemoryConfig();
+        List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
         List<String> personal = new ArrayList<>();
         for (Map.Entry<String, Property> entry : properties.entrySet()) {
             Property property = entry.getValue();
             if (property == null) {
                 continue;
             }
-            boolean ownMemory = property.getScope() == Scope.longTerm && property.getVisibility() != Visibility.group;
+            boolean ownMemory = property.getScope() == Scope.longTerm
+                    && ConversationGroups.persistedVisibility(property, memoryConfig, groupIds) != Visibility.group;
             if (ownMemory || KEY_DOCUMENT_LIBRARY.equals(entry.getKey())) {
                 personal.add(entry.getKey());
             }

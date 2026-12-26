@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.connections;
 
+import jakarta.enterprise.inject.Instance;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -672,6 +674,47 @@ class ConnectionResolverTest {
             assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
             assertTrue(error.getMessage().contains("private chat"), "says what to do instead");
             verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @SuppressWarnings("unchecked")
+        private ConnectionResolver resolverReading(Boolean sharedNow) {
+            var resolver = resolver(true);
+            if (sharedNow != null) {
+                var environment = mock(TeamLibraryEnvironment.class);
+                when(environment.isShared("gc-1")).thenReturn(sharedNow);
+                Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+                when(instance.isResolvable()).thenReturn(true);
+                when(instance.get()).thenReturn(environment);
+                resolver.teamLibraryEnvironment = instance;
+            }
+            return resolver;
+        }
+
+        @Test
+        @DisplayName("the discussion is read again when the credential is released: a person who joined during the turn is seen")
+        void refusesWhenSomebodyJoinedWhileTheTurnRan() {
+            register(perUserConnection());
+            // The turn recorded "only the starter" when it began.
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+
+            var error = assertThrows(ConnectionException.class, () -> resolverReading(true).resolve("${connection:drive}", ALLOWED_TARGET,
+                    "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a discussion whose only human is still its starter keeps the linked account; one nobody can read does not")
+        void resolvesInADiscussionOnlyTheStarterReads() {
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+
+            assertEquals("Bearer ya29.token", resolverReading(false)
+                    .resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")).headerValue());
+            assertThrows(ConnectionException.class, () -> resolverReading(null).resolve("${connection:drive}", ALLOWED_TARGET, "alice",
+                    SecretAccess.outsideAgentGrants("test")), "no environment to read the roster through");
         }
 
         @Test

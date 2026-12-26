@@ -318,16 +318,17 @@ public class HitlAccessGuard {
         }
         String callerId = identity != null && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
         if (isPendingMember(gc, callerId)) {
-            boolean removed = groupConversationService.isPendingMemberRemoved(gc);
-            boolean unchecked = !removed && groupConversationService.isPendingMembershipUnchecked(gc);
-            if (!removed && !unchecked) {
+            // One answer for the whole decision: admitted as the pending member only
+            // when that answer is "member".
+            GroupHumanMembers.PendingMember membership = groupConversationService.pendingMember(gc);
+            if (membership == GroupHumanMembers.PendingMember.MEMBER) {
                 return;
             }
             // Taken out of the group since, or nobody can tell right now: only what the
             // owner rule gives them, and told why when that is nothing.
             if (!ownershipValidator.isAdmin(identity) && !ownershipValidator.isApprover(identity)
                     && !ownershipValidator.isOwner(identity, gc.getUserId())) {
-                throw new ForbiddenException(removed ? GroupHumanMembers.REMOVED_MESSAGE : GroupHumanMembers.UNCHECKED_MESSAGE);
+                throw new ForbiddenException(refusalFor(membership));
             }
         }
         ownershipValidator.requireOwnerAdminOrApprover(identity, gc.getUserId(), "group conversation");
@@ -348,8 +349,7 @@ public class HitlAccessGuard {
             return true;
         }
         String callerId = OwnershipValidator.principalName(identity);
-        if (isPendingMember(gc, callerId) && !groupConversationService.isPendingMemberRemoved(gc)
-                && !groupConversationService.isPendingMembershipUnchecked(gc)) {
+        if (isPendingMember(gc, callerId) && groupConversationService.pendingMember(gc) == GroupHumanMembers.PendingMember.MEMBER) {
             return true;
         }
         return gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -396,18 +396,22 @@ public class HitlAccessGuard {
                     sanitize(memberId), sanitize(groupConversationId), sanitize(callerId));
             throw new ForbiddenException("Access denied: only the pending member (or an admin) may submit this turn");
         }
-        // The member the turn waits on, taken out of the group since: the turn is no
-        // longer theirs. An administrator (above) can still answer for them.
-        if (isPendingMember(gc, callerId) && groupConversationService.isPendingMemberRemoved(gc)) {
-            LOGGER.infof("Human-input submission for %s denied: the pending member is no longer a member of the group",
-                    sanitize(groupConversationId));
-            throw new ForbiddenException(GroupHumanMembers.REMOVED_MESSAGE);
+        // The member the turn waits on, from one read of the group: taken out of it
+        // since, the turn is no longer theirs; unreadable, they are refused for now and
+        // keep the turn. An administrator (above) can still answer for them.
+        if (isPendingMember(gc, callerId)) {
+            GroupHumanMembers.PendingMember membership = groupConversationService.pendingMember(gc);
+            if (membership != GroupHumanMembers.PendingMember.MEMBER) {
+                LOGGER.infof("Human-input submission for %s denied: the pending member's membership is %s", sanitize(groupConversationId),
+                        membership);
+                throw new ForbiddenException(refusalFor(membership));
+            }
         }
-        // The configuration could not be read: refused for now, and told to try again.
-        // The turn stays theirs.
-        if (isPendingMember(gc, callerId) && groupConversationService.isPendingMembershipUnchecked(gc)) {
-            throw new ForbiddenException(GroupHumanMembers.UNCHECKED_MESSAGE);
-        }
+    }
+
+    /** What a pending member who is not admitted is told. */
+    private static String refusalFor(GroupHumanMembers.PendingMember membership) {
+        return membership == GroupHumanMembers.PendingMember.REMOVED ? GroupHumanMembers.REMOVED_MESSAGE : GroupHumanMembers.UNCHECKED_MESSAGE;
     }
 
     private static boolean isPendingMember(GroupConversation gc, String callerId) {

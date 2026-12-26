@@ -358,6 +358,22 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void aMemberOfADiscussionStartedFromTheThirdCheckBackCannotBookAnother() throws Exception {
+        // What a member's turn of such a discussion carries (CheckBackChain).
+        var memberTurn = new ConversationMemory("conv-1", "agent-1", 1, "alice");
+        memberTurn.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "3")));
+        var tools = new FollowUpTools(
+                new FollowUpTools.Booker("agent-1", "alice", "conv-1", true, List.of("team-a"))
+                        .withChainDepth(FollowUpTools.chainDepthOf(memberTurn)),
+                null, store, CLOCK);
+
+        JsonNode refused = parse(tools.scheduleFollowup(SOON, "look again", "agent"));
+
+        assertFalse(refused.get("booked").asBoolean(), refused.toString());
+        assertTrue(stored.isEmpty());
+    }
+
+    @Test
     void inAGroupDiscussionOnlyTheAgentTargetIsOffered() throws Exception {
         assertFalse(parse(tools(null, true).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
         assertTrue(parse(tools(null, true).scheduleFollowup(SOON, "again", "agent")).get("booked").asBoolean());

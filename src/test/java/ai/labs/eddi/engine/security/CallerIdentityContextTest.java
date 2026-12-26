@@ -223,6 +223,28 @@ class CallerIdentityContextTest {
     }
 
     @Test
+    @DisplayName("a discussion started from a request that says so carries no caller either, though no approver is bound")
+    void discussionStartedFromACallerlessRequestIsCallerless() throws Exception {
+        var marked = requestWithHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+        var requestCaller = marked.captureOrCurrent();
+        assertNotNull(requestCaller);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            // On the worker thread there is no request: only what was carried counts.
+            Callable<CallerIdentity[]> onDiscussionThread = () -> new CallerIdentity[]{context.current(), context.approver(),
+                    context.callerForStartedTurn()};
+            CallerIdentity[] seen = marked
+                    .withIdentity(requestCaller, () -> submit(executor, marked.propagateToStartedDiscussion(onDiscussionThread)))
+                    .call();
+
+            assertArrayEquals(new CallerIdentity[]{null, null, null}, seen);
+            assertNull(marked.callerForStartedTurn(), "what its phases capture on the request thread");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     @DisplayName("a discussion started under an approver carries neither the caller nor the approver")
     void discussionStartedUnderAnApproverIsCallerless() throws Exception {
         var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");

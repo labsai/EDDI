@@ -465,13 +465,15 @@ in the discussion; team lessons. A turn the starter sends into a member's conver
 discussion, is their own again.
 
 **Conversations continued by id.** `converse_with_agent` can continue an earlier conversation. In a shared
-discussion it does so only for a conversation that was itself handed over from this discussion or from one it was
-started from. Any other conversation of the starter is one they held in private, with its own history, and is not
-continued here: the agent is told so and starts a new conversation instead.
+discussion it does so only when every turn stored in that conversation was handed over from this discussion or
+from one it was started from. A conversation the starter began themselves, or one handed over from here that
+they later wrote into directly, holds turns they held in private, and the model would answer from that history
+into the discussion. The message then goes to a new conversation with the same agent, and the answer says so
+and names the new conversation, so the work goes on.
 
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
-read once when a turn starts and again whenever a tool acts on personal data, so a person who joins while a turn
-runs is caught by the tools.
+read once when a turn starts and again whenever a tool acts on personal data or a `PER_USER` credential is about
+to be released, so a person who joins while a turn runs is caught there.
 
 ## Facilitator with bounded moves (I12)
 

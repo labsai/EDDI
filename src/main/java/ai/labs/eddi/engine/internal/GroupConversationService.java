@@ -103,6 +103,7 @@ import ai.labs.eddi.engine.internal.groups.DocumentSplitSource;
 import ai.labs.eddi.engine.internal.groups.StructureAvailability;
 import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
 import ai.labs.eddi.engine.internal.groups.TaskForceEngine;
+import ai.labs.eddi.engine.memory.CheckBackChain;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
@@ -3579,6 +3580,9 @@ public class GroupConversationService implements IGroupConversationService, User
         // delegation): its human members read what this one produces. Set before the
         // first write, so the first member turn already sees it.
         gc.setOriginGroupConversationId(DiscussionAudience.startedFrom());
+        // ... and the check-back chain the starting turn runs in: the members' own
+        // bookings count on from it.
+        gc.setFollowUpDepth(CheckBackChain.startedAt());
         gc.setSchemaVersion(gc.requiredSchemaVersion());
         gc.setCreated(Instant.now());
         gc.setLastModified(Instant.now());
@@ -4031,13 +4035,8 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     @Override
-    public boolean isPendingMemberRemoved(GroupConversation gc) {
-        return GroupHumanMembers.pendingMemberRemoved(groupStore, gc);
-    }
-
-    @Override
-    public boolean isPendingMembershipUnchecked(GroupConversation gc) {
-        return GroupHumanMembers.pendingMember(groupStore, gc) == GroupHumanMembers.PendingMember.UNCHECKED;
+    public GroupHumanMembers.PendingMember pendingMember(GroupConversation gc) {
+        return GroupHumanMembers.pendingMember(groupStore, gc);
     }
 
     @Override

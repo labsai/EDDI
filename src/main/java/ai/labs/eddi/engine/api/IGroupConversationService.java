@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.api;
 
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.internal.GroupApprovalRequest;
@@ -239,16 +240,19 @@ public interface IGroupConversationService {
      * facilitator's escalation, whose addressee need not be a member.
      */
     default boolean isPendingMemberRemoved(GroupConversation gc) {
-        return false;
+        return pendingMember(gc) == GroupHumanMembers.PendingMember.REMOVED;
     }
 
     /**
-     * Whether nobody can tell at the moment if the member turn {@code gc} waits on
-     * still belongs to that person: the group's configuration could not be read.
-     * The person is refused for now and told to try again; the turn stays theirs.
+     * Whether the member turn {@code gc} waits on still belongs to the person it
+     * waits on, from <b>one</b> read of the group: a member, taken out of the group
+     * since, or unknown because the configuration could not be read. An access
+     * decision asks this once and admits the person only on
+     * {@link GroupHumanMembers.PendingMember#MEMBER}; asking twice could read two
+     * different answers and match neither refusal.
      */
-    default boolean isPendingMembershipUnchecked(GroupConversation gc) {
-        return false;
+    default GroupHumanMembers.PendingMember pendingMember(GroupConversation gc) {
+        return GroupHumanMembers.PendingMember.MEMBER;
     }
 
     /**

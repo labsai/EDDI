@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Scope;
@@ -205,5 +206,51 @@ class ConversationSharedDiscussionTest {
         assertFalse(memory.getConversationProperties().containsKey("own_note"));
         assertTrue(memory.getConversationProperties().containsKey("team_fact"));
         verify(store, never()).upsert(any());
+    }
+
+    @Test
+    @DisplayName("the recall limit counts the group's memories: a newer personal one does not take the place of a group one")
+    void recallLimitCountsGroupMemoriesOnly() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        var config = new AgentConfiguration.UserMemoryConfig();
+        config.setMaxRecallEntries(1);
+        memory.setUserMemoryConfig(config);
+        // As the stores answer: the newest entry first, cut at the limit when there is
+        // one.
+        List<UserMemoryEntry> newestFirst = List.of(entry("private_note", Visibility.global, List.of()),
+                entry("team_fact", Visibility.group, List.of("group-1")), entry("older_team_fact", Visibility.group, List.of("group-1")));
+        when(store.getVisibleEntries(eq("alice"), eq("agent-1"), anyList(), anyString(), anyInt())).thenAnswer(invocation -> {
+            int limit = invocation.getArgument(4);
+            return limit > 0 ? newestFirst.subList(0, limit) : newestFirst;
+        });
+
+        conversation().init(memberContext());
+
+        assertTrue(memory.getConversationProperties().containsKey("team_fact"), "the newest group memory is loaded");
+        assertFalse(memory.getConversationProperties().containsKey("older_team_fact"), "and the limit still holds");
+        assertFalse(memory.getConversationProperties().containsKey("private_note"));
+    }
+
+    @Test
+    @DisplayName("a property that is the group's by the agent's default visibility stays when somebody else has joined")
+    void propertySharedByDefaultVisibilityIsKept() throws Exception {
+        var config = new AgentConfiguration.UserMemoryConfig();
+        config.setDefaultVisibility("group");
+        memory.setUserMemoryConfig(config);
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+        // Set by an earlier turn without a visibility of its own: stored as the
+        // group's.
+        memory.getConversationProperties().put("agreed_date", new Property("agreed_date", "Friday", Scope.longTerm));
+        var own = new Property("own_fact", "x", Scope.longTerm);
+        own.setVisibility(Visibility.self);
+        memory.getConversationProperties().put("own_fact", own);
+
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().say("next round", memberContext());
+
+        assertTrue(memory.getConversationProperties().containsKey("agreed_date"));
+        assertFalse(memory.getConversationProperties().containsKey("own_fact"));
     }
 }

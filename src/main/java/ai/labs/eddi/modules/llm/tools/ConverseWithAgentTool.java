@@ -196,22 +196,26 @@ public class ConverseWithAgentTool {
     }
 
     /**
-     * What a continuation by id answers when other people take part in the
-     * discussion this turn answers into and the conversation was not handed over
-     * from it.
+     * What the answer starts with when other people take part in the discussion
+     * this turn answers into and the conversation named holds a turn that was not
+     * handed over from it: the message went to a new conversation instead.
      */
-    static final String PRIVATE_CONVERSATION_REFUSAL = "⚠️ Conversation '%s' is not continued here: other people take part in this "
-            + "discussion, and that conversation was not started from it, so it may hold what its user discussed in private. Start a "
-            + "new conversation with the agent instead (leave conversationId empty).";
+    static final String PRIVATE_CONVERSATION_NOTE = "ℹ️ Conversation '%s' was not continued: other people take part in this discussion, and "
+            + "that conversation holds turns from outside it, which its user may have held in private. The message was sent to a new "
+            + "conversation with the agent instead; use the conversationId below from now on.\n";
 
     private BooleanSupplier sharedDiscussion = () -> false;
     private Supplier<Set<String>> discussionChain = () -> Set.of();
 
     /**
      * In a discussion other people take part in, a conversation is continued by id
-     * only when it was itself handed over from that discussion or one further up
-     * the chain it was started from: any other conversation of the user is one they
-     * held in private, and its history would be answered into the discussion.
+     * only when <em>every</em> turn stored in it was handed over from that
+     * discussion or one further up the chain it was started from. What counts is
+     * who the history that would be reused was written for: a conversation the user
+     * started themselves, and one handed over from here that they later wrote into
+     * directly, hold turns they held in private, and the model would answer from
+     * them into the discussion. The message then goes to a new conversation, and
+     * the answer says so.
      *
      * @param sharedDiscussion
      *            asked at each continuation: whether somebody other than the user
@@ -548,9 +552,16 @@ public class ConverseWithAgentTool {
                     return ownership.refusal();
                 }
                 costBefore = ownership.costBefore();
+                if (ownership.startFresh()) {
+                    // Not an error for the people in the discussion: the work goes on in
+                    // a conversation of its own, and the model is told which.
+                    filesNote.append(PRIVATE_CONVERSATION_NOTE.formatted(conversationId));
+                    conversationId = null;
+                    continuation = false;
+                }
                 // Before the message: without the callee on the allowance, a turn that
                 // outlives this one would be counted at nothing when it expires.
-                if (!hold.started(conversationId)) {
+                if (conversationId != null && !hold.started(conversationId)) {
                     LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its callee could not be recorded", sanitize(agentId));
                     return "⚠️ Agent '%s' was not consulted: the delegation's budget could not be recorded. Try again later."
                             .formatted(agentId);
@@ -1089,9 +1100,18 @@ public class ConverseWithAgentTool {
                 + "wait for; its conversation was ended. Answer without it.").formatted(agentId);
     }
 
-    private record OwnershipCheck(String refusal, double costBefore) {
+    private record OwnershipCheck(String refusal, double costBefore, boolean startFresh) {
+        OwnershipCheck(String refusal, double costBefore) {
+            this(refusal, costBefore, false);
+        }
+
         static OwnershipCheck refused(String refusal) {
             return new OwnershipCheck(refusal, 0.0);
+        }
+
+        /** The user's own conversation, but not one to continue from here. */
+        static OwnershipCheck fresh() {
+            return new OwnershipCheck(null, 0.0, true);
         }
     }
 
@@ -1146,14 +1166,10 @@ public class ConverseWithAgentTool {
                 return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
                         .formatted(conversationId, agentId));
             }
-            if (sharedDiscussion.getAsBoolean()) {
-                String handedOverFrom = DiscussionAudience.startedFromDiscussion(snapshot);
-                Set<String> chain = discussionChain.get();
-                if (handedOverFrom == null || chain == null || !chain.contains(handedOverFrom)) {
-                    LOGGER.infof("[CONVERSE] Refused continuation of conversation '%s': it was not handed over from the discussion this "
-                            + "turn answers into, which other people read", sanitize(conversationId));
-                    return OwnershipCheck.refused(PRIVATE_CONVERSATION_REFUSAL.formatted(conversationId));
-                }
+            if (sharedDiscussion.getAsBoolean() && !DiscussionAudience.everyTurnHandedOverFrom(snapshot, discussionChain.get())) {
+                LOGGER.infof("[CONVERSE] Conversation '%s' is not continued: it holds a turn that was not handed over from the discussion "
+                        + "this turn answers into, which other people read; a new conversation is started", sanitize(conversationId));
+                return OwnershipCheck.fresh();
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));
         } catch (IResourceStore.ResourceNotFoundException e) {

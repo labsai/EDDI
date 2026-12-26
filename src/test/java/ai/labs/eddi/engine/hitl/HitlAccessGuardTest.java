@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.engine.hitl;
 
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.reset;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
@@ -62,6 +67,8 @@ class HitlAccessGuardTest {
         conversationService = mock(IConversationService.class);
         descriptorStore = mock(IConversationDescriptorStore.class);
         groupConversationService = mock(IGroupConversationService.class);
+        // A member still in the group, unless a test says otherwise.
+        when(groupConversationService.pendingMember(any())).thenReturn(GroupHumanMembers.PendingMember.MEMBER);
         identity = mock(SecurityIdentity.class);
         guard = new HitlAccessGuard(identity, ownershipValidator, descriptorStore,
                 conversationService, groupConversationService);
@@ -527,7 +534,7 @@ class HitlAccessGuardTest {
     void removedMember_mayNoLongerAnswerTheTurn_andIsToldWhy() throws Exception {
         when(ownershipValidator.isAuthEnabled()).thenReturn(true);
         var gc = pausedOnHannah();
-        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
         callerNamed("hannah");
 
         var refused = assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah"));
@@ -540,7 +547,7 @@ class HitlAccessGuardTest {
         when(ownershipValidator.isAuthEnabled()).thenReturn(true);
         when(ownershipValidator.isAdmin(identity)).thenReturn(true);
         var gc = pausedOnHannah();
-        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
         callerNamed("some-admin");
 
         guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
@@ -549,7 +556,7 @@ class HitlAccessGuardTest {
     @Test
     void removedMember_mayNoLongerReadTheStatusOrThePrompt() throws Exception {
         var gc = pausedOnHannah();
-        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
         callerNamed("hannah");
         doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
 
@@ -570,7 +577,7 @@ class HitlAccessGuardTest {
     void removedMember_whoOwnsTheDiscussion_keepsTheOwnersRead() throws Exception {
         var gc = pausedOnHannah();
         gc.setUserId("hannah");
-        when(groupConversationService.isPendingMemberRemoved(gc)).thenReturn(true);
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
         when(ownershipValidator.isOwner(identity, "hannah")).thenReturn(true);
         callerNamed("hannah");
 
@@ -598,7 +605,7 @@ class HitlAccessGuardTest {
     void uncheckedMembership_isRefusedForNow_withATryAgainText() throws Exception {
         when(ownershipValidator.isAuthEnabled()).thenReturn(true);
         var gc = pausedOnHannah();
-        when(groupConversationService.isPendingMembershipUnchecked(gc)).thenReturn(true);
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.UNCHECKED);
         callerNamed("hannah");
         doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
 
@@ -620,5 +627,38 @@ class HitlAccessGuardTest {
         callerNamed("hannah");
 
         assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
+    }
+
+    /**
+     * One read of the group per decision: a guard that asked "removed?" and then
+     * "unchecked?" could get a failed read for the first and a successful one,
+     * without the member, for the second, and match neither refusal.
+     */
+    @Test
+    void firstReadFails_secondReadFindsTheMemberGone_isNeverAdmitted() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+        var store = mock(IAgentGroupStore.class);
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(store.getCurrentResourceId("g1")).thenReturn(current);
+        callerNamed("hannah");
+
+        for (int path = 0; path < 3; path++) {
+            var gc = pausedOnHannah();
+            // Fails once, then answers with a configuration hannah is not in.
+            reset(store);
+            when(store.getCurrentResourceId("g1")).thenReturn(current);
+            when(store.read("g1", 1)).thenThrow(new IResourceStore.ResourceStoreException("down")).thenReturn(new AgentGroupConfiguration());
+            when(groupConversationService.pendingMember(gc)).thenAnswer(inv -> GroupHumanMembers.pendingMember(store, gc));
+            switch (path) {
+                case 0 -> assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE,
+                        assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1")).getMessage());
+                case 1 -> assertFalse(guard.mayReadPendingHumanPrompt(gc));
+                default -> assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE,
+                        assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah")).getMessage());
+            }
+            verify(store, times(1)).read("g1", 1);
+        }
     }
 }
