@@ -2205,23 +2205,7 @@ public class EmbeddingStoreFactory {
      */
     List<InetAddress> resolveCheckedMongoHost(String host, Collection<Integer> ports) throws UnknownHostException {
         try {
-            if (ports.isEmpty()) {
-                return targetPolicy.resolveValidatedHost(hostAndPort(host, null));
-            }
-            // Only addresses judged for every port: two lookups may answer differently.
-            List<InetAddress> judged = null;
-            for (Integer port : ports) {
-                List<InetAddress> forPort = targetPolicy.resolveValidatedHost(hostAndPort(host, port));
-                if (judged == null) {
-                    judged = new ArrayList<>(forPort);
-                } else {
-                    judged.retainAll(forPort);
-                }
-            }
-            if (judged.isEmpty()) {
-                throw new UnknownHostException("mongodb-atlas host has no address permitted for every port it is used with");
-            }
-            return judged;
+            return targetPolicy.resolveValidatedHost(hostAndPort(host, null), ports);
         } catch (IllegalArgumentException e) {
             LOGGER.warnf("A MongoDB vector store was not connected to %s: %s", sanitize(host), sanitize(e.getMessage()));
             throw new UnknownHostException("mongodb-atlas host refused: " + e.getMessage());
