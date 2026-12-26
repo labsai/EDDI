@@ -39,6 +39,16 @@
              Mixing lines puts two copies of the provider classes on the classpath,
              so bump this property, never one artifact. -->
         <bouncycastle.version>2.73.13</bouncycastle.version>
+        <!-- Security patch releases ahead of the Quarkus platform (4.0.2.1 brings Netty
+             4.2.20.Final, Vert.x 5.2.3, MongoDB driver 5.14.0 and Jackson 3 3.1.9). Remove
+             each of these four, with its use in dependencyManagement, once the platform
+             manages the same version or a newer one. -->
+        <netty.patch.version>4.2.22.Final</netty.patch.version>
+        <vertx.patch.version>5.2.5</vertx.patch.version>
+        <mongodb-driver.patch.version>5.16.0</mongodb-driver.patch.version>
+        <jackson3.patch.version>3.1.10</jackson3.patch.version>
+        <!-- Every Jackson 2 pin in dependencyManagement: one patch for the whole family. -->
+        <jackson2.version>2.23.1</jackson2.version>
         <skipITs>true</skipITs>
         <!-- skipUTs skips surefire alone, so CI's Integration Tests job does not run
              the ~37k unit tests a second time: Build & Test runs them beside it, and
@@ -92,6 +102,29 @@
     </properties>
     <dependencyManagement>
         <dependencies>
+            <!-- Before the Quarkus BOM on purpose: of two imported BOMs the first one wins.
+                 See the *.patch.version properties for when these go away. -->
+            <dependency>
+                <groupId>io.netty</groupId>
+                <artifactId>netty-bom</artifactId>
+                <version>${netty.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.mongodb</groupId>
+                <artifactId>mongodb-driver-bom</artifactId>
+                <version>${mongodb-driver.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>tools.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>${jackson3.patch.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>${quarkus.platform.group-id}</groupId>
                 <artifactId>${quarkus.platform.artifact-id}</artifactId>
@@ -114,6 +147,87 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <!-- The Vert.x artifacts EDDI resolves, one by one: the whole Vert.x BOM would move more. -->
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-auth-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-bridge-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-api</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-json</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-codegen-processor</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-core</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-core-logging</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-eventbus-bridge-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-grpc-client</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-grpc-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-health-check</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-uri-template</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web-client</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.vertx</groupId>
+                <artifactId>vertx-web-common</artifactId>
+                <version>${vertx.patch.version}</version>
+            </dependency>
             <!-- Override guava to fix GHSA-xxph-c9ww-hj94 (uncontrolled allocation when
                  CompactHashMap/CompactHashSet/MapMakerInternalMap are deserialized, <=33.7.1).
                  The Quarkus 4.0.2.1 BOM manages 33.7.2-jre, which already has the fix; the pin
@@ -134,13 +248,14 @@
                 <artifactId>jinjava</artifactId>
                 <version>2.8.5</version>
             </dependency>
-            <!-- Override jackson-core to fix GHSA-r7wm-3cxj-wff9 (async parser DoS, <2.22.1).
+            <!-- Override jackson-core to fix GHSA-r7wm-3cxj-wff9 (async parser DoS, <2.22.1)
+                 and CVE-2026-142547 (field-name hashing, <2.23.1).
                  Managed transitively by the Quarkus BOM at 2.21.9 (4.0.2.1). Trivy blocks the image
                  push on this, so it must be overridden here rather than waiting for the BOM. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-core</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- Override jackson-databind to fix GHSA-5gvw-p9qm-jgwh (@JsonView bypassed for
                  @JsonUnwrapped containers) and GHSA-5jmj-h7xm-6q6v (case-insensitive
@@ -150,11 +265,12 @@
                  is class-level ignoreUnknown — but OpenSSF Scorecard counts advisories
                  regardless of reachability. 2.22.3 also fixes CVE-2026-91776 and CVE-2026-91777
                  (TypeDeserializerBase._findDeserializer, @JsonIdentityInfo forward references),
-                 which Trivy blocks on. -->
+                 which Trivy blocks on, and 2.23.1 fixes CVE-2026-142546, CVE-2026-142548
+                 and CVE-2026-150521. -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-databind</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- Keep the two jackson-dataformat modules we declare on the same patch
                  as jackson-core/databind above. The Quarkus BOM manages the whole
@@ -163,39 +279,39 @@
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
                 <artifactId>jackson-dataformat-csv</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>
                 <artifactId>jackson-dataformat-xml</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- The Jackson 2 modules Jackson2ObjectMapperProducer registers, on the same
                  patch as the core/databind pins above (the BOM would give 2.21.x). -->
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jsr310</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jdk8</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.module</groupId>
                 <artifactId>jackson-module-parameter-names</artifactId>
-                <version>2.23.0</version>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- reactor-netty-http (pulled by langchain4j-azure-open-ai) follows the Netty line
                  Quarkus manages. Quarkus 4 manages Netty 4.2, and 1.3.x is the Reactor Netty
-                 line built on it (1.3.9 declares netty 4.2.20.Final, the version Quarkus 4.0.2.1
-                 ships). The 1.2 line was built on Netty 4.1. ReactorNettyNettyCompatibilityTest
+                 line built on it (1.3.10 is built against netty 4.2.22.Final, the version
+                 netty.patch.version sets). The 1.2 line was built on Netty 4.1. ReactorNettyNettyCompatibilityTest
                  creates the default event loop, so a mismatched pair fails the build. -->
             <dependency>
                 <groupId>io.projectreactor.netty</groupId>
                 <artifactId>reactor-netty-http</artifactId>
-                <version>1.3.9</version>
+                <version>1.3.10</version>
             </dependency>
             <!-- Override postgresql to fix CVE-2026-42198 (SCRAM iteration count DoS, ≤42.7.10)
                  and CVE-2026-54291 (auth downgrade, ≤42.7.11).
@@ -825,10 +941,10 @@
             </plugin>
             <!-- Enforcer: no vulnerable Jackson 3 (tools.jackson.*) in the dependency tree.
                  Quarkus 4 depends on Jackson 3, so the old blanket ban-jackson3 rule cannot
-                 stay. The Quarkus BOM manages every tools.jackson artifact (3.1.9 for 4.0.2.1),
-                 which is the primary control; this rule is the backstop for a BOM downgrade,
-                 a direct version override or an artifact the BOM does not manage. Floor 3.1.7:
-                 the first 3.1.x with every advisory known on 2026-12-08 fixed, including the
+                 stay. The jackson-bom import (jackson3.patch.version) manages every tools.jackson
+                 artifact, which is the primary control; this rule is the backstop for a BOM
+                 downgrade, a direct version override or an artifact the BOM does not manage.
+                 Floor 3.1.10: the first 3.1.x with every advisory known on 2026-12-25 fixed, including the
                  3.0.0 that elasticsearch-java asks for (WS-2026-0003 / CVE-2026-29062,
                  fixed in 3.1.0). Raise the floor when a new advisory lands; never lower it. -->
             <plugin>
@@ -845,9 +961,9 @@
                             <rules>
                                 <bannedDependencies>
                                     <excludes>
-                                        <exclude>tools.jackson.*:*:(,3.1.7)</exclude>
+                                        <exclude>tools.jackson.*:*:(,3.1.10)</exclude>
                                     </excludes>
-                                    <message>Jackson 3 (tools.jackson.*) below 3.1.7 carries known advisories (e.g. WS-2026-0003 / CVE-2026-29062 in the 3.0.0 elasticsearch-java declares). Let the Quarkus BOM manage the version; do not override it downwards.</message>
+                                    <message>Jackson 3 (tools.jackson.*) below 3.1.10 carries known advisories (e.g. WS-2026-0003 / CVE-2026-29062 in the 3.0.0 elasticsearch-java declares). Let the imported jackson-bom manage the version; do not override it downwards.</message>
                                 </bannedDependencies>
                             </rules>
                         </configuration>
