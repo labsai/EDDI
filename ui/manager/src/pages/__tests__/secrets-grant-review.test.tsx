@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { SecretsPage } from "@/pages/secrets";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -64,6 +64,40 @@ describe("SecretsPage — a secret whose access needs review", () => {
     // The list is read again, and the notice is gone with the mark.
     await waitFor(() =>
       expect(screen.queryByTestId("grant-unverified-changed-key")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows a list with an entry that is not text, and a save replaces it", async () => {
+    let saved: unknown = null;
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([
+          secret("old-key", { grantUnverified: true, allowedAgents: ["agent-a", null], allowedHosts: ["api.example.com", null] }),
+        ]),
+      ),
+      http.put("*/secretstore/secrets/default/old-key/grant", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return HttpResponse.json({ agentsLosingAccess: [], complete: true });
+        }
+        saved = await request.json();
+        return HttpResponse.json(secret("old-key"));
+      }),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
+    // Leaving a stored host out counts as narrowing the list and needs its tick.
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: /save/i }));
+
+    await waitFor(() =>
+      expect(saved).toMatchObject({
+        allowedAgents: ["agent-a"],
+        expectedAllowedAgents: ["agent-a", null],
+        allowedHosts: ["api.example.com"],
+        expectedAllowedHosts: ["api.example.com", null],
+      }),
     );
   });
 

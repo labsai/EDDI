@@ -59,6 +59,9 @@ public class VaultGrantService {
     public static final String AUDIT_TASK_TYPE = "vault";
     public static final String AUDIT_TASK_ID = "vault.grant.append";
 
+    /** Ledger task id of an administrator's confirmation of a stored grant. */
+    public static final String CONFIRM_AUDIT_TASK_ID = "vault.grant.confirm";
+
     /** Ledger task id of removing a permanently deleted agent from a grant. */
     public static final String REVOKE_AUDIT_TASK_ID = "vault.grant.revoke-deleted-agent";
 
@@ -264,6 +267,28 @@ public class VaultGrantService {
         throw lastConflict;
     }
 
+    /**
+     * Records who confirmed a secret's stored grant, in the log and in the audit
+     * ledger. Never throws: the confirmation is written already.
+     *
+     * @param confirmed
+     *            the secret with the two lists as they were confirmed
+     * @param actor
+     *            who confirmed it; null when the caller is not known
+     * @param origin
+     *            which call it was ({@code grant/accept},
+     *            {@code accept-stored-grants}, {@code adopt-master-key})
+     */
+    public void recordConfirmation(SecretMetadata confirmed, String actor, String origin) {
+        SecretReference secret = new SecretReference(confirmed.tenantId(), confirmed.keyName());
+        LOGGER.warnf("[SECURITY] The stored grant of %s was confirmed by '%s' (%s).", sanitize(secret.toReferenceString()),
+                sanitize(actor != null ? actor : "unknown"), origin);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("allowedAgents", SecretMetadata.canonicalGrant(confirmed.allowedAgents()));
+        output.put("allowedHosts", confirmed.allowedHosts() == null ? List.of() : List.copyOf(confirmed.allowedHosts()));
+        submit(CONFIRM_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
     private static SecretMetadata withGrant(SecretMetadata metadata, List<String> grant) {
         return new SecretMetadata(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(),
                 metadata.lastRotatedAt(), metadata.checksum(), metadata.description(), List.copyOf(grant), metadata.allowedHosts());
@@ -271,6 +296,14 @@ public class VaultGrantService {
 
     private void audit(String taskId, SecretReference secret, String agentId, String actor, String origin, List<String> previous,
                        List<String> now) {
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put(AUDIT_TASK_ID.equals(taskId) ? "grantedAgentId" : "revokedAgentId", agentId);
+        output.put("previousAllowedAgents", List.copyOf(previous));
+        output.put("allowedAgents", List.copyOf(now));
+        submit(taskId, secret, agentId, actor, origin, output);
+    }
+
+    private void submit(String taskId, SecretReference secret, String agentId, String actor, String origin, Map<String, Object> output) {
         if (auditLedgerService == null || !auditLedgerService.isEnabled()) {
             return;
         }
@@ -278,10 +311,6 @@ public class VaultGrantService {
             Map<String, Object> input = new LinkedHashMap<>();
             input.put("secret", secret.toReferenceString());
             input.put("origin", origin);
-            Map<String, Object> output = new LinkedHashMap<>();
-            output.put(AUDIT_TASK_ID.equals(taskId) ? "grantedAgentId" : "revokedAgentId", agentId);
-            output.put("previousAllowedAgents", List.copyOf(previous));
-            output.put("allowedAgents", List.copyOf(now));
             output.put("actor", actor != null ? actor : "unknown");
             auditLedgerService.submit(new AuditEntry(UUID.randomUUID().toString(), null, agentId, null, actor, null, 0, taskId,
                     AUDIT_TASK_TYPE, 0, 0L, input, output, null, null, List.of(taskId), 0.0, Instant.now(), null, null));

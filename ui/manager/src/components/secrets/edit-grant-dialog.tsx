@@ -128,7 +128,7 @@ function GrantEditor({
   const [agents, setAgents] = useState<string[]>(() =>
     grantsAllAgents(secret.allowedAgents)
       ? []
-      : secret.allowedAgents.filter((agent) => agent !== ALL_AGENTS),
+      : secret.allowedAgents.filter((agent) => typeof agent === "string" && agent !== ALL_AGENTS),
   );
   const [description, setDescription] = useState(secret.description ?? "");
   /* Where the secret may be sent. Independent of the agent grant: an agent that
@@ -136,7 +136,9 @@ function GrantEditor({
    * this list stops. Empty means unrestricted, exactly as on the backend. */
   // As the edit started: a refetched row must not move it under the operator's edit.
   const [storedHosts, setStoredHosts] = useState<string[]>(() => secret.allowedHosts ?? []);
-  const [hosts, setHosts] = useState<string[]>(storedHosts);
+  // Old data can hold an entry that is not text (null). It is left out of what is
+  // edited, so a save replaces it, and kept in what the save says it started from.
+  const [hosts, setHosts] = useState<string[]>(() => storedHosts.filter((host) => typeof host === "string"));
   /* The hosts as they are stored now, when a save that changes them found
    * them changed since the edit started (see `handleSave`). */
   const [hostConflict, setHostConflict] = useState<string[] | null>(null);

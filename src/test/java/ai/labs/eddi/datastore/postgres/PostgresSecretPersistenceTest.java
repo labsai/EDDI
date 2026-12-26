@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
@@ -393,6 +395,18 @@ class PostgresSecretPersistenceTest extends PostgresTestBase {
             return persistence.findSecret("t1", key).orElseThrow();
         }
 
+        /** Puts JSON in place of the two lists, as another tool could. */
+        private void writeRaw(String key, String agents, String hosts) throws SQLException {
+            try (var conn = ds.getConnection();
+                    var ps = conn.prepareStatement(
+                            "UPDATE secret_vault_secrets SET allowed_agents = ?::jsonb, allowed_hosts = ?::jsonb WHERE key_name = ?")) {
+                ps.setString(1, agents);
+                ps.setString(2, hosts);
+                ps.setString(3, key);
+                assertEquals(1, ps.executeUpdate());
+            }
+        }
+
         @Test
         @DisplayName("an insert and a create-if-absent store both tags, and they are read back")
         void insertStoresTags() {
@@ -403,6 +417,26 @@ class PostgresSecretPersistenceTest extends PostgresTestBase {
             assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
             assertEquals("g1:agents", row("k2").getAllowedAgentsTag());
             assertEquals("g1:hosts", row("k2").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("an entry that is not text reads as null, a value that is not a list as one null, and each can be replaced")
+        void unreadableListsAreShownAndReplaced() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            writeRaw("k1", "[\"agent-a\", null, 7]", "\"api.example.com\"");
+
+            List<String> agents = Arrays.asList("agent-a", null, null);
+            List<String> hosts = Collections.singletonList(null);
+            assertEquals(1, persistence.listSecretsByTenant("t1").size());
+            assertEquals(agents, row("k1").getAllowedAgents());
+            assertEquals(hosts, row("k1").getAllowedHosts());
+
+            // As an editor sends it back, and unconditionally.
+            writeRaw("k1", "[\"agent-a\", null]", "\"api.example.com\"");
+            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", Arrays.asList("agent-a", null), List.of("agent-a"), null, "g1:a"));
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("api.example.com"), "g1:h"));
+            assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
+            assertEquals(List.of("api.example.com"), row("k1").getAllowedHosts());
         }
 
         @Test

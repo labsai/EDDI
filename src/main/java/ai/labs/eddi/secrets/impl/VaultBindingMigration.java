@@ -269,7 +269,8 @@ public class VaultBindingMigration {
                     + "changed outside EDDI and cannot be verified: " + names + ". Agents that use them fail until an administrator has "
                     + "looked at each (GET /secretstore/secrets/{tenantId} marks them with grantUnverified) and confirmed it with "
                     + "POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept, or all of them with "
-                    + "POST /secretstore/secrets/admin/accept-stored-grants.");
+                    + "POST /secretstore/secrets/admin/accept-stored-grants. A list with an entry that is not text is replaced instead "
+                    + "(PUT …/grant), and when the vault's checksum key does not open, the line about that key says what to do first.");
         }
         if (result.unboundResealed() > 0) {
             lines.add("[VAULT] Re-sealed " + result.unboundResealed() + " value(s) that were sealed before ciphertexts were bound to their "

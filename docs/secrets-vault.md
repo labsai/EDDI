@@ -581,8 +581,8 @@ leave the tags valid.
   two lists exactly as it confirmed them (taken when the confirmation was written, so
   a list changed a moment later does not show up there; such a secret is marked for
   review again), and separately the secrets it could not confirm because a list
-  changed while it ran (`unresolved`): those are still not handed out and need
-  confirming one by one. Each secret is confirmed on its own. If the call fails
+  changed while it ran or holds an entry that is not text (`unresolved`): those are
+  still not handed out and need confirming, or their lists replacing, one by one. Each secret is confirmed on its own. If the call fails
   part-way it answers `500` and still lists under `accepted` what it had confirmed
   by then; repeat it for the rest. A repeat lists only what it confirms itself, so
   keep the first answer: it is the only one that names those secrets. If an answer
@@ -590,13 +590,33 @@ leave the tags valid.
   line per confirmed secret with both lists, and `GET /secretstore/secrets/{tenantId}`
   shows every grant as it now stands. A confirmation is one decision on both lists: either the
   stored pair is the pair that was reviewed and both are confirmed, or neither is.
+- **Who confirmed what.** Every confirmed secret is written to the log (`[SECURITY]`,
+  with the account and the call) and to the audit ledger (`taskType: vault`,
+  `taskId: vault.grant.confirm`): the actor, the secret, the two lists as confirmed, and
+  where it came from (`grant/accept`, `accept-stored-grants` or `adopt-master-key`).
+- **A list with an entry that is not text** (`null` or a number, from old data or another
+  tool) cannot be verified or confirmed. That secret alone is refused, also inside the
+  upgrade period, and marked `grantUnverified`; the listing and every other secret are not
+  affected. The confirm call answers `409` (`conflict: grantMalformed`), and
+  `accept-stored-grants` returns it under `unresolved`. Replace the lists with
+  `PUT …/grant`; the listing shows such an entry as `null`. An agent list that contains
+  `*` means every agent whatever else it holds, and is not affected.
 - **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
-  is damaged, missing, or does not open with the node's master key), tagged secrets are
-  refused, the listing still works and marks them, and the confirm calls answer `409`
-  with what to do: `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`
-  replaces the key and tags every grant as it is stored. Under `enforce` nothing is
-  handed out without a verified tag, so this also applies to a store that keeps no
-  vault metadata.
+  is stored but damaged, or does not open with the node's master key), nothing can be
+  verified. Every secret is refused then, with or without a tag, in `auto` and `enforce`
+  alike. The log says so once with `[SECURITY]`, the listing still works and marks the
+  secrets, and the confirm calls answer `409` with what to do:
+  - a node on the wrong master key: restart it with the right one;
+  - a KEK rotation that did not finish: run `rotate-kek` again with the same two keys;
+  - otherwise `POST /secretstore/secrets/admin/adopt-master-key?confirm=true` replaces
+    the key, tags every grant as it is stored and returns those grants for review. Then
+    restart every other server (see [Lost master key](#lost-master-key)).
+
+  Two states are not that one. While the database does not answer, a secret without a
+  tag is judged as it is on a store without metadata and a tagged one is refused with
+  "try again"; nothing has to be repaired. And a store that keeps no vault metadata at
+  all never had a key: there only a row that carries a tag is refused, or everything
+  under `enforce`.
 - **Upgrading.** Nothing to run. The first node that starts with this check records
   when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
@@ -617,6 +637,8 @@ leave the tags valid.
   after the last pass, those secrets need confirming.
 - **`eddi.vault.grant-binding`**: `auto` (default, as described), `enforce` (checked,
   and no upgrade window is ever opened), `off` (tags are written, nothing is checked).
+  It is read at startup; blank means `auto`, and with any other value EDDI does not
+  start, as for `eddi.vault.grant-enforcement`.
   The record of when the window opened lives in the same database as the secrets.
   Removing it while any secret carries a tag does not open a new window, with or
   without the tag key (that is refused and logged), but somebody who can write the
@@ -1050,7 +1072,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | `POST`   | `/{tenantId}/rotate-dek`     | Install the tenant's next DEK generation and sweep rows onto it |
 | `POST`   | `/admin/rotate-kek`          | Rotate the Master Key (KEK) — send over TLS only (EDDI does not enforce this) |
 | `POST`   | `/{tenantId}/reset?confirm=true` | Delete **ALL** secrets and the DEK for a tenant — destructive; use when the master key changed and the old key is unavailable. Without `confirm=true` it is a `400` and nothing is deleted |
-| `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset |
+| `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset and, when the checksum key was replaced, the grants it tagged anew |
 
 > **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination`, `referencedBy` and, on a secret whose grant awaits confirmation, `grantUnverified`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
 
@@ -1344,15 +1366,21 @@ When the previous master key is **gone for good**:
      [The tombstone key](gdpr-compliance.md#the-tombstone-key) describes, and the
      answer's `message` says so;
    - when the keyed-checksum key was discarded, tags the grant lists of every secret
-     anew as they are stored (their tags were made with that key). If that does not
-     reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
+     anew as they are stored (their tags were made with that key) and returns them as
+     `accept-stored-grants` does: `accepted` with the two lists each was tagged with,
+     `unresolved` with those that were not. Review the `accepted` ones: nothing could
+     check those lists. If that does not reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
      in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
      Until then a secret it did not reach is refused when grants are enforced; in the
      default `auto` mode the adoption opens a new acceptance window, in which the first
      read accepts the lists as they are stored;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
-3. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each of them, then store the
-   secrets again.
+3. If the answer says `checksumKeyReset: true`, **restart every other server**. A server
+   reads that key once and keeps it in memory: one that still holds the replaced key
+   refuses the secrets tagged anew, and what is stored through it is refused by the
+   others. If the listing marks a secret after the restarts, confirm it as above.
+4. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each tenant in
+   `tenantsNeedingReset`, then store the secrets again.
 
 Never call it while a KEK rotation is merely unfinished, or because one replica was
 not restarted: in both cases the previous key still exists and `rotate-kek`

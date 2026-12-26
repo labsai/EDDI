@@ -707,7 +707,7 @@ export function SecretsPage() {
                             {a === "*" ? (
                               <>{t("secrets.allAgents", "All agents")}</>
                             ) : (
-                              <><Bot className="h-2.5 w-2.5" />{(() => { const label = nameOf(a); return label.length > 16 ? label.slice(0, 16) + "…" : label; })()}</>
+                              <><Bot className="h-2.5 w-2.5" />{(() => { const label = nameOf(a ?? "null"); return label.length > 16 ? label.slice(0, 16) + "…" : label; })()}</>
                             )}
                           </span>
                         ))}
@@ -729,7 +729,7 @@ export function SecretsPage() {
                               className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
                             >
                               <Server className="h-2.5 w-2.5" aria-hidden="true" />
-                              {host}
+                              {host ?? "null"}
                             </span>
                           ))}
                         </div>

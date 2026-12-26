@@ -14,6 +14,8 @@ and when the last pass of the two upgrade windows is due.
   16 characters or of fewer than 6 distinct characters. Replace the key
   (`openssl rand -hex 32`), or start once with `eddi.openai-compat.allow-weak-api-key=true`
   to get there. Without authentication (the demo stack) the start only warns.
+- **`eddi.vault.grant-binding` with a misspelled value** no longer starts; it is `auto`,
+  `enforce` or `off`.
 - **Once the upgrade has settled** (the log says "Every sealed value is bound to its
   row", and no secret is listed as refused): optionally set
   `eddi.vault.grant-binding=enforce` and `eddi.vault.accept-unbound-legacy-data=false`.
@@ -119,6 +121,9 @@ principal when one exists, so the refusal's own advice works.
 | Record and every tag removed | indistinguishable from "not upgraded"; only `enforce` refuses | `Record.everythingRemovedLooksLikeAFirstUpgrade` |
 | Secrets from before the tags restored into an upgraded store | refused; `accept-stored-grants` repairs all | `RestoredCopy.olderSecretsIntoNewerStore` |
 | Older list and its own older tag put back | verifies (a tag is not a version) | `RestoredCopy.olderStateOfTheSameRow` |
+| Tag key stored but does not open | every row refused, tagged or not; `adopt-master-key` is the way back | `Unusable.anUnusableKeyRefusesUntaggedRows` |
+| Database does not answer | untagged row as before, tagged row refused with "try again" | `Unusable.aStoreFailureIsNotADamagedKey` |
+| List with an entry that is not text | that row alone refused and marked; a grant edit repairs it | `MalformedList` |
 | Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action | `ReplacedKey` |
 | Store without metadata | nothing recorded, nothing refused | `NoMetadata` |
 | Unbound named secret nobody reads; unbound OAuth token | re-sealed by the startup pass | `VaultUnboundRetirementTest.passResealsEverything`, `ConnectionGrantResealerTest` |
@@ -216,6 +221,24 @@ that record is really there stays refused. When `adopt-master-key` tags the gran
 anew and that stops part-way (or a list changes under it), the adoption's own handler
 logs the way back as before, and the answer now carries `grantsNeedConfirmation: true`
 with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
+
+**16. A key that does not open, lists that are not text, and who confirmed.**
+- `auto` now tells a tag key that is stored but does not open from a store that keeps no
+  metadata. In the first case every secret is refused, tagged or not, with the way back in
+  the message and one `[SECURITY]` line; the second is as before. A database that does not
+  answer is reported as that and not as a damaged key.
+- `adopt-master-key` returns the grants it tagged anew (`accepted`, `unresolved`, as
+  `accept-stored-grants`) and says to restart every other server: each reads the key once.
+  Reading it again on a failed check was considered and left out, because it would not
+  cover what such a server writes.
+- `eddi.vault.grant-binding` is read once at startup, and an unknown value stops the start.
+- A grant list with an entry that is not text is refused and marked on its own; the
+  listing, the bulk confirmation and the passes go on, and `PUT …/grant` (or a save in the
+  Manager's access dialog) replaces it.
+- A session of the older MCP transport is recorded for its first caller only once the
+  endpoint accepted the message, and ids over 256 characters are refused.
+- Every confirmation names its actor in the log and in the audit ledger
+  (`vault.grant.confirm`).
 
 The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
 

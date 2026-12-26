@@ -5,6 +5,7 @@
 package ai.labs.eddi.secrets.impl;
 
 import ai.labs.eddi.secrets.ISecretProvider.GrantIntegrityException;
+import ai.labs.eddi.secrets.crypto.EnvelopeCrypto.CryptoException;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding.Field;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding.State;
@@ -14,6 +15,7 @@ import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
+import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.jboss.logging.Logger;
@@ -24,7 +26,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -71,11 +72,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * is treated as closed and reported, because otherwise removing metadata would
  * switch the check off for a day.
  *
- * <h3>When nothing can be checked</h3> Without the tag key (it does not open,
- * or the store keeps no metadata) a list cannot be checked at all. Under
- * {@code enforce} such a secret is refused. Otherwise only a row that carries
- * no tag passes: a store that never held a key never tagged a row, so a tagged
- * row without a key is refused, with the way back in the message.
+ * <h3>When nothing can be checked</h3> Under {@code enforce} every secret is
+ * refused then. Otherwise it depends on why ({@link Unusable}). A key that is
+ * stored and does not open: refused, tagged or not, with the way back in the
+ * message. A store that keeps no metadata never held a key and so never tagged
+ * a row: only a row that carries a tag is refused. The same while the store
+ * does not answer, which says nothing about the key.
  *
  * <h3>What this cannot detect</h3> Somebody who can write the database can
  * remove the record <em>and</em> every tag, which looks exactly like a
@@ -110,22 +112,33 @@ final class VaultGrantGuard {
         /** Write tags, check nothing. */
         OFF;
 
-        static Mode parse(String value) {
+        /**
+         * Blank is the default. An unknown value is rejected, never defaulted: a typo
+         * in {@code enforce} must not leave the operator with a window they closed.
+         */
+        static Mode parseStrict(String value) {
             if (value == null || value.isBlank()) {
                 return AUTO;
             }
-            try {
-                return valueOf(value.strip().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                LOGGER.warnf("[VAULT] eddi.vault.grant-binding=%s is not one of auto, enforce, off; using auto.", sanitize(value));
-                return AUTO;
+            for (Mode mode : values()) {
+                if (mode.name().equalsIgnoreCase(value.strip())) {
+                    return mode;
+                }
             }
+            throw new IllegalArgumentException("Unknown eddi.vault.grant-binding value '" + value + "'. Valid values: auto, enforce, off");
         }
     }
 
     /** The refusal when the key the tags are checked with cannot be used. */
     static final class TagKeyUnavailableException extends GrantIntegrityException {
         TagKeyUnavailableException(String message) {
+            super(message);
+        }
+    }
+
+    /** The store keeps no vault metadata, so there can be no tag key. */
+    static final class NoMetadataException extends PersistenceException {
+        NoMetadataException(String message) {
             super(message);
         }
     }
@@ -265,33 +278,58 @@ final class VaultGrantGuard {
 
     // ─── The check ───
 
-    /** A usable state: the window, and the key tags are checked with. */
-    private record Checker(Window window, byte[] key) {
+    /** Why no list can be checked. */
+    private enum Unusable {
+        /** The store keeps no metadata, so it never held a key. */
+        NO_METADATA,
+        /** A key is stored and does not open. */
+        KEY_UNUSABLE,
+        /** The store did not answer; says nothing about the key. */
+        STORE_FAILED
     }
 
     /**
-     * The window and the tag key, or null when either cannot be had: the store
-     * keeps no metadata, or the key does not open. Never throws; what "cannot
-     * check" means for a row is decided by {@link #uncheckable}.
+     * The window and the key tags are checked with, or why they cannot be had.
      */
-    private Checker checker() {
-        try {
-            Window known = window();
-            return known.supported() ? new Checker(known, key.get()) : null;
-        } catch (RuntimeException e) {
-            LOGGER.debugf("[VAULT] Grant lists cannot be checked right now: %s", sanitize(e.getMessage()));
-            return null;
+    private record Checker(Window window, byte[] key, Unusable unusable) {
+
+        boolean usable() {
+            return unusable == null;
         }
     }
 
-    /**
-     * Whether a row is refused when nothing can be checked. Under {@code enforce}
-     * always: that mode never hands a secret out without a verified tag. Otherwise
-     * only a row that carries a tag — a store that never held a tag key has no
-     * tagged rows, so a tag here means the key or the record went missing.
-     */
-    private static boolean uncheckable(Mode current, EncryptedSecret row) {
-        return current == Mode.ENFORCE || hasTag(row);
+    /** Never throws; what "cannot check" means is up to {@link #uncheckable}. */
+    private Checker checker() {
+        try {
+            Window known = window();
+            if (!known.supported()) {
+                return new Checker(null, null, Unusable.NO_METADATA);
+            }
+            Checker usable = new Checker(known, key.get(), null);
+            reported.remove(KEY_REPORT);
+            return usable;
+        } catch (NoMetadataException e) {
+            return new Checker(null, null, Unusable.NO_METADATA);
+        } catch (CryptoException e) {
+            if (reported.add(KEY_REPORT)) {
+                LOGGER.errorf("[SECURITY] No secret is handed out by this node: grants cannot be verified. %s", NO_KEY);
+            }
+            return new Checker(null, null, Unusable.KEY_UNUSABLE);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("[VAULT] Grant lists cannot be checked right now: %s", sanitize(e.getMessage()));
+            return new Checker(null, null, Unusable.STORE_FAILED);
+        }
+    }
+
+    /** Whether a row is refused when nothing can be checked (class comment). */
+    private static boolean uncheckable(Mode current, Checker checker, EncryptedSecret row) {
+        return current == Mode.ENFORCE || checker.unusable() == Unusable.KEY_UNUSABLE || hasTag(row);
+    }
+
+    /** Whether a list of the row holds an entry no tag can cover. */
+    private static boolean malformed(EncryptedSecret row) {
+        return !VaultGrantBinding.wellFormed(Field.AGENTS, row.getAllowedAgents())
+                || !VaultGrantBinding.wellFormed(Field.HOSTS, row.getAllowedHosts());
     }
 
     private static boolean hasTag(EncryptedSecret row) {
@@ -307,17 +345,21 @@ final class VaultGrantGuard {
      * window that includes giving a list its missing tag.
      *
      * @throws GrantIntegrityException
-     *             when a list has no valid tag and the window is closed, or nothing
-     *             can be checked and the row may not pass unchecked
+     *             when a list has no valid tag and the window is closed, or holds
+     *             an entry that is not text, or nothing can be checked and the row
+     *             may not pass unchecked
      */
     void requireVerified(EncryptedSecret row) throws GrantIntegrityException {
         Mode current = mode.get();
         if (current == Mode.OFF) {
             return;
         }
+        if (malformed(row)) {
+            throw refused(row, malformedRefusal(row));
+        }
         Checker checker = checker();
-        if (checker == null) {
-            requireMayPassUnchecked(current, row);
+        if (!checker.usable()) {
+            requireMayPassUnchecked(current, checker, row);
             return;
         }
         State agents = check(checker.key(), Field.AGENTS, row);
@@ -333,8 +375,8 @@ final class VaultGrantGuard {
             // The store may have been replaced under this node (a restore): the record
             // it holds now is the one that counts.
             Checker refreshed = checker();
-            if (refreshed == null) {
-                requireMayPassUnchecked(current, row);
+            if (!refreshed.usable()) {
+                requireMayPassUnchecked(current, refreshed, row);
                 return;
             }
             if (open(current, refreshed.window())) {
@@ -342,26 +384,41 @@ final class VaultGrantGuard {
                 return;
             }
         }
-        refusedCounter.increment();
-        String id = row.getTenantId() + "/" + row.getKeyName();
-        if (reported.add("refused:" + id)) {
-            LOGGER.errorf("[SECURITY] %s", sanitize(refusal(row, agents, hosts)));
-        }
-        throw new GrantIntegrityException(refusal(row, agents, hosts));
+        throw refused(row, refusal(row, agents, hosts));
     }
 
-    private void requireMayPassUnchecked(Mode current, EncryptedSecret row) throws TagKeyUnavailableException {
-        if (uncheckable(current, row)) {
+    /** Counts a refusal and logs it once per row. */
+    private GrantIntegrityException refused(EncryptedSecret row, String message) {
+        refusedCounter.increment();
+        if (reported.add("refused:" + row.getTenantId() + "/" + row.getKeyName())) {
+            LOGGER.errorf("[SECURITY] %s", sanitize(message));
+        }
+        return new GrantIntegrityException(message);
+    }
+
+    private void requireMayPassUnchecked(Mode current, Checker checker, EncryptedSecret row) throws TagKeyUnavailableException {
+        if (uncheckable(current, checker, row)) {
             // Letting it through would make removing or damaging one metadata value a
             // way around the check, so it is refused, with the way back.
             refusedCounter.increment();
             throw new TagKeyUnavailableException(
-                    "Secret '" + row.getTenantId() + "/" + row.getKeyName() + "' is not handed out: its grant cannot be verified. " + NO_KEY);
+                    "Secret '" + row.getTenantId() + "/" + row.getKeyName() + "' is not handed out: its grant cannot be verified. "
+                            + wayBack(checker));
         }
     }
 
+    /** {@link #reported} entry for the unusable key. */
+    private static final String KEY_REPORT = "tag-key";
+
+    private static String wayBack(Checker checker) {
+        return checker.unusable() == Unusable.STORE_FAILED
+                ? "The vault's metadata could not be read just now. Nothing has to be repaired: try again once the database answers."
+                : NO_KEY;
+    }
+
     private static final String NO_KEY = "The vault's keyed-checksum key (vault metadata 'vault-checksum-key') does not open with this "
-            + "node's master key, is damaged, or cannot be kept by this store. If this node runs on the right master key, "
+            + "node's master key, is damaged, or cannot be kept by this store. If a master key rotation did not finish, run it again with "
+            + "the same two keys. Otherwise, if this node runs on the right master key, "
             + "POST /secretstore/secrets/admin/adopt-master-key?confirm=true replaces that key and tags every grant as it is stored; "
             + "review the grants afterwards.";
 
@@ -374,9 +431,12 @@ final class VaultGrantGuard {
         if (current == Mode.OFF) {
             return false;
         }
+        if (malformed(row)) {
+            return true;
+        }
         Checker checker = checker();
-        if (checker == null) {
-            return uncheckable(current, row);
+        if (!checker.usable()) {
+            return uncheckable(current, checker, row);
         }
         if (check(checker.key(), Field.AGENTS, row) == State.VALID && check(checker.key(), Field.HOSTS, row) == State.VALID) {
             return false;
@@ -399,13 +459,20 @@ final class VaultGrantGuard {
         Checker checker = checker();
         // Decided before the first row: a pass counts as the last one only when
         // every row it read was read after the period had ended.
-        boolean lastPass = checker != null && phase(current, checker.window()) == Phase.LAST_PASS_OWED;
+        boolean lastPass = checker.usable() && phase(current, checker.window()) == Phase.LAST_PASS_OWED;
         boolean complete = true;
         for (String tenant : tenants()) {
             for (EncryptedSecret row : persistence.listSecretsByTenant(tenant)) {
                 rows++;
-                if (checker == null) {
-                    if (uncheckable(current, row)) {
+                if (malformed(row)) {
+                    // Refused on every read until it is replaced; no pass can tag it, so it
+                    // does not keep the last pass open.
+                    refused.add(new Unverified(row.getTenantId(), row.getKeyName(), State.MALFORMED, State.MALFORMED, row.getAllowedAgents(),
+                            row.getAllowedHosts()));
+                    continue;
+                }
+                if (!checker.usable()) {
+                    if (uncheckable(current, checker, row)) {
                         refused.add(new Unverified(row.getTenantId(), row.getKeyName(), State.MISMATCH, State.MISMATCH, row.getAllowedAgents(),
                                 row.getAllowedHosts()));
                     }
@@ -443,7 +510,7 @@ final class VaultGrantGuard {
         // Asked the worker's way, not the read's: a record that cannot be read just
         // now leaves the pass owed-or-unknown instead of calling it done.
         LastPass after = lastPass();
-        Instant windowEnds = after == LastPass.NOT_OWED || checker == null ? null : checker.window().since().plus(settlePeriod.get());
+        Instant windowEnds = after == LastPass.NOT_OWED || !checker.usable() ? null : checker.window().since().plus(settlePeriod.get());
         return new Sweep(rows, tagged, refused, windowEnds, after);
     }
 
@@ -524,6 +591,10 @@ final class VaultGrantGuard {
                     ? persistence.findSecret(tenant, keyName).map(List::of).orElseGet(List::of)
                     : persistence.listSecretsByTenant(tenant);
             for (EncryptedSecret row : rows) {
+                if (malformed(row)) {
+                    unresolved.add(row); // Cannot be confirmed, only replaced.
+                    continue;
+                }
                 State agents = check(checker.key(), Field.AGENTS, row);
                 State hosts = check(checker.key(), Field.HOSTS, row);
                 if (agents == State.VALID && hosts == State.VALID) {
@@ -568,7 +639,19 @@ final class VaultGrantGuard {
 
     /** What {@link #acceptOne} did. */
     enum Accepted {
-        ACCEPTED, NOTHING_TO_CONFIRM, CHANGED, NOT_FOUND
+        ACCEPTED, NOTHING_TO_CONFIRM, CHANGED, MALFORMED, NOT_FOUND
+    }
+
+    /**
+     * @param confirmed
+     *            for {@link Accepted#ACCEPTED}, the row as it was confirmed; else
+     *            null
+     */
+    record AcceptedOne(Accepted outcome, EncryptedSecret confirmed) {
+
+        private static AcceptedOne not(Accepted outcome) {
+            return new AcceptedOne(outcome, null);
+        }
     }
 
     /**
@@ -581,32 +664,36 @@ final class VaultGrantGuard {
      *            whether {@code shownAgents} and {@code shownHosts} are given; the
      *            stored lists must then mean the same, or nothing is confirmed
      */
-    Accepted acceptOne(String tenantId, String keyName, boolean compare, List<String> shownAgents, List<String> shownHosts)
+    AcceptedOne acceptOne(String tenantId, String keyName, boolean compare, List<String> shownAgents, List<String> shownHosts)
             throws GrantIntegrityException {
         Checker checker = requireChecker();
         EncryptedSecret row = persistence.findSecret(tenantId, keyName).orElse(null);
         if (row == null) {
-            return Accepted.NOT_FOUND;
+            return AcceptedOne.not(Accepted.NOT_FOUND);
+        }
+        if (malformed(row)) {
+            return AcceptedOne.not(Accepted.MALFORMED);
         }
         if (compare && !shows(row, shownAgents, shownHosts)) {
-            return Accepted.CHANGED;
+            return AcceptedOne.not(Accepted.CHANGED);
         }
         if (check(checker.key(), Field.AGENTS, row) == State.VALID && check(checker.key(), Field.HOSTS, row) == State.VALID) {
-            return Accepted.NOTHING_TO_CONFIRM;
+            return AcceptedOne.not(Accepted.NOTHING_TO_CONFIRM);
         }
         if (confirm(checker.key(), row)) {
-            return Accepted.ACCEPTED;
+            return new AcceptedOne(Accepted.ACCEPTED, row);
         }
         // Something changed between the read and the write. "Nothing to confirm" is
         // only true if the row now verifies with the very lists that were shown.
         EncryptedSecret now = persistence.findSecret(tenantId, keyName).orElse(null);
         if (now == null) {
-            return Accepted.NOT_FOUND;
+            return AcceptedOne.not(Accepted.NOT_FOUND);
         }
         boolean verified = check(checker.key(), Field.AGENTS, now) == State.VALID && check(checker.key(), Field.HOSTS, now) == State.VALID;
-        return verified && (!compare || shows(now, shownAgents, shownHosts)) && shows(now, row.getAllowedAgents(), row.getAllowedHosts())
-                ? Accepted.NOTHING_TO_CONFIRM
-                : Accepted.CHANGED;
+        return AcceptedOne.not(
+                verified && (!compare || shows(now, shownAgents, shownHosts)) && shows(now, row.getAllowedAgents(), row.getAllowedHosts())
+                        ? Accepted.NOTHING_TO_CONFIRM
+                        : Accepted.CHANGED);
     }
 
     private static boolean shows(EncryptedSecret row, List<String> agents, List<String> hosts) {
@@ -619,8 +706,8 @@ final class VaultGrantGuard {
 
     private Checker requireChecker() throws TagKeyUnavailableException {
         Checker checker = checker();
-        if (checker == null) {
-            throw new TagKeyUnavailableException("No grant can be confirmed right now. " + NO_KEY);
+        if (!checker.usable()) {
+            throw new TagKeyUnavailableException("No grant can be confirmed right now. " + wayBack(checker));
         }
         return checker;
     }
@@ -631,12 +718,10 @@ final class VaultGrantGuard {
      * forged one, so every list is tagged as it stands under the new key and a new
      * record is written. Only for the administrator's explicit adoption.
      *
-     * @return how many rows were tagged
-     * @throws IllegalStateException
-     *             when not every row was tagged: the call stopped on a failure, or
-     *             a list changed under it. The rows tagged until then stay tagged
+     * @return as {@link #acceptStored}: the rows tagged, each with the lists it was
+     *         tagged with, and those that were not
      */
-    int restartAfterKeyReplaced() {
+    Confirmed restartAfterKeyReplaced() throws GrantIntegrityException {
         this.window = null;
         this.unsupportedAt = Instant.MIN;
         marker.overwrite(clock.get());
@@ -646,18 +731,7 @@ final class VaultGrantGuard {
         finalMarker.remove();
         this.finishedFor = null;
         try {
-            Confirmed result = acceptStored(null, null);
-            int tagged = result.confirmed().size();
-            if (result.interruptedBy() != null) {
-                throw new IllegalStateException("Tagging the grant lists anew stopped after " + tagged + " secret(s)", result.interruptedBy());
-            }
-            if (!result.unresolved().isEmpty()) {
-                throw new IllegalStateException(result.unresolved().size() + " secret(s) changed while the grant lists were tagged anew ("
-                        + tagged + " were tagged)");
-            }
-            return tagged;
-        } catch (GrantIntegrityException e) {
-            throw new IllegalStateException(e.getMessage(), e);
+            return acceptStored(null, null);
         } finally {
             this.window = null;
         }
@@ -771,8 +845,9 @@ final class VaultGrantGuard {
 
     /**
      * The window as the store records it, creating the record on the first start
-     * with this check; null when nothing can be recorded or checked right now (the
-     * store keeps no metadata, or the tag key cannot be had).
+     * with this check; null when the store keeps no metadata. A key that does not
+     * open and a store that does not answer are thrown, so that neither is taken
+     * for that.
      */
     private Window load() {
         VaultStateMarker.Read read = marker.read();
@@ -782,7 +857,7 @@ final class VaultGrantGuard {
         // No record this node can read: decide what that means from the rows.
         try {
             key.get();
-        } catch (RuntimeException e) {
+        } catch (NoMetadataException e) {
             LOGGER.debugf("[VAULT] No tag key is available (%s).", sanitize(e.getMessage()));
             return null;
         }
@@ -890,6 +965,12 @@ final class VaultGrantGuard {
             LOGGER.debugf("[VAULT] Tagged the grant of secret '%s', written before grant lists were tagged.", sanitize(id));
         }
         return true;
+    }
+
+    private static String malformedRefusal(EncryptedSecret row) {
+        String id = row.getTenantId() + "/" + row.getKeyName();
+        return "Secret '" + id + "' is not handed out: its list of allowed agents or allowed hosts holds an entry that is not text, so it "
+                + "cannot be verified or confirmed. An administrator can replace the lists: PUT /secretstore/secrets/" + id + "/grant.";
     }
 
     private static String refusal(EncryptedSecret row, State agents, State hosts) {

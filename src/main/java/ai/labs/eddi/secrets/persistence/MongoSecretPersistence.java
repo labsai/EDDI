@@ -423,7 +423,7 @@ public class MongoSecretPersistence implements ISecretPersistence {
         if (expected == null || expected.isEmpty()) {
             return Filters.or(eq(FIELD_ALLOWED_HOSTS, null), Filters.size(FIELD_ALLOWED_HOSTS, 0));
         }
-        var distinct = List.copyOf(new LinkedHashSet<>(expected));
+        var distinct = new ArrayList<>(new LinkedHashSet<>(expected));
         return Filters.expr(new Document("$setEquals",
                 List.of(new Document("$ifNull", List.of("$" + FIELD_ALLOWED_HOSTS, List.of())), distinct)));
     }
@@ -443,7 +443,7 @@ public class MongoSecretPersistence implements ISecretPersistence {
         // Counting elements made such a row unmatchable, so every conditional edit of
         // it
         // answered 409 — even one echoing the grant back exactly.
-        var distinct = List.copyOf(new LinkedHashSet<>(expected));
+        var distinct = new ArrayList<>(new LinkedHashSet<>(expected));
         return Filters.expr(new Document("$setEquals",
                 List.of(new Document("$ifNull", List.of("$" + FIELD_ALLOWED_AGENTS, List.of())), distinct)));
     }
@@ -670,10 +670,10 @@ public class MongoSecretPersistence implements ISecretPersistence {
         secret.setDekId(doc.getString(FIELD_DEK_ID));
         secret.setChecksum(doc.getString(FIELD_CHECKSUM));
         secret.setDescription(doc.getString(FIELD_DESCRIPTION));
-        secret.setAllowedAgents(doc.getList(FIELD_ALLOWED_AGENTS, String.class, List.of("*")));
-        // The two-argument form: an absent field reads as null ("any destination"),
-        // and getList refuses a null default.
-        secret.setAllowedHosts(doc.getList(FIELD_ALLOWED_HOSTS, String.class));
+        List<String> allowedAgents = StoredNames.of(doc.get(FIELD_ALLOWED_AGENTS));
+        secret.setAllowedAgents(allowedAgents == null ? List.of("*") : allowedAgents);
+        // An absent field reads as null ("any destination").
+        secret.setAllowedHosts(StoredNames.of(doc.get(FIELD_ALLOWED_HOSTS)));
         secret.setAllowedAgentsTag(doc.getString(FIELD_ALLOWED_AGENTS_TAG));
         secret.setAllowedHostsTag(doc.getString(FIELD_ALLOWED_HOSTS_TAG));
         secret.setCreatedAt(parseInstant(doc.getString(FIELD_CREATED_AT)));

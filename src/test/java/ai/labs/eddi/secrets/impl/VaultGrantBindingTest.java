@@ -9,6 +9,7 @@ import ai.labs.eddi.secrets.ISecretProvider.GrantIntegrityException;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding.Field;
 import ai.labs.eddi.secrets.crypto.VaultSaltManager;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -243,15 +245,15 @@ class VaultGrantBindingTest {
             var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
             persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
 
-            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown).outcome());
             assertNull(row().getAllowedHostsTag());
             assertRefused(vault);
 
             // Shown as it is stored now, in another spelling of the same lists.
             var current = new ISecretProvider.ShownGrant(List.of("agent-a", "agent-a"), List.of());
-            assertEquals(ISecretProvider.GrantAcceptance.ACCEPTED, vault.acceptStoredGrant(KEY, current));
+            assertEquals(ISecretProvider.GrantAcceptance.ACCEPTED, vault.acceptStoredGrant(KEY, current).outcome());
             assertEquals("s3cret", vault.resolve(KEY));
-            assertEquals(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM, vault.acceptStoredGrant(KEY, current));
+            assertEquals(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM, vault.acceptStoredGrant(KEY, current).outcome());
             assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vault.acceptStoredGrant(new SecretReference(TENANT, "no-such"), null));
         }
 
@@ -262,7 +264,7 @@ class VaultGrantBindingTest {
             var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
             persistence.beforeNextConfirm = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
 
-            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown).outcome());
             assertRefused(vault);
         }
 
@@ -283,7 +285,7 @@ class VaultGrantBindingTest {
                 }
             };
 
-            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown),
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown).outcome(),
                     "the pair that was shown is not stored any more");
             assertNull(row().getAllowedAgentsTag(), "the agent list was not confirmed on its own");
             assertRefused(vault);
@@ -376,7 +378,7 @@ class VaultGrantBindingTest {
         @Test
         @DisplayName("under enforce there is no window: it is refused at once")
         void enforceHasNoWindow() {
-            vault.grantBinding = "enforce";
+            vault.grantMode = VaultGrantGuard.Mode.ENFORCE;
 
             assertRefused(vault);
         }
@@ -384,7 +386,7 @@ class VaultGrantBindingTest {
         @Test
         @DisplayName("with the check off it resolves whenever")
         void offChecksNothing() throws Exception {
-            vault.grantBinding = "off";
+            vault.grantMode = VaultGrantGuard.Mode.OFF;
             afterTheWindow();
 
             assertEquals("s3cret", vault.resolve(KEY));
@@ -627,7 +629,7 @@ class VaultGrantBindingTest {
             assertEquals(VaultSecretProvider.LastPass.NOT_OWED, node().grantListsLastPass(), "twice the period has passed");
 
             VaultSecretProvider enforcing = node();
-            enforcing.grantBinding = "enforce";
+            enforcing.grantMode = VaultGrantGuard.Mode.ENFORCE;
             now = START;
             assertEquals(VaultSecretProvider.LastPass.NOT_OWED, enforcing.grantListsLastPass());
         }
@@ -637,7 +639,7 @@ class VaultGrantBindingTest {
         void enforceDoesNotWait() {
             persistence.stripTags(TENANT, KEY.keyName());
             afterThePeriod();
-            vault.grantBinding = "enforce";
+            vault.grantMode = VaultGrantGuard.Mode.ENFORCE;
 
             assertRefused(vault);
         }
@@ -877,7 +879,7 @@ class VaultGrantBindingTest {
             persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
 
             VaultSecretProvider enforcing = node();
-            enforcing.grantBinding = "enforce";
+            enforcing.grantMode = VaultGrantGuard.Mode.ENFORCE;
             assertRefused(enforcing);
 
             // The documented limit of a record kept in the same database.
@@ -937,7 +939,7 @@ class VaultGrantBindingTest {
         @DisplayName("under enforce a store that cannot keep the record hands nothing out unverified")
         void enforceRefusesWithoutMetadata() throws Exception {
             VaultSecretProvider fresh = nodeOnAStoreThatLostItsMetadata();
-            fresh.grantBinding = "enforce";
+            fresh.grantMode = VaultGrantGuard.Mode.ENFORCE;
 
             GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
             assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
@@ -966,6 +968,127 @@ class VaultGrantBindingTest {
     }
 
     @Nested
+    @DisplayName("why nothing can be checked")
+    class Unusable {
+
+        @Test
+        @DisplayName("a stored key that does not open refuses a row without tags as well, names the way back, and the pass lists it")
+        void anUnusableKeyRefusesUntaggedRows() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.meta.put("vault-checksum-key", "not-a-wrapped-key");
+            VaultSecretProvider restarted = node();
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> restarted.resolve(KEY));
+
+            assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+            assertTrue(restarted.isGrantUnverified(KEY));
+            assertEquals(1, restarted.grantGuard.sweep().refused().size());
+
+            // The way back.
+            assertEquals(1, restarted.adoptCurrentMasterKey().grants().confirmed().size());
+            assertEquals("s3cret", restarted.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("a store that does not answer is not a damaged key: a row without tags is judged as before, a tagged one is told to try again")
+        void aStoreFailureIsNotADamagedKey() throws Exception {
+            VaultSecretProvider fresh = node();
+            persistence.metaReadFailure = new PersistenceException("store unreachable");
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
+            assertTrue(refused.getMessage().contains("try again"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+
+            persistence.stripTags(TENANT, KEY.keyName());
+            assertEquals("s3cret", fresh.resolve(KEY));
+
+            persistence.metaReadFailure = null;
+            assertEquals("s3cret", fresh.resolve(KEY));
+            assertNotNull(row().getAllowedHostsTag(), "checked and tagged again as soon as the store answers");
+        }
+
+        @Test
+        @DisplayName("a new vault has no key yet: it is created, and the first secret resolves")
+        void aNewVault() throws Exception {
+            persistence = new InMemorySecretPersistence();
+            VaultSecretProvider fresh = node();
+            fresh.store(KEY, "s3cret", null, List.of("agent-a"), null);
+
+            assertEquals("s3cret", fresh.resolve(KEY));
+            assertEquals(Set.of(), fresh.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("an unknown mode does not start, with or without a master key; blank is auto")
+        void unknownModeDoesNotStart() {
+            for (Optional<String> master : List.of(Optional.of(MASTER), Optional.<String>empty())) {
+                var provider = new VaultSecretProvider(master, persistence, new VaultSaltManager(persistence), new SimpleMeterRegistry(), null);
+                provider.initMetrics();
+                provider.grantBinding = "enforced";
+                var refused = assertThrows(IllegalArgumentException.class, () -> provider.onStartup(mock(StartupEvent.class)));
+                assertTrue(refused.getMessage().contains("eddi.vault.grant-binding"), refused.getMessage());
+            }
+            assertEquals(VaultGrantGuard.Mode.AUTO, VaultGrantGuard.Mode.parseStrict(" "));
+            assertEquals(VaultGrantGuard.Mode.ENFORCE, VaultGrantGuard.Mode.parseStrict(" Enforce "));
+        }
+    }
+
+    @Nested
+    @DisplayName("a list with an entry that is not text")
+    class MalformedList {
+
+        private static final SecretReference SECOND = new SecretReference(TENANT, "second");
+
+        @Test
+        @DisplayName("is refused and marked, inside the window too; listing, pass and bulk confirmation go on with the other secrets")
+        void isRefusedAloneAndMarked() throws Exception {
+            vault.store(SECOND, "v2", null, List.of("agent-b"), null);
+            persistence.stripTags(TENANT, SECOND.keyName());
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, Arrays.asList("agent-a", null));
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
+            assertTrue(refused.getMessage().contains("PUT /secretstore/secrets/acme/api-key/grant"), refused.getMessage());
+            assertEquals(2, vault.listKeys(TENANT).size());
+            assertEquals(Set.of(KEY.keyName()), vault.unverifiedGrantKeys(TENANT));
+
+            var sweep = vault.grantGuard.sweep();
+            assertEquals(1, sweep.tagged(), "the other secret is tagged");
+            assertEquals(1, sweep.refused().size());
+
+            persistence.stripTags(TENANT, SECOND.keyName());
+            var all = vault.acceptStoredGrants(null, null);
+            assertEquals(List.of("second"), all.confirmed().stream().map(SecretMetadata::keyName).toList());
+            assertEquals(List.of(KEY.keyName()), all.unresolved().stream().map(SecretMetadata::keyName).toList());
+            assertEquals(ISecretProvider.GrantAcceptance.MALFORMED, vault.acceptStoredGrant(KEY, null).outcome());
+        }
+
+        @Test
+        @DisplayName("does not keep the last pass open")
+        void doesNotHoldUpTheLastPass() {
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, Arrays.asList("api.example.com", null));
+            afterThePeriod();
+
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, vault.grantGuard.sweep().lastPass());
+        }
+
+        @Test
+        @DisplayName("a grant edit that names the lists as they were shown repairs it")
+        void aGrantEditRepairsIt() throws Exception {
+            List<String> agents = Arrays.asList("agent-a", null);
+            List<String> hosts = Arrays.asList(null, "api.example.com");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, agents);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, hosts);
+            assertEquals(agents, vault.getStoredMetadata(KEY).allowedAgents());
+
+            vault.updateGrant(KEY, List.of("agent-a"), null, agents);
+            vault.updateAllowedHosts(KEY, List.of("api.example.com"), hosts);
+
+            afterTheWindow();
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+    }
+
+    @Nested
     @DisplayName("a replaced tag key")
     class ReplacedKey {
 
@@ -987,6 +1110,9 @@ class VaultGrantBindingTest {
             now = now.plus(SETTLE).plusSeconds(1);
             assertFalse(other.unverifiedGrantKeys(TENANT).contains(KEY.keyName()));
             assertFalse(adoption.grantsNeedConfirmation());
+            var tagged = adoption.grants().confirmed();
+            assertEquals(List.of(KEY.keyName()), tagged.stream().map(SecretMetadata::keyName).toList());
+            assertEquals(List.of("api.example.com"), tagged.getFirst().allowedHosts());
         }
 
         @Test
@@ -995,7 +1121,7 @@ class VaultGrantBindingTest {
             vault.store(new SecretReference(TENANT, "second"), "v", null, List.of("agent-b"), null);
             afterTheWindow();
             VaultSecretProvider other = node("another-master-key-5544332211");
-            other.grantBinding = "enforce";
+            other.grantMode = VaultGrantGuard.Mode.ENFORCE;
             persistence.afterNextConfirm = () -> persistence.beforeNextConfirm = () -> {
                 throw new PersistenceException("store unreachable");
             };
@@ -1004,6 +1130,8 @@ class VaultGrantBindingTest {
 
             assertTrue(adoption.checksumKeyReset(), "the adoption itself went through");
             assertTrue(adoption.grantsNeedConfirmation());
+            assertTrue(adoption.grants().interrupted());
+            assertEquals(1, adoption.grants().confirmed().size(), "what was tagged is named");
             assertEquals(1, other.unverifiedGrantKeys(TENANT).size(), "one was tagged and stays tagged; the other still needs confirming");
 
             var confirmed = other.acceptStoredGrants(null, null);

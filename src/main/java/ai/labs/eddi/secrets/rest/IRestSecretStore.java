@@ -315,8 +315,10 @@ public interface IRestSecretStore {
      * @param confirm
      *            must be {@code true}; the call is destructive to anything sealed
      *            under the lost key
-     * @return 200 with {@code tenantsNeedingReset}, {@code systemValuesReset} and
-     *         {@code checksumKeyReset}, 400 without confirmation
+     * @return 200 with {@code tenantsNeedingReset}, {@code systemValuesReset},
+     *         {@code checksumKeyReset}, and the grants tagged anew under
+     *         {@code accepted} and {@code unresolved} (as
+     *         {@link #acceptStoredGrants}), 400 without confirmation
      */
     @POST
     @Path("/admin/adopt-master-key")
@@ -325,7 +327,9 @@ public interface IRestSecretStore {
     @Operation(summary = "Adopt the configured master key after the previous one was lost",
                description = "Only for a LOST master key — never during an unfinished KEK rotation, where rotate-kek recovers "
                        + "everything. Re-announces this node's KEK as the vault's, resets the system tenant if its DEKs no "
-                       + "longer open, and lists the tenants that still need POST /{tenantId}/reset. Requires confirm=true.")
+                       + "longer open, and lists the tenants that still need POST /{tenantId}/reset. When the checksum key was "
+                       + "replaced, lists the grants it tagged anew under 'accepted'; review them and restart every other server. "
+                       + "Requires confirm=true.")
     Response adoptMasterKey(@QueryParam("confirm")
     @DefaultValue("false") boolean confirm);
 

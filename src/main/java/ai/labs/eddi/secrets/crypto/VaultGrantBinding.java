@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
 import java.util.TreeSet;
 
 /**
@@ -75,11 +76,22 @@ public final class VaultGrantBinding {
         /** The row has no tag for the list: written before tags existed. */
         MISSING,
         /** The row has a tag and it is not the tag of the list. */
-        MISMATCH
+        MISMATCH,
+        /** The list holds an entry that is not text, so no tag can cover it. */
+        MALFORMED
     }
 
     private VaultGrantBinding() {
         // Utility class
+    }
+
+    /**
+     * Whether a stored list means something a tag can cover: every entry is text.
+     * Old data may hold an entry that is not (a store reads it as {@code null}). An
+     * agent list that grants every agent means that whatever else it holds.
+     */
+    public static boolean wellFormed(Field field, List<String> list) {
+        return list == null || field == Field.AGENTS && SecretMetadata.grantsAllAgents(list) || list.stream().noneMatch(Objects::isNull);
     }
 
     /** The tag of {@code allowedAgents} on the row {@code tenantId/keyName}. */
@@ -93,11 +105,17 @@ public final class VaultGrantBinding {
     }
 
     private static String tag(byte[] key, Field field, String tenantId, String keyName, List<String> list) {
+        if (!wellFormed(field, list)) {
+            throw new IllegalArgumentException("A grant list with an entry that is not text cannot be tagged");
+        }
         return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(hmac(key, encode(field, tenantId, keyName, list)));
     }
 
     /** How {@code storedTag} relates to {@code list}. Constant-time on the tag. */
     public static State check(byte[] key, Field field, String tenantId, String keyName, List<String> list, String storedTag) {
+        if (!wellFormed(field, list)) {
+            return State.MALFORMED;
+        }
         if (storedTag == null || storedTag.isEmpty()) {
             return State.MISSING;
         }
@@ -116,13 +134,7 @@ public final class VaultGrantBinding {
         part(data, tenantId == null ? "" : tenantId);
         part(data, keyName == null ? "" : keyName);
         TreeSet<String> entries = new TreeSet<>();
-        if (list != null) {
-            for (String entry : list) {
-                if (entry != null) {
-                    entries.add(entry);
-                }
-            }
-        }
+        entries.addAll(list);
         data.append(entries.size()).append('|');
         for (String entry : entries) {
             part(data, entry);

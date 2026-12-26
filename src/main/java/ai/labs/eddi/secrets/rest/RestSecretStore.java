@@ -32,7 +32,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -67,6 +66,11 @@ public class RestSecretStore implements IRestSecretStore {
             + "from it: guarded writes, erasures and permanent conversation deletes now fail closed until the stored "
             + "'tombstone-key-check' row is resolved (see the GDPR guide, 'The tombstone key').";
 
+    /** Likewise: the replaced key may still be in another server's memory. */
+    static final String RESTART_OTHERS_NOTE = "The grants under 'accepted' were tagged anew as they are stored: review their allowedAgents "
+            + "and allowedHosts. Restart every other EDDI server now: one that still holds the replaced key in memory refuses these secrets, "
+            + "and what is stored through it is refused here.";
+
     private final ISecretProvider secretProvider;
     private final SecretResolver secretResolver;
     private final VaultGrantImpactAnalyzer grantImpactAnalyzer;
@@ -83,7 +87,7 @@ public class RestSecretStore implements IRestSecretStore {
     @Inject
     VaultGrantService grantService;
 
-    /** The caller, recorded as the actor of a grant append; null in tests. */
+    /** The caller, recorded as the actor of a grant decision; null in tests. */
     @Inject
     SecurityIdentity identity;
 
@@ -432,8 +436,9 @@ public class RestSecretStore implements IRestSecretStore {
     /**
      * The optional precondition list only has to be comparable, not valid as a new
      * grant: it may legitimately hold an entry an older release stored that would
-     * no longer pass {@link #validatedGrant}. Bounded and null-free all the same,
-     * since it arrives in a request body.
+     * no longer pass {@link #validatedGrant}, a null one included: an editor sends
+     * back what the listing showed. Bounded all the same, since it arrives in a
+     * request body.
      */
     private static void validateExpectedGrant(List<String> expected) {
         if (expected == null) {
@@ -441,9 +446,6 @@ public class RestSecretStore implements IRestSecretStore {
         }
         if (expected.size() > MAX_ALLOWED_AGENTS) {
             throw new IllegalArgumentException("expectedAllowedAgents must not contain more than " + MAX_ALLOWED_AGENTS + " entries.");
-        }
-        if (expected.stream().anyMatch(Objects::isNull)) {
-            throw new IllegalArgumentException("expectedAllowedAgents must not contain null entries.");
         }
     }
 
@@ -593,6 +595,13 @@ public class RestSecretStore implements IRestSecretStore {
         }
     }
 
+    /** Who confirmed which grants; the confirmations themselves are written. */
+    private void recordConfirmations(List<SecretMetadata> confirmed, String origin) {
+        if (grantService != null) {
+            confirmed.forEach(secret -> grantService.recordConfirmation(secret, actor(), origin));
+        }
+    }
+
     private String actor() {
         return identity != null && !identity.isAnonymous() && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
     }
@@ -681,8 +690,20 @@ public class RestSecretStore implements IRestSecretStore {
         }
         SecretReference reference = new SecretReference(tenantId, keyName);
         try {
-            ISecretProvider.GrantAcceptance outcome = secretProvider.acceptStoredGrant(reference,
+            ISecretProvider.GrantConfirmation result = secretProvider.acceptStoredGrant(reference,
                     shown == null ? null : new ISecretProvider.ShownGrant(shown.allowedAgents(), shown.allowedHosts()));
+            ISecretProvider.GrantAcceptance outcome = result.outcome();
+            if (outcome == ISecretProvider.GrantAcceptance.ACCEPTED) {
+                recordConfirmations(List.of(result.confirmed()), "grant/accept");
+            }
+            if (outcome == ISecretProvider.GrantAcceptance.MALFORMED) {
+                return Response.status(Response.Status.CONFLICT)
+                        .entity(Map.of("conflict", "grantMalformed", "error",
+                                "A list of this secret holds an entry that is not text, so its grant cannot be confirmed. Nothing was "
+                                        + "confirmed. Edit its access to replace the lists: PUT /secretstore/secrets/" + tenantId + "/"
+                                        + keyName + "/grant."))
+                        .build();
+            }
             if (outcome != ISecretProvider.GrantAcceptance.CHANGED) {
                 // Before anything else can fail, and also when there was nothing left to
                 // confirm: a repeat of a call whose answer was lost finds the grant
@@ -732,6 +753,7 @@ public class RestSecretStore implements IRestSecretStore {
             List<SecretMetadata> accepted = result.confirmed().stream().map(RestSecretStore::withoutChecksum).toList();
             List<SecretMetadata> unresolved = result.unresolved().stream().map(RestSecretStore::withoutChecksum).toList();
             secretResolver.invalidateAll();
+            recordConfirmations(result.confirmed(), "accept-stored-grants");
             if (result.interrupted()) {
                 // Each secret is confirmed by its own write, so these are confirmed
                 // although the call failed. They are named here because a repeat finds
@@ -748,8 +770,9 @@ public class RestSecretStore implements IRestSecretStore {
             String message;
             if (!unresolved.isEmpty()) {
                 // Said first: these are still refused, whatever else was confirmed.
-                message = unresolved.size() + " secret(s) changed while they were being confirmed and are still not handed out: review "
-                        + "each one under 'unresolved' and confirm it with POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept. "
+                message = unresolved.size() + " secret(s) changed while they were being confirmed, or hold an entry that is not text, and "
+                        + "are still not handed out: review each one under 'unresolved' and confirm it with "
+                        + "POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept, or replace its lists with PUT …/grant. "
                         + accepted.size() + " stored grant(s) were confirmed.";
             } else if (accepted.isEmpty()) {
                 message = "Nothing to confirm: every stored grant is already verified.";
@@ -854,14 +877,18 @@ public class RestSecretStore implements IRestSecretStore {
         try {
             var adoption = vaultProvider.adoptCurrentMasterKey();
             secretResolver.invalidateAll();
+            recordConfirmations(adoption.grants().confirmed(), "adopt-master-key");
             return Response.ok(Map.of("tenantsNeedingReset", adoption.tenantsNeedingReset(), "systemValuesReset", adoption.systemValuesReset(),
                     "checksumKeyReset", adoption.checksumKeyReset(), "grantsNeedConfirmation", adoption.grantsNeedConfirmation(),
+                    // The same two lists accept-stored-grants answers with.
+                    "accepted", adoption.grants().confirmed().stream().map(RestSecretStore::withoutChecksum).toList(),
+                    "unresolved", adoption.grants().unresolved().stream().map(RestSecretStore::withoutChecksum).toList(),
                     "message", "The configured master key is now the vault's master key and new secrets can be stored. "
                             + (adoption.tenantsNeedingReset().isEmpty()
                                     ? "No tenant holds unreadable DEKs."
                                     : "Reset each tenant listed in tenantsNeedingReset with POST /secretstore/secrets/{tenantId}/reset?confirm=true — "
                                             + "their secrets were sealed under the lost key.")
-                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")
+                            + (adoption.checksumKeyReset() ? " " + RESTART_OTHERS_NOTE + " " + ERASURE_KEY_RESET_NOTE : "")
                             + (adoption.grantsNeedConfirmation()
                                     ? " Not every secret's allowed agents and hosts could be confirmed as stored, and those secrets can be "
                                             + "refused. Confirm them with POST /secretstore/secrets/admin/accept-stored-grants."

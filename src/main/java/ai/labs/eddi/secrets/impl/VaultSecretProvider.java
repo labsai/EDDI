@@ -177,10 +177,14 @@ public class VaultSecretProvider implements ISecretProvider {
     /**
      * Whether a secret's grant lists are checked against their keyed tags:
      * {@code auto} (check, with an upgrade window), {@code enforce} (check, no
-     * window ever) or {@code off}. See {@link VaultGrantGuard}.
+     * window ever) or {@code off}. See {@link VaultGrantGuard}. Read once, at
+     * startup.
      */
     @ConfigProperty(name = "eddi.vault.grant-binding", defaultValue = "auto")
     String grantBinding = "auto";
+
+    /** {@link #grantBinding} as parsed at startup. */
+    volatile VaultGrantGuard.Mode grantMode = VaultGrantGuard.Mode.AUTO;
 
     /**
      * How long after the first start with these checks a row from before them, or
@@ -192,7 +196,8 @@ public class VaultSecretProvider implements ISecretProvider {
     /** The time, for the two migrations. Package-private for tests. */
     Supplier<Instant> clock = Instant::now;
 
-    private final VaultGrantGuard grantGuard;
+    /** Package-private for the tests of its pass. */
+    final VaultGrantGuard grantGuard;
     private final VaultUnboundRetirement unboundRetirement;
 
     /** Which node runs the last pass; a courtesy, never what makes it correct. */
@@ -231,7 +236,7 @@ public class VaultSecretProvider implements ISecretProvider {
         this.meterRegistry = meterRegistry;
         this.rotationParticipants = rotationParticipants;
         Supplier<byte[]> tagKey = () -> deploymentSubkey(VaultGrantBinding.KEY_LABEL);
-        this.grantGuard = new VaultGrantGuard(persistence, tagKey, () -> VaultGrantGuard.Mode.parse(grantBinding), () -> bindingSettlePeriod,
+        this.grantGuard = new VaultGrantGuard(persistence, tagKey, () -> grantMode, () -> bindingSettlePeriod,
                 () -> clock.get(), meterRegistry);
         this.unboundRetirement = new VaultUnboundRetirement(persistence, tagKey, () -> acceptUnboundLegacyData, () -> bindingSettlePeriod,
                 () -> clock.get());
@@ -285,6 +290,10 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     private void onStartupBound(StartupEvent event) {
+        // Before anything else, and also without a master key: an unusable value fails
+        // the start, as it does for eddi.vault.grant-enforcement.
+        this.grantMode = VaultGrantGuard.Mode.parseStrict(grantBinding);
+
         if (masterKeyConfig.isEmpty() || masterKeyConfig.get().isBlank()) {
             VaultStartupBanner.printDisabled();
             return;
@@ -796,16 +805,19 @@ public class VaultSecretProvider implements ISecretProvider {
     public StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
         ensureAvailable();
         try {
-            VaultGrantGuard.Confirmed result = grantGuard.acceptStored(tenantId, keyName);
-            if (result.interruptedBy() != null) {
-                errorCounter.increment();
-                LOGGER.errorf(result.interruptedBy(), "[VAULT] Confirming the stored grants stopped after %d secret(s)", result.confirmed().size());
-            }
-            return new StoredGrantConfirmations(grantsOf(result.confirmed()), grantsOf(result.unresolved()), result.interruptedBy() != null);
+            return confirmations(grantGuard.acceptStored(tenantId, keyName));
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not confirm the stored grants", e);
         }
+    }
+
+    private StoredGrantConfirmations confirmations(VaultGrantGuard.Confirmed result) {
+        if (result.interruptedBy() != null) {
+            errorCounter.increment();
+            LOGGER.errorf(result.interruptedBy(), "[VAULT] Confirming the stored grants stopped after %d secret(s)", result.confirmed().size());
+        }
+        return new StoredGrantConfirmations(grantsOf(result.confirmed()), grantsOf(result.unresolved()), result.interruptedBy() != null);
     }
 
     /**
@@ -817,14 +829,17 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public GrantAcceptance acceptStoredGrant(SecretReference reference, ShownGrant shown) throws SecretNotFoundException, SecretProviderException {
+    public GrantConfirmation acceptStoredGrant(SecretReference reference, ShownGrant shown)
+            throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
         try {
-            return switch (grantGuard.acceptOne(reference.tenantId(), reference.keyName(), shown != null,
-                    shown == null ? null : shown.allowedAgents(), shown == null ? null : shown.allowedHosts())) {
-                case ACCEPTED -> GrantAcceptance.ACCEPTED;
-                case NOTHING_TO_CONFIRM -> GrantAcceptance.NOTHING_TO_CONFIRM;
-                case CHANGED -> GrantAcceptance.CHANGED;
+            VaultGrantGuard.AcceptedOne result = grantGuard.acceptOne(reference.tenantId(), reference.keyName(), shown != null,
+                    shown == null ? null : shown.allowedAgents(), shown == null ? null : shown.allowedHosts());
+            return switch (result.outcome()) {
+                case ACCEPTED -> new GrantConfirmation(GrantAcceptance.ACCEPTED, metadataOf(result.confirmed()));
+                case NOTHING_TO_CONFIRM -> new GrantConfirmation(GrantAcceptance.NOTHING_TO_CONFIRM, null);
+                case CHANGED -> new GrantConfirmation(GrantAcceptance.CHANGED, null);
+                case MALFORMED -> new GrantConfirmation(GrantAcceptance.MALFORMED, null);
                 case NOT_FOUND -> throw new SecretNotFoundException("Secret not found: " + describe(reference));
             };
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
@@ -2102,13 +2117,17 @@ public class VaultSecretProvider implements ISecretProvider {
      *            whether tagging the grant lists anew (done when the checksum key
      *            was discarded) did not reach every secret. Those it did not reach
      *            are not handed out until their stored grants are confirmed
+     * @param grants
+     *            the secrets whose grant lists were tagged anew, each with the
+     *            lists it was tagged with, and those that were not; empty when the
+     *            checksum key was kept
      */
     public record MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset,
-            boolean grantsNeedConfirmation) {
+            boolean grantsNeedConfirmation, StoredGrantConfirmations grants) {
 
         /** An adoption that left no grant to confirm. */
         public MasterKeyAdoption(List<String> tenantsNeedingReset, boolean systemValuesReset, boolean checksumKeyReset) {
-            this(tenantsNeedingReset, systemValuesReset, checksumKeyReset, false);
+            this(tenantsNeedingReset, systemValuesReset, checksumKeyReset, false, new StoredGrantConfirmations(List.of(), List.of()));
         }
     }
 
@@ -2169,24 +2188,30 @@ public class VaultSecretProvider implements ISecretProvider {
             // fail on it for good.
             boolean checksumReset = discardUnopenableChecksumKey();
             boolean grantsOpen = false;
+            StoredGrantConfirmations grants = new StoredGrantConfirmations(List.of(), List.of());
             if (checksumReset) {
                 // Grant tags are made with a key derived from the checksum key, so every
                 // tag died with it. Adopting a master key is the administrator's decision
                 // to go on with what the store holds: the grants are tagged as they stand.
                 try {
-                    int tagged = grantGuard.restartAfterKeyReplaced();
+                    grants = confirmations(grantGuard.restartAfterKeyReplaced());
+                    grantsOpen = grants.interrupted() || !grants.unresolved().isEmpty();
                     LOGGER.warnf("[VAULT] The grant lists of %d secret(s) were tagged anew as they are stored. Review who may use each "
-                            + "secret and where it may be sent (GET /secretstore/secrets/{tenantId}).", tagged);
-                } catch (RuntimeException e) {
+                            + "secret and where it may be sent (GET /secretstore/secrets/{tenantId}). Restart every other EDDI server: one "
+                            + "that still holds the replaced key in memory does not accept these tags.", grants.confirmed().size());
+                } catch (GrantIntegrityException | RuntimeException e) {
                     grantsOpen = true;
-                    LOGGER.error("[VAULT] The grant lists could not be tagged anew after the master key was adopted; confirm them with "
-                            + "POST /secretstore/secrets/admin/accept-stored-grants.", e);
+                    LOGGER.error("[VAULT] The grant lists could not be tagged anew after the master key was adopted.", e);
+                }
+                if (grantsOpen) {
+                    LOGGER.error("[VAULT] Not every secret's grant lists were tagged anew; confirm the rest with "
+                            + "POST /secretstore/secrets/admin/accept-stored-grants.");
                 }
             }
             LOGGER.warnf("[VAULT] The configured master key was adopted as the vault's master key.%s%s %d tenant(s) hold DEKs it cannot open "
                     + "and need POST /secretstore/secrets/{tenantId}/reset?confirm=true: %s", systemReset ? " System values were reset." : "",
                     checksumReset ? " The checksum key was reset." : "", unreadable.size(), sanitize(String.valueOf(unreadable)));
-            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset, grantsOpen);
+            return new MasterKeyAdoption(List.copyOf(unreadable), systemReset, checksumReset, grantsOpen, grants);
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Adopting the master key failed", e);
@@ -2626,7 +2651,7 @@ public class VaultSecretProvider implements ISecretProvider {
             // A store that keeps no metadata cannot hold the key durably. A key that
             // lived only for this process would make every h1: checksum it wrote
             // unverifiable after the next restart, so refuse rather than write one.
-            throw new PersistenceException("The secret store keeps no vault metadata, so the keyed-checksum key cannot be "
+            throw new VaultGrantGuard.NoMetadataException("The secret store keeps no vault metadata, so the keyed-checksum key cannot be "
                     + "persisted; refusing to write a checksum no restart could verify");
         }
         if (winner.equals(wrapped)) {

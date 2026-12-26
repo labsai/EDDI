@@ -832,7 +832,7 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         String allowedJson = rs.getString("allowed_agents");
         if (allowedJson != null) {
             try {
-                secret.setAllowedAgents(MAPPER.readValue(allowedJson, List.class));
+                secret.setAllowedAgents(StoredNames.of(MAPPER.readValue(allowedJson, Object.class)));
             } catch (Exception e) {
                 secret.setAllowedAgents(List.of("*"));
             }
@@ -842,7 +842,7 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         String hostsJson = rs.getString("allowed_hosts");
         if (hostsJson != null) {
             try {
-                secret.setAllowedHosts(MAPPER.readValue(hostsJson, List.class));
+                secret.setAllowedHosts(StoredNames.of(MAPPER.readValue(hostsJson, Object.class)));
             } catch (Exception e) {
                 // A column this code cannot read is not "any destination": refuse to
                 // resolve the secret anywhere until an operator rewrites the list.

@@ -9,6 +9,7 @@ import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.UnrestrictedSecretsCheck;
 import ai.labs.eddi.secrets.VaultGrantImpactAnalyzer;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.ws.rs.core.Response;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -587,17 +587,6 @@ class RestSecretStoreTest {
     }
 
     @Test
-    void updateGrant_rejectsANullEntryInThePrecondition() throws Exception {
-        givenSecretGrantedTo(List.of("agentOne"));
-        var expected = new ArrayList<String>();
-        expected.add(null);
-
-        Response resp = rest.updateGrant("default", "llm-api-key", false, new IRestSecretStore.GrantRequest(List.of("agentOne"), null, expected));
-
-        assertEquals(400, resp.getStatus());
-    }
-
-    @Test
     void grantRequest_deserializesWithAndWithoutThePrecondition() throws Exception {
         var mapper = new ObjectMapper();
 
@@ -639,12 +628,15 @@ class RestSecretStoreTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     @DisplayName("an adoption that could not confirm every grant says so, and names the call that finishes it")
     void adoptMasterKey_saysWhenGrantsAreStillToBeConfirmed() throws Exception {
         VaultSecretProvider vault = mock(VaultSecretProvider.class);
         when(vault.isAvailable()).thenReturn(true);
-        when(vault.adoptCurrentMasterKey()).thenReturn(new VaultSecretProvider.MasterKeyAdoption(List.of(), false, true, true));
+        when(vault.adoptCurrentMasterKey()).thenReturn(new VaultSecretProvider.MasterKeyAdoption(List.of(), false, true, true,
+                new ISecretProvider.StoredGrantConfirmations(List.of(TAGGED), List.of(TAGGED), true)));
         var vaultRest = new RestSecretStore(vault, secretResolver, grantImpactAnalyzer);
+        vaultRest.grantService = mock(VaultGrantService.class);
 
         Response resp = vaultRest.adoptMasterKey(true);
 
@@ -652,6 +644,13 @@ class RestSecretStoreTest {
         assertEquals(Boolean.TRUE, entityOf(resp).get("grantsNeedConfirmation"));
         assertEquals(Boolean.TRUE, entityOf(resp).get("checksumKeyReset"), "the existing fields are as before");
         assertTrue(String.valueOf(entityOf(resp).get("message")).contains("POST /secretstore/secrets/admin/accept-stored-grants"));
+        // The lists as accept-stored-grants returns them, and what else is to be done.
+        List<SecretMetadata> accepted = (List<SecretMetadata>) entityOf(resp).get("accepted");
+        assertEquals(List.of("api.example.com"), accepted.getFirst().allowedHosts());
+        assertNull(accepted.getFirst().checksum());
+        assertEquals(1, ((List<SecretMetadata>) entityOf(resp).get("unresolved")).size());
+        assertTrue(String.valueOf(entityOf(resp).get("message")).contains("Restart every other EDDI server"));
+        verify(vaultRest.grantService).recordConfirmation(eq(TAGGED), any(), eq("adopt-master-key"));
     }
 
     @SuppressWarnings("unchecked")
@@ -765,6 +764,54 @@ class RestSecretStoreTest {
     }
 
     private static final SecretReference CHANGED_KEY = new SecretReference("default", "changed");
+    private static final SecretMetadata TAGGED = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d",
+            List.of("agent-a"), List.of("api.example.com"));
+
+    private static ISecretProvider.GrantConfirmation outcome(ISecretProvider.GrantAcceptance outcome) {
+        return new ISecretProvider.GrantConfirmation(outcome, outcome == ISecretProvider.GrantAcceptance.ACCEPTED ? TAGGED : null);
+    }
+
+    @Test
+    @DisplayName("each confirmed grant is recorded with the call it came from, also when the follow-up read fails or the bulk call stopped")
+    void confirmationsAreRecorded() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(outcome(ISecretProvider.GrantAcceptance.ACCEPTED));
+        when(secretProvider.getStoredMetadata(CHANGED_KEY)).thenThrow(new ISecretProvider.SecretProviderException("store unreachable"));
+        when(secretProvider.acceptStoredGrants(null, null))
+                .thenReturn(new ISecretProvider.StoredGrantConfirmations(List.of(TAGGED), List.of(), true));
+
+        rest.acceptStoredGrant("default", "changed", null);
+        verify(rest.grantService).recordConfirmation(eq(TAGGED), any(), eq("grant/accept"));
+        rest.acceptStoredGrants();
+        verify(rest.grantService).recordConfirmation(eq(TAGGED), any(), eq("accept-stored-grants"));
+    }
+
+    @Test
+    @DisplayName("a grant whose list holds an entry that is not text is answered 409 with the edit that replaces it, and is not recorded")
+    void acceptStoredGrant_malformedNamesTheEdit() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(outcome(ISecretProvider.GrantAcceptance.MALFORMED));
+
+        Response resp = rest.acceptStoredGrant("default", "changed", null);
+
+        assertEquals(409, resp.getStatus());
+        assertEquals("grantMalformed", entityOf(resp).get("conflict"));
+        assertTrue(String.valueOf(entityOf(resp).get("error")).contains("PUT /secretstore/secrets/default/changed/grant"));
+        verify(rest.grantService, never()).recordConfirmation(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a stored list with an entry that is not text can be replaced by an edit that names it as it was shown")
+    void updateGrant_repairsAListWithANullEntry() throws Exception {
+        List<String> stored = Arrays.asList("agent-a", null);
+        givenStoredGrant(stored, null);
+        when(secretProvider.updateGrant(any(), any(), any(), any())).thenReturn(TAGGED);
+
+        Response resp = rest.updateGrant("default", "changed", false, new IRestSecretStore.GrantRequest(List.of("agent-a"), null, stored));
+
+        assertEquals(200, resp.getStatus());
+        verify(secretProvider).updateGrant(CHANGED_KEY, List.of("agent-a"), null, stored);
+    }
 
     private SecretMetadata givenStoredGrant(List<String> agents, List<String> hosts) throws Exception {
         SecretMetadata stored = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", agents, hosts);
@@ -778,7 +825,7 @@ class RestSecretStoreTest {
     void acceptStoredGrant_confirmsWhatWasShown() throws Exception {
         givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
         var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
-        when(secretProvider.acceptStoredGrant(CHANGED_KEY, shown)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, shown)).thenReturn(outcome(ISecretProvider.GrantAcceptance.ACCEPTED));
 
         Response resp = rest.acceptStoredGrant("default", "changed",
                 new IRestSecretStore.GrantShown(List.of("agent-a"), List.of("api.example.com")));
@@ -799,7 +846,7 @@ class RestSecretStoreTest {
     @DisplayName("lists that are no longer the stored ones are answered 409 with the current lists, and nothing is confirmed")
     void acceptStoredGrant_changedSinceShownIsAConflict() throws Exception {
         givenStoredGrant(List.of("agent-a"), null);
-        when(secretProvider.acceptStoredGrant(eq(CHANGED_KEY), any())).thenReturn(ISecretProvider.GrantAcceptance.CHANGED);
+        when(secretProvider.acceptStoredGrant(eq(CHANGED_KEY), any())).thenReturn(outcome(ISecretProvider.GrantAcceptance.CHANGED));
 
         Response resp = rest.acceptStoredGrant("default", "changed",
                 new IRestSecretStore.GrantShown(List.of("agent-a"), List.of("api.example.com")));
@@ -817,8 +864,8 @@ class RestSecretStoreTest {
     @Test
     @DisplayName("cached values are dropped before the grant is read back, and again when a repeat finds it verified already")
     void acceptStoredGrant_invalidatesBeforeTheFollowUpRead() throws Exception {
-        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED,
-                ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(outcome(ISecretProvider.GrantAcceptance.ACCEPTED),
+                outcome(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM));
         // The confirmation is stored; reading the grant back for the answer fails.
         when(secretProvider.getStoredMetadata(CHANGED_KEY)).thenThrow(new ISecretProvider.SecretProviderException("store unreachable"));
 
@@ -843,8 +890,8 @@ class RestSecretStoreTest {
     @DisplayName("without a body the stored grant is confirmed as it is; a verified secret needs nothing; an unknown key is 404")
     void acceptStoredGrant_withoutBodyNothingToConfirmAndNotFound() throws Exception {
         givenStoredGrant(List.of("*"), null);
-        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED,
-                ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(outcome(ISecretProvider.GrantAcceptance.ACCEPTED),
+                outcome(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM));
 
         assertEquals(true, ((Map<String, Object>) rest.acceptStoredGrant("default", "changed", null).getEntity()).get("accepted"));
         Response again = rest.acceptStoredGrant("default", "changed", null);

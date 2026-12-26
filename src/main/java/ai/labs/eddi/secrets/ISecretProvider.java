@@ -600,7 +600,8 @@ public interface ISecretProvider {
      *            read again afterwards)
      * @param unresolved
      *            the secrets that needed confirming and were not: a list changed
-     *            while the call ran. They are still not handed out
+     *            while the call ran, or holds an entry that is not text. They are
+     *            still not handed out
      * @param interrupted
      *            whether the call stopped on a failure after it had confirmed
      *            {@code confirmed}: secrets it did not reach still need confirming
@@ -643,7 +644,22 @@ public interface ISecretProvider {
          * The stored lists are not, or no longer, the ones shown; nothing was
          * confirmed.
          */
-        CHANGED
+        CHANGED,
+        /**
+         * A stored list holds an entry that is not text. It cannot be confirmed, only
+         * replaced with a grant edit.
+         */
+        MALFORMED
+    }
+
+    /**
+     * What {@link #acceptStoredGrant} did.
+     *
+     * @param confirmed
+     *            for {@link GrantAcceptance#ACCEPTED}, the secret with the two
+     *            lists exactly as they were confirmed; otherwise null
+     */
+    record GrantConfirmation(GrantAcceptance outcome, SecretMetadata confirmed) {
     }
 
     /**
@@ -658,8 +674,9 @@ public interface ISecretProvider {
      *             when no grant can be confirmed at all right now, with the way
      *             back
      */
-    default GrantAcceptance acceptStoredGrant(SecretReference reference, ShownGrant shown) throws SecretNotFoundException, SecretProviderException {
-        return GrantAcceptance.NOTHING_TO_CONFIRM;
+    default GrantConfirmation acceptStoredGrant(SecretReference reference, ShownGrant shown)
+            throws SecretNotFoundException, SecretProviderException {
+        return new GrantConfirmation(GrantAcceptance.NOTHING_TO_CONFIRM, null);
     }
 
     // === Exception types ===
@@ -701,7 +718,7 @@ public interface ISecretProvider {
 
         public HostsConflictException(String message, List<String> currentAllowedHosts) {
             super(message);
-            this.currentAllowedHosts = currentAllowedHosts == null ? List.of() : List.copyOf(currentAllowedHosts);
+            this.currentAllowedHosts = currentAllowedHosts == null ? List.of() : SecretMetadata.copyOf(currentAllowedHosts);
         }
 
         public List<String> getCurrentAllowedHosts() {
@@ -719,7 +736,7 @@ public interface ISecretProvider {
 
         public GrantConflictException(String message, List<String> currentAllowedAgents) {
             super(message);
-            this.currentAllowedAgents = currentAllowedAgents == null ? List.of() : List.copyOf(currentAllowedAgents);
+            this.currentAllowedAgents = currentAllowedAgents == null ? List.of() : SecretMetadata.copyOf(currentAllowedAgents);
         }
 
         public List<String> getCurrentAllowedAgents() {

@@ -107,8 +107,8 @@ final class InMemorySecretPersistence implements ISecretPersistence {
 
     static EncryptedSecret copyOf(EncryptedSecret s) {
         EncryptedSecret copy = new EncryptedSecret(s.getId(), s.getTenantId(), s.getKeyName(), s.getEncryptedValue(), s.getIv(), s.getDekId(),
-                s.getChecksum(), s.getDescription(), s.getAllowedAgents() == null ? null : List.copyOf(s.getAllowedAgents()),
-                s.getAllowedHosts() == null ? null : List.copyOf(s.getAllowedHosts()), s.getCreatedAt(), s.getLastAccessedAt(),
+                s.getChecksum(), s.getDescription(), s.getAllowedAgents() == null ? null : SecretMetadata.copyOf(s.getAllowedAgents()),
+                s.getAllowedHosts() == null ? null : SecretMetadata.copyOf(s.getAllowedHosts()), s.getCreatedAt(), s.getLastAccessedAt(),
                 s.getLastRotatedAt());
         copy.setAllowedAgentsTag(s.getAllowedAgentsTag());
         copy.setAllowedHostsTag(s.getAllowedHostsTag());
