@@ -584,9 +584,9 @@ public class ConversationContinuations {
      * ({@link CallerTokenChainPolicy#recordWithheld}). Read from that step rather
      * than from the schedule: every writer of the schedule, a recovery included,
      * would have to repeat it. A number whose continuation never ran is asked for
-     * again: the newest step decides (index 0). Withheld as well when no step of the loaded
-     * conversation asked for it (a lagging read), since then nothing says how it
-     * ran.
+     * again: the newest step decides (index 0). Withheld as well when no step of
+     * the loaded conversation asked for it (a lagging read), since then nothing
+     * says how it ran.
      */
     public static boolean decidedWithheld(IConversationMemory memory, int number) {
         var steps = memory.getAllSteps();
