@@ -1845,13 +1845,15 @@ public class IngestionPipeline {
     }
 
     /**
-     * Removes every vector of a knowledge base, whichever source or upload made it.
+     * Removes every vector of a knowledge base, whichever source or upload made it,
+     * at the destination {@code pinned} names: with the parameters the caller took
+     * from {@link #pinDestination}, never a fresh expansion.
      *
      * @throws RuntimeException
      *             when they could not be removed
      */
-    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase) {
-        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase);
+    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned) {
+        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase, pinned.binding());
     }
 
     /**

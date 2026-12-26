@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -208,7 +209,7 @@ class RestRagStoreSpaceMembershipTest {
             Response response = rest.deleteRag(KB, 1, false, false);
 
             assertEquals(200, response.getStatus());
-            verify(sources).removeSchedulesOnly(KB, stored);
+            verify(sources).eraseContentWithoutStore(KB, stored);
             verify(sources, never()).removeSchedules(any(), any());
             verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
             List<String> warnings = warnings(response);
@@ -230,7 +231,7 @@ class RestRagStoreSpaceMembershipTest {
 
             Response response = rest.deleteRag(KB, 1, true, true);
 
-            verify(sources).eraseContentWithoutStore(KB, stored);
+            verify(sources, atLeastOnce()).eraseContentWithoutStore(KB, stored);
             verify(sources, never()).eraseContent(any(), any());
             verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
             verify(ragStore).deleteAllPermanently(KB);

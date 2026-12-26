@@ -24,6 +24,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -176,14 +177,14 @@ class EmbeddingStoreFactoryRemovalTest {
     void grantedRemovalReadsTheCatalogue() {
         EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
         RagConfiguration config = pgVector();
-        doReturn(new PgVectorTableInfo(true, false, null, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
+        doReturn(new PgVectorTableInfo(true, false, null, false)).when(factory).inspectPgVectorColumn(eq(KB_ID), eq(config), anyMap());
 
         // Stops at "not an EDDI table": far enough to see the order.
         assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
 
         var order = inOrder(secrets, factory);
         order.verify(secrets).requireGranted(anyMap(), eq(EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE), any());
-        order.verify(factory).inspectPgVectorColumn(KB_ID, config);
+        order.verify(factory).inspectPgVectorColumn(eq(KB_ID), eq(config), anyMap());
     }
 
     @Test
@@ -230,9 +231,10 @@ class EmbeddingStoreFactoryRemovalTest {
         config.setStoreParameters(Map.of("password", "x"));
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
-        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(false));
-        doThrow(new IllegalArgumentException("not an EDDI table")).when(factory).dropPgVectorTableIfEmpty(KB_ID, config);
+        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(eq(KB_ID), eq(config),
+                anyMap());
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), anyMap(), any(SecretAccess.class));
+        doThrow(new IllegalArgumentException("not an EDDI table")).when(factory).dropPgVectorTableIfEmpty(eq(KB_ID), eq(config), anyMap());
 
         RuntimeException failure = assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
 
@@ -254,10 +256,11 @@ class EmbeddingStoreFactoryRemovalTest {
         config.setStoreParameters(Map.of("password", "${vault:store-key}"));
         @SuppressWarnings("unchecked")
         EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
-        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(KB_ID, config);
-        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), any(), eq(false));
+        doReturn(new EmbeddingStoreFactory.PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(eq(KB_ID), eq(config),
+                anyMap());
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), anyMap(), any(SecretAccess.class));
         doThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent")).when(factory)
-                .dropPgVectorTableIfEmpty(KB_ID, config);
+                .dropPgVectorTableIfEmpty(eq(KB_ID), eq(config), anyMap());
 
         RuntimeException failure = assertThrows(RuntimeException.class, () -> factory.removeKnowledgeBaseVectors(KB_ID, config));
 
@@ -267,5 +270,30 @@ class EmbeddingStoreFactoryRemovalTest {
         assertFalse(failure instanceof SecretResolver.SecretNotGrantedException, failure.toString());
         assertInstanceOf(IllegalStateException.class, failure);
         assertTrue(failure.getMessage().contains("is not resolved for"), failure.getMessage());
+    }
+
+    @Test
+    @DisplayName("pgvector: a removal uses one expansion of the store parameters for the check, the lookup, the deletion and the table")
+    void removalUsesOneBinding() {
+        EmbeddingStoreFactory factory = spy(EmbeddingStoreFactoryInMemoryTest.offlineFactory(variables, secrets, 100, Ticker.systemTicker()));
+        var config = pgVector();
+        config.setStoreParameters(Map.of("host", "${vars:dbHost}"));
+        // The variable is repointed after every expansion.
+        var expansions = new AtomicInteger();
+        when(variables.resolveAll(anyMap())).thenAnswer(inv -> Map.of("host", "db" + expansions.incrementAndGet() + ".example"));
+        Map<String, String> pinned = Map.of("host", "db-pinned.example");
+        @SuppressWarnings("unchecked")
+        EmbeddingStore<TextSegment> store = mock(EmbeddingStore.class);
+        doReturn(new PgVectorTableInfo(true, true, 8, false)).when(factory).inspectPgVectorColumn(eq(KB_ID), eq(config), anyMap());
+        doReturn(store).when(factory).getOrCreate(eq(KB_ID), eq(config), anyMap(), any(SecretAccess.class));
+        doReturn(EmbeddingStoreFactory.RemovalOutcome.TABLE_DROPPED).when(factory).dropPgVectorTableIfEmpty(eq(KB_ID), eq(config), anyMap());
+
+        factory.removeKnowledgeBaseVectors(KB_ID, config, pinned);
+
+        verify(secrets).requireGranted(eq(pinned), eq(EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE), any());
+        verify(factory).inspectPgVectorColumn(KB_ID, config, pinned);
+        verify(factory).getOrCreate(KB_ID, config, pinned, EmbeddingStoreFactory.KNOWLEDGE_BASE_MAINTENANCE);
+        verify(factory).dropPgVectorTableIfEmpty(KB_ID, config, pinned);
+        assertEquals(0, expansions.get(), "nothing is expanded again");
     }
 }

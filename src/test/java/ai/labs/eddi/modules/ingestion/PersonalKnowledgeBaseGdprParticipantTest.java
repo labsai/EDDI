@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.rag.approvals.InMemoryKnowledgeBaseApprovalStore;
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApproval;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -75,7 +76,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     @Test
     @DisplayName("removes the content, blanks the configuration, and removes again; other people's stay")
     void erases() throws Exception {
-        assertEquals(1, participant.erase("alice"));
+        assertEquals(new IGdprParticipant.Erased(1, List.of()), participant.eraseReporting("alice"));
         var order = inOrder(store, sources);
         order.verify(sources).eraseContent(ALICES, alices);
         order.verify(store).holdForErasure(ALICES, "alice");
@@ -92,8 +93,13 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
 
-        assertEquals(1, participant.erase("alice"));
+        var erased = participant.eraseReporting("alice");
 
+        assertEquals(1, erased.removed());
+        assertEquals(1, erased.outstanding().size(), "said in this erasure's own answer");
+        assertTrue(erased.outstanding().get(0).contains(ALICES) && erased.outstanding().get(0).contains("allowedAgents"),
+                erased.outstanding().get(0));
+        assertFalse(erased.outstanding().get(0).contains("alice"), "no person in it");
         verify(store).blankForErasure(ALICES);
         List<String> review = participant.reviewItems("alice");
         assertEquals(1, review.size());

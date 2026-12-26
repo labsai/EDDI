@@ -163,9 +163,8 @@ export function useDeleteResource(slug: string) {
       // Deleted, but something was left behind (a knowledge base's vectors in a
       // store that could not be opened). Kept until dismissed: each sentence
       // names what to do, and it is said nowhere else.
-      deleteWarningsOf(result).forEach((warning, index) =>
-        toast.warning(warning, { id: `delete-warning-${index}`, duration: Infinity, closeButton: true }),
-      );
+      // No id: a second deletion must not replace what the first one said.
+      deleteWarningsOf(result).forEach((warning) => toast.warning(warning, { duration: Infinity, closeButton: true }));
     },
   });
 }

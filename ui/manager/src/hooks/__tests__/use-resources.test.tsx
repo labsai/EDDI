@@ -191,6 +191,8 @@ describe("useDeleteResource — a knowledge base whose vectors stayed in its sto
     });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(warned).toHaveBeenCalledWith(leftBehind, expect.objectContaining({ duration: Infinity, closeButton: true }));
+    // An id would let the next deletion's warning take the place of this one.
+    expect(warned.mock.calls[0]![1]).not.toHaveProperty("id");
     warned.mockRestore();
   });
 

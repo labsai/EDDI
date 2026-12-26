@@ -206,6 +206,26 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("a refused credential is named as such, as for a call without files, and nothing is sent")
+        void refusedCredentialIsNamed() throws Exception {
+            var secrets = mock(SecretResolver.class);
+            when(secrets.resolveValue(any(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("vault secret 'peer-key'"));
+            var variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue(any())).thenAnswer(inv -> inv.getArgument(0));
+            var config = new A2AAgentConfig();
+            config.setApiKey("${vault:peer-key}");
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), config);
+
+            A2AToolProviderManager.FileCallResult result = new A2AToolProviderManager(variables, secrets, false, 1024, 32_768, 524_288L,
+                    null, http).executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertTrue(result.text().contains("its credential cannot be used for this agent"), result.text());
+            assertFalse(result.text().contains("peer-key"), result.text());
+            verify(http, never()).send(any(), any());
+        }
+
+        @Test
         @DisplayName("files are never sent to a plain http:// peer unless the operator allows it")
         void cleartextPeerRefused() throws Exception {
             var peer = new PeerBinding(new RemoteEndpoint("http://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());

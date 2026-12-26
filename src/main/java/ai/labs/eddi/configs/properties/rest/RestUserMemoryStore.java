@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.security.GroupMemoryAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
 import ai.labs.eddi.utils.PageBounds;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.jboss.logging.Logger;
@@ -141,6 +142,9 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
         String from;
         String to;
         try {
+            if (!SlackWorkspaceVerifier.isWorkspaceId(teamId)) {
+                throw new IllegalArgumentException("not a Slack workspace id");
+            }
             from = SlackUserIdentity.teamlessUserId(slackUserId);
             to = SlackUserIdentity.eddiUserId(teamId, slackUserId);
         } catch (IllegalArgumentException e) {

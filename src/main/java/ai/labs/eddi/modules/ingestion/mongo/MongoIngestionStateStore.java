@@ -50,6 +50,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * MongoDB implementation of {@link IIngestionStateStore}.
@@ -1121,6 +1122,15 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         // contract asks for: never attempted, then least recently attempted.
         return translating("list pending cleanups", () -> readPendingCleanups(new Document(),
                 Sorts.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), limit));
+    }
+
+    @Override
+    public List<String> knowledgeBasesOwedWholeRemoval() {
+        // A prefix of the unique key: an index range, whatever else is owed.
+        return translating("list knowledge bases owed a removal", () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                .distinct(FIELD_RAG_CONFIG_ID, Filters.regex(FIELD_CLEANUP_KEY, "^" + Pattern.quote(PendingCleanup.WHOLE_KNOWLEDGE_BASE)),
+                        String.class)
+                .into(new ArrayList<>()));
     }
 
     private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {

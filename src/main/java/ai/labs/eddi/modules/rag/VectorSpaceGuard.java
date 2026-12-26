@@ -378,7 +378,9 @@ public class VectorSpaceGuard {
      * read from the store, not from this node's cache, so a re-embed or a model
      * change made on another node a moment ago is seen — a write into the wrong
      * space would stay in the knowledge base, a stale search only lasts the cache's
-     * lifetime. One state-store read per call.
+     * lifetime. A knowledge base whose earlier content is still owed a removal is
+     * refused as well ({@link #requireNoRemovalOwed}). Two state-store reads per
+     * call.
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config) {
         requireCompatibleForWrite(ragConfigId, config, null);
@@ -399,6 +401,7 @@ public class VectorSpaceGuard {
      *            and then the configuration is resolved now
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config, VectorSpace embeddedWith) {
+        requireNoRemovalOwed(ragConfigId);
         requireCompatible(ragConfigId, config, true, true, embeddedWith);
     }
 

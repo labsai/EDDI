@@ -4213,7 +4213,7 @@
     "version": "Versión",
     "duplicated": "Canal duplicado",
     "warning": {
-      "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: no indica ningún espacio de trabajo y Slack no aceptó su token de bot, por lo que no se pudo leer el espacio de trabajo a partir de él. Introduzca el ID del espacio de trabajo (empieza por T) o corrija el token de bot y guarde de nuevo."
+      "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: Slack no confirmó ningún espacio de trabajo para su token de bot. Corrija el token de bot y guarde de nuevo. También puede introducir el ID del espacio de trabajo (empieza por T), pero no sustituye a un token que funcione."
     }
   },
   "channelDetail": {
@@ -4821,6 +4821,7 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
+    "outstandingBody": "Estos datos siguen almacenados y se eliminarán más adelante. No comunique la supresión como cumplida hasta entonces. EDDI los elimina por sí solo en cuanto se haya hecho lo que indica cada entrada; no es necesario repetir la supresión.",
     "reviewTitle": "Hay documentos pendientes de revisión",
     "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
     "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",

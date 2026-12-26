@@ -254,14 +254,28 @@ class SlackUserIdentityTest {
     void adoptedLegacyMapping_stillNeverMovesBareIdMemories() throws Exception {
         // Even on the safe adopt/rekey path, no memory move happens — the conversation
         // keeps its raw-id owner and loads its memories without any move.
+        channelIsOwned();
         when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(
                 new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy"));
 
-        handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT);
+        assertEquals("conv-legacy", handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT));
 
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
         verify(userMemoryStore, never()).getAllEntries(any());
         verify(userMemoryStore, never()).upsert(any());
         verify(userMemoryStore, never()).deleteEntry(any());
+    }
+
+    @Test
+    void adoptedObserverMapping_countsAsParticipationOnceTheBotIsAddressed() throws Exception {
+        channelIsOwned();
+        var older = new UserConversation(INTENT, RAW, Deployment.Environment.production, "agent-1", "conv-legacy");
+        older.setSilentObserver(Boolean.TRUE);
+        when(userConversationStore.readUserConversation(INTENT, RAW)).thenReturn(older);
+
+        assertEquals("conv-legacy", handler.getOrCreateConversation("agent-1", new SlackUser(RAW, NAMESPACED), INTENT));
+
+        verify(userConversationStore).confirmThreadParticipation(INTENT, NAMESPACED);
     }
 
     @Test

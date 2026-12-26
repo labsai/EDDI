@@ -3,13 +3,14 @@ import { useState } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { createTestQueryClient, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { PersonalAccountApprovalHost } from "@eddi/app-kit/components/agents/personal-account-approval-host";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { useDeployWithGrants, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
+import { agentWriteInvalidations } from "@eddi/app-kit/lib/query-keys";
 import type { DeploymentNotice, DeploymentPreflight, PersonalAccountUse } from "@eddi/app-kit/lib/api/agents";
 
 /**
@@ -39,7 +40,7 @@ const USE: PersonalAccountUse = {
 
 let calls: string[];
 
-function serve(options: { notices?: DeploymentNotice[]; warnings?: string[]; approval?: () => Response } = {}) {
+function serve(options: { notices?: DeploymentNotice[]; warnings?: string[]; approval?: () => Response; use?: Partial<PersonalAccountUse> } = {}) {
   server.use(
     http.get("*/administration/:env/deploy/:agentId/preflight", () => {
       calls.push("preflight");
@@ -47,7 +48,7 @@ function serve(options: { notices?: DeploymentNotice[]; warnings?: string[]; app
     }),
     http.get("*/agentstore/agents/:agentId/personal-accounts", () => {
       calls.push("read");
-      return HttpResponse.json(USE);
+      return HttpResponse.json({ ...USE, ...options.use });
     }),
     http.post("*/agentstore/agents/:agentId/personal-accounts/approval", ({ request }) => {
       calls.push(`approve v${new URL(request.url).searchParams.get("version")}`);
@@ -123,11 +124,13 @@ describe("deploying an agent that acts with people's own accounts", () => {
     const deployApproved = await screen.findByTestId("personal-account-deploy-approved");
     expect(screen.getByTestId("personal-account-approved")).toHaveTextContent("4");
     // Approving deploys nothing by itself.
-    expect(calls).toEqual(["preflight", "read", "approve v3"]);
+    // (The assessment may be read again: the approval refreshes what is known about the agent.)
+    const acted = () => calls.filter((call) => call !== "read");
+    expect(acted()).toEqual(["preflight", "approve v3"]);
 
     await user.click(deployApproved);
     await waitFor(() => expect(screen.getByTestId("outcome")).toHaveTextContent("deployed"));
-    expect(calls).toEqual(["preflight", "read", "approve v3", "deploy v4"]);
+    expect(acted()).toEqual(["preflight", "approve v3", "deploy v4"]);
     expect(screen.queryByTestId("personal-account-dialog")).not.toBeInTheDocument();
   });
 
@@ -185,6 +188,100 @@ describe("deploying an agent that acts with people's own accounts", () => {
     expect(calls).not.toContain("approve v3");
     // The dialog said it already: the deploy's own warning is not repeated.
     expect(warned).not.toHaveBeenCalled();
+  });
+
+  it("whoever the deployment lets approve gets the approve button, whatever the role is called", async () => {
+    serve({ use: { mayApprove: true } });
+    const user = userEvent.setup();
+    renderAsEditor();
+    await user.click(screen.getByTestId("go"));
+
+    await user.click(await screen.findByTestId("personal-account-approve"));
+    expect(await screen.findByTestId("personal-account-approved")).toHaveTextContent("4");
+    expect(screen.queryByTestId("personal-account-non-admin")).not.toBeInTheDocument();
+    expect(calls).toContain("approve v3");
+  });
+
+  it("an administrator the deployment does not let approve gets the request to copy instead", async () => {
+    serve({ use: { mayApprove: false } });
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+
+    await screen.findByTestId("personal-account-non-admin");
+    expect(screen.queryByTestId("personal-account-approve")).not.toBeInTheDocument();
+  });
+
+  it("an approval that was stored before something failed is offered for deployment, with what went wrong", async () => {
+    serve({
+      approval: () =>
+        HttpResponse.json(
+          { error: "Version 4 is approved, but its capabilities were not registered.", approved: true, approvedVersion: 4, deployable: true },
+          { status: 500 },
+        ),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+    await user.click(await screen.findByTestId("personal-account-approve"));
+
+    expect(await screen.findByTestId("personal-account-approved")).toHaveTextContent("4");
+    expect(screen.getByTestId("personal-account-error")).toHaveTextContent("capabilities were not registered");
+    await user.click(screen.getByTestId("personal-account-deploy-approved"));
+    await waitFor(() => expect(calls).toContain("deploy v4"));
+  });
+
+  it("one that is stored but not deployable yet is finished by approving the stored version", async () => {
+    let attempts = 0;
+    serve({
+      approval: () =>
+        ++attempts === 1
+          ? HttpResponse.json(
+              { error: "Repeat the approval for version 4.", approved: true, approvedVersion: 4, deployable: false },
+              { status: 500 },
+            )
+          : HttpResponse.json({ agentId: AGENT, approvedVersion: 4, changed: false }),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+    await user.click(await screen.findByTestId("personal-account-approve"));
+
+    expect(await screen.findByTestId("personal-account-error")).toHaveTextContent("Repeat the approval");
+    expect(screen.queryByTestId("personal-account-deploy-approved")).toBeNull();
+    await user.click(screen.getByTestId("personal-account-approve"));
+
+    expect(await screen.findByTestId("personal-account-approved")).toHaveTextContent("4");
+    expect(calls).toContain("approve v3");
+    expect(calls).toContain("approve v4");
+  });
+
+  it.each([
+    ["an approval", undefined],
+    ["a failed one", () => HttpResponse.json({ error: "down" }, { status: 500 })],
+  ])("%s refreshes the agent and its workflows", async (_, approval) => {
+    serve({ approval });
+    const invalidated = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+    await user.click(await screen.findByTestId("personal-account-approve"));
+
+    const keys = () => invalidated.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+    await waitFor(() => expect(keys()).toContain(JSON.stringify(["workflows"])));
+    for (const key of agentWriteInvalidations(AGENT)) expect(keys()).toContain(JSON.stringify(key));
+  });
+
+  it("two warnings that only differ late are both shown", async () => {
+    const lead = "Deployed, but one of the connections this agent uses to reach other systems is not reachable yet: ";
+    serve({ notices: [], warnings: [`${lead}crm`, `${lead}mail`] });
+    const warned = vi.spyOn(toast, "warning");
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+
+    await waitFor(() => expect(warned).toHaveBeenCalledTimes(2));
+    expect(new Set(warned.mock.calls.map(([, options]) => options?.id)).size).toBe(2);
   });
 
   it("the same version is not asked about twice, and an approved agent is not asked at all", async () => {

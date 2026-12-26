@@ -924,6 +924,14 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     List<PendingCleanup> listPendingCleanups(int limit);
 
+    /**
+     * The ids of every knowledge base that is owed a removal as a whole
+     * ({@link PendingCleanup#isWholeKnowledgeBase()}), each once and in no
+     * particular order. Not limited: who asks has to name all of them, and the
+     * records of sources must not push one out of a bounded listing.
+     */
+    List<String> knowledgeBasesOwedWholeRemoval();
+
     /** The owed cleanup recorded under this key, if there is one. */
     Optional<PendingCleanup> pendingCleanup(String cleanupKey);
 

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
+import { toast } from "sonner";
 import {
   deployAgentAndWait,
   preflightDeploy,
@@ -267,11 +268,16 @@ function refused(base: DeployBase, message: string): DeployWithGrantsOutcome {
   };
 }
 
-/** Show what a deployment went through with; the toasts are loaded only when there is something to show. */
+/**
+ * Show what a deployment went through with. One toast per sentence, kept until
+ * dismissed: each names a next step, and a toast that leaves by itself takes
+ * the step with it. Shown from here, not from a chunk that could fail to load.
+ */
 export function toastDeployWarnings(outcome: DeployWithGrantsOutcome): void {
-  if (outcome.kind !== "deployed" || !outcome.result.warnings?.length) return;
-  const result = outcome.result;
-  void import("../lib/deploy-notices").then((module) => module.toastDeployWarnings(result));
+  if (outcome.kind !== "deployed") return;
+  for (const warning of outcome.result.warnings ?? []) {
+    toast.warning(warning, { id: `deploy-warning-${warning}`, duration: Infinity, closeButton: true });
+  }
 }
 
 type DeployBase = Pick<GrantRequest, "agentId" | "agentName" | "version" | "environment" | "offerAllowAll">;
@@ -385,9 +391,16 @@ export async function runDeployManyWithGrants(options: DeployManyOptions): Promi
       preflightDeploy(environment, target.agentId, target.version).catch((): DeploymentPreflight | null => null),
     ),
   );
+  // Refused for sure, so not deployed and not asked about: a key would not help.
+  // A chunk that does not load leaves the refusal to the deploy itself.
+  const notices = preflights.some((preflight) => preflight?.notices?.length)
+    ? await import("../lib/deploy-notices").catch(() => null)
+    : null;
+  const blocked = preflights.map((preflight) => notices?.blockingMessage(preflight?.notices ?? []) ?? null);
   const needing: { target: DeployTarget; preflight: DeploymentPreflight }[] = [];
   targets.forEach((target, i) => {
     const preflight = preflights[i];
+    if (blocked[i]) return;
     if (preflight && preflight.checked && preflight.enforcement !== "OFF" && preflight.grantIssues.length > 0) {
       needing.push({ target, preflight });
     }
@@ -419,9 +432,8 @@ export async function runDeployManyWithGrants(options: DeployManyOptions): Promi
     // Left the page (or the caller gave up): deploy nothing more.
     if (options.signal?.aborted) return { target, outcome: { kind: "cancelled" } };
     try {
-      const found = preflights[targets.indexOf(target)]?.notices;
-      const blocked = found?.length ? (await import("../lib/deploy-notices")).blockingMessage(found) : null;
-      if (blocked) return { target, outcome: refused(baseOf(target), blocked) };
+      const refusal = blocked[targets.indexOf(target)];
+      if (refusal) return { target, outcome: refused(baseOf(target), refusal) };
       return { target, outcome: await deployAndSettle(baseOf(target), options.signal, askOneAtATime) };
     } catch (err) {
       const message = getErrorMessage(err);

@@ -376,6 +376,11 @@ export interface PersonalAccountUse {
   /** The agent and workflow versions no author role saved. */
   notSavedByAnAuthor: string[];
   needsApproval: boolean;
+  /**
+   * Whether the signed-in person holds a role that approves (the deployment
+   * decides which roles do). Absent on an older EDDI.
+   */
+  mayApprove?: boolean;
   /** The agent also forwards the sign-in token of whoever chats; the same approval releases it. */
   alsoForwardsSignInToken?: boolean;
   message?: string | null;

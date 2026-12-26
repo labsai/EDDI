@@ -2109,6 +2109,7 @@ class GdprComplianceServiceTest {
             service.erasedSubjects = erasedSubjects;
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn("hitlOversight");
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             @SuppressWarnings("unchecked")
             Instance<IGdprParticipant> instance = mock(Instance.class);
             doAnswer(invocation -> {
@@ -2151,6 +2152,7 @@ class GdprComplianceServiceTest {
             var participant = mock(IGdprParticipant.class);
             when(participant.name()).thenReturn(name);
             when(participant.erase(anyString())).thenReturn(erased);
+            when(participant.eraseReporting(anyString())).thenCallRealMethod();
             when(participant.export(anyString())).thenReturn(exported);
             return participant;
         }
@@ -2223,6 +2225,23 @@ class GdprComplianceServiceTest {
             verify(directory).erase("alice");
             assertEquals(1L, result.additionalDeleted().get("userDirectory"));
             assertTrue(result.complete());
+        }
+
+        @Test
+        @DisplayName("data a participant still owes makes the erasure incomplete and is named, and the rest of the cascade runs")
+        void outstandingDataIsNotCompletion() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doReturn(new IGdprParticipant.Erased(1, List.of("vectors of knowledge base kb-1"))).when(knowledgeBases).eraseReporting("alice");
+            var directory = participant("userDirectory", 1, null);
+            when(directory.order()).thenReturn(IGdprParticipant.LAST);
+            register(knowledgeBases, directory);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), result.outstanding());
+            assertTrue(result.failedSteps().isEmpty(), result.failedSteps().toString());
+            verify(directory).erase("alice");
         }
 
         @Test

@@ -1191,15 +1191,17 @@ public class RestRagStore implements IRestRagStore {
         // live version's schedules, so it silently stopped crawling.
         if (deleted != null && !hasCurrentVersion(id)) {
             // A stored knowledge base may name a space its deleter is no member of. The
-            // deletion still completes, but opens nothing: the schedules go, the store
-            // is left as it is, and the answer says what is left there.
+            // deletion still completes, but opens nothing: the schedules, the ingestion
+            // state and the uploaded files go, the store is left as it is, and the answer
+            // says what is left there.
             boolean mayOpenStore = mayOpenStoreOf(deleted);
             boolean owed = false;
             try {
                 if (mayOpenStore) {
                     owed = sourceIngestionService.removeSchedules(id, deleted);
                 } else {
-                    sourceIngestionService.removeSchedulesOnly(id, deleted);
+                    // What is EDDI's own (schedules, state, uploaded files) goes all the same.
+                    sourceIngestionService.eraseContentWithoutStore(id, deleted);
                 }
             } catch (RuntimeException e) {
                 LOGGER.errorf(e, "Could not remove ingestion schedules for knowledge base %s",

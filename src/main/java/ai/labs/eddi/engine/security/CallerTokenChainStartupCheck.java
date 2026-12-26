@@ -286,8 +286,9 @@ public class CallerTokenChainStartupCheck {
             List<String> named = affected.size() > MAX_NAMED ? affected.subList(0, MAX_NAMED) : affected;
             String more = affected.size() > MAX_NAMED ? " and " + (affected.size() - MAX_NAMED) + " more" : "";
             LOGGER.warnf("[PERSONAL-ACCOUNT] %d agent(s) name a connection that carries people's own accounts (PER_USER or "
-                    + "CALLER_SUPPLIED) in a version no administrator approved, so calls with those connections are refused and their "
-                    + "users' linked accounts are NOT used. Affected agents (current version only), each with the connections "
+                    + "CALLER_SUPPLIED) in a version no administrator approved. A PER_USER connection then works only for the person who "
+                    + "saved the agent and its workflows; for everybody else calls with it are refused and their linked accounts are "
+                    + "NOT used. A CALLER_SUPPLIED connection is refused for everybody. Affected agents (current version only), each with the connections "
                     + "concerned: %s%s. An administrator who has checked what an agent runs — every call, and where each one sends "
                     + "its data — approves it with POST /agentstore/agents/{agentId}/personal-accounts/approval?version={version} and "
                     + "deploys the approved version; GET /agentstore/agents/{agentId}/personal-accounts?version={version} shows what "

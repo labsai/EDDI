@@ -1,10 +1,9 @@
-import { toast } from "sonner";
 import { requestPersonalAccountDecision, wasDeployedUnapproved } from "../hooks/use-personal-account-approval";
-import type { DeploymentNotice, DeployResult } from "./api/agents";
+import type { DeploymentNotice } from "./api/agents";
 
 /**
- * What a deployment's preflight notices and a deploy's warnings lead to. Loaded
- * only when there is a notice or a warning, so none of it weighs on first load.
+ * What a deployment's preflight notices lead to. Loaded only when there is a
+ * notice, so none of it weighs on first load.
  */
 
 /** Stable code of the notice "this agent acts with people's own accounts and is not approved yet". */
@@ -70,15 +69,4 @@ export async function settleNotices(target: NoticeTarget, notices: readonly Depl
     if (decision !== null || answeredBefore) said.push(...messages);
   }
   return { kind: "deploy", version, ...(said.length > 0 ? { said } : {}) };
-}
-
-/**
- * Show what a deployment went through with. One toast per sentence, kept until
- * dismissed: each names a next step, and a toast that leaves by itself takes
- * the step with it.
- */
-export function toastDeployWarnings(result: DeployResult): void {
-  for (const warning of result.warnings ?? []) {
-    toast.warning(warning, { id: `deploy-warning-${warning.slice(0, 80)}`, duration: Infinity, closeButton: true });
-  }
 }

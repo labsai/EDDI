@@ -374,6 +374,10 @@ class EmailChannelPiecesTest {
             assertTrue(participant.emailUserIdsOf("email:current:alice@x.com").isEmpty(), "an email identity is not expanded again");
             assertTrue(participant.emailUserIdsOf("alice").isEmpty());
 
+            when(result.outstanding()).thenReturn(List.of("vectors of a knowledge base"));
+            assertEquals(List.of("vectors of a knowledge base"), participant.eraseReporting("alice@x.com").outstanding(),
+                    "what a nested erasure still owes, once");
+
             when(result.failedSteps()).thenReturn(List.of("conversations"));
             assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
         }

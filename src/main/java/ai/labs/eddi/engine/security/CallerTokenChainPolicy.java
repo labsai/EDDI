@@ -811,10 +811,11 @@ public class CallerTokenChainPolicy {
      * The identity a conversation turn starting <em>now, on this thread</em> should
      * carry. Without credentials when it is started from inside another agent's
      * pipeline (an agent calling an agent) and that pipeline's chain was not
-     * assembled by an author: the calling agent decides where the called agent's
-     * answer goes, exactly as a group does. "Without credentials" also marks the
-     * identity ({@link CallerIdentity#credentialsWithheld()}), which the connection
-     * resolver reads before it uses a per-user account in the inner turn.
+     * assembled by an author, judged both as for {@code ${caller:token}} and as for
+     * a connection: the calling agent decides where the called agent's answer goes,
+     * exactly as a group does. "Without credentials" also marks the identity
+     * ({@link CallerIdentity#credentialsWithheld()}), which the connection resolver
+     * reads before it uses a per-user account in the inner turn.
      */
     public CallerIdentity forNestedTurn(CallerIdentity identity) {
         // An identity that carries no credential is judged too: the mark it gets is
@@ -829,7 +830,10 @@ public class CallerTokenChainPolicy {
         }
         boolean allowed;
         try {
-            allowed = outer.isComplete() && verdicts.get(outer, this::decide).allowed();
+            // Both rules: the inner turn may use the caller's token and the person's
+            // linked accounts, so the calling chain has to be one that may use either.
+            allowed = outer.isComplete() && verdicts.get(outer, this::decide).allowed()
+                    && connectionVerdicts.get(outer, this::decideForConnection).allowed();
         } catch (RuntimeException e) {
             allowed = false;
         }

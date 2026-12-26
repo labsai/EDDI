@@ -16,7 +16,10 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
+import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,8 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -158,6 +163,58 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-mallory")));
 
         verify(channelStore, never()).create(any());
+    }
+
+    private SecretResolver secretsBehindTheHostCheck(RuntimeException hostCheckThrows) {
+        var secrets = mock(SecretResolver.class);
+        when(secrets.resolveValue(any(), any())).thenReturn("xoxb-resolved");
+        var credentials = mock(ChannelConnectionCredentials.class);
+        when(credentials.validateForSave(any(), anyMap())).thenReturn(List.of());
+        sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, secrets, null, ChannelTypeRegistry.builtIns(),
+                credentials);
+        sut.vaultHostAllowlist = mock(VaultHostAllowlist.class);
+        if (hostCheckThrows != null) {
+            doThrow(hostCheckThrows).when(sut.vaultHostAllowlist).requireAllowed(anyIterable(), any(), any());
+        }
+        sut.slackConfig = mock(SlackConfig.class);
+        when(sut.slackConfig.getApiBaseUrl()).thenReturn("https://slack.com/api");
+        return secrets;
+    }
+
+    @Test
+    @DisplayName("a token whose secret may not be sent to Slack is neither resolved nor sent when its workspace is looked up")
+    void hostsAreCheckedBeforeTheTokenIsUsed() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        var secrets = secretsBehindTheHostCheck(new VaultHostAllowlist.HostRefusedException("allowedHosts does not list slack.com"));
+        var verifier = slackSays(Map.of("xoxb-resolved", "TFRESH01"));
+
+        var response = sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:other-key}"));
+
+        assertEquals(RestChannelIntegrationStore.WARNING_SLACK_WORKSPACE_UNCONFIRMED,
+                response.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+        verify(secrets, never()).resolveValue(any(), any());
+        verify(verifier, never()).workspaceOf(any());
+
+        // Allowed: resolved, asked and confirmed.
+        secrets = secretsBehindTheHostCheck(null);
+        slackSays(Map.of("xoxb-resolved", "TFRESH01"));
+        assertNull(sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:other-key}"))
+                .getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+        verify(secrets, atLeastOnce()).resolveValue(any(), any());
+        verify(sut.vaultHostAllowlist, atLeastOnce()).requireAllowed(anyIterable(), eq("https://slack.com/api"), any());
+    }
+
+    @Test
+    @DisplayName("hosts that cannot be read are no answer about the workspace: 503, nothing stored, nothing resolved")
+    void unreadableHostsRefuseForNow() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        var secrets = secretsBehindTheHostCheck(new VaultHostAllowlist.HostNotAllowedException("vault unreadable"));
+        slackSays(Map.of("xoxb-resolved", "TFRESH01"));
+
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "${vault:mallory-bot}")));
+
+        verify(channelStore, never()).create(any());
+        verify(secrets, never()).resolveValue(any(), any());
     }
 
     @Test
@@ -377,6 +434,30 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             webhook.setChannelType("webhook");
             stored(webhook);
             assertThrows(BadRequestException.class, () -> store.updateChannel(MALLORY_ID, 1, null, edited));
+
+            verify(channelStore, never()).update(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("another channel type turned into Slack is judged for its workspace, though it already held the same settings")
+        void channelTypeTurnedIntoSlackIsJudgedForItsWorkspace() throws Exception {
+            Map<String, String> literalConnector = Map.of("channelId", "CLEGACY01", "botToken", "xoxb-legacy", "signingSecret",
+                    "${vault:legacy-signing}");
+            doAnswer(inv -> {
+                Predicate<Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(literalConnector) ? Set.of(AGENT_ID) : Set.of();
+            }).when(router).agentsWithLegacySlackConnector(any());
+            var verifier = mock(SlackWorkspaceVerifier.class);
+            when(verifier.workspaceOf(any()))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TLEGACY01"));
+            store.slackWorkspaceVerifier = verifier;
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            var webhook = signedWith(slack("sales", "CSALES01", "TLEGACY01", "xoxb-own-app"), "${vault:sales-signing}");
+            webhook.setChannelType("webhook");
+            stored(webhook);
+
+            assertThrows(BadRequestException.class, () -> store.updateChannel(MALLORY_ID, 1, null,
+                    signedWith(slack("sales", "CSALES01", "TLEGACY01", "xoxb-own-app"), "${vault:sales-signing}")));
 
             verify(channelStore, never()).update(any(), any(), any());
         }

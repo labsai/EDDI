@@ -1770,22 +1770,6 @@ public class RagSourceIngestionService {
         return owedForGrant;
     }
 
-    /**
-     * {@link #removeSchedules} for a request that may not open the knowledge base's
-     * vector store: only the schedules go. Nothing is asked of the store and no
-     * removal is recorded or retried, because a retry runs with no caller to hold
-     * to the rule this caller did not meet. What the sources ingested stays where
-     * it is; the caller reports it.
-     */
-    public void removeSchedulesOnly(String ragConfigId, RagConfiguration knowledgeBase) {
-        if (knowledgeBase == null || knowledgeBase.getSources() == null) {
-            return;
-        }
-        for (IngestionSource source : knowledgeBase.getSources()) {
-            deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
-        }
-    }
-
     /** How an erasure of a knowledge base's content ended. */
     public enum Erasure {
         /** Everything is gone. */
@@ -1830,13 +1814,17 @@ public class RagSourceIngestionService {
                 complete &= discarded.owedForGrant() || (discarded.vectors() && discarded.files());
             }
         }
+        // One expansion of the store parameters for the attempt and for the record of a
+        // refused one: a variable repointed in between must not put another store on
+        // record than the one the vectors are in.
+        IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(ragConfigId, knowledgeBase);
         try {
-            pipeline.removeAllVectors(ragConfigId, knowledgeBase);
+            pipeline.removeAllVectors(ragConfigId, knowledgeBase, pinned);
         } catch (SecretResolver.SecretNotGrantedException e) {
             // Refused before anything was opened. On record for the whole knowledge
             // base: what was ingested directly belongs to no source, so no source's
             // record would ever remove it.
-            if (!recordWholeKnowledgeBaseCleanup(ragConfigId, knowledgeBase)) {
+            if (!recordWholeKnowledgeBaseCleanup(ragConfigId, knowledgeBase, pinned.destination())) {
                 throw new IllegalStateException("The removal of what knowledge base " + ragConfigId + " holds was refused by the vault "
                         + "grant and could not be recorded for a retry", e);
             }
@@ -1862,9 +1850,10 @@ public class RagSourceIngestionService {
      * {@link #eraseContent} for a request that may not open the knowledge base's
      * vector store (its caller is not a member of a space whose secret the store
      * uses): schedules, ingestion state and uploaded files go, which are EDDI's own
-     * to remove; the store is never asked and nothing is recorded for a retry,
-     * because a retry runs with no caller to hold to that rule. Removals already on
-     * record for this knowledge base are left as they are.
+     * to remove; the store is never asked and no removal of vectors is recorded,
+     * because a retry runs with no caller to hold to that rule. Files that could
+     * not be deleted are recorded on their own: that retry opens no vector store.
+     * Removals already on record for this knowledge base are left as they are.
      *
      * @return {@link Erasure#VECTORS_LEFT_IN_STORE}, always
      * @throws IllegalStateException
@@ -1878,13 +1867,14 @@ public class RagSourceIngestionService {
                 try {
                     // First, so a run in flight loses its row and writes nothing more.
                     pipeline.forgetSourceState(ragConfigId, source);
-                    if (source.isUpload()) {
-                        complete &= deleteFiles(ragConfigId, source, fileStore.list(IngestionPipeline.stateKey(ragConfigId, source)), null);
-                    }
                 } catch (RuntimeException e) {
                     complete = false;
-                    LOGGER.errorf(e, "Could not remove the state or uploaded files of source %s of knowledge base %s",
+                    LOGGER.errorf(e, "Could not remove the state of source %s of knowledge base %s",
                             LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+                }
+                if (source.isUpload() && !deleteFiles(ragConfigId, source, listFilesOrNull(ragConfigId, source), null)) {
+                    complete = false;
+                    recordPendingCleanup(ragConfigId, knowledgeBase, source, true, null);
                 }
             }
         }
@@ -1900,8 +1890,7 @@ public class RagSourceIngestionService {
      * the removal ({@link Erasure#VECTORS_OWED_UNTIL_GRANTED}). Ids only.
      */
     public List<String> knowledgeBasesOwedARemoval() {
-        return stateStore.listPendingCleanups(PENDING_CLEANUP_SWEEP_LIMIT).stream()
-                .filter(RagSourceIngestionService::isWholeKnowledgeBase).map(PendingCleanup::ragConfigId).distinct().sorted().toList();
+        return stateStore.knowledgeBasesOwedWholeRemoval().stream().sorted().toList();
     }
 
     /** See {@link PendingCleanup#WHOLE_KNOWLEDGE_BASE}. */
@@ -1913,14 +1902,13 @@ public class RagSourceIngestionService {
 
     /**
      * Records that every vector of the knowledge base is owed a removal, pinned to
-     * where they are now. The record names no source and no person: the store's
-     * type, parameters, name and layout ({@link #deletionTarget}) and the
-     * destination digest, which is all the removal needs once the knowledge base
-     * itself is gone.
+     * the {@code destination} the refused attempt addressed. The record names no
+     * source and no person: the store's type, parameters, name and layout
+     * ({@link #deletionTarget}) and the destination digest, which is all the
+     * removal needs once the knowledge base itself is gone.
      */
-    private boolean recordWholeKnowledgeBaseCleanup(String ragConfigId, RagConfiguration knowledgeBase) {
+    private boolean recordWholeKnowledgeBaseCleanup(String ragConfigId, RagConfiguration knowledgeBase, String destination) {
         try {
-            String destination = pipeline.destinationOf(ragConfigId, knowledgeBase);
             RagConfiguration target = deletionTarget(knowledgeBase);
             if (KnowledgeBaseStorage.usesIdNamespace(knowledgeBase)) {
                 // In the per-id layout the store is addressed by the id alone. The name
@@ -1969,28 +1957,25 @@ public class RagSourceIngestionService {
     /**
      * Settles a removal owed for a knowledge base as a whole: every vector that
      * carries its tag, at the destination the record is pinned to, once the grant
-     * allows it. No source's claim is taken: the record is written only when the
-     * knowledge base's content is being erased, and while it is owed nothing is
-     * ingested into that knowledge base again
-     * ({@code VectorSpaceGuard#requireNoRemovalOwed}), so there is no run whose
-     * chunks this could take.
+     * allows it. While the record is there nothing is ingested into that knowledge
+     * base again ({@code VectorSpaceGuard#requireNoRemovalOwed}); once it is
+     * cleared, the same knowledge base may be filled again. So the removal runs
+     * under a claim of its own, one per knowledge base, and only while the record
+     * is still there when read under that claim: a retry that listed it before
+     * another one settled it removes nothing.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();
-        RagConfiguration target;
-        try {
-            target = jsonSerialization.deserialize(recorded.knowledgeBase(), RagConfiguration.class);
-        } catch (IOException | RuntimeException e) {
-            target = null;
-        }
+        RagConfiguration target = readTargetOrNull(recorded);
         if (target == null) {
             LOGGER.errorf("The owed removal %s of knowledge base %s cannot be read; it stays owed",
                     LogSanitizer.sanitize(recorded.cleanupKey()), LogSanitizer.sanitize(ragConfigId));
             noteAttempt(recorded);
             return;
         }
+        IngestionPipeline.PinnedDestination pinned;
         try {
-            IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(ragConfigId, target);
+            pinned = pipeline.pinDestination(ragConfigId, target);
             if (recorded.destination() != null && IngestionPipeline.compareDestinations(recorded.destination(),
                     pinned.destination()) != IngestionPipeline.DestinationMatch.SAME) {
                 LOGGER.errorf("The owed removal of what knowledge base %s holds is held: its store parameters now resolve to "
@@ -2002,7 +1987,6 @@ public class RagSourceIngestionService {
             // Asked first, of the expansion just compared: a removal the grant still
             // refuses opens nothing.
             pipeline.requireCanForget(target, pinned);
-            pipeline.removeAllVectors(ragConfigId, target);
         } catch (SecretResolver.SecretNotGrantedException e) {
             LOGGER.warnf("The owed removal of what knowledge base %s holds is still refused: %s. It stays owed",
                     LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(e.getMessage()));
@@ -2014,8 +1998,52 @@ public class RagSourceIngestionService {
             noteAttempt(recorded);
             return;
         }
+        underClaim(recorded, wholeKnowledgeBaseClaim(), lease -> settleWholeUnderClaim(recorded, target, pinned, lease));
+    }
+
+    private RagConfiguration readTargetOrNull(PendingCleanup recorded) {
+        try {
+            return jsonSerialization.deserialize(recorded.knowledgeBase(), RagConfiguration.class);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * What the claim of a whole knowledge base's removal is held on: a source key
+     * no configured source has (the marker ends in a slash, and starts no source's
+     * key).
+     */
+    private static IngestionSource wholeKnowledgeBaseClaim() {
+        var claim = new IngestionSource();
+        claim.setId(WHOLE_KNOWLEDGE_BASE);
+        claim.setName("(everything)");
+        return claim;
+    }
+
+    /**
+     * @return the record when it is still owed, {@code null} once it is settled
+     */
+    private PendingCleanup settleWholeUnderClaim(PendingCleanup recorded, RagConfiguration target,
+                                                 IngestionPipeline.PinnedDestination pinned, MaintenanceClaimLease lease) {
+        String ragConfigId = recorded.ragConfigId();
+        if (stillRecorded(recorded).isEmpty()) {
+            // Settled by another retry since it was listed: what carries the tag now is
+            // the knowledge base's new content.
+            return null;
+        }
+        if (!lease.held()) {
+            return recorded;
+        }
+        pipeline.removeAllVectors(ragConfigId, target, pinned);
+        if (!lease.confirm()) {
+            LOGGER.warnf("The claim on the owed removal of what knowledge base %s holds was lost while it ran; it stays owed",
+                    LogSanitizer.sanitize(ragConfigId));
+            return recorded;
+        }
         LOGGER.infof("The vectors of knowledge base %s, owed since its deletion, were removed", LogSanitizer.sanitize(ragConfigId));
         clearPendingCleanup(recorded);
+        return null;
     }
 
     /**

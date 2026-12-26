@@ -52,7 +52,20 @@ the cascade actually finished:
 > answers **207 Multi-Status**, `complete` is `false`, and `failedSteps` names the
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
-> every step succeeded answers **200** with an empty `failedSteps`.
+> every step succeeded and that left nothing owed answers **200** with an empty
+> `failedSteps` and an empty `outstanding`.
+>
+> `outstanding` names data of this person that is still stored although no step
+> failed, one sentence per item: the vectors of their personal knowledge base when
+> the vault grant of the store's secret did not allow the removal. The answer is
+> **207** with `complete: false` then too. The rest of the cascade has run, the
+> removal is on record, and EDDI makes it by itself once what the item names is
+> done (an administrator opens the grant). The erasure need not be repeated;
+> report it as fulfilled when the knowledge base is no longer listed in the
+> `reviewItems` of an erasure or an `outstanding` item's removal is in the server
+> log. An erasure repeated meanwhile finds nothing of the person left to address
+> and answers `200`, with the knowledge base still in `reviewItems`.
+>
 > Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `teamDocumentsRetained`, `teamDocumentsDeleted`, `groupOutcomes`, ...). `teamDocumentsRetainedReviewItems` means that the documents were pseudonymized but their review list could not be read: re-run the erasure to get it. The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
@@ -146,8 +159,8 @@ the cascade actually finished:
 
 **Via MCP:** Use the `delete_user_data` tool with `confirmation="CONFIRM"`. It
 reports the same outcome: `status` is `"completed"` only when every step
-succeeded and `"partially_completed"` otherwise, alongside the same `complete`
-and `failedSteps`.
+succeeded and nothing is outstanding, and `"partially_completed"` otherwise,
+alongside the same `complete`, `failedSteps` and `outstanding`.
 
 `__service__` (the owner of service-bound connection grants) is a reserved system
 principal, not a user: erasing or exporting it is refused with 400. So is
@@ -1355,7 +1368,7 @@ should name them and the measure that bounds each one.
 
 | Data | Why it is out of scope | What bounds it |
 | --- | --- | --- |
-| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record without the person's id and made as soon as an administrator opens the grant, and the knowledge base is listed in the erasure's `reviewItems` until then. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
+| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record without the person's id and made as soon as an administrator opens the grant. That erasure answers `207` and names the knowledge base in `outstanding`; every erasure lists it in `reviewItems` until the removal is made. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |

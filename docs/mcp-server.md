@@ -376,7 +376,7 @@ The caller's [document library](document-handover.md#the-personal-library) and t
 
 | Tool               | Description                                                                                                                      |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `delete_user_data` | Cascade-delete all user data across all stores (GDPR Art. 17 Right to Erasure). Requires `confirmation='CONFIRM'`. Irreversible |
+| `delete_user_data` | Cascade-delete all user data across all stores (GDPR Art. 17 Right to Erasure). Requires `confirmation='CONFIRM'`. Irreversible. `status` is `partially_completed` when a step failed (`failedSteps`) or data is still stored and removed later (`outstanding`) |
 | `export_user_data` | Export all data for a user (GDPR Art. 15/20 Right of Access / Data Portability)                                                  |
 
 See [GDPR / CCPA Compliance](gdpr-compliance.md) for data erasure, export, and retention details.

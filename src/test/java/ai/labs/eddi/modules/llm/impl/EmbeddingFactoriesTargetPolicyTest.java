@@ -11,6 +11,9 @@ import ai.labs.eddi.engine.httpclient.OutboundTargetPolicy;
 import ai.labs.eddi.engine.security.SelfUrlResolver;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import ai.labs.eddi.secrets.SecretResolver;
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
+import com.mongodb.client.MongoClients;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -22,6 +25,9 @@ import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -254,16 +260,16 @@ class EmbeddingFactoriesTargetPolicyTest {
         void mongoHostsFoundByTheDriverAreChecked() throws Exception {
             var on = new EmbeddingStoreFactory(gvr, sr, ON);
             for (String host : new String[]{"10.0.0.5", PRIVATE_HOST, "127.0.0.1", "::1", "169.254.169.254"}) {
-                var refused = assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost(host), host);
+                var refused = assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost(host, List.of()), host);
                 assertTrue(refused.getMessage().startsWith("mongodb-atlas host refused"), refused.getMessage());
             }
 
-            assertEquals("93.184.216.34", on.resolveCheckedMongoHost("93.184.216.34").get(0).getHostAddress());
+            assertEquals("93.184.216.34", on.resolveCheckedMongoHost("93.184.216.34", List.of()).get(0).getHostAddress());
 
             var off = new EmbeddingStoreFactory(gvr, sr, OFF);
-            assertEquals("10.0.0.5", off.resolveCheckedMongoHost("10.0.0.5").get(0).getHostAddress());
-            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("169.254.169.254"));
-            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("::ffff:a9fe:a9fe"));
+            assertEquals("10.0.0.5", off.resolveCheckedMongoHost("10.0.0.5", List.of()).get(0).getHostAddress());
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("169.254.169.254", List.of()));
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("::ffff:a9fe:a9fe", List.of()));
         }
 
         @Test
@@ -281,16 +287,53 @@ class EmbeddingFactoriesTargetPolicyTest {
             };
             var on = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, resolver));
 
-            assertEquals(List.of(publicOne, publicTwo), on.resolveCheckedMongoHost("multi.example"));
+            assertEquals(List.of(publicOne, publicTwo), on.resolveCheckedMongoHost("multi.example", List.of()));
             assertEquals(1, lookups.get(), "one lookup: what is judged is what is returned");
 
             answer[0] = new InetAddress[]{publicOne, privateOne};
-            assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost("multi.example"));
+            assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost("multi.example", List.of()));
 
             var off = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(false, null, resolver));
-            assertEquals(List.of(publicOne, privateOne), off.resolveCheckedMongoHost("multi.example"));
+            assertEquals(List.of(publicOne, privateOne), off.resolveCheckedMongoHost("multi.example", List.of()));
             answer[0] = new InetAddress[]{publicOne, metadata};
-            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("multi.example"));
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("multi.example", List.of()));
+        }
+
+        private static final UrlValidationUtils.HostResolver INTERNAL = host -> new InetAddress[]{InetAddress.getByAddress(host,
+                new byte[]{10, 0, 0, 7})};
+
+        @Test
+        @DisplayName("an allowance for one port of a host admits that port when the driver connects, and no other port of it")
+        void portAllowanceCoversItsPortOnly() throws Exception {
+            var factory = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, INTERNAL, Set.of("db.internal:27018")));
+
+            assertEquals(1, factory.resolveCheckedMongoHost("db.internal", List.of(27018)).size());
+            assertThrows(UnknownHostException.class, () -> factory.resolveCheckedMongoHost("db.internal", List.of(27017)));
+            assertThrows(UnknownHostException.class, () -> factory.resolveCheckedMongoHost("db.internal", List.of(27018, 27017)));
+            assertThrows(UnknownHostException.class, () -> factory.resolveCheckedMongoHost("db.internal", List.of()));
+        }
+
+        @Test
+        @DisplayName("the driver announces a server's port before it asks for the host's address")
+        void driverAnnouncesThePortFirst() throws Exception {
+            var factory = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, INTERNAL, Set.of("db.internal:27018")));
+            var answered = new LinkedBlockingQueue<String>();
+            var check = factory.new MongoDialCheck();
+            var settings = MongoClientSettings.builder().applyConnectionString(new ConnectionString("mongodb://db.internal:27018/eddi"))
+                    .applyToConnectionPoolSettings(pool -> pool.addConnectionPoolListener(check)).inetAddressResolver(host -> {
+                        try {
+                            answered.add(check.lookupByName(host).get(0).getHostAddress());
+                        } catch (UnknownHostException e) {
+                            answered.add("refused");
+                        }
+                        // Nothing is dialled by this test.
+                        throw new UnknownHostException(host);
+                    }).build();
+
+            try (var client = MongoClients.create(settings)) {
+                assertNotNull(client);
+                assertEquals("10.0.0.7", answered.poll(20, TimeUnit.SECONDS));
+            }
         }
 
         @Test

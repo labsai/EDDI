@@ -302,7 +302,7 @@ What an unmentioned thread reply costs EDDI, per reply:
 |---|---|
 | In a thread the bot takes part in | One thread-lock read (a KV read in a cluster), then the turn |
 | In a group discussion's thread, by someone who did not start it | One thread-lock read, one read of the thread's discussion and one database read of its record — no model call |
-| Ignored, the first time for this person in this thread | One thread-lock read, a memory lookup, and one database read per target of the channel's integration (for a channel only a legacy connector serves, its one target) plus one for a group follow-up — two per target for a Slack user id that may still own a mapping written before user ids were namespaced (the raw id is looked up too, so such a thread still revives) |
+| Ignored, the first time for this person in this thread | One thread-lock read, a memory lookup, and one database read per target of the channel's integration (for a channel only a legacy connector serves, its one target) plus one for a group follow-up — up to three each, because a mapping written before user ids carried their workspace is looked up under the raw id and the id without a workspace too, so such a thread still revives |
 | Ignored again, by the same person in the same thread within 5 minutes | One thread-lock read and a memory lookup — no database read |
 
 "This person has no part in this thread" is remembered on the node for 5 minutes (at most 10,000 entries); it is checked only after the lock, so a mention in the thread — on any node — takes effect at once, and it is forgotten on every node as soon as a conversation for that person and thread is started.
@@ -611,6 +611,15 @@ missing from it, and they are held to the same rule. For their users:
 - *Ongoing threads in a channel* keep their conversation: the thread's mapping is
   found under the old id and re-keyed, as for raw ids below. Direct messages are
   not adopted (in a DM the sender chooses every part of the thread's key).
+- *Group discussions* that were running go on for the person who started them:
+  their reply in the discussion's thread continues it, and a follow-up under a
+  member agent's message continues that conversation. An old id names no
+  workspace, so it counts only where the stored thread record names the same
+  integration and the reply is signed by that integration's app, in a channel the
+  integration owns. Where that cannot be told, the reply is not answered: in a
+  channel only a legacy connector serves, and for a follow-up whose stored record
+  does not say which app started it. **Mention the agent again** in the thread;
+  that starts a new discussion or conversation under the current id.
 - *New conversations* are owned by `slack:<team_id>:<user_id>` and do not read
   the memories stored under `slack:<user_id>`. An administrator copies a person's
   memories once, naming the workspace:

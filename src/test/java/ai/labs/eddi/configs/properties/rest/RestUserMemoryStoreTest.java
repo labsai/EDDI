@@ -88,6 +88,9 @@ class RestUserMemoryStoreTest {
         assertEquals(400, rest.copyTeamlessSlackMemories("T1:U2", "T024BE7LD").getStatus());
         assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", null).getStatus());
         assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "T1:T2").getStatus());
+        // The name of a workspace, or an id in lower case: no id an event carries.
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "acme").getStatus());
+        assertEquals(400, rest.copyTeamlessSlackMemories("U0ALICE", "t024be7ld").getStatus());
         verifyNoInteractions(store);
     }
 

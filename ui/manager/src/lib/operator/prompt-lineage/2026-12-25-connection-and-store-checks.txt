@@ -1,9 +1,9 @@
 # Lines of the default operator instructions that revision note 2026-12-25-connection-and-store-checks added. Generated; see history.txt.
+173ed1a1
 2c82f312
 40280897
+63e74432
 6d417e76
 7433cb6c
 bd55a766
-c018b9b9
 c8c42271
-d5d3b057

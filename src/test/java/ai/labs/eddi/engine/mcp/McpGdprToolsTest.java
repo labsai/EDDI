@@ -244,6 +244,20 @@ class McpGdprToolsTest {
         assertEquals(List.of("conversations", "attachments"), body.get("failedSteps"));
     }
 
+    @Test
+    void deleteUserData_reportsPartialWhileDataIsOutstanding() throws Exception {
+        var owed = new GdprDeletionResult("user-1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, List.of(), Instant.EPOCH, Map.of(), 0, List.of(),
+                List.of(), List.of("personalKnowledgeBases: vectors of knowledge base kb-1"));
+        when(gdprService.deleteUserData("user-1")).thenReturn(owed);
+
+        tools.deleteUserData("user-1", "CONFIRM");
+
+        Map<String, Object> body = capturedResponseBody();
+        assertEquals("partially_completed", body.get("status"));
+        assertEquals(Boolean.FALSE, body.get("complete"));
+        assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), body.get("outstanding"));
+    }
+
     /**
      * The six counters the cascade has always computed and written to the audit
      * ledger but never returned here, so an MCP caller could not tell whether

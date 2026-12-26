@@ -1221,6 +1221,19 @@ public interface IngestionStateStoreContract {
         assertEquals(List.of("kb-1:a@d", "kb-1:b@d"), store().pendingCleanups("kb-1").stream().map(PendingCleanup::cleanupKey).toList());
     }
 
+    @Test
+    @DisplayName("the knowledge bases owed a removal as a whole are named once each; records of sources do not count")
+    default void knowledgeBasesOwedAWholeRemoval() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        assertTrue(store().knowledgeBasesOwedWholeRemoval().isEmpty());
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@loc", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d1", "kb-2", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-2@d2", "kb-2", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-3@d1", "kb-3", "{}", null, at));
+
+        assertEquals(List.of("kb-2", "kb-3"), store().knowledgeBasesOwedWholeRemoval().stream().sorted().toList());
+    }
+
     private static PendingCleanup identified(String key, String recordId, String generation) {
         return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
                 false, recordId, generation);

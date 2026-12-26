@@ -79,10 +79,22 @@ public class PersonalAccountAgents {
      * @param message
      *            for whoever is about to deploy or approve, or null when nothing
      *            needs saying
+     * @param mayApprove
+     *            whether the caller holds a role that approves; null (and absent
+     *            from the answer) where nobody asked for a caller
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Assessment(String agentId, int version, List<String> connections, List<String> notSavedByAnAuthor, boolean needsApproval,
-            boolean alsoForwardsSignInToken, String message) {
+            boolean alsoForwardsSignInToken, String message, Boolean mayApprove) {
+
+        public Assessment(String agentId, int version, List<String> connections, List<String> notSavedByAnAuthor, boolean needsApproval,
+                boolean alsoForwardsSignInToken, String message) {
+            this(agentId, version, connections, notSavedByAnAuthor, needsApproval, alsoForwardsSignInToken, message, null);
+        }
+
+        public Assessment withMayApprove(boolean may) {
+            return new Assessment(agentId, version, connections, notSavedByAnAuthor, needsApproval, alsoForwardsSignInToken, message, may);
+        }
 
         static Assessment nothing(String agentId, int version) {
             return new Assessment(agentId, version, List.of(), List.of(), false, false, null);

@@ -43,6 +43,9 @@ import com.mongodb.MongoCredential;
 import com.mongodb.MongoDriverInformation;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
+import com.mongodb.event.ConnectionPoolCreatedEvent;
+import com.mongodb.event.ConnectionPoolListener;
+import com.mongodb.spi.dns.InetAddressResolver;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1121,11 +1124,13 @@ public class EmbeddingStoreFactory {
         // Keyed on a digest, never on the connection string itself: the string is a
         // credential and a cache key outlives the call that produced it.
         MongoClient mongoClient = mongoClientCache.get(connectionKey(connectionString), key -> {
+            var dialCheck = new MongoDialCheck();
             MongoClientSettings settings = MongoClientSettings.builder()
                     .applyConnectionString(new ConnectionString(connectionString))
                     // After the string is applied: every address this client dials is
                     // resolved through the check, not only the seeds the string names.
-                    .inetAddressResolver(this::resolveCheckedMongoHost)
+                    .inetAddressResolver(dialCheck)
+                    .applyToConnectionPoolSettings(pool -> pool.addConnectionPoolListener(dialCheck))
                     .build();
             return MongoClients.create(settings, DRIVER_INFO);
         });
@@ -1334,6 +1339,17 @@ public class EmbeddingStoreFactory {
      *             when a pgvector table exists but is not an EDDI pgvector table
      */
     public RemovalOutcome removeKnowledgeBaseVectors(String ragConfigId, RagConfiguration config) {
+        return removeKnowledgeBaseVectors(ragConfigId, config, isInMemory(config) ? Map.of() : credentialBinding(config));
+    }
+
+    /**
+     * {@link #removeKnowledgeBaseVectors(String, RagConfiguration)} for a binding
+     * taken earlier with {@link #credentialBinding}: the grant check, the catalogue
+     * lookup, the deletion and the table clean-up all use the store {@code binding}
+     * names, even if a {@code ${vars:...}} in the configuration has been repointed
+     * since. For a caller that records which store it acts on.
+     */
+    public RemovalOutcome removeKnowledgeBaseVectors(String ragConfigId, RagConfiguration config, Map<String, String> binding) {
         requireId(ragConfigId);
         if (isInMemory(config)) {
             dropInMemoryStore(ragConfigId, config);
@@ -1342,14 +1358,17 @@ public class EmbeddingStoreFactory {
         // Before the catalogue lookup below, which opens a connection with the store's
         // credential under no grant of its own: a removal the grant refuses connects
         // nowhere. The lookup of the store further down checks again.
-        requireGranted(config, KNOWLEDGE_BASE_MAINTENANCE);
+        if (binding == null) {
+            throw new IllegalArgumentException("A removal bound to earlier parameters needs those parameters");
+        }
+        requireGranted(config, binding, KNOWLEDGE_BASE_MAINTENANCE);
         if ("pgvector".equals(config.getStoreType())) {
-            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config);
+            PgVectorTableInfo info = inspectPgVectorColumn(ragConfigId, config, binding);
             if (info.exists() && !info.layoutMatches()) {
-                throw notAPgVectorTable(pgVectorTarget(ragConfigId, config, expandedStoreParams(config), CATALOGUE_LOOKUP).table());
+                throw notAPgVectorTable(pgVectorTarget(ragConfigId, config, binding, CATALOGUE_LOOKUP).table());
             }
         }
-        EmbeddingStore<TextSegment> store = getOrCreate(ragConfigId, config, KNOWLEDGE_BASE_MAINTENANCE, false);
+        EmbeddingStore<TextSegment> store = getOrCreate(ragConfigId, config, binding, KNOWLEDGE_BASE_MAINTENANCE);
         if (store != ABSENT_TABLE) {
             try {
                 store.removeAll(metadataKey(KnowledgeBaseStorage.METADATA_KB_ID)
@@ -1364,7 +1383,7 @@ public class EmbeddingStoreFactory {
             return RemovalOutcome.CHUNKS_DELETED;
         }
         try {
-            return dropPgVectorTableIfEmpty(ragConfigId, config);
+            return dropPgVectorTableIfEmpty(ragConfigId, config, binding);
         } catch (SecretResolver.SecretNotGrantedException e) {
             // As below: a grant refusal reads "nothing was removed" to a caller (the
             // refusal comes before a removal everywhere else), and the chunks are gone.
@@ -1529,8 +1548,8 @@ public class EmbeddingStoreFactory {
      * already gone ({@code 42P01}) counts as dropped; anything else — no privilege
      * to drop, say — is a failure.
      */
-    RemovalOutcome dropPgVectorTableIfEmpty(String ragConfigId, RagConfiguration config) {
-        return dropPgVectorTable(ragConfigId, config, null, () -> true);
+    RemovalOutcome dropPgVectorTableIfEmpty(String ragConfigId, RagConfiguration config, Map<String, String> binding) {
+        return dropPgVectorTable(ragConfigId, config, binding, null, () -> true);
     }
 
     /**
@@ -1563,21 +1582,23 @@ public class EmbeddingStoreFactory {
         if (!"pgvector".equals(config.getStoreType())) {
             throw new IllegalArgumentException("Only a pgvector knowledge base has a table of its own to drop");
         }
-        return dropPgVectorTable(ragConfigId, config, KnowledgeBaseStorage.chunkKbId(ragConfigId, config), stillEntitled);
+        return dropPgVectorTable(ragConfigId, config, expandedStoreParams(config), KnowledgeBaseStorage.chunkKbId(ragConfigId, config),
+                stillEntitled);
     }
 
     /** How long a re-embed waits for the exclusive lock that drops a table. */
     public static final String DROP_LOCK_TIMEOUT = "5s";
 
     /**
+     * @param expanded
+     *            the store parameters that name the table, expanded by the caller
      * @param ownChunkKbId
      *            null: drop only an empty table, without waiting for the lock;
      *            otherwise drop the table when every row in it carries this tag,
      *            waiting up to {@link #DROP_LOCK_TIMEOUT} for the lock
      */
-    private RemovalOutcome dropPgVectorTable(String ragConfigId, RagConfiguration config, String ownChunkKbId,
+    private RemovalOutcome dropPgVectorTable(String ragConfigId, RagConfiguration config, Map<String, String> expanded, String ownChunkKbId,
                                              BooleanSupplier stillEntitled) {
-        Map<String, String> expanded = expandedStoreParams(config);
         PgVectorTarget target = pgVectorTarget(ragConfigId, config, expanded, KNOWLEDGE_BASE_MAINTENANCE);
         String quoted = PgVectorSchema.quotedTable(target.table());
         var key = new StoreCacheKey(config.getStoreType(), ragConfigId, namespaceOf(config), expanded);
@@ -2139,7 +2160,7 @@ public class EmbeddingStoreFactory {
      * {@link ConnectionString} so what is checked is what the client will dial; a
      * string the driver cannot parse is left for the client to refuse. The hosts
      * the string does not name — SRV targets, replica-set members — are checked as
-     * the client resolves them ({@link #resolveCheckedMongoHost}).
+     * the client resolves them ({@link MongoDialCheck}).
      */
     private void guardConnectionStringHosts(String connectionString) {
         ConnectionString parsed;
@@ -2174,13 +2195,59 @@ public class EmbeddingStoreFactory {
      * <p>
      * Not covered: a connection through {@code proxyHost}, where the proxy resolves
      * the names (the proxy itself is checked as a destination).
+     *
+     * @param ports
+     *            the ports the client dials on that host. The driver asks for a
+     *            name alone, so the addresses are returned only when every one of
+     *            these ports is permitted: an operator's {@code host:port}
+     *            allowance covers that port and no other. Empty when none is known,
+     *            and then only an allowance for the whole host counts
      */
-    List<InetAddress> resolveCheckedMongoHost(String host) throws UnknownHostException {
+    List<InetAddress> resolveCheckedMongoHost(String host, Collection<Integer> ports) throws UnknownHostException {
         try {
-            return targetPolicy.resolveValidatedHost(hostAndPort(host, null));
+            if (ports.isEmpty()) {
+                return targetPolicy.resolveValidatedHost(hostAndPort(host, null));
+            }
+            // Only addresses judged for every port: two lookups may answer differently.
+            List<InetAddress> judged = null;
+            for (Integer port : ports) {
+                List<InetAddress> forPort = targetPolicy.resolveValidatedHost(hostAndPort(host, port));
+                if (judged == null) {
+                    judged = new ArrayList<>(forPort);
+                } else {
+                    judged.retainAll(forPort);
+                }
+            }
+            if (judged.isEmpty()) {
+                throw new UnknownHostException("mongodb-atlas host has no address permitted for every port it is used with");
+            }
+            return judged;
         } catch (IllegalArgumentException e) {
             LOGGER.warnf("A MongoDB vector store was not connected to %s: %s", sanitize(host), sanitize(e.getMessage()));
             throw new UnknownHostException("mongodb-atlas host refused: " + e.getMessage());
+        }
+    }
+
+    /**
+     * The address check of one MongoDB client. The driver's resolver is asked for a
+     * host name without its port, so the ports come from the driver's own events:
+     * it announces the connection pool of a server, address and port, before it
+     * connects to that server for the first time. A port once announced stays
+     * known.
+     */
+    final class MongoDialCheck implements InetAddressResolver, ConnectionPoolListener {
+
+        private final Map<String, Set<Integer>> ports = new ConcurrentHashMap<>();
+
+        @Override
+        public void connectionPoolCreated(ConnectionPoolCreatedEvent event) {
+            var address = event.getServerId().getAddress();
+            ports.computeIfAbsent(address.getHost(), host -> ConcurrentHashMap.newKeySet()).add(address.getPort());
+        }
+
+        @Override
+        public List<InetAddress> lookupByName(String host) throws UnknownHostException {
+            return resolveCheckedMongoHost(host, ports.getOrDefault(host, Set.of()));
         }
     }
 
