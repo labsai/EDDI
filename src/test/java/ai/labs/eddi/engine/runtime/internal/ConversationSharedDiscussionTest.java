@@ -382,8 +382,9 @@ class ConversationSharedDiscussionTest {
         assertEquals(Visibility.self, written.getValue().visibility());
         assertEquals("alice", written.getValue().userId());
         assertFalse(memory.getConversationProperties().containsKey("diet"));
-        assertFalse(memory.getPendingLongTermWrites().contains("diet"));
+        assertEquals(Set.of("team_fact"), memory.getPendingLongTermWrites(), "after a pause the group's own entry is made up as before");
         commit();
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
         verify(store, never()).upsert(any());
     }
 
