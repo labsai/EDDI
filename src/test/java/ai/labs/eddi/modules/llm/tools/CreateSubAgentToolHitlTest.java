@@ -431,6 +431,10 @@ class CreateSubAgentToolHitlTest {
         String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
 
         assertEquals(Set.of("gc-1"), input.getValue().getHistoryAudience());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> start = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("sub-1"), any(), start.capture());
+        assertEquals("gc-1", DiscussionAudience.idOf(start.getValue()), "the start turn names the discussion as well, or it would never qualify");
         assertTrue(result.contains("not delivered") && result.contains("converse_with_agent"), result);
     }
 }

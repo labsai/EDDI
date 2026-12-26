@@ -444,6 +444,27 @@ class ConverseWithAgentToolDepthPropagationTest {
     }
 
     @Test
+    @DisplayName("...also when the message to the new conversation was already queued and is answered as skipped")
+    void joiningWhileTheFirstMessageIsQueued() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenReturn(new ConversationResult("conv-early", null),
+                new ConversationResult("conv-b", null));
+        var ranForTheStarter = ownConversation("gc-1");
+        ranForTheStarter.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().removeLast();
+        when(conversationService.getConversationMemorySnapshot("conv-early")).thenReturn(ranForTheStarter);
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onSkipped(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), eq("conv-early"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
+
+        assertTrue(answer.contains("joined this discussion"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), answer);
+        assertFalse(answer.contains("busy"), answer);
+    }
+
+    @Test
     @DisplayName("a conversation handed over from here whose turns ran before other people took part is not continued")
     void conversationFromBeforeTheyJoinedIsNotContinued() throws Exception {
         var notRecorded = ownConversation("gc-1", "gc-1");
