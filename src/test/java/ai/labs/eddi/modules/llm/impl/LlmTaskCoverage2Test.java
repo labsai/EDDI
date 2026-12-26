@@ -214,12 +214,17 @@ class LlmTaskCoverage2Test {
     void vectorRag_contextPresent_injected() throws Exception {
         wireStandardMemory(List.of("action1"));
         agentReturns("done");
-        when(ragContextProvider.retrieveContext(eq(memory), any(), eq("user input"))).thenReturn("some retrieved knowledge");
+        when(ragContextProvider.retrieveContext(eq(memory), any(), eq("user input"), any())).thenReturn("some retrieved knowledge");
+        when(promptSnippetService.getForAgent(any())).thenReturn(Map.of("tone", "kind"));
+        when(globalVariableResolver.getTemplateData()).thenReturn(Map.of("model", "small"));
 
         var t = task("taskA", List.of("action1"), null);
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
-        verify(ragContextProvider).retrieveContext(eq(memory), any(), eq("user input"));
+        // What the prompts were rendered with is what a personal knowledge base is
+        // checked for.
+        verify(ragContextProvider).retrieveContext(eq(memory), any(), eq("user input"),
+                argThat(data -> Map.of("tone", "kind").equals(data.get("snippets")) && Map.of("model", "small").equals(data.get("vars"))));
         // System message with the appended "## Relevant Context" reaches the
         // orchestrator.
         var sysCaptor = ArgumentCaptor.forClass(String.class);
@@ -232,7 +237,7 @@ class LlmTaskCoverage2Test {
     void vectorRag_throws_swallowed() throws Exception {
         wireStandardMemory(List.of("action1"));
         agentReturns("done");
-        when(ragContextProvider.retrieveContext(any(), any(), anyString()))
+        when(ragContextProvider.retrieveContext(any(), any(), anyString(), any()))
                 .thenThrow(new RuntimeException("vector store unavailable"));
 
         var t = task("taskA", List.of("action1"), null);
@@ -260,7 +265,7 @@ class LlmTaskCoverage2Test {
         var t = task("taskA", List.of("action1"), null);
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
-        verify(ragContextProvider, never()).retrieveContext(any(), any(), nullable(String.class));
+        verify(ragContextProvider, never()).retrieveContext(any(), any(), nullable(String.class), any());
     }
 
     @Test

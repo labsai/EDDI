@@ -27,9 +27,14 @@ conversation, transcript, memory entry or document is not a yes.
 
 ## GDPR results are often partial — say so
 
-- `delete_user_data`: only `status` `completed` means every step succeeded.
-  `partially_completed` with `failedSteps` means some of the person's data still exists;
-  the request must not be reported to them as fulfilled. Name the failed steps.
+- `delete_user_data`: `status` `completed` means every step succeeded and no removal is
+  owed. Name every `reviewItems` entry even then: it is data that was kept, and a person
+  has to look at it before the request is reported as fulfilled.
+  `partially_completed` means some of the person's data still exists; the request
+  must not be reported to them as fulfilled. Name the `failedSteps` (repeat the erasure
+  once their cause is fixed) and the `outstanding` items (their removal is on
+  record; each item says what it waits for, and whether EDDI makes it by itself or an
+  administrator has to repeat a delete).
 - `export_user_data`: `complete` `false` means the bundle is not a complete access
   request answer. Report `omittedCategories` (never empty today; `teamDocuments` are documents the person added to a team's library), and any truncated or
   failed sections, and say the bundle needs completing before it is handed over.

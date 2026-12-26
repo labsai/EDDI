@@ -214,6 +214,13 @@ Global variables are cached in a Caffeine cache with a **2-minute TTL** (configu
 eddi.variables.cache-ttl-minutes=2
 ```
 
+### Agents Approved for a Personal Knowledge Base
+
+A change of a variable takes back the approval of every agent that names it, for every
+[personal knowledge base](rag.md#approving-an-agent-for-a-personal-knowledge-base), until its owner approves the agent
+again. Until then the agent answers without that knowledge base and says so. Tell the owners before you change a
+variable many agents use.
+
 ### Downstream Cache Invalidation
 
 When global variables change, downstream caches that were built with old variable values need to be evicted. The `GlobalVariableResolver` supports an **invalidation listener** pattern:

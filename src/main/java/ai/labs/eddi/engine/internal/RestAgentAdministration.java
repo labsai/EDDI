@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.engine.health.HealthChangeMarkers;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
@@ -50,6 +52,7 @@ import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.utils.RuntimeUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
+import io.quarkus.security.ForbiddenException;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.InternalServerErrorException;
 import jakarta.ws.rs.ServiceUnavailableException;
@@ -63,6 +66,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.model.Deployment.Status.*;
 
@@ -84,6 +88,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     private final TenantQuotaService tenantQuotaService;
 
     private static final Logger log = Logger.getLogger(RestAgentAdministration.class);
+
+    /**
+     * Response header of a deploy that went through with something its author
+     * should know: comma-separated stable codes, absent when there are none. The
+     * sentences are in the body's {@code warnings}.
+     */
+    public static final String WARNINGS_HEADER = "X-Eddi-Warnings";
 
     private final ResourceAccessGuard resourceAccessGuard;
     private final SpaceReferenceGuard spaceReferenceGuard;
@@ -185,6 +196,17 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // Callable runs on the runtime executor and can never produce a status code.
         enforceAgentQuota(environment, agentId);
 
+        // Said now, to the person deploying, instead of later to a chat user: the
+        // agent deploys, but its personal-account connections stay unused until an
+        // administrator has approved this version.
+        List<DeploymentPreflight.Notice> approvalsNeeded = approvalNotices(agentId, version);
+        for (DeploymentPreflight.Notice needed : approvalsNeeded) {
+            log.warnf("[%s] Agent %s v%s is being deployed without an approval it needs: %s", needed.code(), sanitize(agentId), version,
+                    sanitize(needed.message()));
+        }
+        List<String> warnings = approvalsNeeded.stream().map(DeploymentPreflight.Notice::message).toList();
+        String warningCodes = approvalsNeeded.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
+
         try {
             Future<Void> deployFuture = deploy(environment, agentId, version, autoDeploy);
 
@@ -244,9 +266,17 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 if (failure != null) {
                     responseBody.put("failure", failure);
                 }
+                if (!warnings.isEmpty()) {
+                    responseBody.put("warnings", warnings);
+                    return Response.ok(responseBody, MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes).build();
+                }
                 return Response.ok(responseBody, MediaType.APPLICATION_JSON).build();
             }
 
+            if (!warnings.isEmpty()) {
+                return Response.accepted(Map.of("warnings", warnings)).type(MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes)
+                        .build();
+            }
             return Response.accepted().build();
         } catch (Exception e) {
             log.error(e.getLocalizedMessage(), e);
@@ -1088,8 +1118,10 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         resourceAccessGuard.requireAccess(agentId, AccessLevel.EDIT, "agent");
         requireAgentExists(agentId, version);
 
+        List<DeploymentPreflight.Notice> notices = deploymentNotices(agentId, version);
+        boolean permitted = notices.stream().noneMatch(DeploymentPreflight.Notice::blocking);
         if (vaultGrantGate == null) {
-            return new DeploymentPreflight(agentId, version, VaultGrantGate.Mode.OFF.name(), false, true, List.of());
+            return new DeploymentPreflight(agentId, version, VaultGrantGate.Mode.OFF.name(), false, permitted, List.of(), notices);
         }
         VaultGrantGate.GrantCheck check = vaultGrantGate.check(agentId, version);
         boolean admin = resourceAccessGuard.isAdmin();
@@ -1101,7 +1133,81 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             issues.add(new DeploymentPreflight.GrantIssue(parsed != null ? parsed.tenantId() : null, parsed != null ? parsed.keyName() : null,
                     reference, false, allowed != null ? allowed.size() : null, admin && allowed != null ? List.copyOf(allowed) : null));
         }
-        return new DeploymentPreflight(agentId, version, check.mode().name(), check.checked(), !check.blocked(), issues);
+        return new DeploymentPreflight(agentId, version, check.mode().name(), check.checked(), !check.blocked() && permitted, issues,
+                notices);
+    }
+
+    /** Stable code of the notice for a deploy this caller would be refused. */
+    static final String DEPLOY_NOT_PERMITTED = "DEPLOY_NOT_PERMITTED";
+
+    /**
+     * What a deploy would be refused for, for this caller, and what it would go
+     * through with but not do as its author expects — asked without deploying, so
+     * the person hears it in the editor rather than from a chat that fails.
+     */
+    private List<DeploymentPreflight.Notice> deploymentNotices(String agentId, Integer version) {
+        List<DeploymentPreflight.Notice> notices = new ArrayList<>();
+        if (spaceReferenceGuard != null) {
+            try {
+                spaceReferenceGuard.requireMayDeploy(agentId, version);
+            } catch (ForbiddenException e) {
+                notices.add(new DeploymentPreflight.Notice(DEPLOY_NOT_PERMITTED, true, e.getMessage()));
+            }
+        }
+        notices.addAll(approvalNotices(agentId, version));
+        return notices;
+    }
+
+    /**
+     * The approvals this version does not have yet. It deploys without them; what
+     * they are for is not used until they are given.
+     */
+    private List<DeploymentPreflight.Notice> approvalNotices(String agentId, Integer version) {
+        List<DeploymentPreflight.Notice> notices = new ArrayList<>();
+        String approval = personalAccountNotice(agentId, version);
+        if (approval != null) {
+            notices.add(new DeploymentPreflight.Notice(PersonalAccountAgents.NEEDS_APPROVAL, false, approval));
+        }
+        if (knowledgeBaseApprovals != null) {
+            notices.addAll(knowledgeBaseApprovals.notices(agentId, version));
+        }
+        return notices;
+    }
+
+    /**
+     * Says which personal knowledge bases an agent version names and is not
+     * approved for by their owner. Null in tests built by hand, where nothing is
+     * said.
+     */
+    @Inject
+    KnowledgeBaseApprovals knowledgeBaseApprovals;
+
+    /**
+     * Says which of an agent's connections carry people's own accounts and whether
+     * the version may use them. Field-injected for the same reason as
+     * {@link #vaultGrantGate}; null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    /**
+     * The sentence for an agent version that names personal-account connections it
+     * may not use until an administrator approves it, or null. A warning only: the
+     * deploy goes through, and everything else in the agent works. Never fails a
+     * deploy or a preflight — what cannot be read here is refused where it matters,
+     * when the connection is resolved.
+     */
+    private String personalAccountNotice(String agentId, Integer version) {
+        if (personalAccountAgents == null) {
+            return null;
+        }
+        try {
+            PersonalAccountAgents.Assessment assessment = personalAccountAgents.assess(agentId, version);
+            return assessment.needsApproval() ? assessment.message() : null;
+        } catch (RuntimeException e) {
+            log.debugf("Could not tell whether agent %s v%s uses personal accounts: %s", sanitize(agentId), version, sanitize(e.getMessage()));
+            return null;
+        }
     }
 
     /**

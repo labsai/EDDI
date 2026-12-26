@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.memory.ConversationGroups;
@@ -115,6 +116,14 @@ public class RagContextProvider {
     CallerIdentityContext callerIdentityContext;
 
     /**
+     * Which agent versions the owner of a knowledge base with audience
+     * {@code OWNER} approved. Null when built by hand, which then answers from none
+     * of them.
+     */
+    @Inject
+    KnowledgeBaseApprovals approvals;
+
+    /**
      * The most matches one retrieval asks the store for, while grouping and the
      * folder scope leave fewer than wanted. Field-injected with its default.
      */
@@ -138,6 +147,11 @@ public class RagContextProvider {
     record RetrievalResult(String kbName, Content content) {
     }
 
+    /** As the other one, where nothing was rendered before. */
+    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery) {
+        return retrieveContext(memory, task, userQuery, null);
+    }
+
     /**
      * Discovers RAG configurations from the workflow and performs retrieval.
      * Returns formatted context string for injection into LLM messages, or null if
@@ -149,9 +163,12 @@ public class RagContextProvider {
      *            the LLM task configuration
      * @param userQuery
      *            the user's current input
+     * @param templateData
+     *            what this turn renders its prompts and settings with; a personal
+     *            knowledge base is searched only when those values are approved
      * @return formatted context string, or null if no RAG retrieval
      */
-    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery) {
+    public String retrieveContext(IConversationMemory memory, LlmConfiguration.Task task, String userQuery, Map<String, Object> templateData) {
 
         // Step 1: Determine which KBs to use
         List<KnowledgeBaseReference> kbRefs = task.getKnowledgeBases();
@@ -175,6 +192,7 @@ public class RagContextProvider {
         List<RetrievalResult> allResults = new ArrayList<>();
         List<Map<String, Object>> traceEntries = new ArrayList<>();
         List<String> withheld = new ArrayList<>();
+        List<String> notApproved = new ArrayList<>();
         var currentStep = memory.getCurrentStep();
         String taskId = task.getId() != null ? task.getId() : "default";
 
@@ -256,6 +274,22 @@ public class RagContextProvider {
                 continue;
             }
 
+            // And only on an agent version its owner approved, because the agent decides
+            // which model and which tools receive the text. Before anything of the
+            // knowledge base is opened.
+            if (KnowledgeBaseAudience.isOwnerOnly(ragConfig) || KnowledgeBaseAudience.isOwnerOnly(current)) {
+                String unapproved = missingApproval(memory, templateData, step.stepConfig(), kbName,
+                        KnowledgeBaseAudience.isOwnerOnly(current) ? current.getOwner() : ragConfig.getOwner());
+                if (unapproved != null) {
+                    Map<String, Object> withheldTrace = new HashMap<>();
+                    withheldTrace.put("kb", kbName);
+                    withheldTrace.put("withheld", "not_approved");
+                    traceEntries.add(withheldTrace);
+                    notApproved.add(unapproved);
+                    continue;
+                }
+            }
+
             // Finding I3: chunkStrategy was accepted and never read — ingestion always
             // splits recursively. Surface an unimplemented value as a warning plus a
             // trace entry, but never drop the knowledge base: chunkStrategy is an
@@ -283,14 +317,18 @@ public class RagContextProvider {
                 // configuration's id — never by its name, which another knowledge base
                 // may share.
                 String ragConfigId = ragConfigIdOf(step.stepConfig());
+                // Retrieval runs for the conversation's agent.
+                SecretAccess access = SecretAccess.agent(memory.getAgentId());
+                // The store's grant first: the vector-space check below may read the
+                // store's catalogue, with the store's credential and no grant check of
+                // its own.
+                embeddingStoreFactory.requireGranted(ragConfig, access);
                 if (vectorSpaceGuard != null) {
                     // Another model's vectors rank by meaningless scores: better no
                     // knowledge-base context, with the reason in the trace and the log,
                     // than context that looks right and is not.
                     vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
                 }
-                // Retrieval runs for the conversation's agent.
-                SecretAccess access = SecretAccess.agent(memory.getAgentId());
                 EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
                 // The model is held across opening the store, which can read vault grant
@@ -388,7 +426,7 @@ public class RagContextProvider {
             currentStep.storeData(ragTraceData);
         }
 
-        String notice = withheldNotice(withheld);
+        String notice = noticeOf(withheld, notApproved);
         if (allResults.isEmpty()) {
             return notice;
         }
@@ -429,6 +467,46 @@ public class RagContextProvider {
                 && !ConversationGroups.tookPartInDiscussion(memory)
                 && !ConversationGroups.hasContext(memory, "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH)
                 && !ConversationGroups.hasContext(memory, "context:" + CreateSubAgentTool.CONTEXT_OPENED_BY_AGENT);
+    }
+
+    /**
+     * Whether the owner, who is the one asking here, has approved this agent
+     * version for a knowledge base; what cannot be read is not approved.
+     *
+     * @return null when approved, otherwise what to tell the model
+     */
+    private String missingApproval(IConversationMemory memory, Map<String, Object> templateData, Map<String, Object> stepConfig,
+                                   String kbName, String owner) {
+        try {
+            String ragId = ragConfigIdOf(stepConfig);
+            if (approvals == null) {
+                throw new IllegalStateException("no approvals");
+            }
+            if (approvals.isApproved(ragId, owner, memory.getAgentId(), memory.getAgentVersion(), templateData)) {
+                return null;
+            }
+            return "Not searched: the owner of knowledge base '" + kbName + "' has not approved version " + memory.getAgentVersion()
+                    + " of this agent as it is now. The owner can approve it in the Manager under the knowledge base, or with "
+                    + KnowledgeBaseApprovals.requestFor(ragId, memory.getAgentId(), memory.getAgentVersion()) + ".";
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Knowledge base '%s' is not searched: whether its owner approved agent %s v%s could not be checked (%s)",
+                    LogSanitizer.sanitize(kbName), LogSanitizer.sanitize(memory.getAgentId()), memory.getAgentVersion(),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return "Not searched: whether the owner of knowledge base '" + kbName + "' has approved version " + memory.getAgentVersion()
+                    + " of this agent could not be checked just now. Asking again in a moment may help; if it does not, the owner can look at "
+                    + "the agent in the Manager under the knowledge base.";
+        }
+    }
+
+    /** All that was not searched, and why; null when everything was. */
+    private static String noticeOf(List<String> withheld, List<String> notApproved) {
+        List<String> notices = new ArrayList<>();
+        String audience = withheldNotice(withheld);
+        if (audience != null) {
+            notices.add(audience);
+        }
+        notices.addAll(notApproved);
+        return notices.isEmpty() ? null : String.join("\n\n", notices);
     }
 
     /**

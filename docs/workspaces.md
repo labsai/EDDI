@@ -653,6 +653,29 @@ references a space's tenant requires the deployer to be a member of that
 space**, so somebody lent edit access to your agent cannot point it at your
 team's key and deploy it.
 
+The same holds for the two kinds of configuration the server runs later without
+an agent and without a caller to ask:
+
+- **A knowledge base** — creating, updating or duplicating one that names a
+  space's secret or variable needs membership of that space. A stored one that a
+  non-member deletes is deleted without its vector store being opened; the answer
+  says what is left there ([rag.md](rag.md#configuration-management)).
+- **A channel integration** — creating, updating or duplicating one whose
+  `platformConfig` names a space's secret (a Slack `botToken` or `signingSecret`,
+  a webhook's signing secret) needs membership of that space. The document is
+  judged as it is sent, so a non-member cannot save an unrelated edit to an
+  integration that holds such a reference either. `platformConfig.connection` is
+  not judged this way: a shared connection is governed by use access.
+
+Each refusal is a `403` that names every space concerned and who can help: a
+member of the space, or an administrator, who is exempt. Integrations and
+knowledge bases stored before this rule are not re-checked; review them for
+`${vault:<tenant>/…}` references to spaces their owners do not belong to.
+
+**Connections.** Deploying an agent also needs use access to every connection its
+configuration names, see
+[connections.md](connections.md#naming-a-connection-is-using-it).
+
 **A reference is never assembled from pieces.** Variables resolve before
 vault, connection and caller references, and a variable can be edited after an
 agent is deployed. So a variable that holds a reference must hold all of it —

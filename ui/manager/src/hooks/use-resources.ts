@@ -1,10 +1,12 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   getResourceDescriptors,
   getResource,
   getResourceVersions,
   createResource,
   deleteResource,
+  deleteWarningsOf,
   duplicateResource,
   getResourceType,
   type ResourceTypeConfig,
@@ -156,8 +158,13 @@ export function useDeleteResource(slug: string) {
       if (!rt) return Promise.reject(new Error(`Unknown resource type: ${slug}`));
       return deleteResource(rt, id, version);
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: resourceKeys(slug) });
+      // Deleted, but something was left behind (a knowledge base's vectors in a
+      // store that could not be opened). Kept until dismissed: each sentence
+      // names what to do, and it is said nowhere else.
+      // No id: a second deletion must not replace what the first one said.
+      deleteWarningsOf(result).forEach((warning) => toast.warning(warning, { duration: Infinity, closeButton: true }));
     },
   });
 }

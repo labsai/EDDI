@@ -1097,8 +1097,12 @@ public class RestRagIngestion implements IRestRagIngestion {
             return null;
         }
         try {
+            vectorSpaceGuard.requireNoRemovalOwed(ragConfigId);
             vectorSpaceGuard.requireCompatible(ragConfigId, knowledgeBase);
             return null;
+        } catch (VectorSpaceGuard.RemovalOwedException e) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "code", VectorSpaceGuard.RemovalOwedException.CODE)).build();
         } catch (VectorSpaceMismatchException e) {
             return mismatchResponse(e);
         } catch (OperatorFailureException e) {

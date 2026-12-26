@@ -443,7 +443,7 @@ export function GdprPage() {
           {/* The counters below are all non-zero on a partial run too, so
               without this the panel reads as a success that merely deleted
               less. Art. 17 is not fulfilled while a step is outstanding. */}
-          {!result.complete && (
+          {!result.complete && (result.failedSteps.length > 0 || !result.outstanding?.length) && (
             <div className="space-y-2" data-testid="gdpr-failed-steps">
               <p className="text-xs text-destructive">
                 {t(
@@ -456,6 +456,24 @@ export function GdprPage() {
                   <li key={step} data-testid={`gdpr-failed-step-${step}`}>
                     <code className="font-mono">{step}</code>
                     <span className="text-muted-foreground"> — {failedStepExplanation(t, step)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {!!result.outstanding?.length && (
+            <div className="space-y-2" data-testid="gdpr-outstanding">
+              <p className="text-xs text-destructive">
+                {t(
+                  "gdpr.outstandingBody",
+                  "This data is still stored and will be removed later. Do not report the erasure as fulfilled until then. {{productName}} removes it by itself once what each entry names is done; you need not repeat the erasure.",
+                )}
+              </p>
+              <ul className="max-h-48 list-disc space-y-1 overflow-y-auto ps-5 text-xs text-foreground">
+                {result.outstanding.map((item, index) => (
+                  <li key={index} className="break-words">
+                    {item}
                   </li>
                 ))}
               </ul>
@@ -607,7 +625,7 @@ export function GdprPage() {
  *  reported is zero. Counters an older EDDI omits are ignored, not read as 0. */
 function isNothingFound(r: GdprDeletionResult): boolean {
   // Something was found if it was kept for review, whatever the counters say.
-  if (r.reviewItems?.length) return false;
+  if (r.reviewItems?.length || r.outstanding?.length) return false;
   const counters = [
     r.memoriesDeleted,
     r.conversationsDeleted,

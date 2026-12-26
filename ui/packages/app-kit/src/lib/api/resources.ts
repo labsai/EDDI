@@ -175,10 +175,27 @@ export function deleteResource(
   id: string,
   version: number,
   options?: { permanent?: boolean }
-): Promise<void> {
+): Promise<DeleteResult | undefined> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.permanent) params.set("permanent", "true");
-  return api.delete(`${basePath(rt)}/${seg(id)}?${params}`);
+  return api.delete<DeleteResult | undefined>(`${basePath(rt)}/${seg(id)}?${params}`);
+}
+
+/**
+ * What a delete may answer with. Most answer nothing. A knowledge base whose
+ * vectors could not be removed from its store answers
+ * `{"warnings":[…],"code":"VECTORS_LEFT_BEHIND"}`: it is deleted, and each
+ * sentence says what was left where and what to do about it.
+ */
+export interface DeleteResult {
+  warnings?: unknown;
+  code?: string;
+}
+
+/** The sentences of a {@link DeleteResult}, or none. */
+export function deleteWarningsOf(result: DeleteResult | null | undefined): string[] {
+  const raw = result?.warnings;
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string" && entry.length > 0) : [];
 }
 
 export function duplicateResource(

@@ -1,0 +1,5 @@
+Knows the deploy preflight's notices (a connection or space the deployer may not use,
+personal-account connections that need an administrator's approval), that the Teams user id
+now carries the bot, that a Slack integration without teamId needs a valid bot token, and
+that a knowledge-base delete can report vectors left behind, and that an erased personal
+knowledge base is never used again (403 or REMOVAL_OWED).

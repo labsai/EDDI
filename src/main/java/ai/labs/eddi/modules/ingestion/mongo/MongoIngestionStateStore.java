@@ -50,6 +50,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * MongoDB implementation of {@link IIngestionStateStore}.
@@ -112,6 +113,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_RECORD_ID = "recordId";
     /** On a pending cleanup: the state generation its vectors belong to. */
     private static final String FIELD_CLEANUP_STATE_GENERATION = "stateGeneration";
+    /** The keyed token of the person whose erasure still owes the removal. */
+    private static final String FIELD_ERASURE_TOKEN = "erasureToken";
     /** On the per-source row: the generation of the source's state. */
     private static final String FIELD_STATE_GENERATION = "stateGeneration";
     /** On the per-source row: where that generation's vectors are. */
@@ -993,20 +996,22 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void recordPendingCleanup(PendingCleanup cleanup) {
+        List<Bson> fields = new ArrayList<>(List.of(
+                Updates.set(FIELD_RAG_CONFIG_ID, cleanup.ragConfigId()),
+                Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
+                Updates.set(FIELD_SOURCE, cleanup.source()),
+                Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt())),
+                Updates.set(FIELD_DESTINATION, cleanup.destination()),
+                Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
+                Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
+                Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved()),
+                Updates.set(FIELD_RECORD_ID, cleanup.recordId()),
+                Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration())));
+        if (cleanup.erasureToken() != null) {
+            fields.add(Updates.set(FIELD_ERASURE_TOKEN, cleanup.erasureToken()));
+        }
         translating("record a pending cleanup", () -> pendingCleanups.updateOne(
-                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()),
-                Updates.combine(
-                        Updates.set(FIELD_RAG_CONFIG_ID, cleanup.ragConfigId()),
-                        Updates.set(FIELD_KNOWLEDGE_BASE, cleanup.knowledgeBase()),
-                        Updates.set(FIELD_SOURCE, cleanup.source()),
-                        Updates.set(FIELD_RECORDED_AT, Date.from(cleanup.recordedAt())),
-                        Updates.set(FIELD_DESTINATION, cleanup.destination()),
-                        Updates.set(FIELD_ATTEMPTS, cleanup.attempts()),
-                        Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
-                        Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved()),
-                        Updates.set(FIELD_RECORD_ID, cleanup.recordId()),
-                        Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration())),
-                new UpdateOptions().upsert(true)));
+                Filters.eq(FIELD_CLEANUP_KEY, cleanup.cleanupKey()), Updates.combine(fields), new UpdateOptions().upsert(true)));
     }
 
     /**
@@ -1123,6 +1128,40 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Sorts.ascending(FIELD_LAST_ATTEMPT_AT, FIELD_RECORDED_AT, FIELD_CLEANUP_KEY), limit));
     }
 
+    @Override
+    public List<String> knowledgeBasesOwed(String cleanupKeyPrefix) {
+        // A prefix of the unique key: an index range, whatever else is owed.
+        return translating("list knowledge bases owed a removal", () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                .distinct(FIELD_RAG_CONFIG_ID, Filters.regex(FIELD_CLEANUP_KEY, "^" + Pattern.quote(cleanupKeyPrefix)),
+                        String.class)
+                .into(new ArrayList<>()));
+    }
+
+    @Override
+    public List<String> knowledgeBasesOwedWithoutLink() {
+        Bson ofOneSource = Filters.not(Filters.regex(FIELD_CLEANUP_KEY,
+                "^(" + Pattern.quote(PendingCleanup.WHOLE_KNOWLEDGE_BASE) + "|" + Pattern.quote(PendingCleanup.BY_HAND) + ")"));
+        // Equal to null: also a record without the field.
+        return translating("list owed removals without a link to an owner",
+                () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                        .distinct(FIELD_RAG_CONFIG_ID, Filters.and(Filters.eq(FIELD_ERASURE_TOKEN, null), ofOneSource), String.class)
+                        .into(new ArrayList<>()));
+    }
+
+    @Override
+    public void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
+        translating("link owed removals to an erasure", () -> pendingCleanups.updateMany(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
+                Updates.set(FIELD_ERASURE_TOKEN, erasureToken)));
+    }
+
+    @Override
+    public List<String> knowledgeBasesOwedToErasure(String erasureToken) {
+        return translating("list the knowledge bases an erasure still owes",
+                () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                        .distinct(FIELD_RAG_CONFIG_ID, Filters.eq(FIELD_ERASURE_TOKEN, erasureToken), String.class)
+                        .into(new ArrayList<>()));
+    }
+
     private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {
         List<PendingCleanup> found = new ArrayList<>();
         // The primary: the admission check for a source at a destination whose removal
@@ -1140,7 +1179,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     recordedAt != null ? recordedAt.toInstant() : null, row.getString(FIELD_DESTINATION),
                     attempts == null ? 0 : attempts.intValue(), lastAttemptAt != null ? lastAttemptAt.toInstant() : null,
                     Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED)), row.getString(FIELD_RECORD_ID),
-                    row.getString(FIELD_CLEANUP_STATE_GENERATION)));
+                    row.getString(FIELD_CLEANUP_STATE_GENERATION), row.getString(FIELD_ERASURE_TOKEN)));
         }
         return found;
     }

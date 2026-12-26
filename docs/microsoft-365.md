@@ -180,7 +180,7 @@ China; it is an open item of the Microsoft 365 plan.
 
 When Keycloak brokers Entra sign-in, identify Microsoft users by their **object id (`oid`)**. Entra's email and UPN
 can change and are not guaranteed unique; the object id is. Teams users are already named by it
-(`teams:<tenantId>:<objectId>`), and planned features (permission-aware retrieval) will match by it.
+(`teams:<appId>:<tenantId>:<objectId>`), and planned features (permission-aware retrieval) will match by it.
 
 In Keycloak:
 
@@ -192,4 +192,4 @@ In Keycloak:
    user attribute `entraObjectId`, token claim name `oid`, added to the access token.
 
 This is groundwork: today nothing in EDDI reads the `oid` claim yet, so a Keycloak login and the same person in Teams
-are still different EDDI users (the Keycloak `sub` and `teams:<tenantId>:<objectId>`).
+are still different EDDI users (the Keycloak `sub` and `teams:<appId>:<tenantId>:<objectId>`).

@@ -339,7 +339,7 @@ public class TeamsActivityHandler {
             LOGGER.debugf("[TEAMS] Message without an Entra object id — ignoring");
             return;
         }
-        String userId = TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId());
+        String userId = TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId());
         String text = stripBotMentions(activity.text(), activity.raw(), activity.recipientId());
         if (text.isBlank()) {
             reply(integration, activity, HELP_TEXT);
@@ -562,7 +562,7 @@ public class TeamsActivityHandler {
         }
         boolean personal = "personal".equals(activity.conversationType());
         String userId = personal && TeamsChannelType.isGuid(activity.fromAadObjectId())
-                ? TeamsUserIdentity.eddiUserId(tenantId, activity.fromAadObjectId())
+                ? TeamsUserIdentity.eddiUserId(appId, tenantId, activity.fromAadObjectId())
                 : null;
         try {
             references.upsert(new TeamsConversationReference(appId, activity.conversationId(), activity.conversationType(),

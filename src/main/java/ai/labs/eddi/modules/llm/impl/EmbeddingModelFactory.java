@@ -39,6 +39,7 @@ import org.jboss.logging.Logger;
 import software.amazon.awssdk.regions.Region;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -80,6 +81,11 @@ public class EmbeddingModelFactory {
 
     private final Cache<ModelCacheKey, EmbeddingModel> cache = Caffeine.newBuilder().maximumSize(50).expireAfterAccess(Duration.ofMinutes(30))
             .build();
+    /**
+     * How often the cache was cleared: read before a lookup and again after it, so
+     * a model whose build overlapped a clear is not left in the cache.
+     */
+    private final AtomicLong invalidations = new AtomicLong();
     /**
      * The vector space each model this factory built embeds in, as its parameters
      * resolved when it was built. Weak keys, so compared by identity and gone with
@@ -285,11 +291,21 @@ public class EmbeddingModelFactory {
         // no unambiguous entry boundaries ({a='x, b=y'} looks like {a='x', b='y'}), so
         // two configurations could share one client — and its endpoint.
         var cacheKey = new ModelCacheKey(config.getEmbeddingProvider(), params, inputType);
-        return cache.get(cacheKey, k -> {
+        long invalidationsBefore = invalidations.get();
+        EmbeddingModel model = cache.get(cacheKey, k -> {
             EmbeddingModel built = build(config, params, inputType, access);
             bindings.put(built, k.parameters() != null ? k.parameters() : Map.of());
             return built;
         });
+        if (invalidations.get() != invalidationsBefore) {
+            // A secret or a variable changed while this model was looked up or built.
+            // The key holds the unresolved reference, so a model built with the value
+            // from before the change would be cached under the very key the next
+            // caller asks for, and every read would renew it. It serves this one call
+            // and is not kept; removed only if it is still the entry.
+            cache.asMap().remove(cacheKey, model);
+        }
+        return model;
     }
 
     /**
@@ -944,6 +960,9 @@ public class EmbeddingModelFactory {
      * (see {@link #registerInvalidation()}), and by tests.
      */
     public void clearCache() {
+        // Counted first: a build in flight ends after invalidateAll and would put its
+        // model back; the count is how its caller knows not to keep it.
+        invalidations.incrementAndGet();
         cache.invalidateAll();
     }
 

@@ -18,6 +18,7 @@ import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.configs.connections.IConnectionStore;
+import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
@@ -872,6 +873,81 @@ class VaultGrantCheckerTest {
 
             doReturn(null).when(connectionStore).readByName("default", "finance-api");
             assertTrue(checker.referencedTenants(AGENT_ID, 1).isEmpty());
+        }
+    }
+
+    @Nested
+    @DisplayName("referenced connections — the use check at deployment")
+    class ReferencedConnections {
+
+        private static final String AGENT_ID = "7c1d2e3f4a5b6c7d8e9f0a1d";
+
+        private void agentWhoseCallCarries(String header) throws Exception {
+            var agent = agentWithStep("ai.labs.httpcalls", LLM_ID);
+            var apiCalls = new ApiCallsConfiguration();
+            apiCalls.setTargetServerUrl("https://api.example.com/?auth=" + header);
+            when(apiCallsStore.read(eq(LLM_ID), anyInt())).thenReturn(apiCalls);
+            when(agentStore.read(AGENT_ID, 1)).thenReturn(agent);
+        }
+
+        @Test
+        @DisplayName("a connection named in an API call is found, with its tenant")
+        void foundInAnApiCall() throws Exception {
+            agentWhoseCallCarries("${connection:crm}&other=${connection:t.eng.1a2b3c4d/tickets}");
+
+            assertEquals(Set.of(new ConnectionReference("default", "crm"), new ConnectionReference("t.eng.1a2b3c4d", "tickets")),
+                    checker.referencedConnections(AGENT_ID, 1));
+        }
+
+        @Test
+        @DisplayName("a connection that only appears once a variable is expanded is found")
+        void foundThroughAVariable() throws Exception {
+            agentWhoseCallCarries("${vars:crm-auth}");
+            when(globalVariableResolver.resolveValue("${vars:crm-auth}", "default")).thenReturn("${connection:crm}");
+
+            assertEquals(Set.of(new ConnectionReference("default", "crm")), checker.referencedConnections(AGENT_ID, 1));
+        }
+
+        @Test
+        @DisplayName("the key of an A2A agent inside an LLM task, and of an MCP server, are scanned too")
+        void foundInMcpServersAndA2aAgents() throws Exception {
+            var agent = agentWithStep("ai.labs.llm", LLM_ID);
+            var a2a = new LlmConfiguration.A2AAgentConfig();
+            a2a.setUrl("https://peer.example.com");
+            a2a.setApiKey("${connection:peer-login}");
+            var task = new LlmConfiguration.Task();
+            task.setA2aAgents(List.of(a2a));
+            when(llmStore.read(eq(LLM_ID), anyInt())).thenReturn(new LlmConfiguration(List.of(task)));
+            when(agentStore.read(AGENT_ID, 1)).thenReturn(agent);
+            assertEquals(Set.of(new ConnectionReference("default", "peer-login")), checker.referencedConnections(AGENT_ID, 1));
+
+            var mcpAgent = agentWithStep("ai.labs.mcpcalls", LLM_ID);
+            var mcpCalls = new McpCallsConfiguration();
+            mcpCalls.setMcpServerUrl("https://mcp.example.com");
+            mcpCalls.setApiKey("${connection:mcp-login}");
+            when(mcpCallsStore.read(eq(LLM_ID), anyInt())).thenReturn(mcpCalls);
+            when(agentStore.read(AGENT_ID, 2)).thenReturn(mcpAgent);
+            assertEquals(Set.of(new ConnectionReference("default", "mcp-login")), checker.referencedConnections(AGENT_ID, 2));
+        }
+
+        @Test
+        @DisplayName("a connection named only inside another connection's document is not the agent's")
+        void notFollowedIntoConnections() throws Exception {
+            agentWhoseCallCarries("${connection:crm}");
+            when(connectionStore.readByName("default", "crm")).thenReturn(oauthConnection("${connection:inner}"));
+
+            assertEquals(Set.of(new ConnectionReference("default", "crm")), checker.referencedConnections(AGENT_ID, 1));
+        }
+
+        @Test
+        @DisplayName("what cannot be read fails closed; a missing agent names nothing")
+        void failsClosed() throws Exception {
+            agentWhoseCallCarries("unused");
+            when(apiCallsStore.read(eq(LLM_ID), anyInt())).thenThrow(new RuntimeException("store down"));
+            assertThrows(VaultGrantChecker.UnverifiableReferencesException.class, () -> checker.referencedConnections(AGENT_ID, 1));
+
+            when(agentStore.read(AGENT_ID, 2)).thenThrow(new ResourceNotFoundException("gone"));
+            assertTrue(checker.referencedConnections(AGENT_ID, 2).isEmpty());
         }
     }
 

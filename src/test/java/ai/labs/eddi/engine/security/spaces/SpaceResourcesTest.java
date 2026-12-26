@@ -4,10 +4,13 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.IGlobalVariableStore;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
 import ai.labs.eddi.configs.variables.rest.RestGlobalVariableStore;
+import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.rest.IRestSpaceResources;
 import ai.labs.eddi.engine.security.spaces.rest.RestSpaceResources;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -35,6 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -335,8 +341,75 @@ class SpaceResourcesTest {
         }
 
         @Test
+        @DisplayName("needs use access to every connection the agent names, and names all that fail at once")
+        void connectionsNeedUseAccess() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenReturn(new LinkedHashSet<>(List.of(new ConnectionReference("default", "crm"),
+                    new ConnectionReference("default", "tickets"), new ConnectionReference("default", "shared"),
+                    new ConnectionReference("default", "no-such"))));
+            when(connections.idOfName("default", "crm")).thenReturn("id-crm");
+            when(connections.idOfName("default", "tickets")).thenReturn("id-tickets");
+            when(connections.idOfName("default", "shared")).thenReturn("id-shared");
+            // The access guard's own refusal (Quarkus's ForbiddenException, which this
+            // file cannot name next to the JAX-RS one): taken from the guard under test.
+            when(checker.referencedTenantsOf(any())).thenReturn(Set.of(SpaceTenants.tenantFor(FINANCE)));
+            RuntimeException forbidden = assertThrows(RuntimeException.class, () -> sut.requireSpaceMember("probe", "probe"));
+            doThrow(forbidden).when(guard).requireUseAccess("id-crm", "connection");
+            doThrow(forbidden).when(guard).requireUseAccess("id-tickets", "connection");
+
+            var refusal = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+
+            assertTrue(refusal.getClass().getSimpleName().contains("Forbidden"), refusal.getClass().getName());
+            assertTrue(refusal.getMessage().contains("'crm', 'no-such', 'tickets'"), refusal.getMessage());
+            assertFalse(refusal.getMessage().contains("shared'"), "a usable connection is not listed: " + refusal.getMessage());
+            assertTrue(refusal.getMessage().contains("administrator"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("names a space the deployer is no member of and the connections they may not use in one refusal")
+        void spacesAndConnectionsAreReportedTogether() throws Exception {
+            String theirs = SpaceTenants.tenantFor(FINANCE);
+            when(checker.referencedTenants("agent", 1)).thenReturn(Set.of(theirs));
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
+            sut.connectionStore = mock(IConnectionStore.class);
+
+            var refusal = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+
+            assertTrue(refusal.getMessage().contains(theirs) && refusal.getMessage().contains("'crm'"), refusal.getMessage());
+        }
+
+        @Test
+        @DisplayName("deploys when every named connection may be used")
+        void usableConnectionsDeploy() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
+            when(connections.idOfName("default", "crm")).thenReturn("id-crm");
+
+            assertDoesNotThrow(() -> sut.requireMayDeploy("agent", 1));
+            verify(guard).requireUseAccess("id-crm", "connection");
+        }
+
+        @Test
+        @DisplayName("is refused when the connections cannot be read or looked up")
+        void unverifiableConnectionsRefused() throws Exception {
+            IConnectionStore connections = mock(IConnectionStore.class);
+            sut.connectionStore = connections;
+            when(checker.referencedConnections("agent", 1)).thenThrow(new VaultGrantChecker.UnverifiableReferencesException("variable x"));
+            var unreadable = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+            assertTrue(unreadable.getClass().getSimpleName().contains("Forbidden"), unreadable.getClass().getName());
+
+            doReturn(Set.of(new ConnectionReference("default", "crm"))).when(checker).referencedConnections("agent", 1);
+            when(connections.idOfName("default", "crm")).thenThrow(new IResourceStore.ResourceStoreException("down"));
+            var lookup = assertThrows(RuntimeException.class, () -> sut.requireMayDeploy("agent", 1));
+            assertTrue(lookup.getClass().getSimpleName().contains("Forbidden"), lookup.getClass().getName());
+        }
+
+        @Test
         @DisplayName("is not checked for an administrator, or without enforcement")
         void exemptions() {
+            when(checker.referencedConnections("agent", 1)).thenReturn(Set.of(new ConnectionReference("default", "crm")));
             when(checker.referencedTenants("agent", 1)).thenReturn(Set.of(SpaceTenants.tenantFor(FINANCE)));
 
             when(guard.isAdmin()).thenReturn(true);

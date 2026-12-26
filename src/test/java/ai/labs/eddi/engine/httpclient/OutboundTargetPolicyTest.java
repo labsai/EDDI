@@ -9,9 +9,12 @@ import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -130,6 +133,8 @@ class OutboundTargetPolicyTest {
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("localhost"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("::1"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::1]"));
+            assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::1]:5432"));
+            assertThrows(IllegalArgumentException.class, () -> on().validateHost("[::ffff:7f00:1]:5432"));
             assertThrows(IllegalArgumentException.class, () -> on().validateHost("172.16.0.9:5432"));
             assertTrue(on().isPrivateHost("nowhere.example"), "an unresolvable host is 'cannot tell', which is a refusal");
         }
@@ -222,5 +227,54 @@ class OutboundTargetPolicyTest {
         assertEquals("fd00::1", OutboundTargetPolicy.bareHost("fd00::1"));
         assertNull(OutboundTargetPolicy.bareHost(""));
         assertNull(OutboundTargetPolicy.bareHost(null));
+    }
+
+    @ParameterizedTest(name = "protection {0}: {1}")
+    @CsvSource({"true,public.example", "true,private.example", "true,localhost", "true,allowed.example", "true,metadata.example",
+            "true,my_host.example", "true,[2001:db8::1]", "true,[::1]", "true,10.0.0.7", "true,169.254.169.254", "false,private.example",
+            "false,localhost", "false,metadata.example", "false,my_host.example", "false,169.254.169.254", "false,[::1]"})
+    @DisplayName("resolving a host for a client refuses and admits exactly what the host check does")
+    void resolveValidatedHostAgreesWithValidateHost(boolean protection, String host) throws Exception {
+        UrlValidationUtils.HostResolver resolver = name -> switch (name) {
+            case "public.example", "my_host.example" -> new InetAddress[]{InetAddress.getByAddress(name, new byte[]{93, (byte) 184, (byte) 216, 34})};
+            case "private.example", "allowed.example" -> new InetAddress[]{InetAddress.getByAddress(name, new byte[]{10, 0, 0, 7})};
+            case "metadata.example" ->
+                new InetAddress[]{InetAddress.getByAddress(name, new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})};
+            default -> InetAddress.getAllByName(name);
+        };
+        var policy = new OutboundTargetPolicy(protection, null, resolver, Set.of("allowed.example"));
+
+        boolean admitted;
+        try {
+            policy.validateHost(host);
+            admitted = true;
+        } catch (IllegalArgumentException refused) {
+            admitted = false;
+        }
+        if (admitted) {
+            assertFalse(policy.resolveValidatedHost(host).isEmpty(), host);
+        } else {
+            assertThrows(IllegalArgumentException.class, () -> policy.resolveValidatedHost(host), host);
+        }
+    }
+
+    @Test
+    @DisplayName("several ports of one host: a private answer needs every port allowed, metadata is refused for all, a public one passes")
+    void severalPorts() throws Exception {
+        UrlValidationUtils.HostResolver resolver = name -> new InetAddress[]{InetAddress.getByAddress(name, switch (name) {
+            case "public.example" -> new byte[]{93, (byte) 184, (byte) 216, 34};
+            case "metadata.example" -> new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254};
+            default -> new byte[]{10, 0, 0, 7};
+        })};
+        var policy = new OutboundTargetPolicy(true, null, resolver,
+                Set.of("db.example:27017", "db.example:27018", "whole.example", "metadata.example"));
+
+        assertEquals(1, policy.resolveValidatedHost("db.example", List.of(27017, 27018)).size());
+        assertThrows(IllegalArgumentException.class, () -> policy.resolveValidatedHost("db.example", List.of(27017, 27019)));
+        assertThrows(IllegalArgumentException.class, () -> policy.resolveValidatedHost("db.example", List.of()));
+        assertEquals(1, policy.resolveValidatedHost("whole.example", List.of()).size());
+        assertEquals(1, policy.resolveValidatedHost("whole.example", List.of(1, 2)).size());
+        assertEquals(1, policy.resolveValidatedHost("public.example", List.of(1, 2)).size());
+        assertThrows(IllegalArgumentException.class, () -> policy.resolveValidatedHost("metadata.example", List.of(27017)));
     }
 }

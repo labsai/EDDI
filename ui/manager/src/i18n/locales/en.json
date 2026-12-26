@@ -4222,7 +4222,10 @@
     "type": "Type",
     "unnamed": "Unnamed Channel",
     "version": "Version",
-    "duplicated": "Channel duplicated"
+    "duplicated": "Channel duplicated",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Correct the bot token and save again. A workspace ID (it starts with T) can be entered as well, but does not replace a working token."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Channel saved",
@@ -4825,6 +4828,7 @@
     "noDataFoundToast": "No data found for this user id — nothing was deleted.",
     "noDataFoundTitle": "No data found for this user id",
     "noDataFoundBody": "Nothing was deleted for \"{{userId}}\". Check the id for typos, then try again.",
+    "outstandingBody": "This data is still stored and will be removed later. Do not report the erasure as fulfilled until then. {{productName}} removes it by itself once what each entry names is done; you need not repeat the erasure.",
     "reviewTitle": "Documents still need review",
     "reviewBody": "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
     "reviewToast": "Erasure finished, but kept documents still need review.",

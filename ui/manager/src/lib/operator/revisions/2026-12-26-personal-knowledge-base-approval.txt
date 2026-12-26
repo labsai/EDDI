@@ -1,0 +1,2 @@
+Knows that a personal knowledge base (`audience: OWNER`) is searched only for an agent its
+owner has approved, and where the owner approves it.

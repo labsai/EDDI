@@ -381,10 +381,48 @@ class SlackThreadParticipationTest {
         verify(router).lockThreadTarget(eq("slack"), eq(CHANNEL), eq("930.1"), argThat(t -> GROUP.equals(t.getTargetId())));
     }
 
+    @ParameterizedTest(name = "stored under {0}")
+    @ValueSource(strings = {"slack:U0ALICE", "U0ALICE"})
+    @DisplayName("a discussion stored under its starter's older id goes on for that person, and for nobody else")
+    void replyByTheStarterStoredUnderAnOlderId(String storedOwner) throws Exception {
+        threadDiscussion("931.1", "gc-1");
+        when(groupService.readGroupConversation("gc-1")).thenReturn(startedBy(storedOwner));
+        when(router.resolveThreadTarget("slack", CHANNEL, "931.1")).thenReturn(lockedToGroup());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+
+        handler.handleEventAsync(id(), threadReplyBy("U0BOB", "931.1", "931.4", "nice one"), BOT, origin());
+        verify(groupService, after(700).never()).continueDiscussion(any(), any(), any());
+
+        handler.handleEventAsync(id(), threadReplyBy("U0ALICE", "931.1", "931.5", "and the budget?"), BOT, origin());
+        verify(groupService, timeout(2000)).continueDiscussion(eq("gc-1"), eq("and the budget?"), any());
+    }
+
+    @Test
+    @DisplayName("an older id continues nothing in a channel nobody owns, nor through a legacy connector")
+    void olderIdNeedsAnOwnedChannelAndAnIntegration() throws Exception {
+        threadDiscussion("932.1", "gc-1");
+        when(groupService.readGroupConversation(anyString())).thenReturn(startedBy("slack:U0ALICE"));
+        when(router.resolveThreadTarget("slack", CHANNEL, "932.1")).thenReturn(lockedToGroup());
+        handler.handleEventAsync(id(), threadReplyBy("U0ALICE", "932.1", "932.5", "and the budget?"), BOT, origin());
+        // Judged before the channel becomes owned below.
+        verify(groupService, after(700).never()).continueDiscussion(any(), any(), any());
+
+        // A legacy connector has no name its thread record could be bound to.
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .put(SlackEventHandler.threadDiscussionKey(null, GROUP, CHANNEL, "933.1"), "gc-2");
+        when(router.resolveThreadTarget("slack", CHANNEL, "933.1"))
+                .thenReturn(new ResolvedTarget(groupTarget(), null, null, "xoxb-a", SECRET));
+        handler.handleEventAsync(id(), threadReplyBy("U0ALICE", "933.1", "933.5", "and the budget?"), BOT, origin());
+
+        verify(groupService, after(700).never()).continueDiscussion(any(), any(), any());
+        verify(groupService).readGroupConversation("gc-1");
+        verify(groupService).readGroupConversation("gc-2");
+    }
+
     @ParameterizedTest(name = "team id {0}")
-    @NullSource
-    @ValueSource(strings = "T1")
-    @DisplayName("the id a discussion is started under is the id its starter's reply carries, with and without a team id")
+    @ValueSource(strings = {"T1", "T024BE7LD"})
+    @DisplayName("the id a discussion is started under is the id its starter's reply carries")
     void starterIsRecognised_withAndWithoutATeamId(String teamId) throws Exception {
         var origin = new SlackEventHandler.EventOrigin(teamId, null, SECRET);
         var storedOwner = new AtomicReference<String>();
@@ -635,12 +673,29 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a mapping written under the id without a workspace still counts in an owned channel, and its conversation continues")
+    void threadWithOnlyATeamlessMapping_isAnswered() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE"))
+                .thenReturn(new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-teamless"));
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("100.1"), anyString());
+        verify(conversationService).say(eq("conv-teamless"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("a mapping written before namespacing (raw Slack id) still counts, and is re-keyed rather than ignored")
     void threadWithOnlyALegacyMapping_isAnswered() throws Exception {
         String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
         when(userConversationStore.readUserConversation(intent, "U0ALICE"))
                 .thenReturn(new UserConversation(intent, "U0ALICE", Deployment.Environment.production, AGENT, "conv-1"));
         when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
 
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
 
@@ -653,6 +708,65 @@ class SlackThreadParticipationTest {
         verify(userConversationStore).createUserConversation(argThat(m -> intent.equals(m.getIntent())
                 && "slack:T1:U0ALICE".equals(m.getUserId()) && "conv-1".equals(m.getConversationId())));
         assertEquals(0.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"slack:U0ALICE", "U0ALICE"})
+    @DisplayName("an older mapping whose conversation ended: the reply is answered in a fresh conversation under the current id")
+    void olderMappingWithAnEndedConversation_isAnsweredAfresh(String olderId) throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        when(userConversationStore.readUserConversation(intent, olderId))
+                .thenReturn(new UserConversation(intent, olderId, Deployment.Environment.production, AGENT, "conv-ended"));
+        when(conversationService.getConversationState("conv-ended")).thenReturn(ConversationState.ENDED);
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, locked());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(conversationService, timeout(2000)).say(eq("conv-new"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).say(eq("conv-ended"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(userConversationStore).deleteUserConversationIfMatches(intent, ALICE, "conv-ended");
+        verify(userConversationStore).createUserConversation(argThat(m -> ALICE.equals(m.getUserId()) && "conv-new".equals(m.getConversationId())));
+    }
+
+    @Test
+    @DisplayName("an older mapping another app started is no participation: the reply is ignored, no lock, no conversation")
+    void olderMappingOfAnotherApp_doesNotCount() throws Exception {
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-other");
+        older.setChannelSigner("other-app");
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        when(router.threadRoute(eq("slack"), eq(CHANNEL), any())).thenReturn(locked());
+        when(router.signerKeyOf(any())).thenReturn("int-a");
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(userConversationStore, timeout(2000)).readUserConversation(intent, "slack:U0ALICE");
+        verify(router, after(500).never()).lockThreadTarget(any(), any(), any(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        assertEquals(1.0, meters.counter("eddi.slack.thread.replies.ignored").count());
+    }
+
+    @Test
+    @DisplayName("a legacy-only channel: an older mapping its own connector signed counts, and its conversation continues")
+    void legacyOnlyChannel_olderMappingOfItsConnectorCounts() throws Exception {
+        when(router.integrationFor("slack", CHANNEL)).thenReturn(null);
+        when(router.legacyTargetFor("slack", CHANNEL)).thenReturn(target());
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        var legacyRoute = new ResolvedTarget(target(), null, null, "xoxb-legacy", SECRET);
+        when(router.threadRoute(eq("slack"), eq(CHANNEL), any())).thenReturn(legacyRoute);
+        when(router.resolveThreadTarget("slack", CHANNEL, "100.1")).thenReturn(null, legacyRoute);
+        when(router.signerKeyOf(legacyRoute)).thenReturn("legacy:" + CHANNEL);
+        String intent = "channel:slack:" + CHANNEL + ":" + AGENT + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, AGENT, "conv-1");
+        older.setChannelSigner("legacy:" + CHANNEL);
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "continuing"), BOT, origin());
+
+        verify(conversationService, timeout(2000)).say(eq("conv-1"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
     }
 
     @Test
@@ -819,16 +933,16 @@ class SlackThreadParticipationTest {
     @DisplayName("the second and later ignored replies of a user in a thread read no mapping from the database")
     void repeatedIgnoredReplies_readTheDatabaseOnce() throws Exception {
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "first"), BOT, origin());
-        verify(userConversationStore, timeout(2000).times(3)).readUserConversation(anyString(), anyString());
+        verify(userConversationStore, timeout(2000).times(6)).readUserConversation(anyString(), anyString());
         waitFor(() -> caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE).size() == 1);
 
         handler.handleEventAsync(id(), threadReply("100.1", "100.6", "second"), BOT, origin());
         handler.handleEventAsync(id(), threadReply("100.1", "100.7", "third"), BOT, origin());
 
-        // Two reads per channel target (the namespaced id, then the raw id of a
-        // mapping written before namespacing) plus the follow-up mapping, for the
-        // first reply only.
-        verify(userConversationStore, after(700).times(3)).readUserConversation(anyString(), anyString());
+        // Three reads per channel target (the namespaced id, then the two older
+        // forms a mapping may have been written under: the raw id and the id without
+        // a workspace) and three for the follow-up mapping, for the first reply only.
+        verify(userConversationStore, after(700).times(6)).readUserConversation(anyString(), anyString());
         verify(router, times(3)).resolveThreadTarget("slack", CHANNEL, "100.1");
         assertEquals(3.0, meters.counter("eddi.slack.thread.replies.ignored").count());
         assertEquals("slack-thread-nonparticipants", SlackEventHandler.NON_PARTICIPATION_CACHE);
@@ -842,18 +956,19 @@ class SlackThreadParticipationTest {
                 .thenReturn(null);
 
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "first"), BOT, origin());
-        verify(userConversationStore, timeout(2000).times(2)).readUserConversation(anyString(), anyString());
+        verify(userConversationStore, timeout(2000).times(4)).readUserConversation(anyString(), anyString());
         handler.handleEventAsync(id(), threadReply("100.1", "100.6", "second"), BOT, origin());
 
-        // The second reply reads again: namespaced id, raw id, follow-up.
-        verify(userConversationStore, timeout(2000).times(5)).readUserConversation(anyString(), anyString());
+        // The second reply reads again: namespaced id, the two older forms, and the
+        // same of the follow-up.
+        verify(userConversationStore, timeout(2000).times(10)).readUserConversation(anyString(), anyString());
     }
 
     @Test
     @DisplayName("a user's non-participation is forgotten when a mapping for them in the thread is created")
     void newMappingForgetsNonParticipation() throws Exception {
         handler.handleEventAsync(id(), threadReply("100.1", "100.5", "first"), BOT, origin());
-        verify(userConversationStore, timeout(2000).times(3)).readUserConversation(anyString(), anyString());
+        verify(userConversationStore, timeout(2000).times(6)).readUserConversation(anyString(), anyString());
         waitFor(() -> caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE).size() == 1);
         var negatives = caches.get(SlackEventHandler.NON_PARTICIPATION_CACHE);
 
@@ -903,6 +1018,42 @@ class SlackThreadParticipationTest {
         verify(router, after(700).never()).resolveTarget(any(), any(), any());
         verify(router, never()).lockThreadTarget(any(), any(), any(), any());
         verify(conversationService, never()).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("a follow-up stored under an older id goes on for the same person when it records the app that started it, and moves to the current id")
+    void followUpMappingUnderAnOlderId_isContinued() throws Exception {
+        String intent = "channel:followup:" + CHANNEL + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, "agent-member", "conv-fu");
+        older.setChannelSigner("integration:int-a");
+        when(router.signerKeyOf(any())).thenReturn("integration:int-a");
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+        when(conversationService.getConversationState("conv-fu")).thenReturn(ConversationState.READY);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "and the risks?"), BOT, origin());
+
+        verify(conversationService, timeout(2000)).say(eq("conv-fu"), any(), any(), any(), any(), anyBoolean(), any());
+        verify(userConversationStore).createUserConversation(argThat(m -> ALICE.equals(m.getUserId()) && "conv-fu".equals(m.getConversationId())));
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest(name = "started by {0}")
+    @NullSource
+    @ValueSource(strings = "integration:int-b")
+    @DisplayName("a follow-up stored under an older id by another app, or by an app nobody recorded, is not continued")
+    void followUpMappingUnderAnOlderId_ofAnUnknownApp_isNotContinued(String startedBy) throws Exception {
+        String intent = "channel:followup:" + CHANNEL + ":100.1";
+        var older = new UserConversation(intent, "slack:U0ALICE", Deployment.Environment.production, "agent-member", "conv-fu");
+        older.setChannelSigner(startedBy);
+        when(router.signerKeyOf(any())).thenReturn("integration:int-a");
+        when(router.isChannelOwned("slack", CHANNEL)).thenReturn(true);
+        when(userConversationStore.readUserConversation(intent, "slack:U0ALICE")).thenReturn(older);
+
+        handler.handleEventAsync(id(), threadReply("100.1", "100.5", "and the risks?"), BOT, origin());
+
+        verify(conversationService, after(700).never()).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(userConversationStore, never()).createUserConversation(any());
     }
 
     @Test

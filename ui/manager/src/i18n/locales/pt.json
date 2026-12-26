@@ -4213,7 +4213,10 @@
     "type": "Tipo",
     "unnamed": "Canal sem nome",
     "version": "Versão",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: o Slack não confirmou nenhum workspace para o token do bot. Corrija o token do bot e salve novamente. O ID do workspace (começa com T) também pode ser informado, mas não substitui um token válido."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal salvo",
@@ -4823,6 +4826,7 @@
     "noDataFoundToast": "Nenhum dado encontrado para este ID de usuário – nada foi excluído.",
     "noDataFoundTitle": "Nenhum dado encontrado para este ID de usuário",
     "noDataFoundBody": "Nada foi excluído para \"{{userId}}\". Verifique se há erros de digitação no ID e tente novamente.",
+    "outstandingBody": "Estes dados ainda estão armazenados e serão removidos mais tarde. Não informe a exclusão como cumprida até lá. O {{productName}} os remove sozinho assim que for feito o que cada entrada indica; não é preciso repetir a exclusão.",
     "reviewTitle": "Há documentos por rever",
     "reviewBody": "Estes documentos foram mantidos e podem ainda conter dados deste utilizador. Reveja cada um antes de comunicar a eliminação como cumprida.",
     "reviewToast": "Eliminação concluída, mas os documentos mantidos ainda precisam de revisão.",

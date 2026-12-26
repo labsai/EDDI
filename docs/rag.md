@@ -211,6 +211,29 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `GET` | `/ragstore/rags/{id}/currentversion` | Current version number |
 | `POST` | `/ragstore/rags/{id}/currentversion` | `303` redirect to the latest version |
 
+**Who may save one, and what a delete leaves behind.** The server opens a knowledge base's vector store
+later — for ingestion runs, maintenance and its deletion — with no caller to ask. Two rules follow.
+
+- *Saving needs membership.* With workspaces enforced, creating, updating or duplicating a knowledge base that
+  names a space's secret or variable (`${vault:<tenant>/…}`, `${vars:<tenant>/…}`) needs membership of that
+  space (`403` otherwise, naming every space concerned). This is the rule ingestion and search already apply
+  when they run it. An administrator is exempt.
+- *A delete never connects where it may not.* A delete removes what the knowledge base's sources ingested, and
+  for a personal knowledge base everything it holds. When that is not permitted, the delete still completes,
+  opens nothing, and says so: the answer keeps its status and carries
+  `{"warnings": ["…"], "code": "VECTORS_LEFT_BEHIND"}`, naming the store, the table or collection and the
+  `kbId` tag of the entries that are left.
+
+| Why nothing was removed | What happens | Who acts |
+| --- | --- | --- |
+| The vault secret of the vector store is granted to particular agents only (`allowedAgents`), which does not cover knowledge-base work | The removal is put on record and retried by itself (at startup, every few minutes, on the next change). After a permanent delete or an erasure of a **personal** knowledge base the record covers everything in it, documents ingested directly included; after an erasure it holds a keyed token of the person, never their id. For a shared knowledge base it covers what its sources ingested: a delete never removes content ingested directly (`POST …/ingest`) from a shared one, so delete those entries in the store by their `kbId` tag | An administrator opens the grant (`allowedAgents ["*"]`); nothing is repeated. An erased or permanently deleted personal knowledge base is never used again: saving it, uploading and running a source are refused (`403`; an ingestion accepted just before the erasure ends with `REMOVAL_OWED`). Create a new knowledge base instead |
+| The caller is no member of a space whose secret the store uses (a knowledge base stored before the rule above, or shared with someone outside the space) | Schedules, ingestion state and uploaded files are removed; the store is not opened and **nothing retries**, because a retry has no caller to hold to the rule. Written to the server log (`ERROR`) and the audit ledger (`LEFT-BEHIND /ragstore/rags/{id}/vectors/…`). After a permanent delete of a **personal** knowledge base what is left is also on record, with a keyed token of the owner: a data erasure names it in `outstanding` until it is removed | After a permanent delete of a personal knowledge base, an administrator (or a member of the space who may delete it) repeats it: `DELETE /ragstore/rags/{id}?version=1&permanent=true` removes the vectors and drops the record, also when the entries were already deleted in the store. Otherwise a member of the space or an administrator deletes the entries in the store by hand |
+| The store cannot be reached | A permanent delete answers `503` and can be repeated, as before | Repeat when it is reachable |
+
+An update that removes a source from a stored knowledge base the caller may not open is refused (`403`) rather
+than saved with the source's content left behind; a member of the space or an administrator makes it. Removals
+already on record for a knowledge base saved before these rules are still retried without a caller.
+
 > **There is no retrieval endpoint for applications.** Agents retrieve from inside a conversation, through
 > the LLM task. `POST /ragstore/rags/{id}/search` runs the same retrieval for an editor who tests a
 > knowledge base: it needs EDIT on it and costs an embedding call. That also means `httpCallRag`
@@ -2217,6 +2240,8 @@ files in somebody else's drive are not read.
 - **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
   administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
   conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
+- **Only an agent its owner approved answers from it**, see
+  [below](#approving-an-agent-for-a-personal-knowledge-base).
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
   Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
   editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
@@ -2235,6 +2260,9 @@ files in somebody else's drive are not read.
   delete it (for a person who has left, say), without reading what it holds. Deleting removes its vectors. A
   permanent delete fails, and can be repeated, while the vector store or the file store cannot be reached. GDPR
   erasure of the owner removes the content and blanks every stored version; a failed one can be repeated.
+  Neither is held up by a permission that is missing: when the store's vault secret is not granted to
+  knowledge-base work, or the caller may not use it at all, the delete or erasure finishes without connecting
+  and reports what is left ([Configuration Management](#configuration-management)).
 - **Older servers** know neither `audience: "OWNER"` nor the folder scope of a SharePoint source, and ignore
   them: a 6.7 node on the same database answers **anybody** from a personal knowledge base that a workflow binds.
   Create personal knowledge bases and folder scopes only once every server runs this release, and remove or
@@ -2276,6 +2304,52 @@ Avoid it by letting running ingestions finish before the erasure.
 - the size of a real library's delta pages;
 - that the narrower grant breaks permission inheritance on the library, as Microsoft's selected
   permissions page says.
+
+##### Approving an agent for a personal knowledge base
+
+The agent decides what happens to the text it finds: which model reads it, and which tools are offered next to it.
+Whoever may edit the agent, or a workflow it runs, decides that. So the owner looks at an agent once and approves it.
+Until then the knowledge base is not searched, the model is told why, and everything else in the agent works.
+
+- **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
+  versions), whether each is approved, waiting, or changed since the last approval, what changed, and the models and
+  servers it names. *Approve* and *Take back* count from the next question on. Deploying an agent that uses your own
+  knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
+- **Over REST:**
+
+| Request | What it does | Who |
+| --- | --- | --- |
+| `GET /ragstore/rags/{id}/approvals` | The agents and the state of each, at most 50. With `?agentId=…&agentVersion=3` that version is among them even when it is neither current nor deployed, if you may open the agent and it uses the knowledge base | The owner, an administrator |
+| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then | The owner only |
+| `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
+
+- **You are not asked again for something that did not change.** An approval holds for every version of the agent whose
+  configuration, workflows and their configurations are the same: raising a version number, a new description, or a
+  change of the knowledge base itself needs no new approval. A changed prompt, model, address, tool, workflow step or
+  other knowledge base does. A deployment, its preflight and an agent save name a missing approval
+  `KNOWLEDGE_BASE_NEEDS_APPROVAL`.
+- **Prompt snippets and global variables are part of what you approve**, by what they hold at that moment. Wherever
+  the agent names one (`{snippets.tone}`, `{vars.model ?: 'small'}`, `${vars:url}`), its value is compared at every
+  question, and so are the values of the variables it names in turn, and a snippet that replaces a built-in
+  [counterweight](langchain.md#behavioral-counterweight) text. When one is changed, added or removed, you are asked again and
+  told which one (its name, never its value); once it holds the approved text again, the approval counts again. One
+  that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
+  or a server address is listed as the model or host it stands for.
+- **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
+  `{vars[context.x]}`, or everything a template is given: `{this}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
+  (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; one that names a configuration in
+  another form than `eddi://<type>/<store>/<kind>/<id>?version=<version>` (more than one version, or a workflow that is
+  not written as one); and one with a part that cannot be read. The length of a reference makes no difference. The answer
+  (`400`) names the configuration and says what to change.
+- **Within one question** the values the prompts were rendered with and the current ones both have to be approved
+  before anything is searched. A variable or snippet that is changed after that, while the same question is still being
+  answered, is noticed at the next question.
+- **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
+  change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
+  agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
+  Approve agents whose tools you would hand the documents to.
+- Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
+  GDPR erasure of its owner, and are in the owner's data export.
 
 ### Ingestion source endpoints
 

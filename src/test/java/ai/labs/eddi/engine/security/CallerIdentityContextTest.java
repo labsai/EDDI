@@ -53,6 +53,25 @@ class CallerIdentityContextTest {
     }
 
     @Test
+    @DisplayName("an identity whose credentials were withheld keeps that mark on the thread a turn is handed to")
+    void withheldMarkTravelsWithTheIdentity() throws Exception {
+        // A turn is queued as a callable and runs in this JVM, on the node that took
+        // the request (the cluster coordinator adds a lease, not a hop), so the
+        // identity object itself is what crosses threads.
+        var withheld = new CallerIdentity(null, "alice", "https://eddi.example:443").withoutCredentials();
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            Callable<Boolean> turn = context.withIdentity(withheld, (Callable<Boolean>) () -> context.current().credentialsWithheld());
+            assertEquals(Boolean.TRUE, pool.submit(turn).get());
+            Callable<Boolean> ordinary = context.withIdentity(new CallerIdentity(null, "alice", "https://eddi.example:443"),
+                    (Callable<Boolean>) () -> context.current().credentialsWithheld());
+            assertEquals(Boolean.FALSE, pool.submit(ordinary).get());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     @DisplayName("every identity wrapper carries the creating thread's org to the thread that runs it (plan §6.3)")
     void identityWrappersCarryTheOrg() throws Exception {
         var identity = new CallerIdentity("tok", "alice", "https://eddi.example:443");

@@ -111,6 +111,83 @@ public class ConnectionResolver {
     @Inject
     ConnectionsConfig connectionsConfig;
 
+    /**
+     * Decides whether the agent and workflow running on this thread may act with a
+     * person's own account. Field-injected for the same reason as
+     * {@link #resolutionPrincipalContext}; a resolver built without a container has
+     * none and judges no chain (the withheld-credentials rule below still holds).
+     */
+    @Inject
+    CallerTokenChainPolicy personalAccountPolicy;
+
+    /**
+     * The person whose own account a PER_USER call of this turn uses, when that is
+     * known for certain: the turn's bound user, authenticated as that user. Null
+     * otherwise, and for a CALLER_SUPPLIED credential, which belongs to whoever
+     * sent the request (on a resumed turn, the approver) and not to the turn's
+     * user.
+     */
+    private String ownAccountOf(Binding binding) {
+        if (binding != Binding.PER_USER || resolutionPrincipalContext == null) {
+            return null;
+        }
+        ResolutionPrincipal principal = resolutionPrincipalContext.current();
+        return principal != null && principal.isVerified() ? principal.userId() : null;
+    }
+
+    /**
+     * Refuses to act with a person's own account — a {@link Binding#PER_USER}
+     * connection, which holds each user's own grant, or a
+     * {@link Binding#CALLER_SUPPLIED} one — for an agent nobody vouched for.
+     * <p>
+     * The allowlist says where such a credential may go; it says nothing about
+     * where the answer goes next, which whoever assembled the agent decides. So the
+     * agent version and workflow version running on this thread must have been
+     * saved by an author role
+     * ({@link CallerTokenChainPolicy#requireAuthorAssembledForConnection}), the
+     * rule {@code ${caller:token}} is released under; and a turn that runs with the
+     * caller's credentials withheld (a member turn of a group nobody vouched for,
+     * an agent called from such an agent) uses none. Outside any agent — no chain
+     * bound — it is refused as well.
+     * <p>
+     * {@link Binding#SERVICE} connections are not judged, and nothing is judged
+     * with authorization disabled. Ingestion for a personal knowledge base reads
+     * its owner's account through {@link #resolveForIngestion}, which is no agent's
+     * call and does not come through here.
+     */
+    private void requireMaySpendPersonalAccount(ConnectionConfiguration connection) {
+        Binding binding = connection.getBinding();
+        if (binding != Binding.PER_USER && binding != Binding.CALLER_SUPPLIED) {
+            return;
+        }
+        if (!authorizationEnabled) {
+            return;
+        }
+        CallerIdentity caller = callerIdentityContext == null ? null : callerIdentityContext.current();
+        // A CALLER_SUPPLIED credential is gone from a withheld identity already, and
+        // its own refusal further down says so; a PER_USER grant is looked up by who
+        // the user is, so it has to be refused here.
+        if (binding == Binding.PER_USER
+                && (CallerIdentityContext.isCredentialsWithheld() || (caller != null && caller.credentialsWithheld()))) {
+            throw new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, "Connection '" + connection.getName()
+                    + "' was not used: this part of the conversation runs without people's own accounts, because it has not been "
+                    + "approved to act with them. An administrator can approve the agents and the group involved.");
+        }
+        if (personalAccountPolicy == null) {
+            return;
+        }
+        try {
+            personalAccountPolicy.requireAuthorAssembledForConnection(CallerIdentityContext.currentExecutingChain(), connection.getName(),
+                    ownAccountOf(binding));
+        } catch (CallerTokenChainPolicy.PersonalAccountRefusedException e) {
+            // Every refusal, not only the first of a cached verdict: the person is told
+            // one plain sentence, and this line is where an operator finds the reason.
+            LOGGER.infof("[PERSONAL-ACCOUNT] Connection '%s' was not used (%s): %s", LogSanitizer.sanitize(connection.getName()),
+                    CallerIdentityContext.currentExecutingChain(), LogSanitizer.sanitize(e.detail()));
+            throw new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, e.getMessage());
+        }
+    }
+
     @Inject
     public ConnectionResolver(ConnectionRegistry connectionRegistry, CredentialReferenceResolver credentialReferenceResolver,
             CallerIdentityContext callerIdentityContext, MeterRegistry meterRegistry, AccessTokenSupplier accessTokenSupplier,
@@ -346,6 +423,7 @@ public class ConnectionResolver {
         try {
             refuseMailbox(connection, "an HTTP header (httpcalls, MCP, A2A, ingestion)");
             requireTargetAllowed(connection, targetUrl);
+            requireMaySpendPersonalAccount(connection);
             requireCredentialsGranted(connection, expansion, access);
             ConnectionConfiguration minting = pinned ? pinClientCredential(connection, expansion) : connection;
             // An OAuth token is checked against the grant once more as it is acquired,
@@ -410,6 +488,7 @@ public class ConnectionResolver {
             refuseMailbox(connection, "a bare access token outside the email channel (for example the system mailer)");
             requireBareTokenAvailable(connection);
             requireTargetAllowed(connection, targetUrl);
+            requireMaySpendPersonalAccount(connection);
             requireCredentialsGranted(connection, access);
             String accessToken = acquireToken(connection, resolvePrincipal(connection, principalOverride), access);
             if (accessToken == null || accessToken.isBlank()) {

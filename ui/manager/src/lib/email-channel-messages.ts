@@ -251,6 +251,11 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
 /** The translated text of one `X-Eddi-Warnings` code; an unknown code is shown as it is. */
 export function channelWarningMessage(code: string, t: TFunction): string {
   switch (code) {
+    case "slack-workspace-unconfirmed":
+      return t(
+        "channels.warning.slackWorkspaceUnconfirmed",
+        "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Enter the workspace ID (it starts with T) or correct the token, and save again.",
+      );
     case "email.open-trigger":
       return t(
         "emailChannel.warning.openTrigger",

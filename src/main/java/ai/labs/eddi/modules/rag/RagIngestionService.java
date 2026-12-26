@@ -310,6 +310,9 @@ public class RagIngestionService {
             // configured size — and before a single document is embedded: a knowledge
             // base whose embedding model changed would otherwise add new vectors next to
             // the old ones.
+            // The store's grant first: the vector-space check may read the store's
+            // catalogue, with the store's credential and no grant check of its own.
+            embeddingStoreFactory.requireGranted(ragConfig, KNOWLEDGE_BASE_INGESTION);
             if (vectorSpaceGuard != null) {
                 // Not recorded yet for a knowledge base with no record: the embedding
                 // may still fail. The writer records it once the provider has answered.
@@ -1067,6 +1070,18 @@ public class RagIngestionService {
                 throw new IllegalArgumentException("A document scope needs the root's owner key");
             }
         }
+    }
+
+    /**
+     * The grant check of the knowledge base's vector store for {@code access},
+     * without opening anything: for a caller that is about to ask something that
+     * may read the store's catalogue (the vector-space check) before it searches.
+     *
+     * @throws SecretResolver.SecretNotGrantedException
+     *             when a referenced secret is not granted to {@code access}
+     */
+    public void requireStoreGranted(RagConfiguration ragConfig, SecretAccess access) {
+        embeddingStoreFactory.requireGranted(ragConfig, access);
     }
 
     /**

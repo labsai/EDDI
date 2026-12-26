@@ -6,6 +6,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { OperatorActivation } from "../operator-activation";
 import { extractVaultKeyName } from "@/lib/operator/vault-ref";
 import { defaultOperatorConfig } from "@/lib/api/operator";
+import { seedConfig } from "@/lib/operator/operator-instructions";
 import { LLM_PROVIDERS } from "@eddi/app-kit/lib/api/agent-setup";
 
 const authState = { method: "none" as "none" | "keycloak" };
@@ -548,7 +549,7 @@ describe("OperatorActivation", () => {
       // "Body." literal — the "untouched, so swap it" comparison this test
       // exercises only ever matches a real default, never a fixture stub.
       await toReviewStep({
-        initial: { ...defaultOperatorConfig(), agentId: "op-1", version: 1 },
+        initial: { ...seedConfig(null), agentId: "op-1", version: 1 },
       });
 
       const promptBody = () => (screen.getByTestId("operator-prompt-body") as HTMLTextAreaElement).value;

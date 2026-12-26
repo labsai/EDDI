@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -94,6 +95,7 @@ public class CallerTokenChainStartupCheck {
             try {
                 check();
                 checkGroups();
+                checkPersonalAccounts();
             } catch (RuntimeException e) {
                 LOGGER.debugf(e, "[CALLER-TOKEN] Could not check which agents release ${caller:token}: %s", e.getMessage());
             }
@@ -218,6 +220,83 @@ public class CallerTokenChainStartupCheck {
         // that never ran; and an agent that could not be read is not silently "fine".
         LOGGER.infof("[CALLER-TOKEN] Checked %d agent(s) for ${caller:token} chains: %d will not release the token, %d could not be "
                 + "read.", counts[0], affected.size(), counts[1]);
+        return affected;
+    }
+
+    /**
+     * Which of an agent's connections carry people's own accounts, and whether the
+     * version may use them. Field-injected so the constructor keeps its shape; null
+     * in a check built by hand, where this sweep is skipped.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    /**
+     * Logs the agents that name a {@code PER_USER} or {@code CALLER_SUPPLIED}
+     * connection in a version no author approved, and returns them as
+     * {@code "name (id vN): connections"} — so an administrator sees after an
+     * upgrade which agents stopped using people's linked accounts, with the call
+     * that approves each, before a user finds out in a chat. The current version of
+     * each agent, as in {@link #check()}.
+     */
+    List<String> checkPersonalAccounts() {
+        if (personalAccountAgents == null) {
+            return List.of();
+        }
+        List<String> affected = new ArrayList<>();
+        int[] counts = new int[2]; // checked, unreadable
+        for (int page = 0; page < MAX_PAGES; page++) {
+            List<DocumentDescriptor> batch;
+            try {
+                batch = descriptorStore.readDescriptors(AGENT_TYPE, "", page, BATCH_SIZE, false);
+            } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException e) {
+                LOGGER.warnf("[PERSONAL-ACCOUNT] Could not list agents to check which ones use people's own accounts: %s",
+                        sanitize(e.getMessage()));
+                break;
+            }
+            if (batch == null || batch.isEmpty()) {
+                break;
+            }
+            for (DocumentDescriptor descriptor : batch) {
+                var resourceId = descriptor == null || descriptor.getResource() == null
+                        ? null
+                        : RestUtilities.extractResourceId(descriptor.getResource());
+                if (resourceId == null || resourceId.getId() == null) {
+                    continue;
+                }
+                counts[0]++;
+                try {
+                    IResourceStore.IResourceId current = agentStore.getCurrentResourceId(resourceId.getId());
+                    PersonalAccountAgents.Assessment assessment = personalAccountAgents.assess(current.getId(), current.getVersion());
+                    if (assessment.needsApproval()) {
+                        String name = descriptor.getName() == null || descriptor.getName().isBlank() ? "(unnamed)" : descriptor.getName();
+                        affected.add(sanitize(name) + " (" + current.getId() + " v" + current.getVersion() + "): "
+                                + sanitize(String.join(", ", assessment.connections())));
+                    }
+                } catch (Exception e) {
+                    counts[1]++;
+                    LOGGER.debugf("[PERSONAL-ACCOUNT] Could not check agent %s: %s", sanitize(resourceId.getId()), sanitize(e.getMessage()));
+                }
+            }
+            if (batch.size() < BATCH_SIZE) {
+                break;
+            }
+        }
+        if (!affected.isEmpty()) {
+            List<String> named = affected.size() > MAX_NAMED ? affected.subList(0, MAX_NAMED) : affected;
+            String more = affected.size() > MAX_NAMED ? " and " + (affected.size() - MAX_NAMED) + " more" : "";
+            LOGGER.warnf("[PERSONAL-ACCOUNT] %d agent(s) name a connection that carries people's own accounts (PER_USER or "
+                    + "CALLER_SUPPLIED) in a version no administrator approved. A PER_USER connection then works only for the person who "
+                    + "saved the agent and its workflows; for everybody else calls with it are refused and their linked accounts are "
+                    + "NOT used. A CALLER_SUPPLIED connection is refused for everybody. Affected agents (current version only), each with the connections "
+                    + "concerned: %s%s. An administrator who has checked what an agent runs — every call, and where each one sends "
+                    + "its data — approves it with POST /agentstore/agents/{agentId}/personal-accounts/approval?version={version} and "
+                    + "deploys the approved version; GET /agentstore/agents/{agentId}/personal-accounts?version={version} shows what "
+                    + "the approval vouches for (docs/connections.md#who-may-build-agents-that-use-them).", affected.size(),
+                    String.join(" | ", named), more);
+        }
+        LOGGER.infof("[PERSONAL-ACCOUNT] Checked %d agent(s) for personal-account connections: %d need an administrator's approval, "
+                + "%d could not be read.", counts[0], affected.size(), counts[1]);
         return affected;
     }
 

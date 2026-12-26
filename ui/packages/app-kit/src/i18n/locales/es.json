@@ -1563,5 +1563,21 @@
       "busy": "El archivo no se puede guardar ahora. Si el agente sigue respondiendo, espere a que termine e inténtelo de nuevo.",
       "tryLater": "La biblioteca de documentos no responde ahora. Inténtelo de nuevo en un momento."
     }
+  },
+  "personalAccounts": {
+    "title": "Este agente actúa con las cuentas propias de las personas",
+    "loadFailed": "No se pudo cargar la pregunta de aprobación, así que se canceló el despliegue. Recargue la página e inténtelo de nuevo.",
+    "requestText": "Por favor, apruebe el agente «{{agent}}» ({{agentId}}, versión {{version}}) para que actúe con las cuentas propias de las personas. Usa estas conexiones: {{connections}}. Ábralo en el Manager y despliéguelo, o llame a POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}. {{link}}",
+    "approved": "«{{agent}}» está aprobado como versión {{version}}. Actuará con las cuentas propias de las personas en cuanto se despliegue esa versión.",
+    "deployApproved": "Desplegar la versión aprobada",
+    "intro": "«{{agent}}» usa conexiones que llevan la cuenta de quien conversa con él. Hasta que un administrador apruebe esta versión, una cuenta vinculada solo se usa para la persona que guardó el agente y sus flujos de trabajo, para que pueda construirse y probarse. Para todos los demás, y para las credenciales que entrega quien llama, esas llamadas se rechazan, porque quien construye un agente decide adónde van las respuestas.",
+    "vouchTitle": "Al aprobar, usted responde de todo lo que este agente ejecuta:",
+    "whatTitle": "Lo que comprobará un administrador:",
+    "connections": "Conexiones con las cuentas propias de las personas:",
+    "unapprovedParts": "Partes que nadie con un rol de autor ha guardado:",
+    "signInToken": "Este agente también reenvía el token de inicio de sesión de quien conversa con él. La misma aprobación libera ese token, así que compruebe adónde lo envía cada una de esas llamadas.",
+    "nonAdmin": "Solo un administrador puede aprobar esto. Pídaselo a uno y luego despliegue la versión aprobada. Puede desplegarlo ya para sus propias pruebas.",
+    "deployUnapproved": "Desplegar sin aprobación",
+    "approve": "Aprobar esta versión"
   }
 }

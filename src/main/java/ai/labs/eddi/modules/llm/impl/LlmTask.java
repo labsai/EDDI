@@ -784,7 +784,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Vector store RAG: retrieve from knowledge bases in the workflow
         if (spendRefusal == null && userInput != null) {
             try {
-                String ragContext = capRagContext(ragContextProvider.retrieveContext(memory, task, userInput), maxRagContextChars,
+                String ragContext = capRagContext(ragContextProvider.retrieveContext(memory, task, userInput, templateDataObjects),
+                        maxRagContextChars,
                         "vector RAG for task '" + taskId + "'");
                 if (ragContext != null) {
                     if (!retrievedContext.isEmpty()) {

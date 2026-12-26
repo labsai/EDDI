@@ -1,0 +1,3 @@
+# Lines of the default operator instructions that revision note 2026-12-26-personal-knowledge-base-approval added. Generated; see history.txt.
+565c5156
+b3f4393a

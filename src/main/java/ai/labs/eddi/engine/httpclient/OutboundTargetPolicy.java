@@ -13,7 +13,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -188,6 +190,57 @@ public class OutboundTargetPolicy {
         if (isPrivateHost(bare)) {
             throw new IllegalArgumentException("Host resolves to a private/internal address, which " + CONFIG_KEY + "=true refuses: " + bare);
         }
+    }
+
+    /**
+     * {@link #validateHost(String)} for a client that takes its addresses from
+     * here: the name is looked up once, every address of the answer is held to the
+     * rule, and exactly those addresses are returned. A client that connects to
+     * what this returns therefore cannot reach an address that was not judged,
+     * whatever a second lookup of the same name would answer.
+     *
+     * @return the addresses of {@code host}, all of them permitted
+     * @throws UnknownHostException
+     *             when the name does not resolve
+     * @throws IllegalArgumentException
+     *             when the name, or any one of its addresses, is the metadata
+     *             service or (flag on, not allow-listed) a private address
+     */
+    public List<InetAddress> resolveValidatedHost(String host) throws UnknownHostException {
+        return resolveValidatedHost(host, List.of(portOf(host)));
+    }
+
+    /**
+     * {@link #resolveValidatedHost(String)} for a client that dials several ports
+     * of one host: still one lookup, and the one answer is held to the rule for
+     * every port. A private address is permitted only when the host, or each of
+     * these ports of it, is allow-listed.
+     *
+     * @param host
+     *            the host; a port in it is ignored
+     * @param ports
+     *            the ports the client dials; empty when none is known, and then
+     *            only an allowance for the whole host counts
+     */
+    public List<InetAddress> resolveValidatedHost(String host, Collection<Integer> ports) throws UnknownHostException {
+        String bare = bareHost(host);
+        if (bare == null) {
+            throw new UnknownHostException("no host");
+        }
+        InetAddress[] resolved = hostResolver.resolveAll(bare);
+        // The metadata rule, by name and for each address of this one answer.
+        UrlValidationUtils.rejectCloudMetadataTarget("http://" + bracketed(bare) + "/", name -> resolved);
+        boolean allowListed = ports.isEmpty() ? isAllowListedHost(bare, -1) : ports.stream().allMatch(port -> isAllowListedHost(bare, port));
+        if (ssrfProtectionEnabled && !allowListed) {
+            boolean refused = UrlValidationUtils.isBlockedHostname(bare.toLowerCase(Locale.ROOT));
+            for (InetAddress address : resolved) {
+                refused |= UrlValidationUtils.isPrivateAddress(address);
+            }
+            if (refused) {
+                throw new IllegalArgumentException("Host resolves to a private/internal address, which " + CONFIG_KEY + "=true refuses: " + bare);
+            }
+        }
+        return List.of(resolved);
     }
 
     /**
