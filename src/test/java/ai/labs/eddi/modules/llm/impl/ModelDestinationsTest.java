@@ -208,7 +208,7 @@ class ModelDestinationsTest {
                       {"type": "anthropic", "parameters": {"modelName": "other"}}],
                     "judgeModel": {"type": "mistral", "parameters": {"modelName": "judge"}}},
                   "conversationSummary": {"enabled": true, "llmProvider": "anthropic", "llmModel": "summary"},
-                  "toolResponseLimits": {"summarizerModel": "short"},
+                  "toolResponseLimits": {"truncationStrategy": "summarize", "summarizerModel": "short"},
                   "inputGuardrails": [{"type": "regex", "parameters": {"expr": "x"}}],
                   "outputGuardrails": [{"type": "judge", "parameters": {"provider": "ollama", "model": "guard", "baseUrl": "http://guard:11434"}}],
                   "documents": {"bridge": {"images": {"type": "gemini", "parameters": {"modelName": "images"}},
@@ -223,6 +223,7 @@ class ModelDestinationsTest {
         var inherits = JSON.readValue("""
                 {"tasks": [{"type": "openai", "parameters": {"modelName": "main", "baseUrl": "https://main.example.com"},
                   "modelCascade": {"enabled": false, "steps": [{"type": "anthropic"}]},
+                  "toolResponseLimits": {"summarizerModel": "not used"},
                   "conversationSummary": {"enabled": true, "llmModel": "summary"}}]}
                 """, LlmConfiguration.class);
         assertEquals(List.of("openai main main.example.com", "openai summary main.example.com"), shown(destinations.of(inherits)));

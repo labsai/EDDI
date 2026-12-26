@@ -119,7 +119,8 @@ public class ModelDestinations {
                     LlmTask.inheritedSummaryParameters(parameters, type, effective.getLlmProvider(), new ArrayList<>()),
                     effective.getLlmModel(), found);
         }
-        if (task.getToolResponseLimits() != null && !isBlank(task.getToolResponseLimits().getSummarizerModel())) {
+        if (task.getToolResponseLimits() != null && "summarize".equalsIgnoreCase(task.getToolResponseLimits().getTruncationStrategy())
+                && !isBlank(task.getToolResponseLimits().getSummarizerModel())) {
             add(type, parameters, task.getToolResponseLimits().getSummarizerModel(), found);
         }
         addGuardrails(task.getInputGuardrails(), found);
