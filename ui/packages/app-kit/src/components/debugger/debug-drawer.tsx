@@ -1,11 +1,7 @@
-import { useCallback, useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useDebugStore, type DebugTab } from "../../hooks/use-debug-events";
-import { PipelineTrace } from "./pipeline-trace";
-import { CostDashboard } from "./cost-dashboard";
-import { MemoryInspector } from "./memory-inspector";
-import { LiveLogViewer } from "./live-log-viewer";
-import { PromptViewer } from "./prompt-viewer";
+import { ErrorBoundary } from "../ui/error-boundary";
 import { cn } from "../../lib/utils";
 import {
   Coins,
@@ -16,6 +12,13 @@ import {
   ChevronDown,
   Workflow,
 } from "lucide-react";
+
+// The drawer is on every page with a chat; what it shows is loaded when it is opened.
+const PipelineTrace = lazy(() => import("./pipeline-trace").then((m) => ({ default: m.PipelineTrace })));
+const CostDashboard = lazy(() => import("./cost-dashboard").then((m) => ({ default: m.CostDashboard })));
+const MemoryInspector = lazy(() => import("./memory-inspector").then((m) => ({ default: m.MemoryInspector })));
+const LiveLogViewer = lazy(() => import("./live-log-viewer").then((m) => ({ default: m.LiveLogViewer })));
+const PromptViewer = lazy(() => import("./prompt-viewer").then((m) => ({ default: m.PromptViewer })));
 
 // ==================== Tab Configuration ====================
 
@@ -154,21 +157,31 @@ export function DebugDrawer({ conversationId, agentId }: DebugDrawerProps) {
             className="overflow-y-auto"
             style={{ maxHeight: "40vh" }}
           >
-            {activeTab === "pipeline" && (
-              <PipelineTrace conversationId={conversationId} />
-            )}
-            {activeTab === "costs" && (
-              <CostDashboard conversationId={conversationId} isActive />
-            )}
-            {activeTab === "memory" && (
-              <MemoryInspector conversationId={conversationId} />
-            )}
-            {activeTab === "logs" && (
-              <LiveLogViewer agentId={agentId} conversationId={conversationId} />
-            )}
-            {activeTab === "prompt" && (
-              <PromptViewer conversationId={conversationId} />
-            )}
+            <ErrorBoundary resetKey={activeTab}>
+              <Suspense
+                fallback={
+                  <p className="p-3 text-xs text-muted-foreground" role="status">
+                    {t("common.loading", "Loading...")}
+                  </p>
+                }
+              >
+                {activeTab === "pipeline" && (
+                  <PipelineTrace conversationId={conversationId} />
+                )}
+                {activeTab === "costs" && (
+                  <CostDashboard conversationId={conversationId} isActive />
+                )}
+                {activeTab === "memory" && (
+                  <MemoryInspector conversationId={conversationId} />
+                )}
+                {activeTab === "logs" && (
+                  <LiveLogViewer agentId={agentId} conversationId={conversationId} />
+                )}
+                {activeTab === "prompt" && (
+                  <PromptViewer conversationId={conversationId} />
+                )}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </div>
       )}
