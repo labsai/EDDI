@@ -37,7 +37,7 @@
 - `eddi.datastore.externalJdbcUsername` and `externalJdbcPassword` go through `eddi.propertyValue`, the helper that the in-chart PostgreSQL and NATS logins already use. A backslash or `${` in them now reaches EDDI as written. Both stay required.
 - The helper now also writes U+0085, U+2028, U+2029 and a blank or tab at the end of a login as `\uXXXX`, for the in-chart logins too. YAML reads the first three as line breaks, and the last got lost in the render.
 - `values.yaml` says to put these logins in quotes, because YAML reads an unquoted `12345678` as a number.
-- Images up to 6.7.1 still change a value that holds `$$` or `\$`, or a backslash together with `${`; the helper's comment has the details.
+- Images up to 6.7.1, the chart's default among them, still change a login that holds `$$` or `\$`, or a backslash together with `${`. `values.yaml` says so: with such an image, use another password or supply the properties file in `eddi.existingSecret`.
 - `eddi.vaultMasterKey` is rendered as before, because escaping it would change the effective key of existing installs. `values.yaml` now says to percent-encode special characters in `externalConnectionString`.
 - The chart lint in CI renders an external login with special characters.
 
@@ -54,7 +54,7 @@
 ### What changed
 
 - An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens` that holds no other credential word. They were shown as `<REDACTED>`.
-- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`), a `…Url` too, because such addresses often carry a login or a signature, and so does one with letters outside ASCII. Values that look like a secret by themselves stay masked under any name.
+- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`), a `…Url` too, because such addresses often carry a login or a signature, and so does one with letters outside ASCII or with a second credential word (`passwordForTokenAddress`). Values that look like a secret by themselves stay masked under any name.
 - This holds in every approval view, because all of them show the same copy, and in the redacted JSON bodies of API calls. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
 - `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
 - See [pauseDetails shape](../hitl.md#pausedetails-shape).

@@ -137,6 +137,9 @@ eddi:
     # JDBC URL: that value is an address and is rendered into the ConfigMap.
     # Write them plain, as PostgreSQL has them: the chart does the escaping. Put
     # them in quotes: YAML reads an unquoted 12345678 as a number and changes it.
+    # Images up to 6.7.1 still change a login that holds "$$" or "\$", or a
+    # backslash together with "${". With such an image, use another password, or
+    # write the properties file for it yourself in eddi.existingSecret.
     externalJdbcUsername: ""
     externalJdbcPassword: ""
 

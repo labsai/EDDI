@@ -151,6 +151,7 @@ class JsonArgumentRedactorTest {
             "tokenValue", "secretString", "secret_key", "passwordHash", "secret_id", "access_token_old", "password:", "Authorization",
             "passwordAdmin", "tokenForGithub", "secretOfTheHouse", "tokenNamePassword", "secretaryToken", "tokenAddressKey",
             "tokenUrl", "secretUrl", "authorizationUrl", "authorization_url", "tokenAddressUrl", "context_secret_tokens", "maxPasswordTokens",
+            "passwordForTokenAddress", "secretTokenName", "tokenNameSecretType", "passphraseTokenName", "privateKeyTokenAddress",
             "tokenGr\u00f6\u00dfe", "token\u540d", "\u00fctokenAddress"})
     @DisplayName("a name with a credential word masks its value unless it clearly says that it is about something else")
     void credentialNamesStayMasked(String name) {

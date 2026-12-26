@@ -78,13 +78,17 @@ public final class JsonArgumentRedactor {
     private static final List<String> CREDENTIAL_WORDS = List.of("apikey", "token", "secret", "password", "authorization");
 
     /**
-     * What follows the last such word when the name is about something other than
+     * What follows the first such word when the name is about something other than
      * the credential: a token's address, a secret's name. A closed list, so that a
-     * name nobody thought of masks its value.
+     * name nobody thought of masks its value, and so does a second credential word.
      */
     private static final Pattern ABOUT_SOMETHING_ELSE = Pattern.compile("s?(?:address|contract|symbol|standard|network|chain|decimal|amount|"
             + "balance|supply|holder|owner|name|type|kind|count|limit|budget|usage|price|cost|length|policy|expiry|expiration|izer|less|ary|"
             + "aries)s?+(?:address|name|type|symbol|count|limit|amount|\\d)*+");
+
+    /** Before a credential word, it names a credential of its own. */
+    private static final Pattern OTHER_CREDENTIAL = Pattern
+            .compile("passwd|passphrase|passcode|credential|privatekey|accesskey|signingkey|encryptionkey|bearer");
 
     private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
 
@@ -189,21 +193,28 @@ public final class JsonArgumentRedactor {
 
     /**
      * Whether {@code value} is a credential because of its name: the name holds a
-     * credential word, and what follows the last one does not say that it is about
+     * credential word, and what follows the first one does not say that it is about
      * something else. {@code tokenAddress} and {@code passwordless} are, although
      * {@link SecretRedactionFilter#isCredentialFieldName} takes them too.
      */
     private static boolean holdsCredential(String name, JsonNode value) {
         String plain = withoutSeparators(name);
+        int first = plain.length();
         int end = -1;
         for (String word : CREDENTIAL_WORDS) {
-            int start = plain.lastIndexOf(word);
-            end = start < 0 ? end : Math.max(end, start + word.length());
+            int start = plain.indexOf(word);
+            if (start >= 0 && start < first) {
+                first = start;
+                end = start + word.length();
+            }
         }
-        if (end >= 0 && !name.chars().allMatch(c -> c < 0x80)) {
-            return true; // the words around the credential cannot be read for sure
+        if (end < 0) {
+            return false;
         }
-        return end >= 0 && !ABOUT_SOMETHING_ELSE.matcher(plain.substring(end)).matches()
+        if (!name.chars().allMatch(c -> c < 0x80) || OTHER_CREDENTIAL.matcher(plain).find()) {
+            return true; // not to be read for sure, or a credential whatever else it says
+        }
+        return !ABOUT_SOMETHING_ELSE.matcher(plain.substring(end)).matches()
                 && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
     }
 

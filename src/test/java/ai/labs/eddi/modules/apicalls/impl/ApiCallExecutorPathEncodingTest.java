@@ -263,6 +263,8 @@ class ApiCallExecutorPathEncodingTest {
         assertEquals("/a/x/1", sentTo(branches, Map.of("id", "1", "up", false)).getRawPath());
         assertEquals("/a/..;v/b", sentTo("/a/..;{id}/b", Map.of("id", "v")).getRawPath());
         assertEquals("/a/%2e%2E/1", sentTo("/a/%2e%2E/{id}", Map.of("id", "1")).getRawPath());
+        assertEquals("/a/../1", sentTo("/a/{|..|}/{id}", Map.of("id", "1")).getRawPath());
+        assertEquals("/a/../../1", sentTo("/a/{#for x in xs}../{/for}{id}", Map.of("id", "1", "xs", List.of("p", "q"))).getRawPath());
     }
 
     @Test
@@ -274,6 +276,8 @@ class ApiCallExecutorPathEncodingTest {
         refused("/a/..;{id}/b", Map.of("id", "x/.."));
         // the author's dots, but the segment reads '..' only because of the value
         refused("/a/..{id}/b", Map.of("id", ""));
+        refused("/a/{|..|}/{id}/b", Map.of("id", ".."));
+        refused("/a/{#for x in xs}../{x}/{/for}b", Map.of("xs", List.of("p", "..")));
         // a default inside the expression counts as its value
         refused("/a/{id ?: '..'}/b", Map.of());
         verifyNoInteractions(httpClient);
@@ -313,6 +317,9 @@ class ApiCallExecutorPathEncodingTest {
         assertTrue(message.contains("'..'"), message);
         assertTrue(message.contains("name or id"), message);
         assertFalse(message.contains("s3cr3t-value"), message);
+
+        message = refused("/agents/{#if up}x/{/if}{id}?q={other}#{part}", Map.of("id", "..", "up", false, "other", "1", "part", "2")).getMessage();
+        assertTrue(message.contains("({id})"), message);
     }
 
     @Test

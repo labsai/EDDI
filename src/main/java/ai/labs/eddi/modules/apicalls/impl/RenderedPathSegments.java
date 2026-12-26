@@ -46,13 +46,15 @@ final class RenderedPathSegments {
     /**
      * {@code template} with the author's dots and the edges of expressions marked.
      * Text inside braces is left alone, so a dot an expression writes itself
-     * ({@code {a ?: '..'}}) counts as a value's.
+     * ({@code {a ?: '..'}}) counts as a value's. An unparsed block
+     * (<code>{|..|}</code>) is the author's text.
      */
     static String mark(String template) {
         var out = new StringBuilder(template.length() + 16);
         int depth = 0;
         char quote = 0;
         boolean expression = false;
+        boolean unparsed = false;
         for (int i = 0; i < template.length(); i++) {
             char c = template.charAt(i);
             if (depth > 0) {
@@ -66,7 +68,15 @@ final class RenderedPathSegments {
                 } else if (c == '}' && --depth == 0 && expression) {
                     out.append(EDGE);
                 }
-            } else if (c == '{') {
+            } else if (unparsed && template.startsWith("|}", i)) {
+                out.append("|}");
+                unparsed = false;
+                i++;
+            } else if (!unparsed && template.startsWith("{|", i) && (i == 0 || template.charAt(i - 1) != '\\')) {
+                out.append("{|");
+                unparsed = true;
+                i++;
+            } else if (c == '{' && !unparsed) {
                 char before = i == 0 ? 0 : template.charAt(i - 1);
                 char next = i + 1 < template.length() ? template.charAt(i + 1) : 0;
                 expression = before != '$' && before != '\\' && "#/!".indexOf(next) < 0;
@@ -120,7 +130,20 @@ final class RenderedPathSegments {
     /** The plain placeholders in the path of the URL template, as written. */
     static Set<String> placeholders(String template) {
         Set<String> names = new LinkedHashSet<>();
-        Matcher matcher = PLACEHOLDER.matcher(pathOf(template));
+        // '?' and '#' inside braces belong to the template: {#if a}, {a ?: 'b'}
+        int start = Math.max(0, ApiCallExecutor.authorityEnd(template));
+        int end = start;
+        for (int depth = 0; end < template.length(); end++) {
+            char c = template.charAt(end);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}' && depth > 0) {
+                depth--;
+            } else if (depth == 0 && (c == '?' || c == '#')) {
+                break;
+            }
+        }
+        Matcher matcher = PLACEHOLDER.matcher(template.substring(start, end));
         while (matcher.find()) {
             names.add(matcher.group());
         }
