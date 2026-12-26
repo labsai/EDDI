@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.rag.approvals;
 
+import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -68,7 +69,8 @@ class NamedValueReferencesTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "Declare your vars and snippets.", "{\"vars\": {\"a\": 1}}", "{context.vars}", "{properties.my_vars}",
             "{memory.current.output}", "{#if context.a}vars{/if}", "{context.a ? 'vars' : 'none'}", "${vault:key}", "function() { vars = 1; }",
-            "{ vars.x", "{! uses vars !}"})
+            "{ vars.x", "{! uses vars !}", "{this.context.a}", "{this['context'].a}", "{get('context').a}", "{#if a or b}x{/if}",
+            "{context.values}", "{#let values=context.a}{/let}", "Is this {context.a} of values?"})
     void none(String text) {
         assertEquals("", namesIn(text), text);
         assertFalse(NamedValueReferences.in(text).unnamed(), text);
@@ -107,5 +109,29 @@ class NamedValueReferencesTest {
     @Timeout(20)
     void aLongTextOfBracesEnds() {
         assertTrue(NamedValueReferences.in("{a".repeat(100_000) + " vars}").unnamed());
+    }
+
+    @ParameterizedTest
+    @DisplayName("whatever a render shows of a snippet or a variable is found in the text")
+    @ValueSource(strings = {"{vars.a}", "{vars.a.raw}", "{vars.a ?: 'x'}", "{vars.a??}", "{vars.a.or('x')}", "{vars['a']}", "{vars.get('a')}",
+            "{this.vars.a}", "{this['vars']['a']}", "{this.get('vars').a}", "{get('vars').a}", "{data:vars.a}", "{data:snippets.a}",
+            "{#let v=vars}{v.a}{/let}", "{#let v=this}{v.vars.a}{/let}", "{#let v=vars.a}{v}{/let}", "{#with vars}{a}{/with}",
+            "{#with this}{vars.a}{/with}", "{#with this.vars}{a}{/with}", "{#each vars}{it.value}{/each}", "{#each vars.values}{it}{/each}",
+            "{#each this}{it.value}{/each}", "{#for e in this}{e.value}{/for}", "{#for e in this.entrySet}{e.value}{/for}", "{this}", "{this.values}",
+            "{values}", "{entrySet}", "{#each values}{it}{/each}", "{#each entrySet}{it.value}{/each}", "{data:values}", "{data:this}",
+            "{json:serialize(this)}", "{json:serialize(vars)}", "{str:concat(vars.a, 'x')}", "{this[context.key].a}", "{this.get(context.key).a}",
+            "{get(context.key).a}", "{#let k=context.key}{this[k].a}{/let}", "{vars}", "{snippets}", "{raw}", "{safe}", "{this.raw}", "{or('x')}",
+            "{context.key ?: this}", "{this ?: 'x'}", "{#if vars.a}{vars.a}{/if}", "{#when vars.a}{#is 'x'}{#else}{vars.a}{/when}"})
+    void findsWhateverARenderShows(String text) {
+        String shown;
+        try {
+            shown = TemplateHelperStandIns.runtimeEngine().parse(text)
+                    .render(Map.of("vars", Map.of("a", "SHOWN"), "snippets", Map.of("a", "SHOWN"), "context", Map.of("key", "vars")));
+        } catch (RuntimeException e) {
+            // Not a template the engine renders.
+            return;
+        }
+        NamedValueReferences found = NamedValueReferences.in(text);
+        assertTrue(!shown.contains("SHOWN") || found.unnamed() || !found.names().isEmpty(), text + " shows " + shown);
     }
 }

@@ -215,11 +215,16 @@ class LlmTaskCoverage2Test {
         wireStandardMemory(List.of("action1"));
         agentReturns("done");
         when(ragContextProvider.retrieveContext(eq(memory), any(), eq("user input"), any())).thenReturn("some retrieved knowledge");
+        when(promptSnippetService.getForAgent(any())).thenReturn(Map.of("tone", "kind"));
+        when(globalVariableResolver.getTemplateData()).thenReturn(Map.of("model", "small"));
 
         var t = task("taskA", List.of("action1"), null);
         llmTask.execute(memory, new LlmConfiguration(List.of(t)));
 
-        verify(ragContextProvider).retrieveContext(eq(memory), any(), eq("user input"), any());
+        // What the prompts were rendered with is what a personal knowledge base is
+        // checked for.
+        verify(ragContextProvider).retrieveContext(eq(memory), any(), eq("user input"),
+                argThat(data -> Map.of("tone", "kind").equals(data.get("snippets")) && Map.of("model", "small").equals(data.get("vars"))));
         // System message with the appended "## Relevant Context" reaches the
         // orchestrator.
         var sysCaptor = ArgumentCaptor.forClass(String.class);

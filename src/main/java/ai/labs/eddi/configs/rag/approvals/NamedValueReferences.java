@@ -33,6 +33,13 @@ final class NamedValueReferences {
     private static final Set<String> OF_THE_MAP = Set.of("keys", "keySet", "values", "entrySet", "size", "empty", "isEmpty", "get", "containsKey",
             "raw", "safe", "this", "or", "orEmpty", "ifTruthy", "class", "getClass");
 
+    /** The data of a template as a whole, the snippets and variables included. */
+    private static final String ALL_DATA = "this";
+
+    /** Those of them that give out what the map holds, or the map. */
+    private static final Set<String> GIVES_ALL = Set.of("values", "entrySet", "raw", "safe", "orEmpty");
+    private static final Set<String> GIVES_ALL_WHEN_CALLED = Set.of("or", "ifTruthy");
+
     /** Longer than any expression a person writes. */
     private static final int MAX_EXPRESSION = 4_000;
 
@@ -129,9 +136,6 @@ final class NamedValueReferences {
     }
 
     private void add(String text) {
-        if (!text.contains(VARS) && !text.contains(SNIPPETS)) {
-            return;
-        }
         int lastEnd = text.lastIndexOf('}');
         for (int open = text.indexOf('{'); open >= 0 && open < lastEnd; open = text.indexOf('{', open + 1)) {
             char next = text.charAt(open + 1);
@@ -167,13 +171,54 @@ final class NamedValueReferences {
                     at = addUse(text, start, at, Kind.SNIPPET, at + SNIPPETS.length(), limit);
                     continue;
                 }
+                addAllData(text, start, at);
             }
             at++;
         }
-        if (limit < text.length()) {
+        if (limit < text.length() && (text.contains(VARS) || text.contains(SNIPPETS) || text.contains(ALL_DATA))) {
             // Too long to follow, and one of the words is somewhere in this text.
             unnamed = true;
         }
+    }
+
+    /**
+     * {@code this}, {@code values} or {@code get(context.name)} at the start of a
+     * path: everything the template is given, unless one entry is named.
+     */
+    private void addAllData(String text, int start, int at) {
+        if (at > start && text.charAt(at - 1) == '.') {
+            return;
+        }
+        int end = at;
+        if (text.startsWith(ALL_DATA, at) && !isNamePart(charAt(text, at + ALL_DATA.length()))) {
+            end = at + ALL_DATA.length();
+            char next = charAt(text, end);
+            if (next == '[') {
+                unnamed |= !isLiteral(text, end + 1);
+                return;
+            }
+            if (next != '.') {
+                unnamed = true;
+                return;
+            }
+            end++;
+        }
+        int name = end;
+        while (isNamePart(charAt(text, end))) {
+            end++;
+        }
+        String function = text.substring(name, end);
+        char next = charAt(text, end);
+        if ("get".equals(function)) {
+            unnamed |= next == '(' && !isLiteral(text, end + 1);
+        } else {
+            unnamed |= GIVES_ALL.contains(function) && next != '=' || GIVES_ALL_WHEN_CALLED.contains(function) && next == '(';
+        }
+    }
+
+    private static boolean isLiteral(String text, int from) {
+        char quote = charAt(text, skipBlanks(text, from));
+        return quote == '\'' || quote == '"';
     }
 
     /** {@code this['vars']} and {@code data.get('vars')}: all of them at once. */

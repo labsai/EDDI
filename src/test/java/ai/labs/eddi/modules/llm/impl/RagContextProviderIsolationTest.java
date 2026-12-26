@@ -50,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -348,7 +349,8 @@ class RagContextProviderIsolationTest {
         String context = retrieve(config);
 
         assertFalse(context.contains("NOTES"), context);
-        assertTrue(context.startsWith("Not searched: the owner of knowledge base 'alpha' has not approved version 1 of this agent as it is now."), context);
+        assertTrue(context.startsWith("Not searched: the owner of knowledge base 'alpha' has not approved version 1 of this agent as it is now."),
+                context);
         assertTrue(context.contains("PUT /ragstore/rags/" + ALPHA_ID + "/approvals/agent-iso?agentVersion=1"), context);
         verify(embeddingStoreFactory, never()).requireGranted(any(), any());
         verify(embeddingStoreFactory, never()).getOrCreate(anyString(), any(), any());
@@ -365,6 +367,20 @@ class RagContextProviderIsolationTest {
 
         assertFalse(context.contains("NOTES"), context);
         assertTrue(context.contains("version 2 of this agent"), context);
+    }
+
+    @Test
+    @DisplayName("the approval is asked for with what the turn has rendered")
+    void asksWithWhatTheTurnRendered() throws Exception {
+        RagConfiguration config = alices();
+        when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class))).thenReturn(config);
+        var task = new LlmConfiguration.Task();
+        task.setEnableWorkflowRag(true);
+        Map<String, Object> rendered = Map.of("snippets", Map.of("tone", "kind"));
+
+        provider.retrieveContext(memory, task, "apples", rendered);
+
+        verify(provider.approvals).isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), same(rendered));
     }
 
     @Test

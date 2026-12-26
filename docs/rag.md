@@ -2336,7 +2336,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
   or a server address is listed as the model or host it stands for.
 - **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
-  `{vars[context.x]}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
+  `{vars[context.x]}`, or everything a template is given: `{this}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
   (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; and one
   with a part that cannot be read. The answer
   (`400`) names the configuration and says what to change.
