@@ -60,6 +60,8 @@ public class RestAgentTestSuiteStore implements IRestAgentTestSuiteStore {
 
     @Override
     public Response updateTestSuite(String id, Integer version, AgentTestSuite suite) {
+        // Before anything is said about a secret, also to somebody who may use it.
+        restVersionInfo.requireEditAccess(id);
         requireUsableSecrets(suite);
         return restVersionInfo.update(id, version, suite);
     }

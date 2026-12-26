@@ -37,11 +37,13 @@ class RestAgentTestSuiteStoreSecretsTest {
     private final IAgentTestSuiteStore suiteStore = mock(IAgentTestSuiteStore.class);
     private final SpaceReferenceGuard spaceGuard = mock(SpaceReferenceGuard.class);
 
+    private final ResourceAccessGuard accessGuard = mock(ResourceAccessGuard.class);
+
     private RestAgentTestSuiteStore store(List<String> allowedHosts) {
         var checker = mock(VaultGrantChecker.class);
         when(checker.metadataOf(any()))
                 .thenReturn(new SecretMetadata("default", "crm-key", null, null, null, null, null, List.of("*"), allowedHosts));
-        return new RestAgentTestSuiteStore(suiteStore, mock(IDocumentDescriptorStore.class), mock(ResourceAccessGuard.class),
+        return new RestAgentTestSuiteStore(suiteStore, mock(IDocumentDescriptorStore.class), accessGuard,
                 new AgentTestSecrets(mock(SecretResolver.class), checker), spaceGuard);
     }
 
@@ -75,6 +77,15 @@ class RestAgentTestSuiteStoreSecretsTest {
         }
         verify(suiteStore, never()).create(any());
         verify(suiteStore, never()).update(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("somebody who may not edit the suite is refused for that, not told about the secret")
+    void theSuiteIsCheckedBeforeItsSecrets() {
+        doThrow(new ForbiddenException("not an editor")).when(accessGuard).requireAccess(any(), any(), any());
+
+        assertThrows(ForbiddenException.class, () -> store(List.of("api.example.com")).updateTestSuite("id", 1, suite()));
+        verify(spaceGuard, never()).requireMayUse(any(), any());
     }
 
     @Test
