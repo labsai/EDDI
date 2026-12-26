@@ -767,8 +767,22 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         // Same refusal as upsert: reserved keys are written only through
         // upsertReserved.
         IUserMemoryStore.rejectReservedKey(entry.key());
-        entry = entry.asStatement();
         String now = Instant.now().toString();
+        return insertIfAbsent(entry.asStatement(), 0, now, now);
+    }
+
+    @Override
+    public String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        RuntimeUtilities.checkNotNull(entry, "entry");
+        RuntimeUtilities.checkNotNull(entry.userId(), FIELD_USER_ID);
+        RuntimeUtilities.checkNotNull(entry.key(), FIELD_KEY);
+        IUserMemoryStore.rejectReservedKey(entry.key());
+        String now = Instant.now().toString();
+        return insertIfAbsent(entry.withAssessment(entry.assessment(), entry.supersededBy()), entry.accessCount(),
+                entry.createdAt() != null ? entry.createdAt().toString() : now, entry.updatedAt() != null ? entry.updatedAt().toString() : now);
+    }
+
+    private String insertIfAbsent(UserMemoryEntry entry, int accessCount, String createdAt, String updatedAt) {
         Bson insertOnly = Updates.combine(Updates.setOnInsert(FIELD_USER_ID, entry.userId()), Updates.setOnInsert(FIELD_KEY, entry.key()),
                 Updates.setOnInsert(FIELD_VALUE, entry.value()), Updates.setOnInsert(FIELD_CATEGORY, entry.category()),
                 Updates.setOnInsert(FIELD_VISIBILITY, entry.visibility().name()),
@@ -777,8 +791,8 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 Updates.setOnInsert(FIELD_SOURCE_CONVERSATION_ID, entry.sourceConversationId()),
                 Updates.setOnInsert(FIELD_CONFLICTED, entry.conflicted()), Updates.setOnInsert(FIELD_ASSESSMENT, entry.assessment().name()),
                 Updates.setOnInsert(FIELD_SUPERSEDED_BY, entry.supersededBy()), Updates.setOnInsert(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()),
-                Updates.setOnInsert(FIELD_ORIGIN, entry.origin()), Updates.setOnInsert(FIELD_ACCESS_COUNT, 0),
-                Updates.setOnInsert(FIELD_CREATED_AT, now), Updates.setOnInsert(FIELD_UPDATED_AT, now));
+                Updates.setOnInsert(FIELD_ORIGIN, entry.origin()), Updates.setOnInsert(FIELD_ACCESS_COUNT, accessCount),
+                Updates.setOnInsert(FIELD_CREATED_AT, createdAt), Updates.setOnInsert(FIELD_UPDATED_AT, updatedAt));
         BsonValue upserted;
         try {
             upserted = memoriesCollection.updateOne(buildUpsertFilter(entry), insertOnly, new UpdateOptions().upsert(true)).getUpsertedId();

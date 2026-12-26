@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import java.time.Instant;
 import org.bson.codecs.configuration.CodecRegistries;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -306,6 +307,39 @@ class DatastoreParityTest extends MongoTestBase {
         assertFalse(store.setAssessmentIfUnchanged(id, Assessment.CONTESTED, null, read.updatedAt()), backend);
         assertEquals(Assessment.ACCEPTED, store.findEntryById(id).orElseThrow().assessment(), backend);
         assertFalse(store.setAssessmentIfUnchanged("000000000000000000000000", Assessment.CONTESTED, null, null), backend + ": unknown id");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("userMemoryStores")
+    @DisplayName("user-memory copy: insertCopyIfAbsent keeps assessment, link, count and times, and never overwrites")
+    void userMemoryCopyKeepsTheAssessment(String backend, Supplier<IUserMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        String user = "parity-copy-" + UUID.randomUUID();
+        Instant created = Instant.parse("2026-01-01T10:00:00Z");
+        Instant updated = Instant.parse("2026-02-01T10:00:00Z");
+        for (Visibility visibility : List.of(Visibility.self, Visibility.global)) {
+            var superseded = new UserMemoryEntry(null, user, "city", "Graz", "fact", visibility, "parity-agent", List.of(), "conv-1", false, 7,
+                    created, updated, Assessment.SUPERSEDED, "new-id", List.of("s1"), "parity-agent", "email");
+
+            UserMemoryEntry read = store.findEntryById(store.insertCopyIfAbsent(superseded)).orElseThrow();
+
+            assertEquals(Assessment.SUPERSEDED, read.assessment(), backend);
+            assertEquals("new-id", read.supersededBy(), backend);
+            assertEquals(7, read.accessCount(), backend);
+            assertEquals(created, read.createdAt(), backend);
+            assertEquals(updated, read.updatedAt(), backend);
+            assertEquals("email", read.origin(), backend);
+            assertEquals(List.of("s1"), read.sourceEntryIds(), backend);
+            assertNull(store.insertCopyIfAbsent(superseded.withAssessment(Assessment.ACCEPTED, null)), backend + ": the place is taken");
+            assertEquals(Assessment.SUPERSEDED, store.findEntryById(read.id()).orElseThrow().assessment(), backend);
+        }
+
+        var contested = store.findEntryById(
+                store.insertCopyIfAbsent(entry(user, "diet", "vegan").withAssessment(Assessment.CONTESTED, null))).orElseThrow();
+        assertEquals(Assessment.CONTESTED, contested.assessment(), backend);
+        assertTrue(contested.conflicted(), backend);
+        assertNotNull(contested.updatedAt(), backend + ": a missing time is the time of the copy");
+        assertThrows(IllegalArgumentException.class, () -> store.insertCopyIfAbsent(entry(user, "_gdpr_processing_restricted", "x")), backend);
     }
 
     @ParameterizedTest(name = "{0}")

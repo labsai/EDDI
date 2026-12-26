@@ -629,7 +629,11 @@ missing from it, and they are held to the same rule. For their users:
   # → {"from":"slack:U0ALICE","to":"slack:T024BE7LD:U0ALICE","copied":7,"alreadyThere":0,…}
   ```
 
-  It copies, never moves, and keeps an entry the new id already has. Remove the
+  It copies, never moves, and keeps an entry the new id already has. What was
+  judged about an entry goes with it: a contested one stays contested, and a
+  superseded one names the copy of its replacement. A superseded entry whose
+  replacement is not among the new id's entries is left out and counted in
+  `supersededNotCopied`, because alone it would read as the current value. Remove the
   old entries afterwards with `DELETE /usermemorystore/memories/slack:U0ALICE`.
   Nothing a Slack event carries ever triggers a copy: which workspace an old id
   belonged to is the administrator's knowledge, not the sender's claim.
