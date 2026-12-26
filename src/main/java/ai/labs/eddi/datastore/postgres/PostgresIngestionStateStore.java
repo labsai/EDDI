@@ -217,6 +217,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             // which a purge reads as "state with no generation recorded".
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS record_id TEXT",
             "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS state_generation TEXT",
+            // The keyed token of the person whose erasure still owes the removal. NULL
+            // for every other removal, and on a row written before the column.
+            "ALTER TABLE rag_ingestion_pending_cleanups ADD COLUMN IF NOT EXISTS erasure_token TEXT",
             // The generation of a source's state and where its vectors are. NULL on a
             // source whose state predates them — see IngestionPipeline for what a run
             // makes of that.
@@ -1475,6 +1478,35 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return found;
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to list the knowledge bases owed a removal", e);
+        }
+    }
+
+    @Override
+    public void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
+        String sql = "UPDATE rag_ingestion_pending_cleanups SET erasure_token = ? WHERE rag_config_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, erasureToken);
+            statement.setString(2, ragConfigId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to link the owed removals of a knowledge base to an erasure", e);
+        }
+    }
+
+    @Override
+    public List<String> knowledgeBasesOwedToErasure(String erasureToken) {
+        String sql = "SELECT DISTINCT rag_config_id FROM rag_ingestion_pending_cleanups WHERE erasure_token = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, erasureToken);
+            List<String> found = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    found.add(rows.getString(1));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to list the knowledge bases an erasure still owes", e);
         }
     }
 

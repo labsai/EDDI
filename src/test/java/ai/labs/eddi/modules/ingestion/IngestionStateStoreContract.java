@@ -1234,6 +1234,32 @@ public interface IngestionStateStoreContract {
         assertEquals(List.of("kb-2", "kb-3"), store().knowledgeBasesOwedWholeRemoval().stream().sorted().toList());
     }
 
+    @Test
+    @DisplayName("a knowledge base's owed cleanups are linked to an erasure until they are cleared; retries and a new record keep the link")
+    default void owedCleanupsAreLinkedToAnErasure() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        String whole = PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-1@d";
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup(whole, "kb-1", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@d", "kb-2", "{}", "{}", at));
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty(), "a record without a link belongs to no erasure");
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+        assertTrue(store().knowledgeBasesOwedToErasure("token-2").isEmpty());
+        assertEquals(2, store().pendingCleanups("kb-1").size());
+
+        PendingCleanup owed = store().pendingCleanup(whole).orElseThrow();
+        assertTrue(store().notePendingCleanupAttempt(owed, at.plusSeconds(60)));
+        store().recordPendingCleanup(owed);
+        store().clearPendingCleanup("kb-1:src-a@d", null);
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"), "still owed");
+
+        store().clearPendingCleanup(whole, null);
+        assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty(), "the link goes with the debt");
+    }
+
     private static PendingCleanup identified(String key, String recordId, String generation) {
         return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
                 false, recordId, generation);

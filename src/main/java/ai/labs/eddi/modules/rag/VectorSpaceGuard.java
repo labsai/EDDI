@@ -437,11 +437,9 @@ public class VectorSpaceGuard {
      * Refuses a write into a knowledge base while the removal of everything it held
      * is still owed. Such a removal is recorded when the knowledge base is erased
      * or permanently deleted and its vector store may not be opened yet; it deletes
-     * by the knowledge base's tag once it may. The document of an erased knowledge
-     * base is kept (a workflow may name it), so it could be given new settings and
-     * new content — which the owed removal would then take with the old. Until the
-     * removal is made, every writer is refused here: a document handed in directly,
-     * a source's run, an import that ingests.
+     * by the knowledge base's tag once it may. Such a knowledge base has no owner
+     * any more, so new work on it is refused before it gets here; this stops a
+     * writer that was accepted before the erasure and has not written yet.
      *
      * @throws RemovalOwedException
      *             when such a removal is owed, or the records cannot be read
@@ -456,11 +454,7 @@ public class VectorSpaceGuard {
                     + "nothing is ingested for now. Try again.");
         }
         if (owed) {
-            throw new RemovalOwedException("This knowledge base was erased, and what it held is still waiting to be removed from its "
-                    + "vector store: the vault grant of the store's secret does not allow knowledge-base work yet. Nothing can be "
-                    + "ingested into it until then, because the removal would take the new content with the old. Ask an administrator "
-                    + "to open that secret's grant (allowedAgents [\"*\"]); the removal is then made by itself. Or create a new "
-                    + "knowledge base.");
+            throw new RemovalOwedException("This knowledge base was erased or deleted and cannot be used again. Create a new knowledge base.");
         }
     }
 

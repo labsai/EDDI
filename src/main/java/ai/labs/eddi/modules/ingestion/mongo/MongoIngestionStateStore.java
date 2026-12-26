@@ -113,6 +113,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_RECORD_ID = "recordId";
     /** On a pending cleanup: the state generation its vectors belong to. */
     private static final String FIELD_CLEANUP_STATE_GENERATION = "stateGeneration";
+    /** The keyed token of the person whose erasure still owes the removal. */
+    private static final String FIELD_ERASURE_TOKEN = "erasureToken";
     /** On the per-source row: the generation of the source's state. */
     private static final String FIELD_STATE_GENERATION = "stateGeneration";
     /** On the per-source row: where that generation's vectors are. */
@@ -1131,6 +1133,20 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 .distinct(FIELD_RAG_CONFIG_ID, Filters.regex(FIELD_CLEANUP_KEY, "^" + Pattern.quote(PendingCleanup.WHOLE_KNOWLEDGE_BASE)),
                         String.class)
                 .into(new ArrayList<>()));
+    }
+
+    @Override
+    public void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
+        translating("link owed removals to an erasure", () -> pendingCleanups.updateMany(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
+                Updates.set(FIELD_ERASURE_TOKEN, erasureToken)));
+    }
+
+    @Override
+    public List<String> knowledgeBasesOwedToErasure(String erasureToken) {
+        return translating("list the knowledge bases an erasure still owes",
+                () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                        .distinct(FIELD_RAG_CONFIG_ID, Filters.eq(FIELD_ERASURE_TOKEN, erasureToken), String.class)
+                        .into(new ArrayList<>()));
     }
 
     private List<PendingCleanup> readPendingCleanups(Bson filter, Bson sort, int limit) {

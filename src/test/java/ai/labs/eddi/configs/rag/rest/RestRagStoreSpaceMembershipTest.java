@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -250,7 +251,9 @@ class RestRagStoreSpaceMembershipTest {
 
             Response response = rest.deleteRag(KB, 1, true, true);
 
-            verify(ragStore).deleteAllPermanently(KB);
+            var order = inOrder(sources, ragStore);
+            order.verify(sources).linkOwedRemovalsTo(KB, stored.getOwner());
+            order.verify(ragStore).deleteAllPermanently(KB);
             List<String> warnings = warnings(response);
             assertEquals(1, warnings.size());
             assertTrue(warnings.get(0).contains("allowedAgents") && warnings.get(0).contains("by itself"), warnings.get(0));

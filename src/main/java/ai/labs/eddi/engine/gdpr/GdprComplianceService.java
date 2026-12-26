@@ -1210,6 +1210,10 @@ public class GdprComplianceService {
                     LOGGER.infof("[GDPR] %s: %d records [%s]", participant.name(), removed, pseudonym);
                 }
             } catch (Exception e) {
+                if (e instanceof IGdprParticipant.PartlyErasedException partly) {
+                    // Both are true: the step has to be repeated, and this is owed as well.
+                    partly.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
+                }
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
                 continue;
             }

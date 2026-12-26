@@ -143,6 +143,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
     public Erased eraseReporting(String userId) {
         long removed = 0;
         int incomplete = 0;
+        RuntimeException failure = null;
         Set<String> outstanding = new LinkedHashSet<>();
         // The shared thread conversations first: the ledger step of the nested
         // erasures below refuses to delete an address's rows while a thread
@@ -164,7 +165,16 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             auditErased(conversation.getKey(), conversation.getValue());
         }
         for (String emailUserId : emailUserIdsOf(userId)) {
-            GdprDeletionResult result = gdpr.get().deleteUserData(emailUserId);
+            GdprDeletionResult result;
+            try {
+                result = gdpr.get().deleteUserData(emailUserId);
+            } catch (RuntimeException e) {
+                // The other identities are erased all the same, and what they leave
+                // outstanding is still said.
+                incomplete++;
+                failure = e;
+                continue;
+            }
             removed += result == null ? 0 : total(result);
             if (result != null && result.failedSteps() != null && !result.failedSteps().isEmpty()) {
                 incomplete++;
@@ -176,7 +186,8 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         if (incomplete > 0) {
             // Surfaces as this step's failure in the outer result, so the erasure is not
             // reported complete while an email identity's data is still there.
-            throw new IllegalStateException("The erasure of " + incomplete + " email identities of this address was incomplete");
+            throw new PartlyErasedException("The erasure of " + incomplete + " email identities of this address was incomplete", outstanding,
+                    failure);
         }
         return new Erased(removed, List.copyOf(outstanding));
     }
