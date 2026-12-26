@@ -113,7 +113,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
             + "versions that were not saved by an author role (eddi.caller-identity.author-roles). With needsApproval true, calls "
             + "with those connections are refused until the version is approved, except a PER_USER one for the person who saved "
             + "the agent version and its workflows. alsoForwardsSignInToken says that the agent also forwards the caller's "
-            + "sign-in token, which the same approval releases. Needs edit access to the agent.")
+            + "sign-in token, which the same approval releases. mayApprove says whether the caller holds a role that approves. "
+            + "Needs edit access to the agent.")
     PersonalAccountAgents.Assessment readPersonalAccountUse(@PathParam("id") String id,
                                                             @Parameter(name = "version", required = true, example = "1")
                                                             @QueryParam("version") Integer version);
@@ -130,7 +131,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
             + "version must be the agent's current one, and each workflow it uses must be at that workflow's current version or "
             + "that current version must be the same workflow already saved again by an author (409 otherwise; 503 when a "
             + "workflow cannot be read; nothing is changed in either case). If a write fails afterwards, the answer carries "
-            + "approved=false and workflowsSavedAgain, and repeating the call is safe. Never called automatically.")
+            + "approved=false and workflowsSavedAgain, and repeating the call is safe. An error answer with approved=true means that "
+            + "approvedVersion is stored and names what is left to do. Never called automatically.")
     Response approvePersonalAccountUse(@PathParam("id") String id,
                                        @Parameter(name = "version", required = true, example = "1")
                                        @QueryParam("version") Integer version);

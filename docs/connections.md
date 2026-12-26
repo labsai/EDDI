@@ -868,7 +868,7 @@ What each person sees:
 | Who | When | What |
 | --- | --- | --- |
 | Whoever saves an API-call, MCP-call or language-model configuration that names such a connection, without an author role | on saving | the save goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and a `warnings` sentence, which the Manager shows above the editor. Never a refusal |
-| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking. In the Manager a dialog opens where the deployment is started: an administrator sees what an approval vouches for and can approve and deploy the approved version; anyone else gets a request to copy for an administrator. Both may deploy the version as it is, and the same version is not asked about again |
+| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking. In the Manager a dialog opens where the deployment is started: whoever holds an author role sees what an approval vouches for and can approve and deploy the approved version; anyone else gets a request to copy for an administrator. Both may deploy the version as it is, and the same version is not asked about again |
 | The agent's author | on deploying | the deploy goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and the same sentence in `warnings` |
 | An administrator | at startup, after an upgrade | a `[PERSONAL-ACCOUNT]` warning that lists every agent concerned with its connections |
 | The person chatting | when a call would have used their account | the call is refused like any other refused connection (`NOT_PERMITTED`), with one plain sentence: the connection was not used because the assistant has not been approved to act with people's own accounts, and an administrator can approve it. No setting or role name is in it |
@@ -881,7 +881,9 @@ POST /agentstore/agents/{agentId}/personal-accounts/approval?version=3   → {"a
 ```
 
 The first names the personal-account connections and the agent and workflow
-versions no author saved. The second vouches for them: each of those workflows is
+versions no author saved, and says in `mayApprove` whether the caller holds an
+author role; the Manager's dialog offers the approval by that answer. The second
+vouches for them: each of those workflows is
 saved again, unchanged, as a new version, and the agent as a new version that uses
 them — exactly what an administrator re-saving them by hand does. Nothing is
 marked in place and nothing is deployed; deploy the approved version afterwards.
@@ -899,7 +901,10 @@ The approval reads and checks every workflow before it writes anything, so a
 refusal (`409`, or `503` when a workflow cannot be read) leaves nothing changed.
 If a write fails afterwards, the answer says so with `approved: false` and lists
 the workflows that were already saved again in `workflowsSavedAgain`; the agent
-itself is then not saved and not approved. Repeating the call is safe: a workflow
+itself is then not saved and not approved. An error answer with `approved: true`
+means the opposite: `approvedVersion` is stored, and the sentence names what is
+left. With `deployable: false` that version cannot be used yet: repeat the call for
+`approvedVersion`, which finishes it. Repeating the call is always safe: a workflow
 that an earlier attempt saved again is taken as it is, not saved a second time.
 The approval is for that version only. A later change by someone without an author
 role needs a new approval; an agent that did not change is never asked again. The
