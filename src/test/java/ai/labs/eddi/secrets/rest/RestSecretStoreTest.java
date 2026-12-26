@@ -816,6 +816,68 @@ class RestSecretStoreTest {
         verify(secretProvider).updateGrant(CHANGED_KEY, List.of("agent-a"), null, stored);
     }
 
+    @Test
+    @DisplayName("an edit of the grant is recorded with both lists before and after, before anything is evicted; a dry run is not")
+    void updateGrant_isRecorded() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        SecretMetadata before = givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        when(secretProvider.updateGrant(any(), any(), any())).thenReturn(TAGGED);
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateCache(any());
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateGrant(any());
+
+        rest.updateGrant("default", "changed", true, new IRestSecretStore.GrantRequest(List.of("agent-b"), null));
+        verify(rest.grantService, never()).recordGrantEdit(any(), any(), any(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> rest.updateGrant("default", "changed", false,
+                new IRestSecretStore.GrantRequest(List.of("agent-b"), null, null, List.of("eu.example.com"), null)));
+        verify(rest.grantService).recordGrantEdit(eq(before), eq(List.of("agent-b")), eq(List.of("eu.example.com")), any(), eq("rest"));
+
+        assertThrows(IllegalStateException.class,
+                () -> rest.updateGrant("default", "changed", false, new IRestSecretStore.GrantRequest(List.of("agent-c"), null)));
+        verify(rest.grantService).recordGrantEdit(eq(before), eq(List.of("agent-c")), eq(List.of("api.example.com")), any(), eq("rest"));
+    }
+
+    @Test
+    @DisplayName("when only the host list of an edit was written, that is what is recorded; when nothing was, nothing is")
+    void updateGrant_recordsWhatWasWritten() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        SecretMetadata before = givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        when(secretProvider.updateGrant(any(), any(), any(), any()))
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")))
+                .thenThrow(new ISecretProvider.SecretProviderException("store unreachable"))
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")));
+        var withHosts = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), List.of("eu.example.com"), null);
+
+        assertEquals(409, rest.updateGrant("default", "changed", false, withHosts).getStatus());
+        assertEquals(500, rest.updateGrant("default", "changed", false, withHosts).getStatus());
+        verify(rest.grantService, times(2)).recordGrantEdit(eq(before), eq(List.of("agent-a")), eq(List.of("eu.example.com")), any(), eq("rest"));
+
+        assertEquals(409, rest.updateGrant("default", "changed", false,
+                new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), null, null)).getStatus());
+        verifyNoMoreInteractions(rest.grantService);
+    }
+
+    @Test
+    @DisplayName("bulk confirmations and an adoption are recorded also when evicting the caches afterwards fails")
+    void confirmationsAreRecordedBeforeEviction() throws Exception {
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateAll();
+        var confirmed = new ISecretProvider.StoredGrantConfirmations(List.of(TAGGED), List.of());
+        rest.grantService = mock(VaultGrantService.class);
+        when(secretProvider.acceptStoredGrants(null, null)).thenReturn(confirmed);
+
+        assertThrows(IllegalStateException.class, () -> rest.acceptStoredGrants());
+        verify(rest.grantService).recordConfirmation(eq(TAGGED), any(), eq("accept-stored-grants"));
+
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.isAvailable()).thenReturn(true);
+        when(vault.adoptCurrentMasterKey()).thenReturn(new VaultSecretProvider.MasterKeyAdoption(List.of(), false, true, false, confirmed));
+        var vaultRest = new RestSecretStore(vault, secretResolver, grantImpactAnalyzer);
+        vaultRest.grantService = mock(VaultGrantService.class);
+
+        assertThrows(IllegalStateException.class, () -> vaultRest.adoptMasterKey(true));
+        verify(vaultRest.grantService).recordConfirmation(eq(TAGGED), any(), eq("adopt-master-key"));
+    }
+
     private SecretMetadata givenStoredGrant(List<String> agents, List<String> hosts) throws Exception {
         SecretMetadata stored = new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", agents, hosts);
         when(secretProvider.getStoredMetadata(CHANGED_KEY)).thenReturn(stored);

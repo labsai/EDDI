@@ -68,8 +68,9 @@ public class RestSecretStore implements IRestSecretStore {
 
     /** Likewise: the replaced key may still be in another server's memory. */
     static final String RESTART_OTHERS_NOTE = "The grants under 'accepted' were tagged anew as they are stored: review their allowedAgents "
-            + "and allowedHosts. Restart every other EDDI server now: one that still holds the replaced key in memory refuses these secrets, "
-            + "and what is stored through it is refused here.";
+            + "and allowedHosts. Restart every other EDDI server now: one that still holds the replaced key in memory cannot check these "
+            + "secrets, and what is stored or edited through it is refused here until you confirm it. From now on a list that is changed outside "
+            + "EDDI is refused, also if the upgrade period had not ended.";
 
     private final ISecretProvider secretProvider;
     private final SecretResolver secretResolver;
@@ -337,11 +338,19 @@ public class RestSecretStore implements IRestSecretStore {
                     after = expected == null
                             ? secretProvider.updateGrant(ref, grant, body.description())
                             : secretProvider.updateGrant(ref, grant, body.description(), expected);
+                    // Before anything is evicted: a failure there must not lose the entry.
+                    recordGrantEdit(before, grant, hostsWritten ? allowedHosts : before.allowedHosts());
                 } catch (ISecretProvider.HostsConflictException e) {
                     throw e; // refused before anything was written
                 } catch (ISecretProvider.GrantConflictException e) {
-                    throw e; // refused, so nothing was written: nothing to evict
+                    if (hostsWritten) {
+                        recordGrantEdit(before, before.allowedAgents(), allowedHosts); // The host list stands.
+                    }
+                    throw e; // refused, so no grant was written: nothing to evict for it
                 } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                    if (hostsWritten) {
+                        recordGrantEdit(before, before.allowedAgents(), allowedHosts);
+                    }
                     // A write that failed may still have committed, its acknowledgement
                     // lost: a narrowed grant left cached would keep admitting the removed
                     // agent, on this node too, until the TTL. A spurious eviction costs one
@@ -595,6 +604,13 @@ public class RestSecretStore implements IRestSecretStore {
         }
     }
 
+    /** Never throws: the edit is written already. */
+    private void recordGrantEdit(SecretMetadata before, List<String> allowedAgents, List<String> allowedHosts) {
+        if (grantService != null) {
+            grantService.recordGrantEdit(before, allowedAgents, allowedHosts, actor(), "rest");
+        }
+    }
+
     /** Who confirmed which grants; the confirmations themselves are written. */
     private void recordConfirmations(List<SecretMetadata> confirmed, String origin) {
         if (grantService != null) {
@@ -701,7 +717,8 @@ public class RestSecretStore implements IRestSecretStore {
                         .entity(Map.of("conflict", "grantMalformed", "error",
                                 "A list of this secret holds an entry that is not text, so its grant cannot be confirmed. Nothing was "
                                         + "confirmed. Edit its access to replace the lists: PUT /secretstore/secrets/" + tenantId + "/"
-                                        + keyName + "/grant."))
+                                        + keyName + "/grant. If the secret is still marked grantUnverified after that, its record is damaged: "
+                                        + "store it again with its value, description, allowedAgents and allowedHosts."))
                         .build();
             }
             if (outcome != ISecretProvider.GrantAcceptance.CHANGED) {
@@ -752,8 +769,10 @@ public class RestSecretStore implements IRestSecretStore {
             ISecretProvider.StoredGrantConfirmations result = secretProvider.acceptStoredGrants(null, null);
             List<SecretMetadata> accepted = result.confirmed().stream().map(RestSecretStore::withoutChecksum).toList();
             List<SecretMetadata> unresolved = result.unresolved().stream().map(RestSecretStore::withoutChecksum).toList();
-            secretResolver.invalidateAll();
+            // Before anything is evicted: a failure there must not lose the entries, and
+            // a repeat of the call would not name these secrets again.
             recordConfirmations(result.confirmed(), "accept-stored-grants");
+            secretResolver.invalidateAll();
             if (result.interrupted()) {
                 // Each secret is confirmed by its own write, so these are confirmed
                 // although the call failed. They are named here because a repeat finds
@@ -876,8 +895,8 @@ public class RestSecretStore implements IRestSecretStore {
         }
         try {
             var adoption = vaultProvider.adoptCurrentMasterKey();
-            secretResolver.invalidateAll();
             recordConfirmations(adoption.grants().confirmed(), "adopt-master-key");
+            secretResolver.invalidateAll();
             return Response.ok(Map.of("tenantsNeedingReset", adoption.tenantsNeedingReset(), "systemValuesReset", adoption.systemValuesReset(),
                     "checksumKeyReset", adoption.checksumKeyReset(), "grantsNeedConfirmation", adoption.grantsNeedConfirmation(),
                     // The same two lists accept-stored-grants answers with.

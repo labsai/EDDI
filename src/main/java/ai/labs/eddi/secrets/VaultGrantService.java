@@ -62,6 +62,9 @@ public class VaultGrantService {
     /** Ledger task id of an administrator's confirmation of a stored grant. */
     public static final String CONFIRM_AUDIT_TASK_ID = "vault.grant.confirm";
 
+    /** Ledger task id of an administrator replacing a secret's lists. */
+    public static final String UPDATE_AUDIT_TASK_ID = "vault.grant.update";
+
     /** Ledger task id of removing a permanently deleted agent from a grant. */
     public static final String REVOKE_AUDIT_TASK_ID = "vault.grant.revoke-deleted-agent";
 
@@ -287,6 +290,34 @@ public class VaultGrantService {
         output.put("allowedAgents", SecretMetadata.canonicalGrant(confirmed.allowedAgents()));
         output.put("allowedHosts", confirmed.allowedHosts() == null ? List.of() : List.copyOf(confirmed.allowedHosts()));
         submit(CONFIRM_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
+    /**
+     * Records who replaced a secret's lists, in the log and in the audit ledger,
+     * with both lists before and after. Never throws: the edit is written already.
+     *
+     * @param before
+     *            the secret as it was read before the edit
+     * @param allowedAgents
+     *            the agent list as it stands after the edit
+     * @param allowedHosts
+     *            the host list as it stands after the edit
+     */
+    public void recordGrantEdit(SecretMetadata before, List<String> allowedAgents, List<String> allowedHosts, String actor, String origin) {
+        SecretReference secret = new SecretReference(before.tenantId(), before.keyName());
+        LOGGER.infof("The grant of %s was edited by '%s' (%s).", sanitize(secret.toReferenceString()),
+                sanitize(actor != null ? actor : "unknown"), origin);
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("previousAllowedAgents", recorded(SecretMetadata.canonicalGrant(before.allowedAgents())));
+        output.put("allowedAgents", recorded(SecretMetadata.canonicalGrant(allowedAgents)));
+        output.put("previousAllowedHosts", recorded(before.allowedHosts()));
+        output.put("allowedHosts", recorded(allowedHosts));
+        submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
+    /** A list for the ledger; an entry that is not text is said in words. */
+    private static List<String> recorded(List<String> list) {
+        return list == null ? List.of() : list.stream().map(entry -> entry == null ? "(not text)" : entry).toList();
     }
 
     private static SecretMetadata withGrant(SecretMetadata metadata, List<String> grant) {
