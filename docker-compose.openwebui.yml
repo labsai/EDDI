@@ -42,11 +42,8 @@ services:
       - "EDDI_OPENAI_COMPAT_ENABLED=true"
       - "EDDI_OPENAI_COMPAT_API_KEY=${EDDI_OPENAI_COMPAT_API_KEY:-sk-eddi-demo}"
       # DEMO ONLY: sk-eddi-demo is published in this file, so it protects nothing.
-      # This stack runs without authentication on loopback, where EDDI only warns
-      # about such a key; the flag keeps the demo starting should you switch
-      # authentication on here. A real deployment sets its own key
-      # (openssl rand -hex 32) and never this flag.
-      - "EDDI_OPENAI_COMPAT_ALLOW_WEAK_API_KEY=true"
+      # Without authentication EDDI only warns about it. Switch authentication on
+      # and EDDI refuses to start on this key: set your own (openssl rand -hex 32).
       # DEMO ONLY. Open WebUI runs here with authentication disabled, so it may
       # not forward X-OpenWebUI-User-Id; without this the adapter would refuse
       # the request rather than guess an identity. In a real multi-user
