@@ -921,9 +921,17 @@ consequence of a deployment condition the guarantee states it relies on:
    and a repeated erasure does not find them: they carry the user id `agent-test:<runId>:…`, not the person's.
    They hold the messages of the test suite and the agent's answers. List them in the
    database: MongoDB `db.conversationmemories.find({userId: /^agent-test:/}, {userId: 1})`, PostgreSQL
-   `SELECT id, data->>'userId' FROM conversation_memories WHERE data->>'userId' LIKE 'agent-test:%'`. Delete those
-   whose run no longer exists (`GET /agenttests/runs/{runId}` answers `404`) with
-   `DELETE /conversationstore/conversations/{conversationId}?deletePermanently=true`.
+   `SELECT id, data->>'userId' FROM conversation_memories WHERE data->>'userId' LIKE 'agent-test:%'`. Then, in this
+   order:
+   1. As an administrator, ask `GET /agenttests/runs/{runId}` for each run. Only `404` means that the record is gone.
+      With any other answer (`200`, `403`, `500`) do not delete the run's conversations.
+   2. **A `404` alone is not enough.** A run started with `keepConversations: true` keeps its conversations on purpose,
+      and its record is removed like any other when the agent has newer runs. Ask the people who run the tests which
+      conversations they keep. If nobody can say, take only conversations from the time of the upgrade (`createdOn` in
+      `GET /conversationstore/conversations`).
+   3. Delete these with `DELETE /conversationstore/conversations/{conversationId}` first. It ends and hides the
+      conversation, but its data stays in the database.
+   4. When nobody misses them, repeat the call with `?deletePermanently=true`. This cannot be undone.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
 document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:

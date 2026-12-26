@@ -11,17 +11,19 @@
 - **Conversation logs and approval details** show compiled prompts and audit data only to people who may see
   the agent's configuration. The user of the conversation and an approver without that right get the rest.
 - **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
-  The refusal says how many agents are allowed and in use, and what to do. An agent that already serves when its
+  The refusal says how many agents are allowed and in use, and what to do. At the limit a deployed agent can still
+  be updated, and it keeps its place when its earlier version is undeployed while the new one loads. An agent that already serves when its
   deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
   so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
   The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
-  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
+  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet,
+  or that the agent is no longer in service if it was undeployed meanwhile.
   The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
   Three exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
   and an agent that serves without a record is no longer counted by the other nodes once the database took no writes
-  for more than 10 minutes, or once an earlier, recorded version of it is undeployed.
+  for more than 10 minutes.
 - **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
   to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
@@ -47,7 +49,8 @@
   report names the resources that were already written.
 - **A sync or upgrade keeps the credential inside a workflow step** (a parser step's
   `semanticFallback.embeddingParameters.apiKey`, for example), like the credentials of the other configurations. A
-  workflow that differs only there is shown as unchanged and is not written. Where it is not certain which step a
+  workflow that differs only there is shown as unchanged and is not written. A placeholder that an earlier sync left
+  here is replaced once the source holds a vault reference, in every configuration. Where it is not certain which step a
   credential belongs to, the placeholder is written and a warning names the step that needs its credential.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.
@@ -78,7 +81,8 @@
   with the erased name.
 - **Start no agent test runs during the upgrade.** When a run ends on a server of the previous version, it removes the
   agent's oldest run records without looking whether their test conversations still have to be deleted. How to find
-  conversations left that way is in [GDPR](../gdpr-compliance.md), under "Rolling upgrades".
+  conversations left that way, and what to check before deleting one, is in [GDPR](../gdpr-compliance.md), under
+  "Rolling upgrades".
 - **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
   cannot save such a document until its credential is a reference.
 - **Give every node the same audit signing key.** An entry written by a node without it is reported as
