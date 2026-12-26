@@ -363,11 +363,12 @@ final class ScrubbedSecrets {
     /**
      * Whether the target's value replaces a target-bound source value. A
      * placeholder always yields: whatever the target holds is better than a marker
-     * that can never work. A vault reference yields only to a target value that is
-     * actually there — a blank one would trade a working pointer for nothing.
+     * that can never work. A vault reference yields only to a target value that can
+     * work — a blank one or a placeholder would trade a working pointer for
+     * nothing.
      */
     private static boolean keepsTarget(String sourceText, String targetText) {
-        return sourceText.contains(PLACEHOLDER) || !targetText.isBlank();
+        return sourceText.contains(PLACEHOLDER) || !targetText.isBlank() && !targetText.contains(PLACEHOLDER);
     }
 
     /** Whether anything anywhere below this parsed node is target-bound. */

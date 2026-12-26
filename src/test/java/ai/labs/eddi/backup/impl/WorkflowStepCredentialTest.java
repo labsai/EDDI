@@ -109,6 +109,22 @@ class WorkflowStepCredentialTest {
     }
 
     @Test
+    @DisplayName("a vault reference of the source replaces a placeholder left here, and the preview says so")
+    void vaultReferenceReplacesAPlaceholder() throws Exception {
+        stored(TARGET_WF, 1, workflow(parser(SecretScrubber.REDACTED, "hello")));
+        IResourceSource source = exported(workflow(parser("${vault:openai-key}", "hello")));
+
+        ResourceDiff row = workflowRow(source, 0);
+        assertEquals(DiffAction.UPDATE, row.action());
+        assertTrue(row.sourceContent().contains("${vault:openai-key}"), row.sourceContent());
+        UpgradeResult result = executor.executeUpgrade(source, TARGET_AGENT, null, null);
+
+        assertEquals(List.of(), result.failures());
+        assertEquals(List.of(), result.warnings());
+        assertEquals("${vault:openai-key}", keyOf(lastWritten(TARGET_WF), 0));
+    }
+
+    @Test
     @DisplayName("a real change of the steps is written with the target's own credential, as the preview shows it")
     void changedStepsKeepTheCredential() throws Exception {
         stored(TARGET_WF, 1, workflow(parser(KEY, "hello")));
