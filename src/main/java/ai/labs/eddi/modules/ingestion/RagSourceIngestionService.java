@@ -1904,14 +1904,11 @@ public class RagSourceIngestionService {
                 .filter(RagSourceIngestionService::isWholeKnowledgeBase).map(PendingCleanup::ragConfigId).distinct().sorted().toList();
     }
 
-    /**
-     * Key prefix of a removal owed for a knowledge base as a whole. A source's
-     * record starts with the knowledge base's id, so the two never share a prefix.
-     */
-    static final String WHOLE_KNOWLEDGE_BASE = "knowledge-base/";
+    /** See {@link PendingCleanup#WHOLE_KNOWLEDGE_BASE}. */
+    static final String WHOLE_KNOWLEDGE_BASE = PendingCleanup.WHOLE_KNOWLEDGE_BASE;
 
     static boolean isWholeKnowledgeBase(PendingCleanup cleanup) {
-        return cleanup.cleanupKey() != null && cleanup.cleanupKey().startsWith(WHOLE_KNOWLEDGE_BASE);
+        return cleanup.isWholeKnowledgeBase();
     }
 
     /**
@@ -1973,8 +1970,10 @@ public class RagSourceIngestionService {
      * Settles a removal owed for a knowledge base as a whole: every vector that
      * carries its tag, at the destination the record is pinned to, once the grant
      * allows it. No source's claim is taken: the record is written only when the
-     * knowledge base's content is being erased, so there is no source left whose
-     * run could be writing.
+     * knowledge base's content is being erased, and while it is owed nothing is
+     * ingested into that knowledge base again
+     * ({@code VectorSpaceGuard#requireNoRemovalOwed}), so there is no run whose
+     * chunks this could take.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();
@@ -2020,14 +2019,6 @@ public class RagSourceIngestionService {
     }
 
     /**
-     * Refuses an update whose removed sources could not be cleaned up: when the
-     * vault grant withholds the store key from knowledge-base work, the update
-     * would save, the cleanup would fail, and the removed sources' content would
-     * stay retrievable with nothing left to list it (#1179). Called before the
-     * write. Throws {@code SecretResolver.SecretNotGrantedException} when the
-     * cleanup could not run.
-     */
-    /**
      * Whether storing {@code updated} over {@code previous} takes content out of
      * the vector store: a source was removed, or changed into a kind that cannot
      * own what it ingested.
@@ -2036,6 +2027,14 @@ public class RagSourceIngestionService {
         return !sourcesToDiscard(previous, updated).isEmpty();
     }
 
+    /**
+     * Refuses an update whose removed sources could not be cleaned up: when the
+     * vault grant withholds the store key from knowledge-base work, the update
+     * would save, the cleanup would fail, and the removed sources' content would
+     * stay retrievable with nothing left to list it (#1179). Called before the
+     * write. Throws {@code SecretResolver.SecretNotGrantedException} when the
+     * cleanup could not run.
+     */
     public void requireRemovalAuthorized(RagConfiguration previous, RagConfiguration updated) {
         if (!sourcesToDiscard(previous, updated).isEmpty()) {
             pipeline.requireCanForget(previous);

@@ -75,6 +75,10 @@ the cascade actually finished:
 > a document's name can itself name a person, so treat the response as personal data. The compliance entry in
 > the audit ledger holds only the number of items (`reviewItemsCount`). See
 > [Documents added to a team's library](#documents-added-to-a-teams-library).
+> A second kind of line names a knowledge base whose vectors are still in its vector store because the
+> store secret's grant did not allow their removal. The removals on record name no person, so such a line may
+> belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
+> to do (open the grant, and the removal is made by itself).
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the

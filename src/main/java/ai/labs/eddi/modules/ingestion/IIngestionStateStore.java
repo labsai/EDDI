@@ -1019,6 +1019,18 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             Instant recordedAt, String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved,
             String recordId, String stateGeneration) {
 
+        /**
+         * Key prefix of a removal owed for a knowledge base as a whole — everything
+         * that carries its tag, whichever source or upload made it. A source's record
+         * starts with the knowledge base's id, so the two never share a prefix.
+         */
+        public static final String WHOLE_KNOWLEDGE_BASE = "knowledge-base/";
+
+        /** Whether this record owes the removal of a whole knowledge base's vectors. */
+        public boolean isWholeKnowledgeBase() {
+            return cleanupKey != null && cleanupKey.startsWith(WHOLE_KNOWLEDGE_BASE);
+        }
+
         /** A record nothing has retried yet, with no pinned destination. */
         public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt) {
             this(cleanupKey, ragConfigId, knowledgeBase, source, recordedAt, null, 0, null, false, null, null);

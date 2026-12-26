@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
@@ -20,6 +21,7 @@ import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -154,6 +156,28 @@ class KnowledgeBaseErasureGrantTest {
         // Refused once by the erasure itself; made once by the retry.
         verify(stores, times(2)).removeKnowledgeBaseVectors(anyString(), any());
         assertEquals(List.of(), service.knowledgeBasesOwedARemoval());
+    }
+
+    @Test
+    @DisplayName("nothing is ingested into the knowledge base while its erased content is still owed a removal, and again once it is made")
+    void nothingIsIngestedWhileTheRemovalIsOwed() {
+        var guard = new VectorSpaceGuard(stateStore, mock(GlobalVariableResolver.class));
+        RagConfiguration reused = personal();
+        guard.requireNoRemovalOwed(KB);
+
+        grantRefuses();
+        service.eraseContent(KB, personal());
+
+        // The document is kept after an erasure, so somebody may give it new content:
+        // the owed removal deletes by the knowledge base's tag and would take it too.
+        var refused = assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireCompatibleBeforeEmbedding(KB, reused));
+        assertTrue(refused.getMessage().contains("administrator") && refused.getMessage().contains("allowedAgents"), refused.getMessage());
+        assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireNoRemovalOwed(KB));
+        guard.requireNoRemovalOwed("0000000000000000000000ff");
+
+        grantAllows();
+        service.retryAllPendingCleanups();
+        guard.requireNoRemovalOwed(KB);
     }
 
     @Test

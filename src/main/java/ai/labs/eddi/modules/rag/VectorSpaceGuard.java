@@ -412,7 +412,53 @@ public class VectorSpaceGuard {
      * back.
      */
     public void requireCompatibleBeforeEmbedding(String ragConfigId, RagConfiguration config) {
+        requireNoRemovalOwed(ragConfigId);
         requireCompatible(ragConfigId, config, true, false, null);
+    }
+
+    /**
+     * Nothing is ingested into a knowledge base whose earlier content is still owed
+     * a removal.
+     */
+    public static class RemovalOwedException extends IllegalStateException {
+
+        /** What a REST answer carries as {@code code} for this refusal. */
+        public static final String CODE = "REMOVAL_OWED";
+
+        public RemovalOwedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Refuses a write into a knowledge base while the removal of everything it held
+     * is still owed. Such a removal is recorded when the knowledge base is erased
+     * or permanently deleted and its vector store may not be opened yet; it deletes
+     * by the knowledge base's tag once it may. The document of an erased knowledge
+     * base is kept (a workflow may name it), so it could be given new settings and
+     * new content — which the owed removal would then take with the old. Until the
+     * removal is made, every writer is refused here: a document handed in directly,
+     * a source's run, an import that ingests.
+     *
+     * @throws RemovalOwedException
+     *             when such a removal is owed, or the records cannot be read
+     */
+    public void requireNoRemovalOwed(String ragConfigId) {
+        boolean owed;
+        try {
+            owed = stateStore.pendingCleanups(ragConfigId).stream().anyMatch(IIngestionStateStore.PendingCleanup::isWholeKnowledgeBase);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the removals knowledge base %s is owed", LogSanitizer.sanitize(ragConfigId));
+            throw new RemovalOwedException("Whether an earlier erasure of this knowledge base still owes a removal could not be read, so "
+                    + "nothing is ingested for now. Try again.");
+        }
+        if (owed) {
+            throw new RemovalOwedException("This knowledge base was erased, and what it held is still waiting to be removed from its "
+                    + "vector store: the vault grant of the store's secret does not allow knowledge-base work yet. Nothing can be "
+                    + "ingested into it until then, because the removal would take the new content with the old. Ask an administrator "
+                    + "to open that secret's grant (allowedAgents [\"*\"]); the removal is then made by itself. Or create a new "
+                    + "knowledge base.");
+        }
     }
 
     private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh, boolean adoptIfAbsent) {

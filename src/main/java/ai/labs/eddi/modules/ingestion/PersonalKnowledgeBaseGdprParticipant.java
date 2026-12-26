@@ -130,7 +130,8 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         return sources.knowledgeBasesOwedARemoval().stream()
                 .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because the store secret's "
                         + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
-                        + "removes them by itself)")
+                        + "removes them by itself. The removals on record name no person, so this entry may belong to another "
+                        + "person's earlier erasure or to a deleted knowledge base)")
                 .toList();
     }
 
