@@ -1446,7 +1446,10 @@ neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
 the pause pins a SHA-256 over recipient, subject and body. The requester's copy leaves only when the stored preview
 showed it and `copyRequester` is still on when the mail is submitted, so a change while the approval waits can drop the copy but never add one, and
-never stops the mail. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
+never stops the mail. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
+whether after a bounce or because somebody stopped the address by hand: this is checked at the call, so the approver is shown none, and
+again when the mail is submitted. The mail itself still goes out, and the result says that the copy was left out, why, and whether the
+approver had been shown one. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
 preview, the mail goes out without a copy. For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
 that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
@@ -2262,7 +2265,7 @@ What helps when such reports keep coming depends on why they are not believed:
   that the domain wrote it. Have the relay sign its reports, or decide about each one in the mail log.
 
 **No mail is sent to a suppressed address** (checked
-when the reply is queued and again before every attempt).
+when the reply is queued and again before every attempt), nor a send-out or the requester's copy of one.
 
 The list stores the SHA-256 of each address and its domain, not the address. An administrator (EDIT on the
 integration) reads and clears it:

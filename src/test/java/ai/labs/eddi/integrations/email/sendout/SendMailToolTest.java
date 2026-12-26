@@ -99,6 +99,16 @@ class SendMailToolTest {
         return tool.resolver().resolve(request).fingerprint();
     }
 
+    /** As {@link #asApproved}, with {@code meanwhile} between pause and run. */
+    String approvedAfter(ToolExecutionRequest request, Runnable meanwhile) throws Exception {
+        var preview = tool.resolver().resolve(request);
+        meanwhile.run();
+        var binding = new ApprovedCallScope.ApprovedCall("sendMail", request.id(), request.arguments(), preview.fingerprint(), false,
+                preview.headers());
+        return ApprovedCallScope.run(null, CONVERSATION, null, binding, true, () -> ApprovedCallScope.inConversation(CONVERSATION,
+                () -> tool.execute(request, null)));
+    }
+
     void neverSent() throws Exception {
         verify(support.transport, never()).send(anyString(), any(), any(), anyString());
     }
@@ -517,6 +527,62 @@ class SendMailToolTest {
             verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
             verify(support.transport, never()).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
             assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+        }
+
+        private void sentToJaneAlone() throws Exception {
+            ArgumentCaptor<byte[]> mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            verify(support.transport, never()).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("a requester no mail goes to gets no copy: the approver is shown none, the mail goes out, the result says why")
+        void copyToAStoppedRequester() throws Exception {
+            support.suppressions.suppress(INTEGRATION, REQUESTER, "bounce:5.1.1", Instant.now());
+            var request = call("c1", args(JANE, "Offer", "Body"));
+            assertFalse(tool.resolver().resolve(request).headers().containsValue(REQUESTER));
+
+            String result = approvedAfter(request, () -> {
+            });
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertTrue(result.contains("without the requester's copy: ") && result.contains("an earlier mail bounced"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("a requester stopped by hand while the approval waits gets no copy, and the result says the approver was shown one")
+        void copyStoppedWhileTheApprovalWaits() throws Exception {
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")),
+                    () -> support.suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now()));
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertTrue(result.contains("without the requester's copy that the approver was shown: ") && result.contains("stopped by hand")
+                    && result.contains("/email-suppressions/clear"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("copies switched off while the approval waits: the result says so as well")
+        void copySwitchedOffWhileTheApprovalWaits() throws Exception {
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")), () -> support
+                    .sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of()));
+
+            assertTrue(result.contains("that the approver was shown: ") && result.contains("switched off"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("stopped for another integration only: the copy goes out")
+        void copyStoppedElsewhere() throws Exception {
+            support.suppressions.suppress("another-integration", REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")), () -> {
+            });
+
+            assertTrue(result.contains("the requester got a copy"), result);
+            verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
         }
 
         @Test
