@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -222,6 +223,25 @@ class VaultGrantServiceTest {
         assertEquals("accept-stored-grants", entry.input().get("origin"));
         assertEquals(List.of("*"), entry.output().get("allowedAgents"));
         assertEquals(List.of(), entry.output().get("allowedHosts"));
+        assertFalse(entry.toString().contains("h1:check"));
+    }
+
+    @Test
+    @DisplayName("an edited grant is audited with its actor and both lists before and after, an unreadable entry in words, and nothing else")
+    void auditsAnEdit() {
+        service.recordGrantEdit(new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, Arrays.asList("agent-a", null),
+                null), List.of("agent-a"), List.of("api.example.com"), "alice", "rest");
+
+        var captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger).submit(captor.capture());
+        AuditEntry entry = captor.getValue();
+        assertEquals(VaultGrantService.UPDATE_AUDIT_TASK_ID, entry.taskId());
+        assertEquals("alice", entry.userId());
+        assertEquals("${vault:gemini-api-key}", entry.input().get("secret"));
+        assertEquals(List.of("agent-a", "(not text)"), entry.output().get("previousAllowedAgents"));
+        assertEquals(List.of("agent-a"), entry.output().get("allowedAgents"));
+        assertEquals(List.of(), entry.output().get("previousAllowedHosts"));
+        assertEquals(List.of("api.example.com"), entry.output().get("allowedHosts"));
         assertFalse(entry.toString().contains("h1:check"));
     }
 
