@@ -19,6 +19,7 @@
     "revokeAgent": "Retirar a aprovação de {{agent}}",
     "changed": "Alterado desde a versão {{version}}, que você aprovou: {{what}}.",
     "destinations": "O que ele encontra nos seus documentos pode ir para:",
+    "builtInTools": "As ferramentas integradas, como pesquisa na web, leitura de páginas ou envio de e-mail, também podem enviar texto para fora.",
     "state": {
       "approved": "Aprovado",
       "waiting": "Aguardando a sua aprovação",
@@ -41,7 +42,9 @@
       "model": "Modelo: {{what}}",
       "mcp": "Servidor MCP: {{what}}",
       "agent": "Outro agente: {{what}}",
-      "api": "API: {{what}}"
+      "api": "API: {{what}}",
+      "builtInTools": "Ferramentas integradas: {{what}}",
+      "allBuiltInTools": "Ferramentas integradas: todas"
     }
   }
 }

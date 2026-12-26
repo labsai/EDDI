@@ -60,6 +60,20 @@ describe("the agents of a personal knowledge base", () => {
     expect(calls).toEqual(["approve a1 ?agentVersion=2", "revoke a1 ?agentVersion=2"]);
   });
 
+  it("names the built-in tools and says that they can send text out too, only when there are some", async () => {
+    overview = overviewOf([
+      { ...waiting, destinations: [{ kind: "BUILT_IN_TOOLS", name: "calculator, websearch" }] },
+      { ...waiting, agentId: "a2", destinations: [{ kind: "BUILT_IN_TOOLS" }] },
+      { ...waiting, agentId: "a3" },
+    ]);
+    renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+    const named = await screen.findByTestId("rag-approval-a1-2");
+    expect(named).toHaveTextContent("Built-in tools: calculator, websearch");
+    expect(named).toHaveTextContent("can send text out too");
+    expect(screen.getByTestId("rag-approval-a2-2")).toHaveTextContent("Built-in tools: all of them");
+    expect(screen.getByTestId("rag-approval-a3-2")).not.toHaveTextContent("can send text out too");
+  });
+
   it("says what changed since the approved version", async () => {
     overview = overviewOf([
       { ...waiting, state: "CHANGED", approvedVersion: 1, changes: ["PROMPT", "MODEL_ADDRESS"] },

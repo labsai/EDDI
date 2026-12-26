@@ -14,9 +14,10 @@ export type ApprovalChange =
   | "AGENT_SETTINGS"
   | "SNIPPETS_AND_VARIABLES";
 
-/** A model, server or agent an agent version names. */
+/** A model, server, agent or built-in tools an agent version uses. */
 export interface ApprovalDestination {
-  kind: "MODEL" | "API" | "MCP" | "AGENT";
+  kind: "MODEL" | "API" | "MCP" | "AGENT" | "BUILT_IN_TOOLS";
+  /** For built-in tools which ones; absent for all of them. */
   name?: string | null;
   /** The host only. */
   address?: string | null;

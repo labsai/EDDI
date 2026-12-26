@@ -19,6 +19,7 @@
     "revokeAgent": "Freigabe von {{agent}} zurücknehmen",
     "changed": "Geändert seit Version {{version}}, die Sie freigegeben haben: {{what}}.",
     "destinations": "Was er in Ihren Dokumenten findet, kann gehen an:",
+    "builtInTools": "Auch integrierte Tools wie Websuche, Seitenabruf oder Mailversand können Text nach außen senden.",
     "state": {
       "approved": "Freigegeben",
       "waiting": "Wartet auf Ihre Freigabe",
@@ -41,7 +42,9 @@
       "model": "Modell: {{what}}",
       "mcp": "MCP-Server: {{what}}",
       "agent": "Ein anderer Agent: {{what}}",
-      "api": "API: {{what}}"
+      "api": "API: {{what}}",
+      "builtInTools": "Integrierte Tools: {{what}}",
+      "allBuiltInTools": "Integrierte Tools: alle"
     }
   }
 }

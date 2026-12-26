@@ -19,6 +19,7 @@
     "revokeAgent": "{{agent}} の承認を取り消す",
     "changed": "承認済みのバージョン {{version}} からの変更：{{what}}。",
     "destinations": "ドキュメントで見つかった内容の送信先：",
+    "builtInTools": "ウェブ検索、ページの取得、メール送信などの内蔵ツールも、テキストを外部に送信することがあります。",
     "state": {
       "approved": "承認済み",
       "waiting": "承認待ち",
@@ -41,7 +42,9 @@
       "model": "モデル：{{what}}",
       "mcp": "MCP サーバー：{{what}}",
       "agent": "別のエージェント：{{what}}",
-      "api": "API：{{what}}"
+      "api": "API：{{what}}",
+      "builtInTools": "内蔵ツール：{{what}}",
+      "allBuiltInTools": "内蔵ツール：すべて"
     }
   }
 }

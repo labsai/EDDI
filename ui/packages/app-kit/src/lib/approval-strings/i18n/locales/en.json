@@ -19,6 +19,7 @@
     "revokeAgent": "Take back the approval of {{agent}}",
     "changed": "Changed since version {{version}}, which you approved: {{what}}.",
     "destinations": "What it finds in your documents can go to:",
+    "builtInTools": "Built-in tools such as web search, fetching pages or sending mail can send text out too.",
     "state": {
       "approved": "Approved",
       "waiting": "Waiting for your approval",
@@ -41,7 +42,9 @@
       "model": "Model: {{what}}",
       "mcp": "MCP server: {{what}}",
       "agent": "Another agent: {{what}}",
-      "api": "API: {{what}}"
+      "api": "API: {{what}}",
+      "builtInTools": "Built-in tools: {{what}}",
+      "allBuiltInTools": "Built-in tools: all of them"
     }
   }
 }

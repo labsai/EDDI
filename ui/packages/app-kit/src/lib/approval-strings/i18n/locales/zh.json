@@ -19,6 +19,7 @@
     "revokeAgent": "撤回对 {{agent}} 的批准",
     "changed": "自您批准的版本 {{version}} 以来的变化：{{what}}。",
     "destinations": "在您的文档中找到的内容可能会发送到：",
+    "builtInTools": "网页搜索、抓取页面或发送邮件等内置工具也可能将文本发送到外部。",
     "state": {
       "approved": "已批准",
       "waiting": "等待您批准",
@@ -41,7 +42,9 @@
       "model": "模型：{{what}}",
       "mcp": "MCP 服务器：{{what}}",
       "agent": "另一个智能体：{{what}}",
-      "api": "API：{{what}}"
+      "api": "API：{{what}}",
+      "builtInTools": "内置工具：{{what}}",
+      "allBuiltInTools": "内置工具：全部"
     }
   }
 }

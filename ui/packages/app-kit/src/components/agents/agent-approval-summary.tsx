@@ -42,6 +42,10 @@ function destinationLabel(t: TFunction, destination: ApprovalDestination): strin
       return t("kbApproval.destination.mcp", { what, defaultValue: "MCP server: {{what}}" });
     case "AGENT":
       return t("kbApproval.destination.agent", { what, defaultValue: "Another agent: {{what}}" });
+    case "BUILT_IN_TOOLS":
+      return destination.name
+        ? t("kbApproval.destination.builtInTools", { what, defaultValue: "Built-in tools: {{what}}" })
+        : t("kbApproval.destination.allBuiltInTools", "Built-in tools: all of them");
     default:
       return t("kbApproval.destination.api", { what, defaultValue: "API: {{what}}" });
   }
@@ -73,6 +77,14 @@ export function AgentApprovalSummary({ approval }: { approval: AgentApproval }) 
               </li>
             ))}
           </ul>
+          {approval.destinations.some((destination) => destination.kind === "BUILT_IN_TOOLS") && (
+            <p className="text-muted-foreground" data-testid="agent-approval-built-in-tools">
+              {t(
+                "kbApproval.builtInTools",
+                "Built-in tools such as web search, fetching pages or sending mail can send text out too.",
+              )}
+            </p>
+          )}
         </>
       )}
       {approval.problem && (
