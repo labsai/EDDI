@@ -33,12 +33,15 @@ import io.quarkus.qute.ValueResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,11 +56,11 @@ import static org.mockito.Mockito.*;
  * LLM tool arguments are merged into the template data as top-level entries
  * ({@code HttpCallToolsProvider#safeTemplateMerge}) and substituted into path
  * templates such as {@code /agentstore/agents/{id}}. Without encoding, a value
- * of {@code ../../secretstore/secrets/default/key} rewrites the target path.
- * That matters most for the Platform Operator: its gate classifies on the
- * CONFIGURED endpoint, and read endpoints are exempt from approval, so a GET
- * tool steered to a different same-host GET would execute with no human in the
- * loop, carrying whatever Authorization the config resolves.
+ * of {@code ../../secretstore/secrets/default/key} rewrites the target path; it
+ * is refused. That matters most for the Platform Operator: its gate classifies
+ * on the CONFIGURED endpoint, and read endpoints are exempt from approval, so a
+ * GET tool steered to a different same-host GET would execute with no human in
+ * the loop, carrying whatever Authorization the config resolves.
  * <p>
  * These tests use a REAL Qute engine and a REAL {@link PrePostUtils} — mocking
  * {@code templateValues} (as the sibling executor tests do) would step over the
@@ -151,19 +154,9 @@ class ApiCallExecutorPathEncodingTest {
      * is the raw form.
      */
     @Test
-    @DisplayName("a traversal argument cannot escape its path segment")
-    void traversalArgumentStaysWithinItsSegment() throws Exception {
-        URI uri = executeWithId("../../secretstore/secrets/default/masterkey");
-
-        assertFalse(uri.getRawPath().contains("/secretstore/"),
-                "the argument rewrote the endpoint — resolved to: " + uri);
-        assertEquals("/agentstore/agents/", uri.getRawPath().substring(0, "/agentstore/agents/".length()),
-                "the call must still target the configured endpoint, got: " + uri);
-        assertEquals(3, uri.getRawPath().chars().filter(c -> c == '/').count(),
-                "the substituted value must remain a single path segment: " + uri);
-        // normalize() removes dot segments from the raw path, without decoding.
-        assertEquals(uri.getRawPath(), uri.normalize().getRawPath(),
-                "the path collapsed a level once normalized: " + uri.normalize());
+    @DisplayName("a value with separators stays one path segment")
+    void valueWithSeparatorsStaysWithinItsSegment() throws Exception {
+        assertEquals("/agentstore/agents/a%2Fb%5Cc", executeWithId("a/b\\c").getRawPath());
     }
 
     @Test
@@ -240,16 +233,75 @@ class ApiCallExecutorPathEncodingTest {
         verifyNoInteractions(httpClient);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"../x", "..\\x", "/..", "x/../y", "./", "x/.", "..;x", "..;/x", "x/..;y/z", "..\0", ".. ", "..\t", "x/..\r\n/y",
+            "../../secretstore/secrets/default/masterkey"})
+    @DisplayName("a value with a separator is refused when one of its pieces is a dot segment")
+    void dotSegmentBetweenSeparatorsOfAValue(String value) {
+        refused("/agents/{id}/versions", Map.of("id", value));
+        refused("/agents/{properties.id}", Map.of("properties", Map.of("id", value)));
+        verifyNoInteractions(httpClient);
+    }
+
     @Test
     @DisplayName("a value the template rewrites after encoding is recognised in every spelling")
     void rewrittenDotSegments() {
         String base = "https://api.example.com:8443/agents/";
         for (String sent : List.of("..", "%2e%2E", ".%2e", "%2E.")) {
-            assertEquals("..", RenderedPathSegments.substitutedDotSegment(base + "{a.toLowerCase()}/x", base + sent + "/x"), sent);
+            assertEquals("..", RenderedPathSegments.substitutedDotSegment(base + sent + "/x"), sent);
         }
-        assertEquals(".", RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%2e"));
-        assertNull(RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%252E%252E"));
-        assertNull(RenderedPathSegments.substitutedDotSegment(base + "{a}", base + "%2E%2E%2E"));
+        assertEquals(".", RenderedPathSegments.substitutedDotSegment(base + "%2e"));
+        assertNull(RenderedPathSegments.substitutedDotSegment(base + "%252E%252E"));
+        assertNull(RenderedPathSegments.substitutedDotSegment(base + "%2E%2E%2E"));
+    }
+
+    @Test
+    @DisplayName("dot segments the author wrote are sent, wherever they stand in the template")
+    void authoredDotSegments() throws Exception {
+        String branches = "/a/{#if up}..{#else}x{/if}/{id}";
+        assertEquals("/a/../1", sentTo(branches, Map.of("id", "1", "up", true)).getRawPath());
+        assertEquals("/a/x/1", sentTo(branches, Map.of("id", "1", "up", false)).getRawPath());
+        assertEquals("/a/..;v/b", sentTo("/a/..;{id}/b", Map.of("id", "v")).getRawPath());
+        assertEquals("/a/%2e%2E/1", sentTo("/a/%2e%2E/{id}", Map.of("id", "1")).getRawPath());
+    }
+
+    @Test
+    @DisplayName("an authored dot segment, sent or not, does not cover one made with a value")
+    void authoredDotSegmentCoversNothing() {
+        refused("/a/{#if up}../{/if}{id}/b", Map.of("id", "..", "up", false));
+        refused("/a/{#if up}../{/if}{id}/b", Map.of("id", "..", "up", true));
+        refused("/a/{#if up}../{/if}{id.replace('%2E', '.')}/b", Map.of("id", "..", "up", false));
+        refused("/a/..;{id}/b", Map.of("id", "x/.."));
+        // the author's dots, but the segment reads '..' only because of the value
+        refused("/a/..{id}/b", Map.of("id", ""));
+        // a default inside the expression counts as its value
+        refused("/a/{id ?: '..'}/b", Map.of());
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
+    @DisplayName("the characters that mark the author's dots are encoded in a value")
+    void markCharactersInAValue() throws Exception {
+        assertEquals("/a/%EE%80%80%EE%80%80/b", sentTo("/a/{id}/b", Map.of("id", "\uE000\uE000")).getRawPath());
+    }
+
+    @Test
+    @DisplayName("text in any collection is encoded")
+    void collectionsInThePath() throws Exception {
+        assertEquals("/agents/a%2Fb", sentTo("/agents/{#each ids}{it}{/each}", Map.of("ids", Set.of("a/b"))).getRawPath());
+        assertEquals("/agents/a%2Fb", sentTo("/agents/{id}", Map.of("id", new StringBuilder("a/b"))).getRawPath());
+    }
+
+    @Test
+    @DisplayName("the keys of a map are encoded and checked like its values")
+    void mapKeysInThePath() throws Exception {
+        String path = "/agents{#each m}/{it.key}{/each}";
+        assertEquals("/agents/a%2Fb%3Fc", sentTo(path, Map.of("m", Map.of("a/b?c", 1))).getRawPath());
+        assertEquals("/agents/v", sentTo("/agents/{m.a-b}", Map.of("m", Map.of("a-b", "v"))).getRawPath());
+        assertEquals("v", ((Map<?, ?>) ApiCallExecutor.encodePathValue(Map.of("a/b", "v"), 0)).get("a/b"), "read by its own key");
+        clearInvocations(httpClient);
+        refused(path, Map.of("m", Map.of("..", 1)));
+        verifyNoInteractions(httpClient);
     }
 
     @Test
@@ -304,7 +356,10 @@ class ApiCallExecutorPathEncodingTest {
         var failure = assertThrows(LifecycleException.class,
                 () -> executor.execute(callTo("/agents/{id}"), memory, new HashMap<>(Map.of("id", "..")), "http://localhost:7070"));
 
-        assertTrue(failure.getMessage().contains("{id}"), failure.getMessage());
+        // the chat user can read this message and those of its causes
+        assertFalse(failure.getMessage().contains("{id}"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("server log"), failure.getMessage());
+        assertNull(failure.getCause());
         verifyNoInteractions(httpClient);
     }
 
@@ -341,8 +396,13 @@ class ApiCallExecutorPathEncodingTest {
                 () -> executor.execute(call, memory, toolArguments(Map.of("ids", List.of("a", ".."))), "http://localhost:7070"));
         verify(mockRequest, never()).send();
 
-        executor.execute(call, memory, new HashMap<>(Map.of("ids", List.of("a", "..", "b"))), "http://localhost:7070");
+        call.setSaveResponse(true);
+        call.setResponseObjectName("agents");
+        var result = executor.execute(call, memory, new HashMap<>(Map.of("ids", List.of("a", "..", "b"))), "http://localhost:7070");
         verify(mockRequest, times(2)).send();
+        String items = String.valueOf(result.get("body"));
+        assertTrue(items.contains("request not built"), items);
+        assertFalse(items.contains("{item}"), "the stored results name no placeholder: " + items);
     }
 
     // ==================== nested (conversation-state) values ====================
@@ -368,7 +428,7 @@ class ApiCallExecutorPathEncodingTest {
         call.setRequest(request);
 
         Map<String, Object> templateData = new HashMap<>();
-        templateData.put("properties", Map.of("agentId", "../../secretstore/secrets/default/masterkey"));
+        templateData.put("properties", Map.of("agentId", "a/secretstore/secrets/default/masterkey"));
 
         executor.execute(call, memory, templateData, "http://localhost:7070");
 

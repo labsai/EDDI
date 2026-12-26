@@ -59,6 +59,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -648,8 +649,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             if (ruleTriggered && guard == null) {
                 // No model to answer: the step fails like any request that cannot be built.
+                // Everyone in the conversation can read its error, so the reason, which names
+                // configured placeholders, is only logged.
                 LOGGER.errorf("ApiCall (%s) not sent: %s", LogSanitizer.sanitize(call.getName()), LogSanitizer.sanitize(refused.getMessage()));
-                throw new LifecycleException(refused.getMessage(), refused);
+                throw new LifecycleException("An API call of this agent was not sent: a value cannot be used in its request path. "
+                        + "The server log has the details.");
             }
             // Not a failure of the call: the model's arguments were refused before
             // anything was sent, and the message (value-free) is the tool's answer.
@@ -839,8 +843,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 }
                 // This item's request cannot be built (a refused reference, a template
                 // that does not render): nothing of it is sent, and the others still are.
-                String reason = "request not built: " + ForEachItems.describe(e, Set.of(), MAX_ITEM_ERROR_CHARS);
-                LOGGER.warnf("forEach of http call '%s': item %d — %s", LogSanitizer.sanitize(callName), element.index(), reason);
+                String details = "request not built: " + ForEachItems.describe(e, Set.of(), MAX_ITEM_ERROR_CHARS);
+                LOGGER.warnf("forEach of http call '%s': item %d — %s", LogSanitizer.sanitize(callName), element.index(), details);
+                String reason = e instanceof ToolArgumentBodyEscaper.ArgumentRefusedException
+                        ? "request not built: a value cannot be used in the request path"
+                        : details;
                 if (itemRefusal == null && AgentConfigurationRefusal.find(e) instanceof Exception refusal) {
                     itemRefusal = refusal;
                 }
@@ -1955,7 +1962,6 @@ public class ApiCallExecutor implements IApiCallExecutor {
         SecretContextReferences.rejectOutsideHeader(targetUriStr, "the request path");
         rejectConnectionReference(targetUriStr, "the request path");
         rejectExpiredSecretContext(targetUriStr, "the request path");
-        rejectSubstitutedDotSegment(targetDestination, targetUriStr);
         var targetUri = URI.create(targetUriStr);
         // On the LLM tool path the model's arguments are rendered through the call's
         // guard (ToolArgumentBodyEscaper), so an argument cannot change the JSON around
@@ -2476,27 +2482,33 @@ public class ApiCallExecutor implements IApiCallExecutor {
     }
 
     /**
-     * Refuses a request whose path has a {@code .} or {@code ..} segment that a
-     * substituted value made, alone or together with other values or literal text
-     * (see {@link RenderedPathSegments}). Judged on the URL as it will be sent,
-     * after global variables and vault references, so {@link #resolve} and every
-     * attempt, batch request and forEach item of {@link #execute} answer alike. The
-     * message names the configured placeholders, never the rendered URL.
+     * Renders the path and query of a URL template, and refuses it when a
+     * substituted value makes a path segment read {@code .} or {@code ..}, alone or
+     * together with other text (see {@link RenderedPathSegments}). The one place
+     * {@link #resolve} and every attempt, batch request and forEach item of
+     * {@link #execute} render it. The message names the configured placeholders,
+     * never a value.
      */
-    private void rejectSubstitutedDotSegment(String targetDestination, String renderedUrl) {
-        if (RenderedPathSegments.substitutedDotSegment(targetDestination, renderedUrl) == null) {
-            return;
+    private String templatePath(String template, Map<String, Object> templateDataObjects) throws ITemplatingEngine.TemplateEngineException {
+        String rendered;
+        try {
+            rendered = prePostUtils.templateValues(RenderedPathSegments.mark(template), pathSafeView(templateDataObjects));
+        } catch (ITemplatingEngine.TemplateEngineException e) {
+            throw new ITemplatingEngine.TemplateEngineException(RenderedPathSegments.unmark(String.valueOf(e.getMessage())), e.getCause());
         }
-        // A dot segment written in a global variable is the operator's own text.
-        String segment = RenderedPathSegments.substitutedDotSegment(globalVariableResolver.resolveValue(targetDestination), renderedUrl);
-        if (segment == null) {
-            return;
+        if (rendered == null) {
+            return null;
         }
-        Set<String> placeholders = RenderedPathSegments.placeholders(targetDestination);
-        ToolArgumentBodyEscaper
-                .refusePath("A value in the request path" + (placeholders.isEmpty() ? "" : " (" + String.join(", ", placeholders) + ")")
-                        + " makes a path segment read '" + segment + "', which is not possible in a path: servers take it as a step to another path. "
-                        + "Use the name or id of the resource instead.");
+        String segment = RenderedPathSegments.substitutedDotSegment(rendered);
+        if (segment != null) {
+            Set<String> placeholders = RenderedPathSegments.placeholders(template);
+            ToolArgumentBodyEscaper
+                    .refusePath("A value in the request path" + (placeholders.isEmpty() ? "" : " (" + String.join(", ", placeholders) + ")")
+                            + " makes a path segment read '" + segment
+                            + "', which is not possible in a path: servers take it as a step to another path. "
+                            + "Use the name or id of the resource instead.");
+        }
+        return RenderedPathSegments.unmark(rendered);
     }
 
     /** What a substituted value may keep when it lands in a URL's host:port. */
@@ -2511,8 +2523,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * own text, and an identifier such as {@code 6.2.0} reaches the server
      * unchanged. Encoding alone does not make {@code ..} a plain value: a server
      * may decode unreserved characters before it removes dot segments (RFC 3986
-     * §6.2.2.2). {@link #rejectSubstitutedDotSegment} therefore refuses such a
-     * segment.
+     * §6.2.2.2). {@link #templatePath} therefore refuses such a segment.
      */
     private static final String PATH_SEGMENT_UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_~";
 
@@ -2585,11 +2596,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
             throws ITemplatingEngine.TemplateEngineException {
         int authorityEnd = authorityEnd(targetDestination);
         if (authorityEnd < 0) {
-            return prePostUtils.templateValues(targetDestination, pathSafeView(templateDataObjects));
+            return templatePath(targetDestination, templateDataObjects);
         }
         String authority = prePostUtils.templateValues(targetDestination.substring(0, authorityEnd),
                 encodedView(templateDataObjects, HOST_UNRESERVED));
-        String rest = prePostUtils.templateValues(targetDestination.substring(authorityEnd), pathSafeView(templateDataObjects));
+        String rest = templatePath(targetDestination.substring(authorityEnd), templateDataObjects);
         return authority + rest;
     }
 
@@ -2855,24 +2866,24 @@ public class ApiCallExecutor implements IApiCallExecutor {
     }
 
     private static Object encodePathValue(Object value, int depth, String unreserved) {
-        if (value instanceof String stringValue) {
-            return encodeSegment(stringValue, unreserved);
+        if (value instanceof CharSequence || value instanceof Character) {
+            return encodeSegment(value.toString(), unreserved);
         }
         if (depth >= MAX_PATH_VIEW_DEPTH) {
             if (value instanceof Map<?, ?>) {
                 return Map.of();
             }
-            if (value instanceof List<?>) {
+            if (value instanceof Collection<?>) {
                 return List.of();
             }
             return value;
         }
         if (value instanceof Map<?, ?> nested) {
-            var copy = new LinkedHashMap<Object, Object>(nested.size());
+            var copy = new EncodedKeysMap(unreserved);
             nested.forEach((nestedKey, nestedValue) -> copy.put(nestedKey, encodePathValue(nestedValue, depth + 1, unreserved)));
             return copy;
         }
-        if (value instanceof List<?> items) {
+        if (value instanceof Collection<?> items) {
             var copy = new ArrayList<>(items.size());
             for (Object item : items) {
                 copy.add(encodePathValue(item, depth + 1, unreserved));
@@ -2880,6 +2891,35 @@ public class ApiCallExecutor implements IApiCallExecutor {
             return copy;
         }
         return value;
+    }
+
+    /**
+     * A map that is read by its own keys, while iterating over it (or printing it)
+     * gives the keys encoded like the values.
+     */
+    private static final class EncodedKeysMap extends LinkedHashMap<Object, Object> {
+
+        private final transient String unreserved;
+
+        EncodedKeysMap(String unreserved) {
+            this.unreserved = unreserved;
+        }
+
+        private Map<Object, Object> encoded() {
+            var encoded = new LinkedHashMap<Object, Object>();
+            forEach((key, value) -> encoded.put(key instanceof String text ? encodeSegment(text, unreserved) : key, value));
+            return encoded;
+        }
+
+        @Override
+        public Set<Object> keySet() {
+            return encoded().keySet();
+        }
+
+        @Override
+        public Set<Map.Entry<Object, Object>> entrySet() {
+            return encoded().entrySet();
+        }
     }
 
     /** Percent-encodes every byte outside RFC 3986 unreserved, UTF-8. */
