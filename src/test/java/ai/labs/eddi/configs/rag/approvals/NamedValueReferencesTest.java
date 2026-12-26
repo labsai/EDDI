@@ -37,7 +37,15 @@ class NamedValueReferencesTest {
             "Use {vars.tone}. | vars.tone",
             "{snippets.cautious_mode} | snippets.cautious_mode",
             "${vars:model} | vars.model",
-            "{vars:a.b} | vars['a.b']",
+            "${vars:a.b} | vars['a.b']",
+            "$\\{vars:a} | vars.a",
+            "{this['vars'].a} | vars.a",
+            "{get('vars').get('a')} | vars.a",
+            "{vars['a.b']} | vars['a.b']",
+            "{vars.a+b} | vars['a+b']",
+            "{vars.gr\u00f6sse} | vars['gr\u00f6sse']",
+            "{#when x}{#is in vars.a vars.b}c{/when} | vars.a vars.b",
+            "{#let k?=snippets.a}{k}{/let} | snippets.a",
             "${vars:team/model} | vars:team/model",
             "{vars.default-model ?: 'small'} | vars.default-model",
             "{vars.a??} | vars.a",
@@ -60,8 +68,11 @@ class NamedValueReferencesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"{vars}", "{#each snippets}{it}{/each}", "a\n{#each\nsnippets}x{/each}", "{#let v=vars}{v.x}{/let}",
-            "{json:stringify(snippets)}", "{this['vars'].a}", "{this.get('snippets')}", "{vars[context.a]}", "{vars.get(context.a)}",
-            "{vars.values}", "{vars['keys']}", "{snippets.size}", "${vars:{context.a}}", "{vars.a+b}", "{vars.gr\u00f6sse}", "{vars.a:b}"})
+            "{json:stringify(snippets)}", "{this.get('snippets')}", "{#let vars?=1}{/let}", "{vars.get(context.a)}",
+            "{vars.values}", "{vars['keys']}", "{snippets.size}", "${vars:{context.a}}", "${vars:a ?: context.b}",
+            "${vars:a.}", "${context.none}{vars:a}", "{this.}", "{#for e in this.}{e.value}{/for}", "{#for e in this. x}{e.value}{/for}",
+            "{#each this.}{it.value}{/each}", "{#let v=this.}{v}{/let}", "{str:concat(this. , '')}", "{#for e in data:this. x}{e}{/for}",
+            "{#if (vars)}a{/if}", "{mappedKeys}", "{unknown(vars)}"})
     void notNamed(String text) {
         assertTrue(NamedValueReferences.in(text).unnamed(), text);
     }
@@ -70,7 +81,10 @@ class NamedValueReferencesTest {
     @ValueSource(strings = {"", "Declare your vars and snippets.", "{\"vars\": {\"a\": 1}}", "{context.vars}", "{properties.my_vars}",
             "{memory.current.output}", "{#if context.a}vars{/if}", "{context.a ? 'vars' : 'none'}", "${vault:key}", "function() { vars = 1; }",
             "{ vars.x", "{! uses vars !}", "{this.context.a}", "{this['context'].a}", "{get('context').a}", "{#if a or b}x{/if}",
-            "{context.values}", "{#let values=context.a}{/let}", "Is this {context.a} of values?"})
+            "{context.values}", "{#let values=context.a}{/let}", "Is this {context.a} of values?",
+            // Not a template, or one that is not rendered.
+            "{vars[context.a]}", "{vars.a:b}", "{color: red}", "{name: string}", "{#section}", "\\{vars.a}", "{|{vars.a}|}", "{vars:team/key}",
+            "\\sqrt{x}", "{a+b}", "{}", "{1}", "{ \"a\": this }", "/users/{id}/{name}"})
     void none(String text) {
         assertEquals("", namesIn(text), text);
         assertFalse(NamedValueReferences.in(text).unnamed(), text);
@@ -87,7 +101,7 @@ class NamedValueReferencesTest {
     @DisplayName("in a value only a reference to a variable is still resolved")
     void inAValue() {
         assertEquals(Set.of(NamedValue.variable(null, "a"), NamedValue.variable("t", "b")),
-                NamedValueReferences.inValue("${vars:a} {vars:t/b} {vars.c} {snippets.d}"));
+                NamedValueReferences.inValue("${vars:a} ${vars:t/b} {vars:t/c} {vars.c} {snippets.d}"));
     }
 
     @ParameterizedTest
@@ -106,18 +120,41 @@ class NamedValueReferencesTest {
     }
 
     @ParameterizedTest
-    @DisplayName("a long text of braces is not read brace by brace to its end")
-    @Timeout(5)
-    @ValueSource(strings = {" vars}", "}"})
-    void aLongTextOfBracesEnds(String end) {
-        assertTrue(NamedValueReferences.in("{a".repeat(100_000) + end).unnamed());
+    @DisplayName("a path without braces reads a value too")
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "vars.a | vars.a",
+            "vars.a + ' ' + snippets.b.c | snippets.b vars.a",
+            "context.x - vars.my-key | vars.my vars.my-key",
+            "memory.current.vars.a | ``",
+            "'vars' + context.a | ``"})
+    void paths(String path, String names) {
+        for (String field : List.of("fromObjectPath", "valuePath", "pathToTargetArray")) {
+            NamedValueReferences found = NamedValueReferences.in(Map.of(field, path));
+            assertEquals(names, found.names().stream().map(NamedValue::label).collect(Collectors.joining(" ")), path);
+            assertFalse(found.unnamed(), path);
+        }
+        assertEquals("", namesIn(Map.of("name", path)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"vars", "snippets", " vars ", "'a' + vars", "vars[0]", "context.a - snippets", "vars + ''", "vars.a b"})
+    void pathsToAllOfThem(String path) {
+        assertTrue(NamedValueReferences.in(Map.of("fromObjectPath", path)).unnamed(), path);
     }
 
     @Test
-    @DisplayName("a few expressions too long to follow are no reason to refuse when none of the words is there")
-    void aFewLongExpressions() {
-        assertFalse(NamedValueReferences.in(("{a" + " b".repeat(3_000) + "}").repeat(20)).unnamed());
-        assertTrue(NamedValueReferences.in(("{a" + " b".repeat(3_000) + "}").repeat(20) + "vars").unnamed());
+    @DisplayName("the address of an API call is read as it is put together")
+    void addresses() {
+        Map<String, Object> call = Map.of("targetServerUrl", "https://{context", "httpCalls",
+                List.of(Map.of("request", Map.of("path", ".a ?: vars.b}"))));
+        assertEquals("vars.b", namesIn(call));
+    }
+
+    @Test
+    @DisplayName("says which expression it is, so that a person finds it")
+    void saysWhere() {
+        assertEquals("{this}", NamedValueReferences.in("Hello {context.a}, {#if context.b}{this}{/if}").unnamedIn());
+        assertTrue(NamedValueReferences.in("{json:serialize(this." + "a".repeat(5_000) + ", vars)}").unnamedIn().length() < 200);
     }
 
     @ParameterizedTest

@@ -384,7 +384,7 @@ class AgentChainReaderTest {
     void whatCouldChangeLaterStandsInTheWay() {
         assertNull(chain.read(1).obstacle());
 
-        for (String unnamed : List.of("{#each snippets}{it}{/each}", "{vars}", "{vars[context.name]}")) {
+        for (String unnamed : List.of("{#each snippets}{it}{/each}", "{vars}", "{vars.get(context.name)}")) {
             chain.put(LLM, 1, llmWith("systemMessage", "Be " + unnamed));
             var obstacle = chain.read(1).obstacle();
             assertEquals(Changeable.UNNAMED_VALUE, obstacle.why(), unnamed);

@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.templating.impl.extensions;
 
 import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory;
 import io.quarkus.qute.Engine;
+import io.quarkus.qute.EngineBuilder;
 import io.quarkus.qute.EvalContext;
 import io.quarkus.qute.NamespaceResolver;
 import io.quarkus.qute.Results;
@@ -38,7 +39,12 @@ public final class TemplateHelperStandIns {
 
     /** The restricted runtime engine with the helper namespaces registered. */
     public static Engine runtimeEngine() {
-        Engine source = Engine.builder().addDefaults().strictRendering(false)
+        return RuntimeTemplateEngineFactory.build(source().build(), RuntimeTemplateEngineFactory.Settings.defaults());
+    }
+
+    /** What the runtime engine is built from, open for more namespaces. */
+    public static EngineBuilder source() {
+        return Engine.builder().addDefaults().strictRendering(false)
                 .addNamespaceResolver(namespace("encoder"))
                 .addNamespaceResolver(namespace("uuidUtils"))
                 .addNamespaceResolver(namespace("json"))
@@ -47,9 +53,7 @@ public final class TemplateHelperStandIns {
                         .appliesTo(ctx -> ctx.getBase() instanceof String && "replace".equals(ctx.getName()) && ctx.getParams().size() == 2)
                         .resolveAsync(ctx -> evaluate(ctx).thenApply(values -> (Object) StringTemplateExtensions.replace((String) ctx.getBase(),
                                 String.valueOf(values.get(0)), String.valueOf(values.get(1)))))
-                        .build())
-                .build();
-        return RuntimeTemplateEngineFactory.build(source, RuntimeTemplateEngineFactory.Settings.defaults());
+                        .build());
     }
 
     private static NamespaceResolver namespace(String namespace) {

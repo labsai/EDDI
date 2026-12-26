@@ -25,6 +25,8 @@ public record NamedValue(Kind kind, String tenant, String key) implements Compar
     /** A key that a template can name after a dot. */
     private static final Pattern PLAIN = Pattern.compile("[A-Za-z0-9_-]+");
 
+    private static final int MAX_SHOWN = 120;
+
     public enum Kind {
         SNIPPET, VARIABLE
     }
@@ -55,8 +57,13 @@ public record NamedValue(Kind kind, String tenant, String key) implements Compar
         return Arrays.asList(kind.name(), tenant, key);
     }
 
+    /** Long texts are cut. */
+    static String shown(String text) {
+        return visible(text.length() > MAX_SHOWN ? text.substring(0, MAX_SHOWN) + "\u2026" : text);
+    }
+
     /** With every character written out that a page would not show. */
-    private static String visible(String text) {
+    static String visible(String text) {
         StringBuilder shown = new StringBuilder();
         text.codePoints().forEach(c -> {
             if (c == '\\') {

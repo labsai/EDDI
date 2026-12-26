@@ -213,12 +213,12 @@ class KnowledgeBaseApprovalEndpointsTest {
     @Test
     @DisplayName("a version that others could change later is refused, with what to do")
     void refusesWhatCouldChange() {
-        for (String unnamed : List.of("{vars}", "{#each snippets}{it}{/each}", "{vars[context.a]}")) {
+        for (String unnamed : List.of("{vars}", "{#each snippets}{it}{/each}", "{vars.get(context.a)}")) {
             chain.put(LLM, 1, llmWith("systemMessage", "Be " + unnamed));
             String message = refusal(() -> rest.approveAgent(KB, AGENT, 1, null));
-            assertTrue(message.startsWith("This agent version reads prompt snippets or global variables in the language-model configuration 'name of "
-                    + LLM + "' without naming them"), message);
-            assertTrue(message.contains("Name each one"), message);
+            assertTrue(message.startsWith("This agent version has the expression {"), message);
+            assertTrue(message.contains("in the language-model configuration 'name of " + LLM + "'"), message);
+            assertTrue(message.contains("Name what it should read") && message.contains("\\{"), message);
         }
         chain.put(LLM, 1, llmWith("baseUrl", "${vars:url}"));
         assertTrue(refusal(() -> rest.approveAgent(KB, AGENT, 1, null)).contains("names vars.url in"));

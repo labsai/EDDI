@@ -207,7 +207,8 @@ public class AgentChainReader {
      *
      * @param setting
      *            the setting that is filled in, the configuration named without a
-     *            version, or the snippet or variable that is missing; else null
+     *            version, the snippet or variable that is missing, or the
+     *            expression that does not say which it reads
      */
     public record Obstacle(Part where, Changeable why, String setting) {
     }
@@ -265,20 +266,21 @@ public class AgentChainReader {
         Set<NamedValue> names = new LinkedHashSet<>();
         List<Document> written = new ArrayList<>();
         List<Document> settings = new ArrayList<>();
+        ReadBudget budget = new ReadBudget();
         for (Document part : all) {
             if (RAG.equals(part.type())) {
                 // A shared knowledge base is asked the user's question, not told what this one
                 // answered; a personal one has its own rule (KnowledgeBaseAudience).
                 continue;
             }
-            NamedValueReferences references = NamedValueReferences.in(part.tree());
+            NamedValueReferences references = NamedValueReferences.in(part.tree(), budget);
             names.addAll(references.names());
             if (LLM.equals(part.type())) {
                 addPresets(part.tree(), names);
             }
             // Its prompts can be long and name no server, so only the rest is kept.
             Document rest = references.names().isEmpty() ? part : part.withTree(withoutPrompts(part.tree()));
-            boolean variable = rest != part && !NamedValueReferences.in(rest.tree()).names().isEmpty();
+            boolean variable = rest != part && !NamedValueReferences.in(rest.tree(), budget).names().isEmpty();
             (variable ? settings : written).add(rest);
             if (obstacle == null) {
                 obstacle = obstacleIn(part, references, all, !variable);
@@ -777,7 +779,7 @@ public class AgentChainReader {
      */
     private static Obstacle obstacleIn(Document document, NamedValueReferences references, List<Document> documents, boolean written) {
         if (references.unnamed()) {
-            return new Obstacle(document.part(), Changeable.UNNAMED_VALUE, null);
+            return new Obstacle(document.part(), Changeable.UNNAMED_VALUE, references.unnamedIn());
         }
         Reference newest = referenceToTheNewest(document.tree(), documents);
         if (newest != null) {

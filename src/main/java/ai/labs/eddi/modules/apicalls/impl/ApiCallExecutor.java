@@ -2787,7 +2787,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * the value carries no http(s) scheme. Braces are tracked so a {@code /} inside
      * a template expression does not end the authority early.
      */
-    static int authorityEnd(String url) {
+    public static int authorityEnd(String url) {
         String lower = url.toLowerCase(Locale.ROOT);
         int start = lower.startsWith("https://") ? 8 : lower.startsWith("http://") ? 7 : -1;
         if (start < 0) {
