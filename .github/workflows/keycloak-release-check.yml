@@ -1,0 +1,102 @@
+name: Keycloak Release Check
+
+# Weekly check for a newer Keycloak release than the one this repository pins.
+#
+# Keycloak is pinned by tag and digest in the compose files, the Kustomize
+# overlay and the Helm chart. Dependabot does not read any of those, so without
+# this check a new Keycloak release, security fixes included, is only noticed
+# when somebody happens to look. The base image has base-image-check.yml for the
+# same reason.
+#
+# It keeps ONE open issue: a further release updates that issue instead of
+# opening the next one. It changes nothing else, and it needs no secret: the
+# default token opens the issue.
+
+on:
+  schedule:
+    # Every Tuesday at 06:00 UTC
+    - cron: "0 6 * * 2"
+  workflow_dispatch: {}
+
+concurrency:
+  group: keycloak-release-check
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-keycloak-release:
+    name: Check Keycloak Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write         # gh issue create / edit
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Compare the pinned version with the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+          PINNED=$(sed -n 's|.*image: *quay\.io/keycloak/keycloak:\([0-9.]*\)@sha256:.*|\1|p' docker-compose.auth.yml | sort -u)
+          if ! is_version "$PINNED"; then
+            echo "::error::Could not read one Keycloak version from docker-compose.auth.yml"
+            exit 1
+          fi
+
+          # Every stable release, not only the one marked "latest": that mark can
+          # sit on a patch release of an older line. Tags are checked against the
+          # version pattern before they are used in a title or a link.
+          LATEST=$(gh api 'repos/keycloak/keycloak/releases?per_page=50' \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          if ! is_version "$LATEST"; then
+            echo "::error::Could not read the newest Keycloak release"
+            exit 1
+          fi
+
+          echo "Pinned: \`${PINNED}\`, newest release: \`${LATEST}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(printf '%s\n%s\n' "$PINNED" "$LATEST" | sort -V | tail -1)" = "$PINNED" ]; then
+            echo "Keycloak ${PINNED} is up to date."
+            exit 0
+          fi
+
+          PREFIX="chore(docker): newer Keycloak release "
+          TITLE="${PREFIX}${LATEST} available"
+          BODY="Keycloak **${LATEST}** is available. This repository pins **${PINNED}**.
+
+          1. Read the [release notes](https://github.com/keycloak/keycloak/releases/tag/${LATEST}) and every release in between.
+          2. Read the digest from the registry: \`docker buildx imagetools inspect quay.io/keycloak/keycloak:${LATEST}\`
+          3. Replace tag and digest everywhere \`git grep 'keycloak:${PINNED}'\` finds them, and in \`helm/eddi/values.yaml\`. \`ThirdPartyImagePinsTest\` fails while two places differ.
+          4. Raise the Helm chart version, start \`docker-compose.auth.yml\` and sign in once.
+
+          > Kept up to date by \`keycloak-release-check.yml\`."
+
+          # One open issue, and only one this workflow opened itself. A failed
+          # lookup fails the run: guessing "none" would open a duplicate every week.
+          EXISTING=$(gh issue list --state open --author 'app/github-actions' --search 'in:title "newer Keycloak release"' \
+            --limit 100 --json number,title \
+            --jq "[.[] | select(.title | startswith(\"${PREFIX}\"))] | first | if . == null then \"\" else \"\(.number)\t\(.title)\" end")
+          if [ -z "$EXISTING" ]; then
+            gh issue create --title "$TITLE" --label "dependencies,security" --body "$BODY"
+          else
+            # The body names the pinned version too, which can change while the newest
+            # release, and with it the title, stays the same.
+            NUMBER="${EXISTING%%$'\t'*}"
+            CURRENT=$(gh issue view "$NUMBER" --json title,body --jq '.title + "\n" + .body' | tr -d '\r')
+            if [ "$CURRENT" != "$TITLE"$'\n'"$BODY" ]; then
+              gh issue edit "$NUMBER" --title "$TITLE" --body "$BODY"
+            else
+              echo "Issue #${NUMBER} already reports ${LATEST}."
+            fi
+          fi

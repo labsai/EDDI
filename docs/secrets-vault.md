@@ -653,15 +653,44 @@ The installer offers two options during the "Security" wizard step:
 1. **Auto-generate** (recommended) — creates a strong 32-character base64 key via `openssl rand`
 2. **Custom passphrase** — enter your own passphrase (minimum 16 characters)
 
-You can also provide a key non-interactively:
+You can also provide the key of a **new** installation in the environment, which keeps it out of
+the process list and the shell history:
 
 ```bash
-# Bash
-bash install.sh --vault-key=your-strong-passphrase-here
-
-# PowerShell
-.\install.ps1 -VaultKey "your-strong-passphrase-here"
+# Bash (type the key, it is not shown)
+read -rs EDDI_VAULT_KEY && export EDDI_VAULT_KEY
+bash install.sh --defaults; unset EDDI_VAULT_KEY
 ```
+
+```powershell
+# PowerShell
+$env:EDDI_VAULT_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Vault key' -AsSecureString)).Password
+.\install.ps1 -Defaults
+```
+
+An installation that already has a key keeps it, and the installer says that `EDDI_VAULT_KEY` was
+ignored. `--vault-key=<key>` and `-VaultKey <key>` still work and also replace a stored key; other
+users of the machine can see them in the process list while the installer runs.
+
+##### Vault passphrase characters
+
+Use at least 16 characters, and any character except `$` and `\`. The installer stores the key in
+double quotes in `.env`, where Docker Compose replaces `$name` and processes backslashes, so
+`Correct$Horse-Battery` would become `Correct-Battery`. The prompt refuses the two characters.
+
+A key that contains them and is **already in use** keeps working: the installer stores
+it exactly as before and warns, because writing it differently would be a different key and make
+the stored secrets unreadable. To move to a stronger key:
+
+1. Read the key EDDI really uses: `docker compose --env-file .env -f docker-compose.yml config`
+   in the install folder shows it as `EDDI_VAULT_MASTER_KEY` (a `$$` there stands for one `$`).
+2. Rotate to a new key without `$` and `\` ([KEK rotation](#kek-rotation)), with the value from
+   step 1 as the old key.
+3. Write the new key into `.env` and restart with `eddi restart`.
+
+Moving an existing vault to another machine works the same way as before: pass the same
+passphrase, in `EDDI_VAULT_KEY` or with `--vault-key` / `-VaultKey`. The prompt is for new
+passphrases only.
 
 **Master key requirements.** In production, startup is refused for a master key shorter than 16 characters, with too few distinct characters, or equal to a known demo value, unless `eddi.vault.allow-weak-master-key=true` is set. Dev and test profiles are not held to this, which is why a short `%dev.` passphrase boots.
 

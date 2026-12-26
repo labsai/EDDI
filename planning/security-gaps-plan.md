@@ -253,7 +253,7 @@ With exchange, EDDI sends the user's inbound token, with its own client credenti
 
 ### Open questions (unverified)
 
-- Standard token exchange in Keycloak 26.8 (`docker-compose.auth.yml`, 26.8.2 on `main`): whether it is enabled by default and what it requires of the realm.
+- Standard token exchange in Keycloak 26.8 (`docker-compose.auth.yml`, 26.8.4 on `main`): whether it is enabled by default and what it requires of the realm.
 - Whether `act` survives a second exchange hop. If not, record the gap in the audit entry rather than reconstructing it from headers.
 
 ## 4. Step-up authentication on tool approvals

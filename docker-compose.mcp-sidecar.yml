@@ -12,6 +12,13 @@
 # blast radius of a hostile MCP server; it does not remove process-execution or
 # supply-chain risk. Every hardening line below is load-bearing, and the two
 # placeholders marked TODO are not optional.
+#
+# The shared network works in both directions: this sidecar can call EDDI's REST
+# API, and the quick-start EDDI asks nobody to sign in. That is fine for a server
+# you trust as much as EDDI. For any other one, turn authentication on:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.auth.yml \
+#     -f docker-compose.mcp-sidecar.yml up
 # ─────────────────────────────────────────────────────────────────────────────
 services:
 
