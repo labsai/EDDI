@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@eddi/ui";
 import { AgentApprovalSummary } from "@eddi/app-kit/components/agents/agent-approval-summary";
+import { useApprovalStrings } from "@eddi/app-kit/hooks/use-approval-strings";
 import {
   approveAgentForKnowledgeBase,
   getKnowledgeBaseApprovals,
@@ -17,11 +18,13 @@ import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 /** The agents that use a personal knowledge base, and which of them its owner lets answer from it. */
 export function RagApprovalsPanel({ kbId }: { kbId: string }) {
   const { t } = useTranslation();
+  const ready = useApprovalStrings();
   const overview = useQuery({
     queryKey: knowledgeBaseApprovalKeys.of(kbId),
     queryFn: () => getKnowledgeBaseApprovals(kbId),
     retry: 1,
   });
+  if (!ready) return null;
 
   return (
     <div className="mt-3 space-y-2" data-testid="rag-approvals">
@@ -81,7 +84,7 @@ function ApprovalRow({ kbId, approval, mayApprove }: { kbId: string; approval: A
   const [error, setError] = useState<string | null>(null);
   const change = useMutation({
     mutationFn: async (approve: boolean) => {
-      if (approve) await approveAgentForKnowledgeBase(kbId, approval.agentId, approval.version);
+      if (approve) await approveAgentForKnowledgeBase(kbId, approval.agentId, approval.version, approval.seen);
       // One that is no longer used goes with every version; there is nothing left to choose from.
       else await revokeAgentForKnowledgeBase(kbId, approval.agentId, approval.state === "UNUSED" ? undefined : approval.version);
     },

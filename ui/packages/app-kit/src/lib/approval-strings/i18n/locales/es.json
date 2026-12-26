@@ -1,0 +1,44 @@
+{
+  "kbApproval": {
+    "title": "¿Permitir que este agente responda a partir de tus documentos?",
+    "intro": "«{{agent}}» usa una base de conocimiento de la que solo tú recibes respuestas. El agente decide qué modelo y qué herramientas reciben lo que encuentra, por lo que no se consulta hasta que lo apruebes. Solo se te volverá a preguntar si el agente hace algo distinto.",
+    "approveAndDeploy": "Aprobar y desplegar",
+    "agents": "Agentes que la usan",
+    "agentsHint": "Un agente decide qué modelo y qué herramientas reciben lo que encuentra aquí. Solo se consulta para los agentes que apruebes; solo se te vuelve a preguntar si un agente hace algo distinto.",
+    "none": "Ningún agente usa todavía esta base de conocimiento.",
+    "notShown": "También la usan, sin tu aprobación, agentes que no puedes abrir: {{number}}.",
+    "more": "Hay más agentes de los que se muestran aquí.",
+    "version": "versión {{version}}",
+    "deployed": "desplegado",
+    "approve": "Aprobar",
+    "approveAgent": "Aprobar {{agent}}",
+    "revoke": "Retirar",
+    "revokeAgent": "Retirar la aprobación de {{agent}}",
+    "changed": "Cambios desde la versión {{version}}, que aprobaste: {{what}}.",
+    "destinations": "Lo que encuentra en tus documentos puede enviarse a:",
+    "state": {
+      "approved": "Aprobado",
+      "waiting": "Pendiente de tu aprobación",
+      "changed": "Cambiado desde tu aprobación",
+      "unused": "Aprobado, ya no la usa"
+    },
+    "change": {
+      "prompt": "el prompt",
+      "model": "el modelo",
+      "modelAddress": "la dirección del modelo",
+      "modelSettings": "los ajustes del modelo",
+      "tools": "las herramientas y llamadas a API",
+      "workflowSteps": "los pasos del flujo de trabajo",
+      "stepContent": "el contenido de un paso del flujo de trabajo",
+      "knowledgeBases": "las bases de conocimiento",
+      "agentSettings": "los ajustes del agente",
+      "values": "el contenido de un fragmento o de una variable global ({{names}})"
+    },
+    "destination": {
+      "model": "Modelo: {{what}}",
+      "mcp": "Servidor MCP: {{what}}",
+      "agent": "Otro agente: {{what}}",
+      "api": "API: {{what}}"
+    }
+  }
+}

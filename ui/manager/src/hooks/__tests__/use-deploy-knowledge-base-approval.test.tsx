@@ -40,6 +40,7 @@ function serve(notices: DeploymentNotice[], approve: () => Response = () => Http
             approvedVersion: 1,
             changes: ["TOOLS"],
             destinations: [],
+            seen: "v1:abc",
           },
         ],
         notShown: 0,
@@ -48,7 +49,8 @@ function serve(notices: DeploymentNotice[], approve: () => Response = () => Http
       }),
     ),
     http.put("*/ragstore/rags/kb1/approvals/:agentId", ({ request }) => {
-      calls.push(`approve v${new URL(request.url).searchParams.get("agentVersion")}`);
+      const asked = new URL(request.url).searchParams;
+      calls.push(`approve v${asked.get("agentVersion")} ${asked.get("seen")}`);
       return approve();
     }),
     http.post("*/administration/:env/deploy/:agentId", ({ request }) => {
@@ -93,7 +95,7 @@ describe("deploying an agent over a personal knowledge base", () => {
 
     await user.click(screen.getByTestId("kb-approval-approve"));
     await waitFor(() => expect(screen.getByTestId("outcome")).toHaveTextContent("deployed"));
-    expect(calls).toEqual(["approve v3", "deploy v3"]);
+    expect(calls).toEqual(["approve v3 v1:abc", "deploy v3"]);
   });
 
   it("without approval it deploys, says nothing twice, and does not ask about the same version again", async () => {
@@ -118,7 +120,7 @@ describe("deploying an agent over a personal knowledge base", () => {
     await user.click(screen.getByTestId("go"));
     await user.click(await screen.findByTestId("kb-approval-approve"));
     expect(await screen.findByTestId("kb-approval-error")).toHaveTextContent("Write the value out.");
-    expect(calls).toEqual(["approve v3"]);
+    expect(calls).toEqual(["approve v3 v1:abc"]);
   });
 
   it("a version that cannot be approved offers no approval", async () => {

@@ -11,7 +11,8 @@ export type ApprovalChange =
   | "WORKFLOW_STEPS"
   | "STEP_CONTENT"
   | "KNOWLEDGE_BASES"
-  | "AGENT_SETTINGS";
+  | "AGENT_SETTINGS"
+  | "SNIPPETS_AND_VARIABLES";
 
 /** A model, server or agent an agent version names. */
 export interface ApprovalDestination {
@@ -34,9 +35,13 @@ export interface AgentApproval {
   approvedVersion?: number | null;
   approvedAt?: string | null;
   changes: ApprovalChange[];
+  /** The snippets and variables that hold something else since then, by name. */
+  changedValues?: string[];
   destinations: ApprovalDestination[];
   /** Why this version cannot be approved as it is, and what to do. */
   problem?: string | null;
+  /** Stands for what is described here; sent back with an approval. */
+  seen?: string | null;
 }
 
 export interface ApprovalOverview {
@@ -60,9 +65,19 @@ export function getKnowledgeBaseApprovals(ragId: string): Promise<ApprovalOvervi
   return api.get<ApprovalOverview>(approvals(ragId));
 }
 
-/** Let an agent version answer from it. Only for the owner; never called without their explicit click. */
-export function approveAgentForKnowledgeBase(ragId: string, agentId: string, version: number): Promise<AgentApproval> {
-  return api.put<AgentApproval>(`${approvals(ragId)}/${seg(agentId)}?agentVersion=${version}`);
+/**
+ * Let an agent version answer from it. Only for the owner; never called without
+ * their explicit click. With `seen`, what they looked at, it is refused (409) when
+ * the agent does something else by then.
+ */
+export function approveAgentForKnowledgeBase(
+  ragId: string,
+  agentId: string,
+  version: number,
+  seen?: string | null,
+): Promise<AgentApproval> {
+  const looked = seen ? `&seen=${encodeURIComponent(seen)}` : "";
+  return api.put<AgentApproval>(`${approvals(ragId)}/${seg(agentId)}?agentVersion=${version}${looked}`);
 }
 
 /** Take the approval back; without a version, every approval of the agent. */

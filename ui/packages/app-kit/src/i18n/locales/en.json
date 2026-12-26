@@ -1570,46 +1570,5 @@
     "nonAdmin": "Only an administrator can approve this. You can deploy it now for your own testing.",
     "deployUnapproved": "Deploy without approval",
     "approve": "Approve this version"
-  },
-  "kbApproval": {
-    "title": "Let this agent answer from your documents?",
-    "intro": "\"{{agent}}\" uses a knowledge base that only you get answers from. The agent decides which model and which tools receive what it finds, so it is not searched until you approve. You are asked again only when the agent does something else.",
-    "approveAndDeploy": "Approve and deploy",
-    "agents": "Agents that use it",
-    "agentsHint": "An agent decides which model and which tools receive what it finds here. It is searched only for the agents you approve; you are asked again only when an agent does something else.",
-    "none": "No agent uses this knowledge base yet.",
-    "notShown": "Agents you may not open also use it, without your approval: {{number}}.",
-    "more": "There are more agents than shown here.",
-    "version": "version {{version}}",
-    "deployed": "deployed",
-    "approve": "Approve",
-    "approveAgent": "Approve {{agent}}",
-    "revoke": "Take back",
-    "revokeAgent": "Take back the approval of {{agent}}",
-    "changed": "Changed since version {{version}}, which you approved: {{what}}.",
-    "destinations": "What it finds in your documents can go to:",
-    "state": {
-      "approved": "Approved",
-      "waiting": "Waiting for your approval",
-      "changed": "Changed since your approval",
-      "unused": "Approved, no longer uses it"
-    },
-    "change": {
-      "prompt": "the prompt",
-      "model": "the model",
-      "modelAddress": "the address of the model",
-      "modelSettings": "the settings of the model",
-      "tools": "the tools and API calls",
-      "workflowSteps": "the workflow steps",
-      "stepContent": "the content of a workflow step",
-      "knowledgeBases": "the knowledge bases",
-      "agentSettings": "the settings of the agent"
-    },
-    "destination": {
-      "model": "Model: {{what}}",
-      "mcp": "MCP server: {{what}}",
-      "agent": "Another agent: {{what}}",
-      "api": "API: {{what}}"
-    }
   }
 }

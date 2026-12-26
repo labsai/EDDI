@@ -2,7 +2,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { AgentApproval, ApprovalChange, ApprovalDestination } from "../../lib/api/knowledge-base-approvals";
 
-function changeLabel(t: TFunction, change: ApprovalChange): string {
+function changeLabel(t: TFunction, change: ApprovalChange, approval: AgentApproval): string {
   switch (change) {
     case "PROMPT":
       return t("kbApproval.change.prompt", "the prompt");
@@ -22,6 +22,11 @@ function changeLabel(t: TFunction, change: ApprovalChange): string {
       return t("kbApproval.change.knowledgeBases", "the knowledge bases");
     case "AGENT_SETTINGS":
       return t("kbApproval.change.agentSettings", "the settings of the agent");
+    case "SNIPPETS_AND_VARIABLES":
+      return t("kbApproval.change.values", {
+        names: (approval.changedValues ?? []).join(", "),
+        defaultValue: "what a prompt snippet or a global variable holds ({{names}})",
+      });
     default:
       // A part a newer backend names.
       return change;
@@ -51,7 +56,7 @@ export function AgentApprovalSummary({ approval }: { approval: AgentApproval }) 
         <p data-testid="agent-approval-changes">
           {t("kbApproval.changed", {
             version: approval.approvedVersion,
-            what: approval.changes.map((change) => changeLabel(t, change)).join(", "),
+            what: approval.changes.map((change) => changeLabel(t, change, approval)).join(", "),
             defaultValue: "Changed since version {{version}}, which you approved: {{what}}.",
           })}
         </p>

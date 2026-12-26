@@ -1579,46 +1579,5 @@
     "nonAdmin": "Somente um administrador pode aprovar isto. Peça a um e depois implante a versão aprovada. Você já pode implantá-lo para os seus próprios testes.",
     "deployUnapproved": "Implantar sem aprovação",
     "approve": "Aprovar esta versão"
-  },
-  "kbApproval": {
-    "title": "Permitir que este agente responda a partir dos seus documentos?",
-    "intro": "\"{{agent}}\" usa uma base de conhecimento da qual só você recebe respostas. O agente decide qual modelo e quais ferramentas recebem o que ele encontra, por isso ela só é consultada depois da sua aprovação. Você só será perguntado de novo se o agente fizer algo diferente.",
-    "approveAndDeploy": "Aprovar e implantar",
-    "agents": "Agentes que a usam",
-    "agentsHint": "Um agente decide qual modelo e quais ferramentas recebem o que ele encontra aqui. Ela só é consultada para os agentes que você aprovar; você só é perguntado de novo se um agente fizer algo diferente.",
-    "none": "Nenhum agente usa esta base de conhecimento ainda.",
-    "notShown": "Agentes que você não pode abrir também a usam, sem a sua aprovação: {{number}}.",
-    "more": "Há mais agentes do que os exibidos aqui.",
-    "version": "versão {{version}}",
-    "deployed": "implantado",
-    "approve": "Aprovar",
-    "approveAgent": "Aprovar {{agent}}",
-    "revoke": "Retirar",
-    "revokeAgent": "Retirar a aprovação de {{agent}}",
-    "changed": "Alterado desde a versão {{version}}, que você aprovou: {{what}}.",
-    "destinations": "O que ele encontra nos seus documentos pode ir para:",
-    "state": {
-      "approved": "Aprovado",
-      "waiting": "Aguardando a sua aprovação",
-      "changed": "Alterado desde a sua aprovação",
-      "unused": "Aprovado, não a usa mais"
-    },
-    "change": {
-      "prompt": "o prompt",
-      "model": "o modelo",
-      "modelAddress": "o endereço do modelo",
-      "modelSettings": "as configurações do modelo",
-      "tools": "as ferramentas e chamadas de API",
-      "workflowSteps": "as etapas do fluxo de trabalho",
-      "stepContent": "o conteúdo de uma etapa do fluxo de trabalho",
-      "knowledgeBases": "as bases de conhecimento",
-      "agentSettings": "as configurações do agente"
-    },
-    "destination": {
-      "model": "Modelo: {{what}}",
-      "mcp": "Servidor MCP: {{what}}",
-      "agent": "Outro agente: {{what}}",
-      "api": "API: {{what}}"
-    }
   }
 }

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import i18n from "i18next";
 import { http, HttpResponse } from "msw";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import type { AgentApproval, ApprovalOverview } from "@eddi/app-kit/lib/api/knowledge-base-approvals";
+import de from "../../../../../packages/app-kit/src/lib/approval-strings/i18n/locales/de.json";
 import { RagApprovalsPanel } from "@/components/editors/rag-approvals-panel";
 
 const waiting: AgentApproval = {
@@ -66,6 +68,41 @@ describe("the agents of a personal knowledge base", () => {
     expect(await screen.findByTestId("agent-approval-changes")).toHaveTextContent(
       "Changed since version 1, which you approved: the prompt, the address of the model.",
     );
+  });
+
+  it("names the snippet or variable that changed", async () => {
+    overview = overviewOf([
+      {
+        ...waiting,
+        state: "CHANGED",
+        approvedVersion: 2,
+        changes: ["SNIPPETS_AND_VARIABLES"],
+        changedValues: ["snippets.tone", "vars.model"],
+      },
+    ]);
+    renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+    expect(await screen.findByTestId("agent-approval-changes")).toHaveTextContent(
+      "what a prompt snippet or a global variable holds (snippets.tone, vars.model).",
+    );
+  });
+
+  it("sends back what the owner looked at", async () => {
+    overview = overviewOf([{ ...waiting, seen: "v1:abc" }]);
+    const user = userEvent.setup();
+    renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+    await user.click(await screen.findByTestId("rag-approve-a1-2"));
+    await waitFor(() => expect(calls).toEqual(["approve a1 ?agentVersion=2&seen=v1%3Aabc"]));
+  });
+
+  it("loads its strings in the language of the app", async () => {
+    overview = overviewOf([waiting]);
+    try {
+      await act(() => i18n.changeLanguage("de"));
+      renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
+      expect(await screen.findByTestId("rag-approval-a1-2")).toHaveTextContent(de.kbApproval.state.waiting);
+    } finally {
+      await act(() => i18n.changeLanguage("en"));
+    }
   });
 
   it("offers no approval for a version that cannot have one, and says why", async () => {
