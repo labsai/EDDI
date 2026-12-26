@@ -379,7 +379,7 @@ class PostgresConnectionGrantStoreUnitTest {
         assertTrue(store.findByPrincipal(TENANT, lossy).isEmpty());
         assertTrue(store.findAllByPrincipal(lossy).isEmpty());
         assertEquals(0, store.deleteAllByPrincipal(lossy));
-        assertFalse(store.updateSealedTokens(grant, 1L));
+        assertFalse(store.updateSealedTokens(grant, 1L, "iv-access"));
 
         // the sanitising data source would have bound "alice" + U+FFFD - another
         // principal's key - for every one of these
@@ -1072,7 +1072,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void updateSealedTokensReturnsTrueWhenTheGuardHeld() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(store.updateSealedTokens(grant(), 4L));
+        assertTrue(store.updateSealedTokens(grant(), 4L, "iv-read"));
 
         verify(preparedStatement).setString(1, "cipher-access");
         verify(preparedStatement).setString(2, "iv-access");
@@ -1084,8 +1084,11 @@ class PostgresConnectionGrantStoreUnitTest {
         verify(preparedStatement).setString(8, CONNECTION);
         verify(preparedStatement).setString(9, PRINCIPAL);
         verify(preparedStatement).setLong(10, 4L);
+        verify(preparedStatement).setString(11, "iv-read");
 
         String sql = capturedSql();
+        assertTrue(sql.contains("AND access_token_iv IS NOT DISTINCT FROM ?"),
+                "the version alone does not tell a grant from one linked again after a disconnect");
         assertTrue(sql.contains("AND version = ?"), "without the version predicate a re-seal overwrites a token a refresh has just written");
         assertFalse(sql.contains("version = version + 1"), "bumping the version would fail the CAS of a refresh that has nothing wrong with it");
         assertFalse(sql.contains("refresh_in_progress"), "touching a lease it does not own would reopen the double-refresh window");
@@ -1098,7 +1101,7 @@ class PostgresConnectionGrantStoreUnitTest {
     void updateSealedTokensReturnsFalseWhenTheGuardWasLost() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
-        assertFalse(store.updateSealedTokens(grant(), 4L),
+        assertFalse(store.updateSealedTokens(grant(), 4L, "iv-read"),
                 "a refresh that landed in between already sealed with the current dek, so the work is done rather than owed");
     }
 
@@ -1108,7 +1111,7 @@ class PostgresConnectionGrantStoreUnitTest {
         var boom = new SQLException("disk full");
         when(preparedStatement.executeUpdate()).thenThrow(boom);
 
-        assertWraps("Failed to write re-sealed connection grant tokens", boom, () -> store.updateSealedTokens(grant(), 4L));
+        assertWraps("Failed to write re-sealed connection grant tokens", boom, () -> store.updateSealedTokens(grant(), 4L, "iv-read"));
     }
 
     @Test

@@ -140,10 +140,34 @@ class ConnectionGrantResealerTest {
         assertEquals("bound:refresh-alice", alice.getEncryptedRefreshToken());
         assertEquals("iv-bound", alice.getAccessTokenIv());
         assertEquals(GEN_1, alice.getDekId(), "binding is not a rotation");
-        verify(store, times(1)).updateSealedTokens(any(), anyLong());
-        verify(store, never()).updateSealedTokens(argThat(grant -> "bob".equals(grant.getPrincipal())), anyLong());
+        verify(store, times(1)).updateSealedTokens(any(), anyLong(), any());
+        verify(store, never()).updateSealedTokens(argThat(grant -> "bob".equals(grant.getPrincipal())), anyLong(), any());
         assertEquals(0, resealer.rebindAll(TENANT, bind()), "a second pass has nothing to do");
-        verify(store, times(1)).updateSealedTokens(any(), anyLong());
+        verify(store, times(1)).updateSealedTokens(any(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("an account disconnected and linked again under the binding pass keeps the new link's tokens")
+    void bindingPassDoesNotWriteOverANewLink() {
+        // Between the pass's read and its write the user disconnects and links the
+        // account again. The new row is at the version the old one had.
+        raceDuringSweep(1, () -> {
+            store.delete(TENANT, "jira", "alice");
+            ConnectionGrant relinked = grant("jira", "alice", GEN_2, true);
+            relinked.setAccessTokenIv("iv-relinked");
+            store.upsert(relinked);
+        });
+        ConnectionGrant unbound = grant("jira", "alice", GEN_1, true);
+        unbound.setEncryptedAccessToken("unbound:access-alice");
+        unbound.setEncryptedRefreshToken("unbound:refresh-alice");
+        store.upsert(unbound);
+
+        assertEquals(0, resealer.rebindAll(TENANT, bind()), "the new link is bound already: nothing is left");
+
+        ConnectionGrant now = stored("jira", "alice");
+        assertEquals(GEN_2 + ":access-alice", now.getEncryptedAccessToken());
+        assertEquals("iv-relinked", now.getAccessTokenIv());
+        assertEquals(GEN_2, now.getDekId());
     }
 
     @Test
@@ -376,12 +400,12 @@ class ConnectionGrantResealerTest {
         }
 
         @Override
-        public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
+        public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv) {
             if (remaining > 0) {
                 remaining--;
                 interference.run();
             }
-            return super.updateSealedTokens(grant, expectedVersion);
+            return super.updateSealedTokens(grant, expectedVersion, expectedAccessTokenIv);
         }
     }
 }

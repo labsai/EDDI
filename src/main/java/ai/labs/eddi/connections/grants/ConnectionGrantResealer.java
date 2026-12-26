@@ -134,6 +134,7 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
                 return true;
             }
             long expectedVersion = current.getVersion();
+            String readIv = current.getAccessTokenIv();
             // As in migrate(): the credential binding is tied to the access token's IV.
             String binding = current.boundFingerprint();
             current.setEncryptedAccessToken(access == null ? null : access.ciphertext());
@@ -141,7 +142,7 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
             current.setEncryptedRefreshToken(refresh == null ? null : refresh.ciphertext());
             current.setRefreshTokenIv(refresh == null ? null : refresh.iv());
             current.bindTo(binding);
-            if (grantStore.updateSealedTokens(current, expectedVersion)) {
+            if (grantStore.updateSealedTokens(current, expectedVersion, readIv)) {
                 return true;
             }
             current = grantStore.find(tenantId, grant.getConnectionName(), grant.getPrincipal()).orElse(null);
@@ -192,6 +193,9 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
                 return true;
             }
             long expectedVersion = current.getVersion();
+            // What tells this link from one made after a disconnect, which starts at
+            // the same version: read before the re-seal replaces it.
+            String readIv = current.getAccessTokenIv();
             // The binding is tied to the access token's IV, which the re-seal changes:
             // carried over to the new one, so a DEK rotation does not unbind grants.
             String binding = current.boundFingerprint();
@@ -205,7 +209,7 @@ public class ConnectionGrantResealer implements SealedDataRotationParticipant {
             current.setRefreshTokenIv(refresh == null ? null : refresh.iv());
             current.setDekId(activeDekId);
             current.bindTo(binding);
-            if (grantStore.updateSealedTokens(current, expectedVersion)) {
+            if (grantStore.updateSealedTokens(current, expectedVersion, readIv)) {
                 return true;
             }
             current = grantStore.find(tenantId, grant.getConnectionName(), grant.getPrincipal()).orElse(null);

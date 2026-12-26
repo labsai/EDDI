@@ -844,7 +844,7 @@ class MongoConnectionGrantStoreTest {
     void updateSealedTokensWritesOnlyCiphertext() {
         updateOneMatches(1L);
 
-        assertTrue(store.updateSealedTokens(activeGrant(), 9L));
+        assertTrue(store.updateSealedTokens(activeGrant(), 9L, "iv-read"));
 
         BsonDocument update = capturedUpdateOneUpdate();
         assertEquals(Set.of("$set"), update.keySet(),
@@ -858,11 +858,13 @@ class MongoConnectionGrantStoreTest {
     void updateSealedTokensGuardsOnTheVersion() {
         updateOneMatches(1L);
 
-        store.updateSealedTokens(activeGrant(), 9L);
+        store.updateSealedTokens(activeGrant(), 9L, "iv-read");
 
         Map<String, BsonValue> filter = capturedUpdateOneFilter();
-        assertEquals(4, filter.size());
+        assertEquals(5, filter.size());
         assertEquals(9L, filter.get("version").asInt64().getValue());
+        assertEquals("iv-read", filter.get("accessTokenIv").asString().getValue(),
+                "the version alone does not tell a grant from one linked again after a disconnect");
         assertKeyedOnTheGrantTriple(filter);
     }
 
@@ -871,7 +873,7 @@ class MongoConnectionGrantStoreTest {
     void updateSealedTokensLosesTheGuard() {
         updateOneMatches(0L);
 
-        assertFalse(store.updateSealedTokens(activeGrant(), 9L), "the refresh already sealed with the current key, so the work is done");
+        assertFalse(store.updateSealedTokens(activeGrant(), 9L, "iv-read"), "the refresh already sealed with the current key, so the work is done");
     }
 
     @Test
@@ -882,7 +884,7 @@ class MongoConnectionGrantStoreTest {
         when(result.getModifiedCount()).thenReturn(0L);
         when(grants.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        assertTrue(store.updateSealedTokens(activeGrant(), 9L));
+        assertTrue(store.updateSealedTokens(activeGrant(), 9L, "iv-read"));
         verify(result, never()).getModifiedCount();
     }
 
@@ -891,7 +893,7 @@ class MongoConnectionGrantStoreTest {
     void updateSealedTokensIsNotAnUpsert() {
         updateOneMatches(0L);
 
-        store.updateSealedTokens(activeGrant(), 9L);
+        store.updateSealedTokens(activeGrant(), 9L, "iv-read");
 
         verify(grants, never()).updateOne(any(Bson.class), any(Bson.class), any(UpdateOptions.class));
     }
