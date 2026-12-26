@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
@@ -344,6 +345,37 @@ class ConversationServiceTest {
             // Assert
             assertNotNull(result);
             assertEquals(CONVERSATION_ID, result.conversationId());
+        }
+
+        @Test
+        @DisplayName("a conversation started from inside an agent nobody approved runs its first turn withheld, with or without a caller")
+        void startTurnRunsWithheld() throws Exception {
+            var policy = mock(CallerTokenChainPolicy.class);
+            conversationService.callerTokenChainPolicy = policy;
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            var seen = new ArrayList<Boolean>();
+            doAnswer(inv -> {
+                seen.add(CallerIdentityContext.isCredentialsWithheld());
+                return conversation;
+            }).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+
+            for (boolean withholds : new boolean[]{true, false}) {
+                var memory = new ConversationMemory(AGENT_ID, 1, USER_ID);
+                memory.setConversationState(ConversationState.READY);
+                doReturn(memory).when(conversation).getConversationMemory();
+                doReturn(withholds).when(policy).outerChainWithholds();
+
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+
+                assertEquals(withholds, CallerTokenChainPolicy.ranWithheld(memory), "stored with the step, for what continues it");
+            }
+            assertEquals(List.of(true, false), seen);
+            assertFalse(CallerIdentityContext.isCredentialsWithheld());
         }
 
         /**

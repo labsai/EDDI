@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -77,6 +78,18 @@ public class FollowUpTools {
     static final String TARGET_CONVERSATION = "conversation";
     static final String TARGET_AGENT = "agent";
     static final String NAME_PREFIX = "agent-followup-";
+    /**
+     * {@code metadata.credentialsWithheld}: the turn that booked the check-back ran
+     * with credentials withheld, so its fire does too. Absent otherwise.
+     */
+    static final String METADATA_WITHHELD = "credentialsWithheld";
+
+    /** Whether {@code schedule} is a check-back a withheld turn booked. */
+    public static boolean bookedWithheld(ScheduleConfiguration schedule) {
+        Map<String, Object> metadata = schedule != null ? schedule.getMetadata() : null;
+        return metadata != null && METADATA_TYPE_VALUE.equals(metadata.get(METADATA_TYPE_KEY))
+                && Boolean.TRUE.equals(metadata.get(METADATA_WITHHELD));
+    }
 
     /**
      * Whether {@code schedule} is a check-back booked into the conversation it
@@ -161,7 +174,7 @@ public class FollowUpTools {
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
         for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, TurnOrigin.CONTEXT_KEY,
-                TurnToolCeiling.CONTEXT_KEY)) {
+                TurnToolCeiling.CONTEXT_KEY, METADATA_WITHHELD)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
             } else {
@@ -304,6 +317,9 @@ public class FollowUpTools {
             Set<String> ceiling = TurnToolCeiling.current();
             if (ceiling != null) {
                 metadata.put(TurnToolCeiling.CONTEXT_KEY, List.copyOf(new TreeSet<>(ceiling)));
+            }
+            if (CallerIdentityContext.isCredentialsWithheld()) {
+                metadata.put(METADATA_WITHHELD, true);
             }
             if (ownConversation) {
                 schedule.setConversationStrategy("persistent");

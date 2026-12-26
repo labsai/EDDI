@@ -271,6 +271,9 @@ public class GroupConversationService implements IGroupConversationService, User
         if (callerTokenChainPolicy == null || gc == null) {
             return true;
         }
+        if (gc.isCredentialsWithheld()) {
+            return false;
+        }
         return logWithheld(gc,
                 callerTokenChainPolicy.discussionReleasesCallerTokens(gc.getGroupId(), gc.getGoverningConfig(), runtimeAgentIds(gc)));
     }
@@ -285,10 +288,22 @@ public class GroupConversationService implements IGroupConversationService, User
         if (callerTokenChainPolicy == null || gc == null) {
             return true;
         }
+        if (gc.isCredentialsWithheld()) {
+            return false;
+        }
         AgentGroupConfiguration governing = gc.getGoverningConfig();
         return logWithheld(gc, governing != null
                 ? callerTokenChainPolicy.discussionReleasesCallerTokens(gc.getGroupId(), governing, runtimeAgentIds(gc))
                 : callerTokenChainPolicy.groupReleasesCallerTokens(gc.getGroupId(), runtimeAgentIds(gc)));
+    }
+
+    /**
+     * Whether a discussion started or continued now, on this thread, runs its
+     * member turns withheld whatever its group is
+     * ({@link CallerTokenChainPolicy#withholdsHere}).
+     */
+    public boolean startsWithheld() {
+        return CallerTokenChainPolicy.withholdsHere(callerTokenChainPolicy);
     }
 
     private boolean logWithheld(GroupConversation gc, boolean releases) {
@@ -3572,6 +3587,7 @@ public class GroupConversationService implements IGroupConversationService, User
         }
         // Likewise the A2A peer mark of a delegating conversation.
         gc.setA2aPeer(A2AConversations.isPeerDiscussion());
+        gc.setCredentialsWithheld(startsWithheld());
         gc.setCreated(Instant.now());
         gc.setLastModified(Instant.now());
 

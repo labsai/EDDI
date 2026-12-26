@@ -5,7 +5,22 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.connections.model.AuthType;
+import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
+import ai.labs.eddi.configs.connections.model.OAuthConfig;
+import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.connections.AccessTokenSupplier;
+import ai.labs.eddi.connections.ConnectionException;
+import ai.labs.eddi.connections.ConnectionRegistry;
+import ai.labs.eddi.connections.ConnectionResolver;
+import ai.labs.eddi.connections.CredentialReferenceResolver;
+import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
@@ -48,9 +63,19 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ExecutingChain;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.secrets.SecretResolver;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.security.identity.SecurityIdentity;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -60,14 +85,19 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.lang.reflect.Field;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -490,6 +520,208 @@ class ConversationServiceContinuationTest {
             runQueuedTurns(1);
 
             assertFalse(ConversationContinuations.ranIn(persistedSnapshot(), 1));
+        }
+    }
+
+    /**
+     * A turn without a caller, started from another agent's pipeline, with the real
+     * chain policy and the real connection resolver: the turn is handed to a pool
+     * thread, where its agent, which an administrator approved, asks for the
+     * person's own account and for a service connection.
+     */
+    @Nested
+    @DisplayName("the person's own account in a turn without a caller")
+    class PersonalAccounts {
+
+        private static final String CALLING_AGENT = "0000000000000000000000a1";
+        private static final String CALLING_WORKFLOW = "0000000000000000000000f1";
+        private static final String WORKFLOW = "0000000000000000000000f2";
+        private static final URI TARGET = URI.create("https://api.example.com/mail");
+
+        private final IWorkflowStore workflowStore = mock(IWorkflowStore.class);
+        private final AccessTokenSupplier tokens = mock(AccessTokenSupplier.class);
+        private final List<String> personal = new ArrayList<>();
+        private final List<String> service = new ArrayList<>();
+        private final List<Boolean> onAnotherThread = new ArrayList<>();
+        private ExecutorService pool;
+
+        @BeforeEach
+        void setUp() throws Exception {
+            pool = Executors.newSingleThreadExecutor();
+            saved(CALLING_AGENT, 3, CALLING_WORKFLOW, 2, false);
+            saved(AGENT_ID, AGENT_VERSION, WORKFLOW, 1, true);
+            var authorPolicy = new CallerTokenAuthorPolicy(mock(SecurityIdentity.class), jsonSerialization, true, List.of("eddi-admin"));
+            var chainPolicy = new CallerTokenChainPolicy(authorPolicy, () -> mock(IResourceClientLibrary.class), () -> workflowStore,
+                    () -> agentStore);
+            var principals = new ResolutionPrincipalContext();
+            conversationService.callerTokenChainPolicy = chainPolicy;
+            conversationService.resolutionPrincipalContext = principals;
+            var resolver = resolver(chainPolicy, principals);
+
+            var stored = snapshot(1);
+            stored.setResolutionProvenance(ResolutionPrincipal.Provenance.VERIFIED);
+            doReturn(stored).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn("own-token").when(tokens).accessToken(any(), eq(USER_ID));
+            doCallRealMethod().when(tokens).boundAccessToken(any(), any());
+            runOnThePool();
+            Thread testThread = Thread.currentThread();
+            doAnswer(inv -> {
+                onAnotherThread.add(Thread.currentThread() != testThread);
+                CallerIdentityContext.bindExecutingChain(new ExecutingChain(AGENT_ID, AGENT_VERSION, WORKFLOW, 1));
+                try {
+                    personal.add(resolve(resolver, "personal-mail"));
+                    service.add(resolve(resolver, "service-mail"));
+                } finally {
+                    CallerIdentityContext.bindExecutingChain(null);
+                }
+                IConversationMemory memory = builtOver.getLast();
+                ((ConversationMemory) memory).startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(actions)));
+                memory.setConversationState(outcomeState);
+                renderers.getLast().renderOutput(memory);
+                return null;
+            }).when(conversation).say(anyString(), any());
+        }
+
+        @AfterEach
+        void tearDown() {
+            CallerIdentityContext.bindExecutingChain(null);
+            pool.shutdownNow();
+        }
+
+        @Test
+        @DisplayName("is not used when the calling agent is not approved, and neither in the continuation the turn asks for")
+        void notUsedBehindAnUnapprovedAgent() throws Exception {
+            sayFromInside(new ExecutingChain(CALLING_AGENT, 3, CALLING_WORKFLOW, 2));
+            runQueuedTurns(1);
+
+            assertEquals(List.of(true), onAnotherThread);
+            assertEquals(List.of("NOT_PERMITTED"), personal);
+            assertEquals(List.of("Bearer service-token"), service, "a service connection is nobody's own account");
+            verify(tokens, never()).accessToken(any(), any());
+
+            // The continuation fires later, from the poller: no caller and no chain.
+            var committed = persistedSnapshot();
+            assertEquals(1, ((Number) stepValue(committed, ConversationContinuations.STEP_NEXT)).intValue());
+            doReturn(committed).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            say(continuationInput(1));
+            runQueuedTurns(1);
+            assertEquals(List.of("NOT_PERMITTED", "NOT_PERMITTED"), personal);
+            verify(tokens, never()).accessToken(any(), any());
+
+            // And the one that one asks for.
+            doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            say(continuationInput(2));
+            runQueuedTurns(1);
+            assertEquals(3, personal.size());
+            verify(tokens, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("is used behind an approved agent, in the person's own turn, and in the continuation of either")
+        void usedOtherwise() throws Exception {
+            saved(CALLING_AGENT, 3, CALLING_WORKFLOW, 2, true);
+            sayFromInside(new ExecutingChain(CALLING_AGENT, 3, CALLING_WORKFLOW, 2));
+            runQueuedTurns(1);
+            assertEquals(List.of("Bearer own-token"), personal);
+            assertNull(stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+
+            doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            say(continuationInput(1));
+            runQueuedTurns(1);
+            assertEquals(List.of("Bearer own-token", "Bearer own-token"), personal);
+
+            clearInvocations(conversationCoordinator);
+            say(new InputData("again", new HashMap<>()));
+            runQueuedTurns(1);
+            assertEquals(3, Collections.frequency(personal, "Bearer own-token"));
+        }
+
+        private void sayFromInside(ExecutingChain calling) throws Exception {
+            CallerIdentityContext.bindExecutingChain(calling);
+            try {
+                say(new InputData("start the job", new HashMap<>()));
+            } finally {
+                CallerIdentityContext.bindExecutingChain(null);
+            }
+        }
+
+        private String resolve(ConnectionResolver resolver, String connection) {
+            try {
+                return resolver.resolve("${connection:" + connection + "}", TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue();
+            } catch (ConnectionException refused) {
+                return refused.getReason().name();
+            }
+        }
+
+        private void saved(String agentId, int agentVersion, String workflowId, int workflowVersion, boolean byAnAuthor) throws Exception {
+            var agent = new AgentConfiguration();
+            agent.setWorkflows(new ArrayList<>(
+                    List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + workflowId + "?version=" + workflowVersion))));
+            agent.setCallerTokenAuthor(byAnAuthor);
+            when(agentStore.read(agentId, agentVersion)).thenReturn(agent);
+            var workflow = new WorkflowConfiguration();
+            workflow.setCallerTokenAuthor(byAnAuthor);
+            when(workflowStore.read(workflowId, workflowVersion)).thenReturn(workflow);
+        }
+
+        private ConnectionResolver resolver(CallerTokenChainPolicy policy, ResolutionPrincipalContext principals) throws Exception {
+            var perUser = new ConnectionConfiguration();
+            perUser.setName("personal-mail");
+            perUser.setAuthType(AuthType.OAUTH2_AUTHORIZATION_CODE);
+            perUser.setBinding(Binding.PER_USER);
+            perUser.setBaseUrlAllowlist(List.of("https://api.example.com"));
+            var oauth = new OAuthConfig();
+            oauth.setTokenUrl("https://auth.example.com/token");
+            oauth.setAuthorizationUrl("https://auth.example.com/authorize");
+            oauth.setClientId("client");
+            oauth.setClientSecret("${vault:client-secret}");
+            perUser.setOauth(oauth);
+            var shared = new ConnectionConfiguration();
+            shared.setName("service-mail");
+            shared.setAuthType(AuthType.STATIC);
+            shared.setBinding(Binding.SERVICE);
+            shared.setBaseUrlAllowlist(List.of("https://api.example.com"));
+            var header = new StaticAuth();
+            header.setHeaderName("Authorization");
+            header.setValueTemplate("Bearer service-token");
+            shared.setStaticAuth(header);
+            ConnectionRegistry registry = mock(ConnectionRegistry.class);
+            when(registry.require(any(ConnectionReference.class)))
+                    .thenAnswer(inv -> inv.getArgument(0).toString().contains("personal-mail") ? perUser : shared);
+            SecretResolver secrets = mock(SecretResolver.class);
+            GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+            when(secrets.resolveValue(anyString(), any())).thenAnswer(inv -> inv.getArgument(0));
+            when(variables.resolveValue(anyString())).thenAnswer(inv -> inv.getArgument(0));
+            var resolver = new ConnectionResolver(registry, new CredentialReferenceResolver(secrets, variables),
+                    new CallerIdentityContext(null, null),
+                    new SimpleMeterRegistry(), tokens, true);
+            inject(resolver, "resolutionPrincipalContext", principals);
+            inject(resolver, "personalAccountPolicy", policy);
+            return resolver;
+        }
+
+        private static void inject(ConnectionResolver resolver, String name, Object value) throws Exception {
+            Field field = ConnectionResolver.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(resolver, value);
+        }
+
+        @SuppressWarnings("unchecked")
+        private void runOnThePool() {
+            doAnswer(invocation -> {
+                Callable<Object> callable = invocation.getArgument(0);
+                IRuntime.IFinishedExecution<Object> listener = invocation.getArgument(1);
+                Object result = pool.submit(() -> {
+                    Object value = callable.call();
+                    listener.onComplete(value);
+                    return value;
+                }).get();
+                return CompletableFuture.completedFuture(result);
+            }).when(runtime).submitCallable(any(Callable.class), any(IRuntime.IFinishedExecution.class), any());
         }
     }
 

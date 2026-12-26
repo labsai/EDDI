@@ -14,6 +14,7 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.lifecycle.TaskId;
@@ -444,6 +445,47 @@ class CallerTokenChainPolicyTest {
             assertFalse(policy(true).forNestedTurn(bare).credentialsWithheld());
             CallerIdentityContext.bindExecutingChain(null);
             assertFalse(policy.forNestedTurn(bare).credentialsWithheld(), "no outer chain: an ordinary turn");
+        }
+
+        @Test
+        @DisplayName("a turn without a caller has no identity to mark, so whether it is withheld is answered on its own")
+        void turnWithoutCallerIsJudgedToo() throws Exception {
+            stored(false, false);
+            var policy = policy(true);
+            assertFalse(policy.outerChainWithholds(), "no outer chain: an ordinary turn");
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertNull(policy.forNestedTurn(null), "a turn without a caller stays one");
+            assertTrue(policy.outerChainWithholds());
+            assertTrue(CallerTokenChainPolicy.withholdsHere(policy));
+            assertFalse(policy(false).outerChainWithholds(), "authorization disabled judges nothing");
+            assertFalse(CallerTokenChainPolicy.withholdsHere(null));
+            assertTrue(CallerIdentityContext.withCredentialsWithheldIf(true, () -> CallerTokenChainPolicy.withholdsHere(null)),
+                    "what is withheld on the thread stays withheld");
+
+            reset(agentStore, workflowStore);
+            stored(true, true);
+            assertFalse(policy(true).outerChainWithholds(), "an approved agent");
+
+            reset(agentStore, workflowStore);
+            when(agentStore.read(any(), any())).thenThrow(new IllegalStateException("store down"));
+            assertTrue(policy(true).outerChainWithholds(), "a chain that cannot be judged withholds");
+        }
+
+        @Test
+        @DisplayName("the step says that its turn ran withheld; a rerun of the step replaces what an earlier run left")
+        void withheldIsRecordedWithTheStep() {
+            var memory = new ConversationMemory("agent", 1);
+            CallerTokenChainPolicy.recordWithheld(memory, false);
+            assertNull(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD), "ordinary steps carry nothing");
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory));
+
+            CallerTokenChainPolicy.recordWithheld(memory, true);
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory));
+            assertFalse(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD).isPublic());
+
+            CallerTokenChainPolicy.recordWithheld(memory, false);
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory));
         }
 
         @Test

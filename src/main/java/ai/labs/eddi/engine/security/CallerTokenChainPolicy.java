@@ -16,6 +16,11 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
+import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -821,23 +826,73 @@ public class CallerTokenChainPolicy {
         // An identity that carries no credential is judged too: the mark it gets is
         // what stops the inner turn from using the person's linked accounts, which
         // are looked up by who they are, not by anything this identity holds.
-        if (identity == null || !authorPolicy.isActive()) {
-            return identity;
-        }
-        ExecutingChain outer = CallerIdentityContext.currentExecutingChain();
+        return identity != null && outerChainWithholds() ? identity.withoutCredentials() : identity;
+    }
+
+    /**
+     * Whether a turn starting <em>now, on this thread</em> is started from inside
+     * an agent's pipeline that no author assembled; {@link #forNestedTurn} says
+     * what is judged. Asked apart from the identity, because a turn without a
+     * caller has none to carry the mark.
+     */
+    public boolean outerChainWithholds() {
+        ExecutingChain outer = authorPolicy.isActive() ? CallerIdentityContext.currentExecutingChain() : null;
         if (outer == null) {
-            return identity;
+            return false;
         }
-        boolean allowed;
         try {
             // Both rules: the inner turn may use the caller's token and the person's
             // linked accounts, so the calling chain has to be one that may use either.
-            allowed = outer.isComplete() && verdicts.get(outer, this::decide).allowed()
-                    && connectionVerdicts.get(outer, this::decideForConnection).allowed();
+            return !(outer.isComplete() && verdicts.get(outer, this::decide).allowed()
+                    && connectionVerdicts.get(outer, this::decideForConnection).allowed());
         } catch (RuntimeException e) {
-            allowed = false;
+            return true;
         }
-        return allowed ? identity : identity.withoutCredentials();
+    }
+
+    /**
+     * Whether a turn or discussion starting now, on this thread, runs without the
+     * person's credentials and linked accounts, whether or not it has a caller:
+     * they are withheld on this thread, or {@link #outerChainWithholds()}.
+     *
+     * @param policy
+     *            {@code null} in services built by hand, which judge no chain
+     */
+    public static boolean withholdsHere(CallerTokenChainPolicy policy) {
+        return CallerIdentityContext.isCredentialsWithheld() || policy != null && policy.outerChainWithholds();
+    }
+
+    /**
+     * Step key: the step's turn ran with credentials withheld. Stored with the
+     * step, so that a later part of the same work (a resume, a continuation) runs
+     * withheld too. Absent on every other step.
+     */
+    public static final String STEP_CREDENTIALS_WITHHELD = "turn:credentialsWithheld";
+
+    /**
+     * Marks the memory's current step when its turn runs withheld. A rerun reuses
+     * the step, so a mark an earlier run left is replaced by what holds for this
+     * one.
+     */
+    public static void recordWithheld(IConversationMemory memory, boolean withheld) {
+        IWritableConversationStep step = memory == null ? null : memory.getCurrentStep();
+        if (step == null || !withheld && step.getData(STEP_CREDENTIALS_WITHHELD) == null) {
+            return;
+        }
+        var mark = new Data<Object>(STEP_CREDENTIALS_WITHHELD, withheld);
+        mark.setPublic(false);
+        step.storeData(mark);
+    }
+
+    /** Whether {@link #recordWithheld} marked the memory's current step. */
+    public static boolean ranWithheld(IConversationMemory memory) {
+        return memory != null && ranWithheld(memory.getCurrentStep());
+    }
+
+    /** Whether {@link #recordWithheld} marked {@code step}. */
+    public static boolean ranWithheld(IConversationStep step) {
+        IData<Object> mark = step == null ? null : step.getData(STEP_CREDENTIALS_WITHHELD);
+        return mark != null && Boolean.TRUE.equals(mark.getResult());
     }
 
     /**

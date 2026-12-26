@@ -1215,7 +1215,9 @@ public class ClusterAdminService implements ClusterStartable {
         input.setIdempotencyKey(key);
         Long revisionBefore = revisionOf(conversationId);
         CompletableFuture<Boolean> answered = new CompletableFuture<>();
-        try {
+        // ... and with credentials withheld, when the turn was to run that way.
+        boolean withheld = Boolean.TRUE.equals(entry.turn().get("credentialsWithheld"));
+        try (CallerIdentityContext.WithheldBinding withheldBinding = CallerIdentityContext.withholdIf(withheld)) {
             dispatchWithoutCaller(() -> conversationService.say(conversationId, false, true, List.of(), input, false,
                     new ConversationResponseHandler() {
                         @Override

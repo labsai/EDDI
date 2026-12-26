@@ -843,8 +843,15 @@ author saved counts as soon as a configuration it runs names any connection,
 because a language-model step finds its tools across all of the agent's
 workflows. A turn that runs with the caller's credentials withheld — a member turn
 of a group nobody vouched for, an agent called by such an agent — uses no linked
-account either. `SERVICE` connections are not affected, and nothing is checked
-with `authorization.enabled=false`.
+account either. That is decided where the turn is started, also when nobody is
+signed in at that moment (a self-continuation, an approval somebody else decided,
+a group discussion somebody else resumed), and it stays with the work: the resume
+of such a turn after an approval, the continuations and check-backs it schedules,
+its replay from the dead letters, and a group discussion it starts or continues
+run without linked accounts too, even if the calling agent has been approved
+since. A turn the person starts afterwards is judged on its own. `SERVICE`
+connections are not affected, and nothing is checked with
+`authorization.enabled=false`.
 
 **Your own account in your own agent needs no approval.** A `PER_USER` call still
 goes through when the person whose account it uses is the person who saved this
