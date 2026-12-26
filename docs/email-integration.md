@@ -297,9 +297,9 @@ conversation integration, which always keeps a thread in one conversation.
 | `maxTurnsPerDay` | `1000` in conversation mode with an empty `senderAllowlist`, else *(none)* | Turns **all senders together** may start per UTC day; over it, mail that would start a turn waits in the mailbox for the next day and the owners are told. `0` = no limit. The default exists because an open mailbox gives every new address its own 50 turns; switching it off without a `dailyCostBudgetUsd` answers the save with the warning `email.open-without-daily-limit` |
 | `requireSignedRecipient` | `false` | `true`: an authenticated mail runs only when the `To` or `Cc` its signature covers names this integration — its address or a plus-address of it, an alias, a target address, or one of `acceptedRecipients`; otherwise it is refused `not_a_recipient` ([Mail written to somebody else](#mail-written-to-somebody-else)). Leave it off when mail reaches the mailbox by BCC or through a list you have not named |
 | `acceptedRecipients` | *(empty)* | Up to 50 plain addresses that stand for this integration in `To`/`Cc`: a distribution list or a forwarding address whose mail ends up here |
-| `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself. For Exchange Online name your tenant's own `contoso.onmicrosoft.com`; `onmicrosoft.com` alone trusts no tenant |
+| `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself. An entry covers the domain itself and the names above and below it. For Exchange Online name your tenant's own `contoso.onmicrosoft.com`; `onmicrosoft.com` alone trusts no tenant |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
-| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a reply or a send-out has no recorded outcome |
+| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, a mail keeps failing with an unexpected error, or a reply or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
@@ -705,8 +705,8 @@ cost); an unpriced model counts as zero.
 - Logs name the integration and the ledger row — never a body, a subject or an address. A mail the parser fails on
   unexpectedly is refused (`parse_error:MALFORMED`), and the failure is logged with its stack trace but without the
   exception's message, which could quote the mail.
-- Hidden text is looked for in bounded time: a mail whose style blocks are so elaborate that hidden and visible text
-  cannot be told apart within a few seconds is refused (`parse_error:TOO_COMPLEX`) rather than passed on with hidden
+- Hidden text is looked for with a set amount of work, counted for all HTML parts of a mail together: a mail whose style blocks are so elaborate that hidden and visible text
+  cannot be told apart within it is refused (`parse_error:TOO_COMPLEX`) rather than passed on with hidden
   text in it. No mail written for readers comes near the limit. Ask the sender to write again as plain text.
 - **A mail cannot widen who may make EDDI act through its own tools** (one limit: the [known limit](#a-mail-cannot-change-its-own-rules) on EDDI's own API). See [A mail cannot change its own rules](#a-mail-cannot-change-its-own-rules).
 
@@ -1738,7 +1738,7 @@ What the reason means. The category is the part before the first `:`:
 | `unroutable` | `REFUSED` | No target matched and there is no usable default target |
 | `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, a header block over 256 KB (the mail's own or one MIME part's), those of all MIME parts together over 1 MB, or the rendered input was too long |
 | `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed. `<reason>` is the limit it broke (`TOO_DEEP`, `TOO_MANY_PARTS`, `TOO_MANY_ATTACHMENTS`), `TOO_COMPLEX`: style blocks too elaborate to tell hidden from visible text; or `MALFORMED`: not readable as a mail, a `Content-Type` over 16,000 characters, or a parse that failed halfway |
-| `failed:<exception>` | `REFUSED` or `RECEIVED` | Processing the mail or submitting its turn failed unexpectedly; retried with back-off, then refused. The other mail of the mailbox is processed meanwhile |
+| `failed:<exception>` | `REFUSED` or `RECEIVED` | Processing the mail or submitting its turn failed unexpectedly. It is tried again with growing pauses (up to an hour); after five tries the owners get the `failed` notice, once a day. It is refused then if other mail of the integration started a turn meanwhile, else after three days, so that a broken setting can be repaired first. An outage (database, network) does not count: the poll backs off and the mail is tried again. The other mail of the mailbox is processed meanwhile |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
 | `auth_temporary`, `budget`, `daily_limit`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget`, `daily_limit` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
@@ -2248,8 +2248,11 @@ recipients. A report never adds a recipient.
 
 **Whose report is believed.** Anyone can write a delivery report, so a permanent failure is acted on only when the
 report is authenticated (an aligned DKIM pass), its sender is a mail system (`mailer-daemon`, `postmaster`, or
-Exchange's own address), and that sender's organisational domain is the failed recipient's, the mailbox's, its SMTP
-provider's, or one of `trustedBounceDomains`. Below a domain a provider shares among its customers (`onmicrosoft.com`,
+Exchange's own address), and that sender's domain belongs with the failed recipient's, the mailbox's, its SMTP
+provider's, or one of `trustedBounceDomains`. It belongs with a domain when it is the same, above it or below it: `mx.supplier.com`
+speaks for `supplier.com`, and `supplier.com` for `sales.supplier.com`, but `mx.supplier.com` not for `sales.supplier.com`, since two
+names side by side may be two customers of one provider; the domain that signed the report is held to the same rule. Of the SMTP provider any server counts; if it gives its customers names
+below its own domain and is not in the list EDDI knows, a report from such a name is believed as well. Below a domain a provider shares among its customers (`onmicrosoft.com`,
 `mailgun.org`, `sendgrid.net` and the like) the whole name must be the same, because each name there is another
 organisation; and a report under Exchange's own address is not believed from a public mailbox service such as
 `outlook.com`, where anybody can choose an address. Many genuine reports are not signed. Any other report changes nothing, but is
@@ -2274,7 +2277,7 @@ What helps when such reports keep coming depends on why they are not believed:
 
 **No mail is sent to a suppressed address** (checked
 when the reply is queued and again before every attempt), nor a send-out or the requester's copy of one. Upper and lower
-case and quotes make no difference: `"alice"@example.com` is `alice@example.com`. An address with a plus-tag
+case and quotes make no difference: `"alice"@example.com` is `alice@example.com`, also in an entry an earlier version stored in quotes. An address with a plus-tag
 (`alice+news@example.com`) is an address of its own, since not every mail system reads the tag as one and it can be
 another person; stop it separately if needed.
 

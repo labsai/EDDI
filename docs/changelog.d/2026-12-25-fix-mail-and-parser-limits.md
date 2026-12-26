@@ -7,7 +7,8 @@
 **E-mail channel**
 
 - **Hidden text is looked for in bounded time.** A mail whose style blocks are too elaborate to tell hidden from
-  visible text within a few seconds is refused as `parse_error:TOO_COMPLEX`, with a plain explanation in the mail log.
+  visible text with a set amount of work is refused as `parse_error:TOO_COMPLEX`, with a plain explanation in the mail log.
+  The work is counted, not timed, and all HTML parts of a mail share it. While a mail waits for DNS only its header is read again.
 - **Waiting mail no longer hides the mail behind it.** A poll lists on past mail that waits for a limit (at most ten
   listings), and the daily limits count turns by when they started, not by when the mail arrived.
 - **A Message-ID belongs to the mail that is proven to carry it.** Mail without an aligned signature over its
@@ -41,12 +42,15 @@
 - **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
   a report and a decision come in at the same time, and it names the first copy that is proven to have bounced.
 - **Whose delivery report counts is told apart below shared provider domains.** Under `onmicrosoft.com`, `mailgun.org`,
-  `sendgrid.net` and the like the whole name must be the same, and Exchange's own address is not believed from a public mailbox
+  `sendgrid.net` and the like the whole name must be the same. Elsewhere a report counts from the recipient's domain and the names
+  above and below it, not from one beside it, and the signature has to be from such a name too; and Exchange's own address is not believed from a public mailbox
   service. A delay is noted only when it is proven, like a failure.
 - **One mail that cannot be processed does not hold up the others.** An unexpected error concerns that mail only: it is
-  tried again and then refused as `failed:<exception>`.
+  tried again with growing pauses, and after five tries the owners are told, once a day. It is refused as
+  `failed:<exception>` then if other mail got through meanwhile, else after three days. An outage counts against no mail: the poll
+  backs off as before.
 - **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
-  `alice@example.com`. An address with a plus-tag stays one of its own.
+  `alice@example.com`, and a stop or list entry stored in quotes keeps working. An address with a plus-tag stays one of its own.
 - **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
   quotes and on one line.
 - **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
@@ -56,7 +60,8 @@
 
 - **Sitemaps** are limited in URLs, tags and attributes, and a sitemap that was not read to its end is reported as
   incomplete, so no page is removed because of it. Text in CDATA sections, comments and quoted values does not count
-  towards those limits. Plain-text sitemaps are read with any kind of line end.
+  towards those limits. Plain-text sitemaps are read with any kind of line end, and UTF-16 and
+  UTF-32 with a byte-order mark in every form.
 - **JPEGs** are counted with the memory their decoding needs. A progressive JPEG that is too large is refused with the
   way out: save it as a baseline JPEG or make it smaller.
 - **Hidden text**: Word text hidden through a style, one-point text in PowerPoint, and more ways to hide HTML
@@ -74,9 +79,12 @@
   ends at a text box in the table.
 - **Style rules in mail are matched as a browser matches them**: by position, `:not()`, `:is()`, `:link` and attributes, with
   escapes. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
-  colour count when a rule sets them, and the element's own style or a stronger rule wins. An animation or transition keeps text only when it
-  runs and changes something, and what stands beside an off-screen indent only when it moves the text. Lengths without a unit
+  colour count when a rule sets them, and the element's own style or a stronger rule wins. An animation keeps text only when it
+  runs and shows it, a transition does not, and what stands beside an off-screen indent only when it moves the text. Lengths without a unit
   are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
+- **Visible text in newsletters is kept**: text over a background picture or gradient whatever its colour, an element a stronger
+  rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is not
+  known to hold.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
   refused with a reason. A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
@@ -99,7 +107,6 @@
   `acceptedRecipients`.
 - If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`; for Exchange
   Online that is your tenant's name, such as `contoso.onmicrosoft.com`.
-- An address that was stopped in its quoted spelling has to be stopped once more.
 - Uploaded Office files are read anew only when they are ingested again. A slide or sheet that the file no longer lists
   then disappears from the knowledge base.
 - A reply interrupted while it was being submitted used to be sent again and could arrive twice. It now ends as

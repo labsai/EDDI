@@ -987,8 +987,8 @@ Every form the [sitemap protocol](https://www.sitemaps.org/protocol.html) allows
 | Plain text | one URL per line |
 | gzip | any of the above compressed (`.xml.gz`), recognised by its content rather than its name or Content-Type |
 
-Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark and
-UTF-16 are all handled. The charset is the byte-order mark's, else the server's, else the one the XML declaration
+Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark,
+UTF-16 and UTF-32 are all handled. The charset is the byte-order mark's, else the server's, else the one the XML declaration
 names, else UTF-8; an XML sitemap in one that is neither compatible with ASCII nor UTF-16 or UTF-32 (EBCDIC) is not read, and the
 run says so. Only absolute `http(s)` URLs are taken. What a sitemap lists is held to the
 same scope as a linked page — `pathPrefix`, `sameSiteOnly` and `excludePatterns` all apply — because a

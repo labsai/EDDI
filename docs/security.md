@@ -1202,16 +1202,19 @@ bound, a parse that fails halfway refuses the message instead of reaching the ca
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, also when a style rule sets that size or colour and nothing on the element or below it sets another,
 elements scaled to nothing, text the colour of its background (only where inline styles or attributes set the colours),
-off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
+off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks whose condition is known to hold, but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
-applies to nothing, so that visible text is not lost — `HiddenContentFilter` in
+or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
+cascade, so a stronger rule shows an element again, also one with the `hidden` attribute; over a background picture or gradient a text
+colour hides nothing; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and
 the plain-text renderer refuses any header value containing a line break. Every one of these passes is linear in
 the input — style blocks are read by a single forward scan, never by a backtracking regular expression, folded
 headers are unfolded in one pass, Outlook's quoted header block is found by one scan for its labels, hidden elements
-are removed together, and a long address list is read in one pass with the entries the mail library finds in a short
+are removed together, matching style rules is counted in steps with one limit for all HTML parts of a message (over it the message is
+refused as `TOO_COMPLEX`, the same way on every machine), and a long address list is read in one pass with the entries the mail library finds in a short
 one, up to 2,000 for `To`, 2,000 for `Cc` and 50 for `Reply-To` (each on its own, so one header cannot use up what
 another needs); a message with more is flagged `ADDRESS_LIST_TRUNCATED`. Plain text is cut at
 `eddi.email.max-plain-characters` (a million; all text parts together, flagged `TEXT_TRUNCATED`) before it is split
