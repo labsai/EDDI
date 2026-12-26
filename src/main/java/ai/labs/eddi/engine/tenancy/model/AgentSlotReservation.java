@@ -4,7 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy.model;
 
-import java.util.Set;
+import java.util.Map;
 
 /**
  * A deployment's place in its tenant's agent limit while the deployment is
@@ -17,24 +17,24 @@ import java.util.Set;
  *            what releases it, or {@code null} when nothing was stored (no
  *            agent limit applies, or the store could not answer)
  * @param reservedBefore
- *            the agent ids whose reservations were made before this one and
- *            were still held at that moment
+ *            the reservations made before this one and still held at that
+ *            moment, token to agent id
  */
-public record AgentSlotReservation(QuotaCheckResult check, String token, Set<String> reservedBefore) {
+public record AgentSlotReservation(QuotaCheckResult check, String token, Map<String, String> reservedBefore) {
 
     /** No agent limit applies: nothing was stored, nothing is to be released. */
-    public static final AgentSlotReservation NOT_NEEDED = new AgentSlotReservation(QuotaCheckResult.OK, null, Set.of());
+    public static final AgentSlotReservation NOT_NEEDED = new AgentSlotReservation(QuotaCheckResult.OK, null, Map.of());
 
     public AgentSlotReservation {
-        reservedBefore = Set.copyOf(reservedBefore);
+        reservedBefore = Map.copyOf(reservedBefore);
     }
 
-    public static AgentSlotReservation held(String token, Set<String> reservedBefore) {
+    public static AgentSlotReservation held(String token, Map<String, String> reservedBefore) {
         return new AgentSlotReservation(QuotaCheckResult.OK, token, reservedBefore);
     }
 
     public static AgentSlotReservation unavailable(QuotaCheckResult check) {
-        return new AgentSlotReservation(check, null, Set.of());
+        return new AgentSlotReservation(check, null, Map.of());
     }
 
     public boolean isHeld() {

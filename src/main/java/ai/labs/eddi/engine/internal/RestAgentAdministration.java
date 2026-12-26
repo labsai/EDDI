@@ -194,10 +194,12 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // InternalServerErrorException, which would turn the mapper's 429 into a 500.
         // It must also stay on the request thread — anything inside the submitted
         // Callable runs on the runtime executor and can never produce a status code.
-        Runnable releaseAgentSlot = reserveWithinAgentQuota(environment, agentId);
+        // The quota's tenant is read here too: the deployment runs on another thread.
+        var agentSlot = new AgentSlot(environment, agentId, OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId()));
+        agentSlot.reserve();
 
         try {
-            Future<Void> deployFuture = deploy(environment, agentId, version, autoDeploy, releaseAgentSlot);
+            Future<Void> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot);
 
             boolean shouldWait = waitForCompletion != null && waitForCompletion;
             if (shouldWait) {
@@ -338,8 +340,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     }
 
     /**
-     * Reject a deployment that would push the tenant past
-     * {@code maxAgentsPerTenant}.
+     * The place of one deployment within the tenant's {@code maxAgentsPerTenant}; a
+     * deployment that would exceed it is rejected.
      *
      * <p>
      * Counts <em>distinct agent ids</em>, so redeploying an agent or bumping its
@@ -375,77 +377,137 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
      * recorded later, on the runtime executor, so the agent is first reserved in
      * the quota store and the deployed agents are counted after that: every
      * deployment that reserved earlier is then either in the count or still among
-     * the reservations. The reservation is held until the deployment is recorded or
-     * has failed. One gap remains, in cluster mode only: a deploy with
-     * {@code autoDeploy=false} is recorded nowhere but in the cluster's transient
-     * deployment records, so while those cannot be read another node counts it only
-     * once it serves the agent itself.
+     * the reservations. One that gave its reservation back during the count is
+     * counted again, so it is never in both. The reservation is extended while the
+     * deployment runs, {@linkplain #confirm() confirmed} before the agent goes into
+     * service, and held until the deployment is recorded or has failed. One gap
+     * remains, in cluster mode only: a deploy with {@code autoDeploy=false} is
+     * recorded nowhere but in the cluster's transient deployment records, so while
+     * those cannot be read another node counts it only once it serves the agent
+     * itself.
      * </p>
-     *
-     * @return gives the reservation back; to be run exactly when the deployment is
-     *         recorded or has failed. Repeating it does nothing, and it never
-     *         throws
      */
-    private Runnable reserveWithinAgentQuota(Deployment.Environment environment, String agentId) {
-        // Read here, on the request thread: the release runs on another one.
-        String tenantId = OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
+    private final class AgentSlot {
 
-        Set<String> deployedAgentIds;
-        try {
-            deployedAgentIds = deployedAgentIds();
-        } catch (Exception e) {
-            var unavailable = tenantQuotaService.agentCountUnavailable(tenantId);
-            if (!unavailable.allowed()) {
-                throw deployedAgentsUnreadable(agentId, unavailable, e);
-            }
-            log.debugf("Agent quota check: could not determine the deployed-agent count; no agent quota applies, allowing deploy of %s",
-                    sanitize(agentId));
-            return NOTHING_RESERVED;
+        private final Deployment.Environment environment;
+        private final String agentId;
+        private final String tenantId;
+        /** Not held when no limit applies or the agent is counted already. */
+        private AgentSlotReservation reservation = AgentSlotReservation.NOT_NEEDED;
+
+        private AgentSlot(Deployment.Environment environment, String agentId, String tenantId) {
+            this.environment = environment;
+            this.agentId = agentId;
+            this.tenantId = tenantId;
         }
 
-        // Redeploys and version bumps of an already-counted agent are always allowed.
-        if (deployedAgentIds.contains(agentId)) {
-            return NOTHING_RESERVED;
-        }
-
-        AgentSlotReservation reservation = tenantQuotaService.reserveAgentSlot(tenantId, agentId);
-        if (!reservation.check().allowed()) {
-            throw refused(environment, agentId, reservation.check());
-        }
-        if (!reservation.isHeld()) {
-            return NOTHING_RESERVED;
-        }
-
-        Runnable release = () -> tenantQuotaService.releaseAgentSlot(tenantId, reservation);
-        boolean admitted = false;
-        try {
-            // Again, now that the reservation is made: a deployment that was recorded and
-            // gave its reservation back since the first count is in neither otherwise.
+        /** Reserves the agent's place, or refuses the deployment. */
+        synchronized void reserve() {
+            Set<String> deployed;
             try {
-                deployedAgentIds = deployedAgentIds();
+                deployed = deployedAgentIds();
             } catch (Exception e) {
-                throw deployedAgentsUnreadable(agentId, tenantQuotaService.agentCountUnavailable(tenantId), e);
+                var unavailable = tenantQuotaService.agentCountUnavailable(tenantId);
+                if (!unavailable.allowed()) {
+                    throw deployedAgentsUnreadable(agentId, unavailable, e);
+                }
+                log.debugf("Agent quota check: could not determine the deployed-agent count; no agent quota applies, allowing deploy of %s",
+                        sanitize(agentId));
+                return;
             }
-            if (!deployedAgentIds.contains(agentId)) {
-                Set<String> beingDeployed = new HashSet<>(reservation.reservedBefore());
-                beingDeployed.removeAll(deployedAgentIds);
-                beingDeployed.remove(agentId);
-                var result = tenantQuotaService.checkAgentQuota(tenantId, deployedAgentIds.size(), beingDeployed.size());
-                if (!result.allowed()) {
-                    throw refused(environment, agentId, result);
+
+            // Redeploys and version bumps of an already-counted agent are always allowed.
+            if (deployed.contains(agentId)) {
+                return;
+            }
+
+            AgentSlotReservation made = tenantQuotaService.reserveAgentSlot(tenantId, agentId);
+            if (!made.check().allowed()) {
+                throw refused(environment, agentId, made.check());
+            }
+            reservation = made;
+            if (!made.isHeld()) {
+                return;
+            }
+            boolean admitted = false;
+            try {
+                requireRoom(made.reservedBefore());
+                admitted = true;
+            } finally {
+                if (!admitted) {
+                    release();
                 }
             }
-            admitted = true;
-            return release;
-        } finally {
-            if (!admitted) {
-                release.run();
+        }
+
+        private void requireRoom(Map<String, String> reservedBefore) {
+            Map<String, String> earlier = reservedBefore;
+            Set<String> deployed;
+            while (true) {
+                Map<String, String> still;
+                try {
+                    deployed = deployedAgentIds();
+                    still = tenantQuotaService.stillReserved(tenantId, earlier);
+                } catch (Exception e) {
+                    throw deployedAgentsUnreadable(agentId, tenantQuotaService.agentCountUnavailable(tenantId), e);
+                }
+                if (still.size() == earlier.size()) {
+                    break;
+                }
+                // One of them was given back during the count, so the count may or may not
+                // hold its agent. Only ever fewer are left, so this ends.
+                earlier = still;
+            }
+            if (deployed.contains(agentId)) {
+                return;
+            }
+            Set<String> beingDeployed = new HashSet<>(earlier.values());
+            beingDeployed.removeAll(deployed);
+            beingDeployed.remove(agentId);
+            var result = tenantQuotaService.checkAgentQuota(tenantId, deployed.size(), beingDeployed.size());
+            if (!result.allowed()) {
+                throw refused(environment, agentId, result);
             }
         }
-    }
 
-    private static final Runnable NOTHING_RESERVED = () -> {
-    };
+        /**
+         * Asked before the loaded agent goes into service: its place must still be its
+         * own. One that lapsed is asked for again, like a new deployment.
+         *
+         * @return why the agent must not go into service, or null
+         */
+        synchronized DeploymentFailure confirm() {
+            if (!reservation.isHeld()) {
+                return null;
+            }
+            try {
+                if (!tenantQuotaService.renewAgentSlot(tenantId, reservation)) {
+                    log.warnf("The place of Agent %s in the agent limit lapsed while it was being deployed; asking for it again",
+                            sanitize(agentId));
+                    release();
+                    reserve();
+                }
+                return null;
+            } catch (QuotaExceededException e) {
+                return DeploymentFailure.generic("The agent was not put into service, because its place in the agent limit went to "
+                        + "another deployment while it was loading. Undeploy an agent you no longer need and deploy this one again, or ask an "
+                        + "administrator to raise the limit (maxAgentsPerTenant).");
+            } catch (QuotaAccountingUnavailableException e) {
+                log.warnf("The place of Agent %s in the agent limit could not be confirmed: %s", sanitize(agentId), sanitize(e.getMessage()));
+                return DeploymentFailure.generic("The agent was not put into service, because the agent limit could not be checked: the "
+                        + "database did not answer. Deploy it again in a minute; if that fails too, ask an administrator to check the database.");
+            }
+        }
+
+        /**
+         * Gives the place back once the deployment is recorded or has failed. Repeating
+         * it does nothing, and it never throws.
+         */
+        synchronized void release() {
+            tenantQuotaService.releaseAgentSlot(tenantId, reservation);
+            reservation = AgentSlotReservation.NOT_NEEDED;
+        }
+    }
 
     private static QuotaAccountingUnavailableException deployedAgentsUnreadable(String agentId, QuotaCheckResult unavailable, Exception e) {
         log.warnf("Agent quota check: could not determine the deployed-agent count, refusing deploy of %s: %s", sanitize(agentId),
@@ -504,7 +566,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     }
 
     private Future<Void> deploy(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
-                                final Runnable releaseAgentSlot) {
+                                final AgentSlot agentSlot) {
         Callable<Void> deployAgentCallable = () -> {
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
@@ -516,16 +578,25 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                         && !recordedDeployed(environment, agentId, version);
                 if (deployedNow) {
                     var reported = new AtomicReference<Status>();
-                    agentFactory.deployAgent(environment, agentId, version, status -> {
-                        reported.set(status);
-                        if (status == READY && autoDeploy) {
-                            deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
-                        } else if (status == READY) {
-                            // Not recorded on purpose; in cluster mode the other nodes still
-                            // have to serve it.
-                            deploymentStore.announceTransientDeployment(environment.toString(), agentId, version);
-                            if (agentDeploymentManagement != null && agentDeploymentManagement.isResolvable()) {
-                                agentDeploymentManagement.get().noteUnrecordedDeployment(environment, agentId, version);
+                    agentFactory.deployAgent(environment, agentId, version, new IAgentFactory.DeploymentProcess() {
+                        @Override
+                        public DeploymentFailure beforeReady() {
+                            return agentSlot.confirm();
+                        }
+
+                        @Override
+                        public void completed(Status status) {
+                            reported.set(status);
+                            if (status == READY && autoDeploy) {
+                                deploymentStore.setDeploymentInfo(environment.toString(), agentId, version,
+                                        DeploymentInfo.DeploymentStatus.deployed);
+                            } else if (status == READY) {
+                                // Not recorded on purpose; in cluster mode the other nodes still
+                                // have to serve it.
+                                deploymentStore.announceTransientDeployment(environment.toString(), agentId, version);
+                                if (agentDeploymentManagement != null && agentDeploymentManagement.isResolvable()) {
+                                    agentDeploymentManagement.get().noteUnrecordedDeployment(environment, agentId, version);
+                                }
                             }
                         }
                     });
@@ -567,7 +638,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 handleDeploymentException(e, agentId, version, environment);
             } finally {
                 // Recorded by now, or failed: either way the reservation has done its work.
-                releaseAgentSlot.run();
+                agentSlot.release();
             }
 
             return null;
@@ -591,7 +662,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             return future;
         } finally {
             if (!submitted) {
-                releaseAgentSlot.run();
+                agentSlot.release();
             }
         }
     }

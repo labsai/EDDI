@@ -20,7 +20,6 @@ import org.junit.jupiter.api.Test;
 
 import java.time.YearMonth;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -198,9 +197,9 @@ class TenantQuotaServiceTest {
         quotaStore.setQuota(new TenantQuota(TENANT_ID, -1, 3, -1, -1.0, true));
 
         AgentSlotReservation first = quotaService.reserveAgentSlot(TENANT_ID, "agent-a");
-        assertEquals(Set.of("agent-a"), quotaService.reserveAgentSlot(TENANT_ID, "agent-b").reservedBefore());
+        assertEquals(List.of("agent-a"), List.copyOf(quotaService.reserveAgentSlot(TENANT_ID, "agent-b").reservedBefore().values()));
         quotaService.releaseAgentSlot(TENANT_ID, first);
-        assertEquals(Set.of("agent-b"), quotaService.reserveAgentSlot(TENANT_ID, "agent-c").reservedBefore());
+        assertEquals(List.of("agent-b"), List.copyOf(quotaService.reserveAgentSlot(TENANT_ID, "agent-c").reservedBefore().values()));
 
         var unreachable = new TenantQuotaService(new UnreachableQuotaStore(), meterRegistry, TENANT_ID);
         AgentSlotReservation refused = unreachable.reserveAgentSlot(TENANT_ID, "agent-a");

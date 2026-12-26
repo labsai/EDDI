@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.Map;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -104,13 +104,30 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
         String tenant = freshTenant(storeName);
         Duration ttl = Duration.ofMinutes(10);
 
-        assertEquals(Set.of(), store.reserveAgentSlot(tenant, "agent-a", storeName + "-1", ttl), storeName);
-        assertEquals(Set.of("agent-a"), store.reserveAgentSlot(tenant, "$agent-b", storeName + "-2", ttl), storeName);
+        assertEquals(Map.of(), store.reserveAgentSlot(tenant, "agent-a", storeName + "-1", ttl), storeName);
+        assertEquals(Map.of(storeName + "-1", "agent-a"), store.reserveAgentSlot(tenant, "$agent-b", storeName + "-2", ttl), storeName);
         store.releaseAgentSlot(tenant, storeName + "-1");
         store.releaseAgentSlot(tenant, storeName + "-1");
-        assertEquals(Set.of("$agent-b"), store.reserveAgentSlot(tenant, "agent-c", storeName + "-3", Duration.ZERO), storeName);
+        assertEquals(Map.of(storeName + "-2", "$agent-b"), store.reserveAgentSlot(tenant, "agent-c", storeName + "-3", Duration.ZERO), storeName);
         // agent-c expired at once and no longer counts.
-        assertEquals(Set.of("$agent-b"), store.reserveAgentSlot(tenant, "agent-d", storeName + "-4", ttl), storeName);
+        assertEquals(Map.of(storeName + "-2", "$agent-b"), store.reserveAgentSlot(tenant, "agent-d", storeName + "-4", ttl), storeName);
+        assertEquals(Map.of(storeName + "-2", "$agent-b", storeName + "-4", "agent-d"), store.agentSlots(tenant), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("agent slots: a reservation is extended while it counts, and never brought back")
+    void renewedAgentSlots(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        store.reserveAgentSlot(tenant, "agent-a", storeName + "-kept", Duration.ofMinutes(10));
+
+        assertTrue(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ofMinutes(20)), storeName);
+        assertFalse(store.renewAgentSlot(tenant, storeName + "-unknown", Duration.ofMinutes(20)), storeName);
+        // Expires at once.
+        assertTrue(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ZERO), storeName);
+        assertFalse(store.renewAgentSlot(tenant, storeName + "-kept", Duration.ofMinutes(20)), storeName);
+        assertEquals(Map.of(), store.agentSlots(tenant), storeName);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -121,7 +138,9 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
         String tenant = freshTenant(storeName);
         List<Future<Integer>> earlier = new ArrayList<>();
         CountDownLatch start = new CountDownLatch(1);
-        try (ExecutorService pool = Executors.newFixedThreadPool(10)) {
+        List<Integer> seen = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(10);
+        try {
             for (int i = 0; i < 10; i++) {
                 String id = storeName + "-race-" + i;
                 earlier.add(pool.submit(() -> {
@@ -130,10 +149,12 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
                 }));
             }
             start.countDown();
-        }
-        List<Integer> seen = new ArrayList<>();
-        for (Future<Integer> one : earlier) {
-            seen.add(one.get(1, TimeUnit.SECONDS));
+            for (Future<Integer> one : earlier) {
+                seen.add(one.get(60, TimeUnit.SECONDS));
+            }
+        } finally {
+            // Not close(): that waits without a limit for a stalled reservation.
+            pool.shutdownNow();
         }
         seen.sort(null);
         assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), seen, storeName);

@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.tenancy;
 
 import static ai.labs.eddi.engine.tenancy.ITenantQuotaStore.accountingUnavailable;
 
+import java.util.HashMap;
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
@@ -33,8 +35,6 @@ import org.bson.conversions.Bson;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
-import java.util.HashSet;
-import java.util.Set;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -828,7 +828,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     // ─── Agent slots ───
 
     @Override
-    public Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+    public Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
         try {
             long now = clock.millis();
             Document before = appendAgentSlot(tenantId, agentId, token, now, now + ttl.toMillis());
@@ -846,16 +846,45 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
             if (before == null) {
                 throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
             }
-            Set<String> earlier = new HashSet<>();
-            for (Document slot : before.getList(FIELD_AGENT_SLOTS, Document.class, List.of())) {
-                if (slot.get(FIELD_SLOT_EXPIRES, Number.class).longValue() > now) {
-                    earlier.add(slot.getString(FIELD_SLOT_AGENT));
-                }
-            }
-            return earlier;
+            return unexpiredSlots(before, now);
         } catch (MongoException e) {
             LOGGER.errorf("Failed to reserve an agent slot for tenant '%s': %s", LogSanitizer.sanitize(tenantId),
                     LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    private static Map<String, String> unexpiredSlots(Document usageDocument, long now) {
+        Map<String, String> slots = new HashMap<>();
+        for (Document slot : usageDocument.getList(FIELD_AGENT_SLOTS, Document.class, List.of())) {
+            if (slot.get(FIELD_SLOT_EXPIRES, Number.class).longValue() > now) {
+                slots.put(slot.getString(FIELD_SLOT_TOKEN), slot.getString(FIELD_SLOT_AGENT));
+            }
+        }
+        return slots;
+    }
+
+    @Override
+    public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        try {
+            long now = clock.millis();
+            return usage.updateOne(
+                    Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId),
+                            Filters.elemMatch(FIELD_AGENT_SLOTS,
+                                    Filters.and(Filters.eq(FIELD_SLOT_TOKEN, token), Filters.gt(FIELD_SLOT_EXPIRES, now)))),
+                    Updates.set(FIELD_AGENT_SLOTS + ".$." + FIELD_SLOT_EXPIRES, now + ttl.toMillis())).getMatchedCount() == 1;
+        } catch (MongoException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    @Override
+    public Map<String, String> agentSlots(String tenantId) {
+        try {
+            Document current = usage.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_TENANT_ID, tenantId))
+                    .projection(Projections.include(FIELD_AGENT_SLOTS)).first();
+            return current == null ? Map.of() : unexpiredSlots(current, clock.millis());
+        } catch (MongoException e) {
             throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
         }
     }

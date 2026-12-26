@@ -4,12 +4,12 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
-import java.util.Set;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
@@ -283,13 +283,37 @@ public interface ITenantQuotaStore {
      * @param ttl
      *            how long the reservation counts when it is never released (the
      *            node died)
-     * @return the agent ids of the unexpired reservations made earlier; may contain
+     * @return the unexpired reservations made earlier, token to agent id; may name
      *         {@code agentId} itself
      * @throws QuotaAccountingUnavailableException
      *             if the store could not be reached, or does not support it (fail
      *             closed)
      */
-    default Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+    default Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * Extends the reservation made with {@code token} to {@code ttl} from now, but
+     * only while it still counts. One that has expired is never brought back: other
+     * deployments may have been admitted without it.
+     *
+     * @return whether the reservation still counts
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    default boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
+    }
+
+    /**
+     * The unexpired reservations of a tenant, token to agent id, as every node sees
+     * them at this moment.
+     *
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    default Map<String, String> agentSlots(String tenantId) {
         throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE);
     }
 

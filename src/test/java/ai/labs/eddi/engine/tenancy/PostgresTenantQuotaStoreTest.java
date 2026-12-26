@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -25,7 +27,6 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -330,21 +331,64 @@ class PostgresTenantQuotaStoreTest {
     @DisplayName("agent slots")
     class AgentSlots {
 
+        /**
+         * Answers each statement with a mock of its own, chosen by a part of its SQL.
+         */
+        private final class Queries {
+            private final Map<String, PreparedStatement> statements = new LinkedHashMap<>();
+
+            Queries() throws SQLException {
+                when(connection.prepareStatement(anyString())).thenAnswer(call -> statements.entrySet().stream()
+                        .filter(entry -> call.<String>getArgument(0).contains(entry.getKey())).map(Map.Entry::getValue).findFirst()
+                        .orElse(preparedStatement));
+            }
+
+            PreparedStatement on(String sqlPart, ResultSet rows) throws SQLException {
+                PreparedStatement own = mock(PreparedStatement.class);
+                when(own.executeQuery()).thenReturn(rows);
+                statements.put(sqlPart, own);
+                return own;
+            }
+        }
+
+        private static ResultSet row(String first, String second) throws SQLException {
+            ResultSet rows = mock(ResultSet.class);
+            when(rows.next()).thenReturn(true, false);
+            when(rows.getString(1)).thenReturn(first);
+            when(rows.getString(2)).thenReturn(second);
+            return rows;
+        }
+
         @Test
         @DisplayName("a reservation reads the earlier ones under the tenant's row lock, in one transaction")
         void reserveUnderRowLock() throws Exception {
-            when(resultSet.next()).thenReturn(true, true, false);
-            when(resultSet.getString(1)).thenReturn("agent-a");
+            Queries queries = new Queries();
+            PreparedStatement lock = queries.on("FOR UPDATE", row("tenant_id", null));
+            PreparedStatement read = queries.on("SELECT token, agent_id", row("earlier", "agent-a"));
+            PreparedStatement insert = queries.on("INSERT INTO tenant_agent_reservations", null);
 
-            Set<String> earlier = sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10));
+            Map<String, String> earlier = sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10));
 
-            assertEquals(Set.of("agent-a"), earlier);
-            InOrder order = inOrder(connection);
+            assertEquals(Map.of("earlier", "agent-a"), earlier);
+            InOrder order = inOrder(connection, lock, read, insert);
             order.verify(connection).setAutoCommit(false);
-            order.verify(connection).prepareStatement(contains("FOR UPDATE"));
-            order.verify(connection).prepareStatement(contains("SELECT DISTINCT agent_id"));
-            order.verify(connection).prepareStatement(contains("INSERT INTO tenant_agent_reservations"));
+            order.verify(lock).executeQuery();
+            order.verify(read).executeQuery();
+            order.verify(insert).executeUpdate();
             order.verify(connection).commit();
+        }
+
+        @Test
+        @DisplayName("without the tenant's row there is no lock, so nothing is reserved")
+        void noRowToLock() throws Exception {
+            Queries queries = new Queries();
+            queries.on("FOR UPDATE", mock(ResultSet.class));
+            PreparedStatement insert = queries.on("INSERT INTO tenant_agent_reservations", null);
+
+            assertThrows(QuotaAccountingUnavailableException.class,
+                    () -> sut.reserveAgentSlot(TENANT_ID, "agent-b", "token", Duration.ofMinutes(10)));
+            verify(insert, never()).executeUpdate();
+            verify(connection).rollback();
         }
 
         @Test

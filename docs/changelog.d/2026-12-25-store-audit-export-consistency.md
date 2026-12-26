@@ -11,11 +11,16 @@
 - **Conversation logs and approval details** show compiled prompts and audit data only to people who may see
   the agent's configuration. The user of the conversation and an approver without that right get the rest.
 - **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
-  The refusal says how many agents are allowed and in use, and what to do.
+  The refusal says how many agents are allowed and in use, and what to do. One exception, in a cluster: while the
+  shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
   the deployment was already signing. It counts as tampering. The Manager explains it.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
-  in `properties` and `properties_migrated_v6`.
+  in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
+  erasure is not undone by it, and the export lists the test runs a person cancelled, too.
+- **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
+  and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
+- **A sync or import refuses a new workflow with a hidden credential** before it creates any of its resources.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.
 - Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.
@@ -24,9 +29,10 @@
 
 - The stored credential is never merged back into a document an editor saves: that would let an editor move it
   to a host of their choice.
-- A place under the agent limit is reserved first and the agents are counted afterwards. The reservation ends
-  with the deployment, or after 10 minutes if the server died.
-- An erasure withdraws a pending spending-control proposal of the person, because the rule that nobody approves
+- A place under the agent limit is reserved first and the agents are counted afterwards. The reservation is
+  extended while the deployment runs and ends with it, or 10 minutes after the last extension if the server died.
+  A deployment that lost it asks again before the agent goes into service, and ends in `ERROR` if the limit is full.
+- An erasure withdraws a pending spending-control proposal the person made, because the rule that nobody approves
   their own proposal compares the name. It also stops a test run of theirs that is still executing.
 - Who last saved a deployment setting stays recorded; the GDPR page lists it and how to replace it.
 

@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.org.OrgJobs;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
+import io.quarkus.scheduler.Scheduled;
+import java.util.Map;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import ai.labs.eddi.engine.caching.CacheFactory;
@@ -363,10 +368,17 @@ public class TenantQuotaService {
     // ─── Agent Capacity ───
 
     /**
-     * How long a slot counts when nobody gives it back (the node died during the
-     * deployment). Longer than any deployment takes.
+     * How long a slot counts after it was made or last extended. This node extends
+     * the slots of its running deployments every minute, so one lapses only when
+     * its node died or could not reach the store for this long.
      */
     static final Duration AGENT_SLOT_TTL = Duration.ofMinutes(10);
+
+    /**
+     * The slots of the deployments running on this node, token to tenant: what
+     * {@link #renewHeldAgentSlots} extends. One entry per running deployment.
+     */
+    private final Map<String, String> heldAgentSlots = new ConcurrentHashMap<>();
 
     /**
      * First half of the agent limit: announces that {@code agentId} is about to be
@@ -392,10 +404,61 @@ public class TenantQuotaService {
                 return AgentSlotReservation.NOT_NEEDED;
             }
             String token = UUID.randomUUID().toString();
-            return AgentSlotReservation.held(token, quotaStore.reserveAgentSlot(tenantId, agentId, token, AGENT_SLOT_TTL));
+            Map<String, String> earlier = quotaStore.reserveAgentSlot(tenantId, agentId, token, AGENT_SLOT_TTL);
+            heldAgentSlots.put(token, tenantId);
+            return AgentSlotReservation.held(token, earlier);
         } catch (QuotaAccountingUnavailableException e) {
             return AgentSlotReservation.unavailable(quotaUnreadable(tenantId, "agent"));
         }
+    }
+
+    /**
+     * Extends a slot to {@link #AGENT_SLOT_TTL} from now, if it still counts.
+     *
+     * @return whether it still counts; one that lapsed is not brought back
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    public boolean renewAgentSlot(String tenantId, AgentSlotReservation reservation) {
+        return quotaStore.renewAgentSlot(tenantId, reservation.token(), AGENT_SLOT_TTL);
+    }
+
+    /**
+     * Those of {@code earlier} that still count now.
+     *
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
+     */
+    public Map<String, String> stillReserved(String tenantId, Map<String, String> earlier) {
+        if (earlier.isEmpty()) {
+            return earlier;
+        }
+        Map<String, String> still = new HashMap<>(earlier);
+        still.keySet().retainAll(quotaStore.agentSlots(tenantId).keySet());
+        return still;
+    }
+
+    @Scheduled(every = "1m", delayed = "1m", identity = "tenant-agent-slot-renewal", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void renewHeldAgentSlotsOnSchedule() {
+        OrgJobs.run("job:TenantQuotaService.renewHeldAgentSlotsOnSchedule", this::renewHeldAgentSlots);
+    }
+
+    /**
+     * Extends the slot of every deployment running on this node: one job for all of
+     * them, however many there are. A slot that lapsed is left alone; its
+     * deployment asks for a new one before the agent goes into service.
+     */
+    public void renewHeldAgentSlots() {
+        heldAgentSlots.forEach((token, tenantId) -> {
+            try {
+                if (!quotaStore.renewAgentSlot(tenantId, token, AGENT_SLOT_TTL)) {
+                    heldAgentSlots.remove(token);
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not extend an agent slot of tenant '%s'; trying again in a minute: %s", LogSanitizer.sanitize(tenantId),
+                        LogSanitizer.sanitize(e.getMessage()));
+            }
+        });
     }
 
     /**
@@ -406,6 +469,7 @@ public class TenantQuotaService {
         if (!reservation.isHeld()) {
             return;
         }
+        heldAgentSlots.remove(reservation.token());
         try {
             quotaStore.releaseAgentSlot(tenantId, reservation.token());
         } catch (RuntimeException e) {

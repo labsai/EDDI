@@ -4,6 +4,15 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import java.time.ZoneOffset;
+import ai.labs.eddi.engine.model.DeploymentFailure;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.time.Instant;
+import java.time.Duration;
+import java.time.Clock;
+import java.util.Map;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -93,7 +102,7 @@ class RestAgentAdministrationQuotaTest {
         lenient().when(agentFactory.getAllDeployedAgents(any())).thenReturn(List.of());
         lenient().when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of());
         lenient().when(deploymentStore.readDeploymentInfosFromPrimary(any())).thenCallRealMethod();
-        lenient().when(tenantQuotaService.reserveAgentSlot(anyString(), anyString())).thenReturn(AgentSlotReservation.held("slot", Set.of()));
+        lenient().when(tenantQuotaService.reserveAgentSlot(anyString(), anyString())).thenReturn(AgentSlotReservation.held("slot", Map.of()));
         lenient().when(tenantQuotaService.checkAgentQuota(anyString(), anyInt(), anyInt())).thenReturn(QuotaCheckResult.OK);
 
         admin = administration(tenantQuotaService);
@@ -257,20 +266,159 @@ class RestAgentAdministrationQuotaTest {
     class Concurrent {
 
         private final Set<String> recorded = ConcurrentHashMap.newKeySet();
+        private final List<String> refusals = new CopyOnWriteArrayList<>();
+        private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-06-15T12:30:30Z"));
+        private final Clock clock = mock(Clock.class);
         private InMemoryTenantQuotaStore quotaStore;
+        private TenantQuotaService quotas;
 
         @BeforeEach
         void realQuota() throws Exception {
-            quotaStore = spy(new InMemoryTenantQuotaStore(new TenantQuota(TENANT, -1, 1, -1, -1.0, true)));
+            when(clock.instant()).thenAnswer(call -> now.get());
+            when(clock.withZone(any())).thenReturn(clock);
+            when(clock.getZone()).thenReturn(ZoneOffset.UTC);
+            lenient().when(clock.millis()).thenAnswer(call -> now.get().toEpochMilli());
+            quotaStore = spy(new InMemoryTenantQuotaStore(new TenantQuota(TENANT, -1, 1, -1, -1.0, true), clock));
             when(deploymentStore.readDeploymentInfos(any()))
                     .thenAnswer(call -> recorded.stream().map(id -> deployed(id, 1)).toList());
             doAnswer(call -> recorded.add(call.getArgument(1))).when(deploymentStore)
                     .setDeploymentInfo(any(), any(), any(), eq(DeploymentInfo.DeploymentStatus.deployed));
             doAnswer(call -> {
-                call.<IAgentFactory.DeploymentProcess>getArgument(3).completed(Deployment.Status.READY);
+                // As the real factory: asked before the agent is put into service.
+                IAgentFactory.DeploymentProcess process = call.getArgument(3);
+                DeploymentFailure refusal = process.beforeReady();
+                if (refusal != null) {
+                    refusals.add(refusal.message());
+                }
+                process.completed(refusal == null ? Deployment.Status.READY : Deployment.Status.ERROR);
                 return null;
             }).when(agentFactory).deployAgent(any(), any(), any(), any());
-            admin = administration(new TenantQuotaService(quotaStore, new SimpleMeterRegistry(), TENANT));
+            quotas = new TenantQuotaService(quotaStore, new SimpleMeterRegistry(), TENANT);
+            admin = administration(quotas);
+        }
+
+        /** Submitted deployments wait here until the test runs them. */
+        private Queue<Callable<?>> holdDeployments() {
+            Queue<Callable<?>> pending = new ConcurrentLinkedQueue<>();
+            when(runtime.submitCallable(any(Callable.class), any())).thenAnswer(call -> {
+                pending.add(call.getArgument(0));
+                return new CompletableFuture<>();
+            });
+            return pending;
+        }
+
+        private void deploy(int i) {
+            admin.deployAgent(Deployment.Environment.production, agent(i), 1, true, false);
+        }
+
+        @Test
+        @DisplayName("a deployment that takes longer than a reservation lasts keeps its place")
+        void longDeploymentKeepsItsPlace() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            for (int minutes = 0; minutes < 30; minutes += 5) {
+                now.set(now.get().plus(Duration.ofMinutes(5)));
+                quotas.renewHeldAgentSlots();
+            }
+
+            assertThrows(QuotaExceededException.class, () -> deploy(1));
+            pending.remove().call();
+            assertEquals(Set.of(agent(0)), recorded);
+
+            // Given back: nothing is renewed any more.
+            quotas.renewHeldAgentSlots();
+            assertEquals(Map.of(), quotaStore.agentSlots(TENANT));
+        }
+
+        @Test
+        @DisplayName("a deployment whose place lapsed and was taken does not go into service, and says why")
+        void lapsedAndTaken() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            now.set(now.get().plus(Duration.ofMinutes(11)));
+            deploy(1);
+            Callable<?> late = pending.remove();
+            pending.remove().call();
+
+            late.call();
+
+            assertEquals(Set.of(agent(1)), recorded);
+            assertEquals(1, refusals.size());
+            assertTrue(refusals.getFirst().contains("Undeploy an agent"), refusals.getFirst());
+            assertTrue(refusals.getFirst().contains("not put into service"), refusals.getFirst());
+            assertEquals(Map.of(), quotaStore.agentSlots(TENANT), "nothing stays reserved");
+        }
+
+        @Test
+        @DisplayName("a deployment whose place lapsed takes a free one again")
+        void lapsedAndFree() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            now.set(now.get().plus(Duration.ofMinutes(11)));
+
+            pending.remove().call();
+
+            assertEquals(Set.of(agent(0)), recorded);
+            assertEquals(List.of(), refusals);
+            assertEquals(Map.of(), quotaStore.agentSlots(TENANT));
+        }
+
+        @Test
+        @DisplayName("a deployment whose place cannot be confirmed does not go into service")
+        void placeCannotBeConfirmed() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            doThrow(new QuotaAccountingUnavailableException("down")).when(quotaStore).renewAgentSlot(any(), any(), any());
+
+            pending.remove().call();
+
+            assertEquals(Set.of(), recorded);
+            assertEquals(1, refusals.size());
+            assertTrue(refusals.getFirst().contains("Deploy it again"), refusals.getFirst());
+        }
+
+        @Test
+        @DisplayName("a place given back while the agents are counted does not count beside a newer deployment")
+        void releasedPlaceIsNotCounted() throws Exception {
+            limit(2);
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            // While agent 1 is judged, agent 0 fails and agent 2 is deployed.
+            doAnswer(reserved -> {
+                Object earlier = reserved.callRealMethod();
+                quotaStore.agentSlots(TENANT).forEach((token, id) -> {
+                    if (id.equals(agent(0))) {
+                        quotaStore.releaseAgentSlot(TENANT, token);
+                    }
+                });
+                recorded.add(agent(2));
+                return earlier;
+            }).doCallRealMethod().when(quotaStore).reserveAgentSlot(any(), eq(agent(1)), any(), any());
+
+            deploy(1);
+
+            assertEquals(2, pending.size());
+        }
+
+        @Test
+        @DisplayName("a deployment recorded while the agents are counted is not missed")
+        void recordedWhileCountingIsNotMissed() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            deploy(0);
+            Callable<?> first = pending.remove();
+            // The count for agent 1 is read just before agent 0 is recorded and gives its
+            // place back.
+            var reads = new AtomicInteger();
+            when(deploymentStore.readDeploymentInfos(any())).thenAnswer(call -> {
+                List<DeploymentInfo> before = recorded.stream().map(id -> deployed(id, 1)).toList();
+                if (reads.incrementAndGet() == 2) {
+                    first.call();
+                }
+                return before;
+            });
+
+            assertThrows(QuotaExceededException.class, () -> deploy(1));
+            assertEquals(Set.of(agent(0)), recorded);
         }
 
         private void limit(int maxAgents) {

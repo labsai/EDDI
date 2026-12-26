@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.engine.model.Deployment;
 
@@ -81,5 +82,16 @@ public interface IAgentFactory {
 
     interface DeploymentProcess {
         void completed(Deployment.Status status);
+
+        /**
+         * Asked once the agent is loaded and before it is put into service.
+         *
+         * @return why it must not go into service, or null when it may. After a refusal
+         *         the deployment ends in {@code ERROR} with this failure, and nothing
+         *         of it serves anybody
+         */
+        default DeploymentFailure beforeReady() {
+            return null;
+        }
     }
 }

@@ -8,7 +8,6 @@ import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
 import java.time.Duration;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.time.Clock;
 import java.time.Instant;
@@ -81,13 +80,28 @@ class TenantUsageCounters {
     private record AgentSlot(String agentId, Instant expiresAt) {
     }
 
-    /** The agents reserved before this one; see {@link ITenantQuotaStore}. */
-    Set<String> reserveAgentSlot(String agentId, String token, Duration ttl) {
+    /** The reservations made before this one; see {@link ITenantQuotaStore}. */
+    Map<String, String> reserveAgentSlot(String agentId, String token, Duration ttl) {
+        Map<String, String> earlier = agentSlots();
+        agentSlots.put(token, new AgentSlot(agentId, clock.instant().plus(ttl)));
+        return earlier;
+    }
+
+    /** Extends an unexpired reservation; false when there is none any more. */
+    boolean renewAgentSlot(String token, Duration ttl) {
+        dropExpiredAgentSlots();
+        return agentSlots.computeIfPresent(token, (key, slot) -> new AgentSlot(slot.agentId(), clock.instant().plus(ttl))) != null;
+    }
+
+    /** The unexpired reservations, token to agent id. */
+    Map<String, String> agentSlots() {
+        dropExpiredAgentSlots();
+        return agentSlots.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, slot -> slot.getValue().agentId()));
+    }
+
+    private void dropExpiredAgentSlots() {
         Instant now = clock.instant();
         agentSlots.values().removeIf(slot -> !slot.expiresAt().isAfter(now));
-        Set<String> earlier = agentSlots.values().stream().map(AgentSlot::agentId).collect(Collectors.toSet());
-        agentSlots.put(token, new AgentSlot(agentId, now.plus(ttl)));
-        return earlier;
     }
 
     void releaseAgentSlot(String token) {

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import java.util.HashMap;
+import java.util.Map;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
@@ -20,8 +22,6 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
-import java.util.HashSet;
-import java.util.Set;
 import java.sql.*;
 import java.time.Clock;
 import java.time.Duration;
@@ -908,14 +908,14 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
      * next one reads only after this transaction has committed its row.
      */
     @Override
-    public Set<String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
+    public Map<String, String> reserveAgentSlot(String tenantId, String agentId, String token, Duration ttl) {
         ensureSchema();
         long now = clock.millis();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
             try {
-                Set<String> earlier = reserveAgentSlot(conn, tenantId, agentId, token, now, now + ttl.toMillis());
+                Map<String, String> earlier = reserveAgentSlot(conn, tenantId, agentId, token, now, now + ttl.toMillis());
                 conn.commit();
                 return earlier;
             } catch (SQLException e) {
@@ -930,7 +930,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
         }
     }
 
-    private Set<String> reserveAgentSlot(Connection conn, String tenantId, String agentId, String token, long now, long expiresAt)
+    private Map<String, String> reserveAgentSlot(Connection conn, String tenantId, String agentId, String token, long now, long expiresAt)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
             ps.setString(1, tenantId);
@@ -952,15 +952,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             ps.setLong(2, now);
             ps.executeUpdate();
         }
-        Set<String> earlier = new HashSet<>();
-        try (PreparedStatement ps = conn.prepareStatement("SELECT DISTINCT agent_id FROM tenant_agent_reservations WHERE tenant_id = ?")) {
-            ps.setString(1, tenantId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    earlier.add(rs.getString(1));
-                }
-            }
-        }
+        Map<String, String> earlier = unexpiredSlots(conn, tenantId, now);
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO tenant_agent_reservations (token, tenant_id, agent_id, expires_at) VALUES (?, ?, ?, ?)")) {
             ps.setString(1, token);
@@ -970,6 +962,48 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             ps.executeUpdate();
         }
         return earlier;
+    }
+
+    private static Map<String, String> unexpiredSlots(Connection conn, String tenantId, long now) throws SQLException {
+        Map<String, String> slots = new HashMap<>();
+        try (PreparedStatement ps = conn
+                .prepareStatement("SELECT token, agent_id FROM tenant_agent_reservations WHERE tenant_id = ? AND expires_at > ?")) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, now);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    slots.put(rs.getString(1), rs.getString(2));
+                }
+            }
+        }
+        return slots;
+    }
+
+    @Override
+    public boolean renewAgentSlot(String tenantId, String token, Duration ttl) {
+        ensureSchema();
+        long now = clock.millis();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "UPDATE tenant_agent_reservations SET expires_at = ? WHERE token = ? AND tenant_id = ? AND expires_at > ?")) {
+            ps.setLong(1, now + ttl.toMillis());
+            ps.setString(2, token);
+            ps.setString(3, tenantId);
+            ps.setLong(4, now);
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
+    }
+
+    @Override
+    public Map<String, String> agentSlots(String tenantId) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return unexpiredSlots(conn, tenantId, clock.millis());
+        } catch (SQLException e) {
+            throw new QuotaAccountingUnavailableException(ACCOUNTING_UNAVAILABLE, e);
+        }
     }
 
     @Override
