@@ -541,6 +541,33 @@ class RestAgentAdministrationQuotaTest {
         }
 
         @Test
+        @DisplayName("a deployment-store error after the reservation allows the deploy when no agent quota applies any more")
+        void storeErrorAfterTheReservationWithoutQuotaAllows() throws Exception {
+            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of())
+                    .thenThrow(new IResourceStore.ResourceStoreException("mongo down"));
+            when(tenantQuotaService.agentCountUnavailable(TENANT)).thenReturn(QuotaCheckResult.OK);
+
+            admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
+
+            verify(runtime).submitCallable(any(Callable.class), any());
+        }
+
+        @Test
+        @DisplayName("a deployment-store error after the reservation refuses the deploy (503) and frees the slot when a quota is in force")
+        void storeErrorAfterTheReservationWithQuotaFailsClosed() throws Exception {
+            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of())
+                    .thenThrow(new IResourceStore.ResourceStoreException("mongo down"));
+            when(tenantQuotaService.agentCountUnavailable(TENANT))
+                    .thenReturn(QuotaCheckResult.unavailable("Quota accounting unavailable - denying request for safety"));
+
+            assertThrows(QuotaAccountingUnavailableException.class,
+                    () -> admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false));
+
+            verify(tenantQuotaService).releaseAgentSlot(eq(TENANT), any());
+            verify(runtime, never()).submitCallable(any(Callable.class), any());
+        }
+
+        @Test
         @DisplayName("a deployment-store error refuses the deploy (503) when an agent quota is in force")
         void storeErrorWithQuotaFailsClosed() throws Exception {
             when(deploymentStore.readDeploymentInfos(any())).thenThrow(new IResourceStore.ResourceStoreException("mongo down"));

@@ -449,7 +449,12 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                     deployed = deployedAgentIds();
                     still = tenantQuotaService.stillReserved(tenantId, earlier);
                 } catch (Exception e) {
-                    throw deployedAgentsUnreadable(agentId, tenantQuotaService.agentCountUnavailable(tenantId), e);
+                    var unavailable = tenantQuotaService.agentCountUnavailable(tenantId);
+                    if (unavailable.allowed()) {
+                        // The limit was lifted since the place was reserved.
+                        return;
+                    }
+                    throw deployedAgentsUnreadable(agentId, unavailable, e);
                 }
                 if (still.size() == earlier.size()) {
                     break;
