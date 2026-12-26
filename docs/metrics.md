@@ -1048,6 +1048,7 @@ eddi_hitl_approval_context_render_total     # approvalContext blocks rendered at
 eddi_mcp_hitl_pending_listed_total          # Pending approvals listed via MCP; tag: surface
 eddi_mcp_hitl_decision_total                # Decisions via MCP; tags: surface, verdict
 eddi_mcp_hitl_cancelled_total               # Cancellations via MCP; tag: surface
+eddi_mcp_session_refused_total              # MCP requests that named a session another account opened; answered 404
 eddi_slack_hitl_notify_total                # Slack approval cards for hitlConfig.notify.slack; tag: outcome (posted, duplicate, failed, no_integration, no_channel, no_token, resolved)
 ```
 
@@ -1392,7 +1393,9 @@ eddi_vault_grant_update_count_total         # allowedAgents edited without the v
 eddi_vault_delete_count_total               # Secrets deleted
 eddi_vault_errors_count_total               # Vault operation failures (store unreachable, decryption failed) — not "no such key"
 eddi_vault_reseal_failures_total            # Sealed rows a DEK rotation could not open and skipped; tag: participant
-eddi_vault_legacy_unbound_opened_count_total # Fallback attempts for values opened only through the no-AAD legacy fallback (refused ones included); cumulative, so after a rotate-dek on every tenant watch its rate, not its total: once the rate has stayed at zero over your whole observation period it is safe to set eddi.vault.accept-unbound-legacy-data=false
+eddi_vault_legacy_unbound_opened_count_total # Reads and DEK rotations that needed the no-AAD legacy fallback (refused ones included). The pass at each start re-seals such values without counting here
+eddi_vault_grant_binding_tagged_count_total # Secrets whose grant lists were tagged after the fact: existing rows during the upgrade window, or an administrator's confirmation
+eddi_vault_grant_binding_refused_count_total # Reads refused because allowedAgents or allowedHosts has no valid tag (changed outside EDDI). Refused attempts over time, not the current state: see grantUnverified in the secret listing for what needs review now
 eddi_vault_grant_refusals_total             # Resolutions refused under enforce because the secret's agent grant leaves out the asker or cannot be read; a missing secret is not counted
 eddi_vault_cache_hits_total                 # Resolved-secret cache hits
 eddi_vault_cache_misses_total               # Resolved-secret cache misses

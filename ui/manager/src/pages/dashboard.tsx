@@ -45,7 +45,7 @@ import { parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
 import { useAgentNames } from "@/hooks/use-agent-names";
 import { useOperatorConfig, useOperatorUpgradeAssessment } from "@/hooks/use-operator";
 import { useAttentionCount } from "@/hooks/use-ratings";
-import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade";
+import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade-hint";
 import { AgentHealthCard } from "@/components/health/agent-health-card";
 
 // ─── State badge color helper ────────────────────────────────────────────────

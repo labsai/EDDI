@@ -6,7 +6,7 @@ import { Button } from "@eddi/ui";
 import { OperatorChat } from "@/components/operator/operator-chat";
 import { useOperatorConfig, useOperatorTrust, useOperatorUpgradeAssessment } from "@/hooks/use-operator";
 import { OperatorUntrusted } from "@/components/operator/operator-untrusted";
-import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade";
+import { OperatorUpgradeHint } from "@/components/operator/operator-upgrade-hint";
 import { useOperatorChat } from "@/hooks/use-operator-chat";
 import { useOperatorDrawerStore } from "@/hooks/use-operator-drawer";
 import { useCurrentScreenContext, toContextPayload } from "@/hooks/use-current-screen-context";

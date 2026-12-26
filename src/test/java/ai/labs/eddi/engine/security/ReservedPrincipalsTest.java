@@ -45,6 +45,9 @@ class ReservedPrincipalsTest {
     private static final Map<String, String> NOT_PRINCIPALS = Map.ofEntries(
             Map.entry("self-test-slot:",
                     "email self-test rate-limit slot idempotency key (EmailSelfTest.SLOT_PREFIX), a ledger key, not a principal"),
+            Map.entry("changed:",
+                    "log de-duplication key of the vault's grant check (VaultGrantGuard), followed by tenant/key; never a principal"),
+            Map.entry("g1:", "version marker of a vault grant tag (VaultGrantBinding.PREFIX), followed by an HMAC; never a principal"),
             Map.entry("self-test:", "email self-test token hash used as a ledger sourceRef (EmailSelfTest), not a principal"),
             Map.entry("user:", "grant subject / attachment lock key (Subjects.USER_PREFIX encodes the principal)"),
             Map.entry("team:", "grant subject (Subjects.TEAM_PREFIX)"),

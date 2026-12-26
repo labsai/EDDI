@@ -29,7 +29,6 @@ import {
   useVerifyOperatorGate,
   useOperatorTrust,
   useOperatorUpgradeAssessment,
-  seedConfig,
   runPostActivationProbes,
   operatorKeys,
   useOperatorAgentPresence,
@@ -47,7 +46,12 @@ import { buildOperationIdIndex, reconstructEndpoint } from "@/lib/operator/recon
 import { findBlockedCalls } from "@/lib/operator/blocked-calls";
 import { RequestPreview } from "@/components/operator/request-preview";
 import { OperatorUpgradeNotice } from "@/components/operator/operator-upgrade";
-import { buildUpgradeRequest, type InstructionsChoice } from "@/lib/operator/operator-revision";
+import {
+  buildUpgradeRequest,
+  instructionsState,
+  seedConfig,
+  type InstructionsChoice,
+} from "@/lib/operator/operator-instructions";
 import { defaultOperatorPromptBody } from "@/lib/operator/system-prompt";
 import type { PendingToolCallView } from "@eddi/app-kit/lib/api/hitl";
 
@@ -631,16 +635,17 @@ export function OperatorPage() {
       {/* No upgrade of an unverified agent: the upgrade is a replacement that
           would carry its stored instructions over and retire it. Reconfigure in
           the status panel is the way forward, and it leaves the agent in place. */}
-      {trusted && upgrade?.needed && (
+      {trusted && config && upgrade?.needed && (
         <OperatorUpgradeNotice
           assessment={upgrade}
+          instructions={instructionsState(config)}
           onUpgrade={handleUpgrade}
           onOpenForm={() => setShowActivation(true)}
           busy={activate.isPending}
           stageLabel={activate.isPending ? t(`operator.stage.${stage}`) : undefined}
           error={upgradeError}
-          storedPromptBody={config?.promptBody}
-          defaultPromptBody={config ? defaultOperatorPromptBody(config.scope) : undefined}
+          storedPromptBody={config.promptBody}
+          defaultPromptBody={defaultOperatorPromptBody(config.scope)}
         />
       )}
 

@@ -17,7 +17,7 @@ import {
   toSentAttachment,
 } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useSmartAutoScroll } from "@eddi/app-kit/hooks/use-smart-auto-scroll";
-import { OPERATOR_STARTER_PROMPTS } from "@/lib/operator/system-prompt";
+import { OPERATOR_STARTER_PROMPTS } from "@/lib/operator/starter-prompts";
 import type { ChatMessage } from "@eddi/app-kit/lib/api/chat";
 import type { SentAttachment } from "@eddi/app-kit/hooks/use-chat";
 import type { PipelineEvent } from "@eddi/app-kit/hooks/use-debug-events";

@@ -28,11 +28,12 @@ import org.jboss.logging.Logger;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -65,6 +66,11 @@ public class RestSecretStore implements IRestSecretStore {
             + "from it: guarded writes, erasures and permanent conversation deletes now fail closed until the stored "
             + "'tombstone-key-check' row is resolved (see the GDPR guide, 'The tombstone key').";
 
+    /** Likewise: the replaced key may still be in another server's memory. */
+    static final String RESTART_OTHERS_NOTE = "The grants under 'accepted' were tagged anew as they are stored: review their allowedAgents "
+            + "and allowedHosts. Restart every other EDDI server now: one that still holds the replaced key in memory refuses these secrets, "
+            + "and what is stored through it is refused here.";
+
     private final ISecretProvider secretProvider;
     private final SecretResolver secretResolver;
     private final VaultGrantImpactAnalyzer grantImpactAnalyzer;
@@ -81,7 +87,7 @@ public class RestSecretStore implements IRestSecretStore {
     @Inject
     VaultGrantService grantService;
 
-    /** The caller, recorded as the actor of a grant append; null in tests. */
+    /** The caller, recorded as the actor of a grant decision; null in tests. */
     @Inject
     SecurityIdentity identity;
 
@@ -183,7 +189,9 @@ public class RestSecretStore implements IRestSecretStore {
             // Check if exists (for correct HTTP status)
             boolean exists;
             try {
-                secretProvider.getMetadata(ref);
+                // As stored: this only asks whether the key exists, and storing a new
+                // value must stay possible for a secret whose grant awaits confirmation.
+                secretProvider.getStoredMetadata(ref);
                 exists = true;
             } catch (ISecretProvider.SecretNotFoundException e) {
                 exists = false;
@@ -273,7 +281,9 @@ public class RestSecretStore implements IRestSecretStore {
             // Read first, so a dry run 404s on an unknown key exactly as a real write
             // does — a preview that succeeds where the write would fail is worse than
             // no preview.
-            SecretMetadata before = secretProvider.getMetadata(ref);
+            // As stored, not as verified: replacing a grant that is not believed is how an
+            // administrator repairs it, so the edit must not be refused for that reason.
+            SecretMetadata before = secretProvider.getStoredMetadata(ref);
 
             var impact = grantImpactAnalyzer.agentsLosingAccess(ref, grant);
 
@@ -284,6 +294,10 @@ public class RestSecretStore implements IRestSecretStore {
                 // write that would then be refused.
                 if (expected != null && !SecretMetadata.sameGrant(before.allowedAgents(), expected)) {
                     return grantConflictResponse(ref, before.allowedAgents());
+                }
+                if (allowedHosts != null && body.expectedAllowedHosts() != null
+                        && !sameHosts(before.allowedHosts(), body.expectedAllowedHosts())) {
+                    throw new ISecretProvider.HostsConflictException("changed", before.allowedHosts());
                 }
                 // The projection the write would produce, built here rather than by
                 // calling the provider with a flag: a dry run that goes near the write
@@ -302,6 +316,7 @@ public class RestSecretStore implements IRestSecretStore {
                     return grantConflictResponse(ref, before.allowedAgents());
                 }
                 boolean hostsWritten = false;
+                List<String> expectedHosts = allowedHosts == null ? null : body.expectedAllowedHosts();
                 try {
                     if (allowedHosts != null) {
                         // Two independent writes, the host list FIRST. The precondition below
@@ -309,12 +324,21 @@ public class RestSecretStore implements IRestSecretStore {
                         // be left in its tighter state: a narrowed host list without the
                         // widened grant is safe, a widened grant without the narrowed host
                         // list is not.
-                        secretProvider.updateAllowedHosts(ref, allowedHosts);
+                        // Conditional on the list the editor loaded, when it says which: a
+                        // request that sends the hosts back unchanged must not restore one
+                        // that was removed meanwhile.
+                        if (expectedHosts == null) {
+                            secretProvider.updateAllowedHosts(ref, allowedHosts);
+                        } else {
+                            secretProvider.updateAllowedHosts(ref, allowedHosts, expectedHosts);
+                        }
                         hostsWritten = true;
                     }
                     after = expected == null
                             ? secretProvider.updateGrant(ref, grant, body.description())
                             : secretProvider.updateGrant(ref, grant, body.description(), expected);
+                } catch (ISecretProvider.HostsConflictException e) {
+                    throw e; // refused before anything was written
                 } catch (ISecretProvider.GrantConflictException e) {
                     throw e; // refused, so nothing was written: nothing to evict
                 } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
@@ -350,12 +374,33 @@ public class RestSecretStore implements IRestSecretStore {
                 }
             }
 
-            return Response.ok(grantResponse(ref, before, after, impact, dryRun)).build();
+            Map<String, Object> response = grantResponse(ref, before, after, impact, dryRun);
+            // A save confirms the lists it carries and no other. If the list this
+            // request did not send still awaits confirmation, the secret is still not
+            // handed out, and the answer says so instead of looking like a full repair.
+            if (!dryRun && secretProvider.isGrantUnverified(ref)) {
+                response.put("grantUnverified", true);
+                response.put("grantUnverifiedNote", "This secret is still not handed out: "
+                        + (allowedHosts == null ? "its allowedHosts were" : "part of its grant was")
+                        + " changed outside EDDI and this request did not replace them. Review the list, then send it with "
+                        + "PUT /secretstore/secrets/" + tenantId + "/" + keyName + "/grant, or confirm it as stored with "
+                        + "POST /secretstore/secrets/" + tenantId + "/" + keyName + "/grant/accept.");
+            }
+            return Response.ok(response).build();
         } catch (ISecretProvider.SecretNotFoundException e) {
             return Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "Secret not found", "reference", ref.toReferenceString(), "action",
                             "Grants can only be changed on a secret that exists. Check the key name, or store the secret first."))
                     .build();
+        } catch (ISecretProvider.HostsConflictException e) {
+            // No allowedAgents here: a client reads that field as "the agent grant moved".
+            var conflict = new LinkedHashMap<String, Object>();
+            conflict.put("error", "The allowed hosts were changed since they were loaded");
+            conflict.put("reference", ref.toReferenceString());
+            conflict.put("conflict", "allowedHosts");
+            conflict.put("allowedHosts", e.getCurrentAllowedHosts());
+            conflict.put("action", "Nothing was written. Review the current host list and apply the edit again.");
+            return Response.status(Response.Status.CONFLICT).entity(conflict).build();
         } catch (ISecretProvider.GrantConflictException e) {
             return grantConflictResponse(ref, e.getCurrentAllowedAgents());
         } catch (ISecretProvider.SecretProviderException e) {
@@ -391,8 +436,9 @@ public class RestSecretStore implements IRestSecretStore {
     /**
      * The optional precondition list only has to be comparable, not valid as a new
      * grant: it may legitimately hold an entry an older release stored that would
-     * no longer pass {@link #validatedGrant}. Bounded and null-free all the same,
-     * since it arrives in a request body.
+     * no longer pass {@link #validatedGrant}, a null one included: an editor sends
+     * back what the listing showed. Bounded all the same, since it arrives in a
+     * request body.
      */
     private static void validateExpectedGrant(List<String> expected) {
         if (expected == null) {
@@ -401,9 +447,11 @@ public class RestSecretStore implements IRestSecretStore {
         if (expected.size() > MAX_ALLOWED_AGENTS) {
             throw new IllegalArgumentException("expectedAllowedAgents must not contain more than " + MAX_ALLOWED_AGENTS + " entries.");
         }
-        if (expected.stream().anyMatch(Objects::isNull)) {
-            throw new IllegalArgumentException("expectedAllowedAgents must not contain null entries.");
-        }
+    }
+
+    /** Host lists as sets; an absent list and an empty one are equal. */
+    private static boolean sameHosts(List<String> left, List<String> right) {
+        return new HashSet<>(left == null ? List.<String>of() : left).equals(new HashSet<>(right == null ? List.<String>of() : right));
     }
 
     /**
@@ -439,11 +487,11 @@ public class RestSecretStore implements IRestSecretStore {
      * whether the secret may be sent anywhere and which configurations the last
      * startup scan found referencing it.
      */
-    private SecretListing listing(SecretMetadata metadata) {
+    private SecretListing listing(SecretMetadata metadata, Set<String> unverified) {
         List<String> referencedBy = unrestrictedSecretsCheck == null
                 ? null
                 : unrestrictedSecretsCheck.referencedBy(new SecretReference(metadata.tenantId(), metadata.keyName())).orElse(null);
-        return SecretListing.of(withoutChecksum(metadata), referencedBy);
+        return SecretListing.of(withoutChecksum(metadata), referencedBy, unverified.contains(metadata.keyName()));
     }
 
     /**
@@ -547,6 +595,13 @@ public class RestSecretStore implements IRestSecretStore {
         }
     }
 
+    /** Who confirmed which grants; the confirmations themselves are written. */
+    private void recordConfirmations(List<SecretMetadata> confirmed, String origin) {
+        if (grantService != null) {
+            confirmed.forEach(secret -> grantService.recordConfirmation(secret, actor(), origin));
+        }
+    }
+
     private String actor() {
         return identity != null && !identity.isAnonymous() && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
     }
@@ -589,7 +644,9 @@ public class RestSecretStore implements IRestSecretStore {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", e.getMessage())).build();
         }
         try {
-            SecretMetadata metadata = secretProvider.getMetadata(new SecretReference(tenantId, keyName));
+            // As stored: an administrator has to be able to look at a grant that is not
+            // believed in order to repair it. Nothing is decided from this answer.
+            SecretMetadata metadata = secretProvider.getStoredMetadata(new SecretReference(tenantId, keyName));
             return Response.ok(withoutChecksum(metadata)).build();
         } catch (ISecretProvider.SecretNotFoundException e) {
             return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Secret not found")).build();
@@ -611,10 +668,124 @@ public class RestSecretStore implements IRestSecretStore {
             return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", e.getMessage())).build();
         }
         try {
-            return Response.ok(secretProvider.listKeys(tenantId).stream().map(this::listing).toList()).build();
+            Set<String> unverified = secretProvider.unverifiedGrantKeys(tenantId);
+            return Response.ok(secretProvider.listKeys(tenantId).stream().map(metadata -> listing(metadata, unverified)).toList()).build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to list secrets for tenant: " + sanitize(tenantId), e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to list secrets")).build();
+        }
+    }
+
+    @Override
+    public Response acceptStoredGrant(String tenantId, String keyName, GrantShown shown) {
+        var unavailable = vaultUnavailableResponse();
+        if (unavailable.isPresent())
+            return unavailable.get();
+
+        try {
+            validateId(tenantId, "tenantId");
+            validateId(keyName, "keyName");
+        } catch (IllegalArgumentException e) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", e.getMessage())).build();
+        }
+        SecretReference reference = new SecretReference(tenantId, keyName);
+        try {
+            ISecretProvider.GrantConfirmation result = secretProvider.acceptStoredGrant(reference,
+                    shown == null ? null : new ISecretProvider.ShownGrant(shown.allowedAgents(), shown.allowedHosts()));
+            ISecretProvider.GrantAcceptance outcome = result.outcome();
+            if (outcome == ISecretProvider.GrantAcceptance.ACCEPTED) {
+                recordConfirmations(List.of(result.confirmed()), "grant/accept");
+            }
+            if (outcome == ISecretProvider.GrantAcceptance.MALFORMED) {
+                return Response.status(Response.Status.CONFLICT)
+                        .entity(Map.of("conflict", "grantMalformed", "error",
+                                "A list of this secret holds an entry that is not text, so its grant cannot be confirmed. Nothing was "
+                                        + "confirmed. Edit its access to replace the lists: PUT /secretstore/secrets/" + tenantId + "/"
+                                        + keyName + "/grant."))
+                        .build();
+            }
+            if (outcome != ISecretProvider.GrantAcceptance.CHANGED) {
+                // Before anything else can fail, and also when there was nothing left to
+                // confirm: a repeat of a call whose answer was lost finds the grant
+                // verified already, and what was cached before the confirmation must
+                // still go. This secret only, here and on the other nodes: whatever
+                // uses another secret is left alone.
+                secretResolver.invalidateCache(reference);
+            }
+            SecretMetadata now = withoutChecksum(secretProvider.getStoredMetadata(reference));
+            if (outcome == ISecretProvider.GrantAcceptance.CHANGED) {
+                // LinkedHashMap: the host list may be absent, and Map.of refuses nulls.
+                var conflict = new LinkedHashMap<String, Object>();
+                conflict.put("error", "The grant of this secret is not, or no longer, the one that was shown. Nothing was confirmed.");
+                conflict.put("conflict", "grantChanged");
+                conflict.put("allowedAgents", SecretMetadata.canonicalGrant(now.allowedAgents()));
+                conflict.put("allowedHosts", now.allowedHosts() == null ? List.of() : now.allowedHosts());
+                conflict.put("action", "Review the lists above, then confirm again with them, or change them with PUT /secretstore/secrets/"
+                        + tenantId + "/" + keyName + "/grant.");
+                return Response.status(Response.Status.CONFLICT).entity(conflict).build();
+            }
+            boolean accepted = outcome == ISecretProvider.GrantAcceptance.ACCEPTED;
+            return Response.ok(Map.of("accepted", accepted, "secret", now, "message",
+                    accepted
+                            ? "The grant was confirmed as it was stored at that moment. 'secret' is what is stored now: if its agents or hosts "
+                                    + "are not the ones you confirmed, they were changed since."
+                            : "Nothing to confirm: the grant of this secret is already verified."))
+                    .build();
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Secret not found")).build();
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            // Nothing can be confirmed right now; the message says how to get there.
+            return Response.status(Response.Status.CONFLICT).entity(Map.of("error", e.getMessage(), "conflict", "tagKeyUnavailable")).build();
+        } catch (ISecretProvider.SecretProviderException e) {
+            LOGGER.error("Failed to confirm the stored grant of " + sanitize(tenantId) + "/" + sanitize(keyName), e);
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to confirm the stored grant")).build();
+        }
+    }
+
+    @Override
+    public Response acceptStoredGrants() {
+        var unavailable = vaultUnavailableResponse();
+        if (unavailable.isPresent())
+            return unavailable.get();
+
+        try {
+            ISecretProvider.StoredGrantConfirmations result = secretProvider.acceptStoredGrants(null, null);
+            List<SecretMetadata> accepted = result.confirmed().stream().map(RestSecretStore::withoutChecksum).toList();
+            List<SecretMetadata> unresolved = result.unresolved().stream().map(RestSecretStore::withoutChecksum).toList();
+            secretResolver.invalidateAll();
+            recordConfirmations(result.confirmed(), "accept-stored-grants");
+            if (result.interrupted()) {
+                // Each secret is confirmed by its own write, so these are confirmed
+                // although the call failed. They are named here because a repeat finds
+                // them verified and would not name them again.
+                LOGGER.error("Confirming the stored grants stopped on a failure after " + accepted.size() + " secret(s)");
+                return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                        .entity(Map.of("error", "Failed to confirm all stored grants", "accepted", accepted, "unresolved", unresolved, "message",
+                                "The call stopped on a failure after " + accepted.size() + " stored grant(s) were confirmed; they are listed "
+                                        + "under 'accepted' with the lists that now count, and this is the only answer that lists them. "
+                                        + "Repeat the call for the remaining secrets: GET /secretstore/secrets/{tenantId} marks them "
+                                        + "with grantUnverified."))
+                        .build();
+            }
+            String message;
+            if (!unresolved.isEmpty()) {
+                // Said first: these are still refused, whatever else was confirmed.
+                message = unresolved.size() + " secret(s) changed while they were being confirmed, or hold an entry that is not text, and "
+                        + "are still not handed out: review each one under 'unresolved' and confirm it with "
+                        + "POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept, or replace its lists with PUT …/grant. "
+                        + accepted.size() + " stored grant(s) were confirmed.";
+            } else if (accepted.isEmpty()) {
+                message = "Nothing to confirm: every stored grant is already verified.";
+            } else {
+                message = accepted.size() + " stored grant(s) were confirmed. Review the allowedAgents and allowedHosts of each secret "
+                        + "listed; change one with PUT /secretstore/secrets/{tenantId}/{keyName}/grant.";
+            }
+            return Response.ok(Map.of("accepted", accepted, "unresolved", unresolved, "message", message)).build();
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            return Response.status(Response.Status.CONFLICT).entity(Map.of("error", e.getMessage(), "conflict", "tagKeyUnavailable")).build();
+        } catch (ISecretProvider.SecretProviderException e) {
+            LOGGER.error("Failed to confirm the stored grants", e);
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to confirm the stored grants")).build();
         }
     }
 
@@ -706,14 +877,22 @@ public class RestSecretStore implements IRestSecretStore {
         try {
             var adoption = vaultProvider.adoptCurrentMasterKey();
             secretResolver.invalidateAll();
+            recordConfirmations(adoption.grants().confirmed(), "adopt-master-key");
             return Response.ok(Map.of("tenantsNeedingReset", adoption.tenantsNeedingReset(), "systemValuesReset", adoption.systemValuesReset(),
-                    "checksumKeyReset", adoption.checksumKeyReset(),
+                    "checksumKeyReset", adoption.checksumKeyReset(), "grantsNeedConfirmation", adoption.grantsNeedConfirmation(),
+                    // The same two lists accept-stored-grants answers with.
+                    "accepted", adoption.grants().confirmed().stream().map(RestSecretStore::withoutChecksum).toList(),
+                    "unresolved", adoption.grants().unresolved().stream().map(RestSecretStore::withoutChecksum).toList(),
                     "message", "The configured master key is now the vault's master key and new secrets can be stored. "
                             + (adoption.tenantsNeedingReset().isEmpty()
                                     ? "No tenant holds unreadable DEKs."
                                     : "Reset each tenant listed in tenantsNeedingReset with POST /secretstore/secrets/{tenantId}/reset?confirm=true — "
                                             + "their secrets were sealed under the lost key.")
-                            + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")))
+                            + (adoption.checksumKeyReset() ? " " + RESTART_OTHERS_NOTE + " " + ERASURE_KEY_RESET_NOTE : "")
+                            + (adoption.grantsNeedConfirmation()
+                                    ? " Not every secret's allowed agents and hosts could be confirmed as stored, and those secrets can be "
+                                            + "refused. Confirm them with POST /secretstore/secrets/admin/accept-stored-grants."
+                                    : "")))
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to adopt the master key", e);

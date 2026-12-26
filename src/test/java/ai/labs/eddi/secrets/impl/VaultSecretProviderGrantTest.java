@@ -4,6 +4,7 @@
 package ai.labs.eddi.secrets.impl;
 
 import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
+import ai.labs.eddi.secrets.ISecretProvider.GrantIntegrityException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.crypto.EnvelopeCrypto;
@@ -553,7 +554,13 @@ class VaultSecretProviderGrantTest {
         assertThrows(SecretProviderException.class, () -> provider.rotateKek(MASTER_KEY, "rotated-master-key-98765432109876"));
 
         assertEquals(before, dekSnapshot(), "the checksum key is verified in phase 1, so no DEK may have moved to the new KEK");
-        assertEquals(PLAINTEXT, newProvider(MASTER_KEY).resolve(REF), "the vault still opens with the configured master key");
+        // The key grant tags are checked with is the damaged one, so the secret is not
+        // handed out unchecked. The refusal names the way back, and it works.
+        VaultSecretProvider restarted = newProvider(MASTER_KEY);
+        var refused = assertThrows(GrantIntegrityException.class, () -> restarted.resolve(REF));
+        assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+        assertTrue(restarted.adoptCurrentMasterKey().checksumKeyReset());
+        assertEquals(PLAINTEXT, restarted.resolve(REF), "nothing was lost: the value still opens with the configured master key");
     }
 
     @Test
