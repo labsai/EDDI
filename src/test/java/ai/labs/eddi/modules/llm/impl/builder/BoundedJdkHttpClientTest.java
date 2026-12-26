@@ -19,6 +19,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse.BodySubscribers;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -29,6 +30,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static java.net.http.HttpRequest.newBuilder;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -113,8 +115,8 @@ class BoundedJdkHttpClientTest {
         client.executeAsync(request).get(10, TimeUnit.SECONDS);
 
         var jdk = new BoundedJdkHttpClient.CappedBuilder(HttpClient.newBuilder(), 1024).build();
-        var plain = java.net.http.HttpRequest.newBuilder(URI.create(url("/version"))).header("X-Kept", "yes")
-                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("b")).build();
+        var plain = newBuilder(URI.create(url("/version"))).header("X-Kept", "yes")
+                .POST(BodyPublishers.ofString("b")).build();
         jdk.sendAsync(plain, HttpResponse.BodyHandlers.discarding(), null).get(10, TimeUnit.SECONDS);
 
         assertEquals(List.of("null", "null", "null"), upgrades);
@@ -125,9 +127,9 @@ class BoundedJdkHttpClientTest {
     @DisplayName("https and a version somebody chose stay as they are")
     void otherVersionsAreKept() throws Exception {
         var delegate = mock(HttpClient.class);
-        var https = java.net.http.HttpRequest.newBuilder(URI.create("https://model.example/v1")).build();
-        var chosen = java.net.http.HttpRequest.newBuilder(URI.create("http://model.example/v1")).version(HttpClient.Version.HTTP_2).build();
-        var plain = java.net.http.HttpRequest.newBuilder(URI.create("http://model.example/v1")).build();
+        var https = newBuilder(URI.create("https://model.example/v1")).build();
+        var chosen = newBuilder(URI.create("http://model.example/v1")).version(HttpClient.Version.HTTP_2).build();
+        var plain = newBuilder(URI.create("http://model.example/v1")).build();
         var client = new BoundedJdkHttpClient.CappedClient(delegate, 1024);
         client.send(https, HttpResponse.BodyHandlers.discarding());
         client.send(chosen, HttpResponse.BodyHandlers.discarding());
