@@ -388,7 +388,8 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("a run that started links what it owes at its end, though the token's salt cannot be read any more")
     void startedRunLinksWhatItOwes() throws Exception {
         AtomicBoolean up = realTokens();
-        // The clean-up's first step, before it records anything: the database is gone from here on.
+        // The clean-up's first step, before it records anything: the database is gone
+        // from here on.
         when(ragStore.getCurrentResourceId(KB)).thenAnswer(inv -> {
             up.set(false);
             throw new IResourceStore.ResourceNotFoundException("gone");
