@@ -122,12 +122,12 @@ class ModelDestinationsTest {
         assertEquals(Set.of(), notInClient);
         assertEquals(new TreeSet<>(Set.of("azure-openai", "ollama", "openai-compatible")), needsOne, "not called without an address");
 
-        Map<String, String> direct = Map.of("endpoint", "https://a.example.com", "nonAzureApiKey", "key", "deploymentName", "d");
+        Map<String, String> direct = Map.of("endpoint", "https://never-used-endpoint.example", "nonAzureApiKey", "key", "deploymentName", "d");
         Object client = RealModelBuilders.all().get("azure-openai").get().build(direct);
         // That class of the SDK has OpenAI's address as a constant.
         assertTrue(holds(client, "NonAzureOpenAIClientImpl"));
         assertEquals("https://api.openai.com/v1", destinations.targetOf("azure-openai", direct).address());
-        assertFalse(holds(client, "a.example.com"));
+        assertFalse(holds(client, "never-used-endpoint.example"));
     }
 
     /** Building the client needs credentials; its settings do not. */

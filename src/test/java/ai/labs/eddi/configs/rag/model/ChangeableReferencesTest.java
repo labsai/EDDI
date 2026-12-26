@@ -21,10 +21,12 @@ class ChangeableReferencesTest {
         for (String filled : List.of("{properties.url}", "https://{context.host}/v1", "${vault:a}{context.b}", "{vault : context.url}",
                 "${vault : context.url}", "{ vault:x}{vault: context.url}", "{vault:x ? context.url : ''}", "${vault:x ?: context.url}",
                 "{vault:x.or(context.url)}", "{connection:crm ?: context.url}", "{caller:token ? context.url : 1}", "{caller:other}", "{vault:}",
-                "{vault:x || context.url}", "{vault:x\tcontext.url}", "{vault:x[context.url]}", "{${vault:a} context.url}", "{vault:x:context.url}")) {
+                "{vault:x || context.url}", "{vault:x\tcontext.url}", "{vault:x[context.url]}", "{${vault:a} context.url}",
+                "{vault:x:context.url}")) {
             assertTrue(ChangeableReferences.isFilledIn(filled), filled);
         }
-        for (String written : List.of("https://api.example.com/v1", "${vault:key}", "{vault:key}", "${connection:crm}", "${caller:token}", "${caller:userId}", "${eddivault:team/key-1.a_b}",
+        for (String written : List.of("https://api.example.com/v1", "${vault:key}", "{vault:key}", "${connection:crm}", "${caller:token}",
+                "${caller:userId}", "${eddivault:team/key-1.a_b}",
                 "https://${vault:host}/v1", "{connection:crm}",
                 "{\"type\": \"json\"}", "{}", "")) {
             assertFalse(ChangeableReferences.isFilledIn(written), written);
