@@ -12,32 +12,40 @@
   listings), and the daily limits count turns by when they started, not by when the mail arrived.
 - **A Message-ID belongs to the mail that is proven to carry it.** Mail without an aligned signature over its
   Message-ID gets a ledger row of its own, so it can no longer stand in for the genuine mail with that id. Held mail,
-  resubmission and the grace period for DNS failures work on that row.
+  resubmission and the grace period for DNS failures work on that row. The order of arrival makes no difference, a mail
+  handed back after a crash runs only as the same mail, and whether a thread is known no longer depends on how many
+  refused mails name its Message-ID.
 - **Delivery reports are believed only from whoever can know**: an authenticated mail system of the recipient, the
   mailbox, its SMTP provider or one of the new `trustedBounceDomains`. Any other report suppresses nobody; it shows in
-  the mail log and the owner digest, and **Stop mail to this address** (or `POST …/email-suppressions`) acts on it.
+  the mail log and the owner digest. The reply keeps one decision per recipient, whether it counts as sent or failed, and
+  **Stop mail to this address** beside a recipient (or `POST …/email-suppressions` with `logRowId` and `address`) acts on
+  exactly that one. If it was decided meanwhile, nothing is stopped and the log refreshes.
 - **Mail written to somebody else gets no extra rights.** When the signed `To`/`Cc` does not name the integration, the
   sender role's additional rights are withheld and the mail log says so. New: `acceptedRecipients` names lists and forwarding
   addresses, and `requireSignedRecipient` (off by default) refuses such mail. A reply to EDDI's mail counts as
   addressed only from somebody that mail was sent to.
 - **An overall daily limit.** `maxTurnsPerDay` counts all senders together: 1000 by default for a conversation-mode
-  mailbox with an empty `senderAllowlist`, otherwise none. Mail beyond it waits; the owners are told.
+  mailbox with an empty `senderAllowlist`, otherwise none. Mail beyond it waits; the owners are told. Delivery reports and
+  the self-test are processed all the same.
 - The mail log explains these reasons in plain words, in all languages of the Manager.
 
 **Document ingestion**
 
 - **Sitemaps** are limited in URLs, tags and attributes, and a sitemap that was not read to its end is reported as
-  incomplete, so no page is removed because of it.
+  incomplete, so no page is removed because of it. Plain-text sitemaps are read with any kind of line end.
 - **JPEGs** are counted with the memory their decoding needs. A progressive JPEG that is too large is refused with the
   way out: save it as a baseline JPEG or make it smaller.
 - **Hidden text**: Word text hidden through a style, one-point text in PowerPoint, and more ways to hide HTML
-  (named and `hsl()` colours, zero scales) are left out. Ordinary visible text is kept.
+  (named and `hsl()` colours, zero scales, `margin` and `padding` shorthands) are left out. Ordinary visible text is
+  kept. Long chains of Word styles are resolved in linear time.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
   refused as busy while nothing is waiting.
 
 ### After upgrading
 
-- Nothing has to be configured. On PostgreSQL three columns are added and two indexes are built in the background.
+- Nothing has to be configured. On PostgreSQL four columns are added and two indexes are built in the background.
+- Finish the upgrade on all nodes, and do not go back while mail is held: an earlier version cannot find such mail in the
+  mailbox again ([upgrade notes](../email-integration.md#operations)).
 - A conversation mailbox open to any sender that starts more than 1000 turns a day needs `maxTurnsPerDay` set. After
   a start the log names, once, every polled integration that runs on the default.
 - If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
