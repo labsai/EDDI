@@ -512,6 +512,24 @@ public class PostgresAuditStore implements IAuditStore {
         }
     }
 
+    /**
+     * Walks idx_audit_conv_seq from the start of the conversation and stops at the
+     * first signed entry.
+     */
+    @Override
+    public OptionalLong firstSignedSequence(String conversationId) {
+        ensureSchema();
+        String sql = "SELECT sequence FROM audit_ledger WHERE conversation_id = ? AND sequence >= 0 AND hmac ~ '\\S' ORDER BY sequence LIMIT 1";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? OptionalLong.of(rs.getLong(1)) : OptionalLong.empty();
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the first signed audit sequence", e);
+        }
+    }
+
     @Override
     public List<AuditEntry> getEntriesByUserId(String userId, int skip, int limit) {
         ensureSchema();

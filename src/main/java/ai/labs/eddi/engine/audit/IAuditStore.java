@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.function.UnaryOperator;
 
 /**
@@ -366,6 +367,16 @@ public interface IAuditStore {
             result.put(conversationId, maxSequence(conversationId));
         }
         return result;
+    }
+
+    /**
+     * The lowest sequence number of the conversation whose entry carries a
+     * signature. Verification asks when the entries it was given do not tell. Empty
+     * when no entry with a sequence number is signed, or when the store cannot tell
+     * (the default).
+     */
+    default OptionalLong firstSignedSequence(String conversationId) {
+        return OptionalLong.empty();
     }
 
     // === Checkpoints ===

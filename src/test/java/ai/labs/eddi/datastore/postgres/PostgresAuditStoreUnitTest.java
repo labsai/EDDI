@@ -22,6 +22,7 @@ import java.sql.*;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -266,6 +267,18 @@ class PostgresAuditStoreUnitTest {
 
         when(resultSet.getLong(1)).thenReturn(-5L);
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
+    }
+
+    @Test
+    void firstSignedSequence_isTheRowReadOrNone() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, false);
+        when(resultSet.getLong(1)).thenReturn(0L);
+
+        assertEquals(OptionalLong.of(0), store.firstSignedSequence("conv-1"));
+        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv-1"));
+        verify(preparedStatement, times(2)).setString(1, "conv-1");
+        verify(resultSet, times(2)).close();
     }
 
     /** No result row at all is a driver oddity, not "no rows": count them. */

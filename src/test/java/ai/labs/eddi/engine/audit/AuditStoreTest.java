@@ -20,6 +20,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.InsertManyOptions;
 import com.mongodb.client.result.UpdateResult;
 import jakarta.enterprise.inject.Instance;
+import org.bson.BsonArray;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -57,6 +58,25 @@ class AuditStoreTest {
         AuditEntry entry = createEntry("conv-1", "agent-1");
         store.appendEntry(entry);
         verify(collection).insertOne(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("firstSignedSequence — one bounded read of the conversation's signed entries, lowest first")
+    void firstSignedSequence() {
+        FindIterable<Document> found = mock(FindIterable.class);
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        when(collection.find(filter.capture())).thenReturn(found);
+        when(found.sort(new Document("sequence", 1))).thenReturn(found);
+        when(found.projection(any())).thenReturn(found);
+        when(found.limit(1)).thenReturn(found);
+        when(found.first()).thenReturn(new Document("sequence", 4L), (Document) null);
+
+        assertEquals(OptionalLong.of(4), store.firstSignedSequence("conv-1"));
+        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv-1"));
+        BsonArray asked = filter.getValue().toBsonDocument(Document.class, MongoClientSettings.getDefaultCodecRegistry()).getArray("$and");
+        assertEquals("conv-1", asked.get(0).asDocument().getString("conversationId").getValue());
+        assertEquals(0L, asked.get(1).asDocument().getDocument("sequence").getInt64("$gte").getValue());
+        assertEquals("\\S", asked.get(2).asDocument().getRegularExpression("hmac").getPattern());
     }
 
     // ==================== appendBatch ====================

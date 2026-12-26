@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 
@@ -316,6 +317,26 @@ class PostgresAuditStoreTest extends PostgresTestBase {
             assertEquals(store.maxSequence(id), maxima.get(id), "agrees with maxSequence for " + id);
         }
         assertTrue(store.maxSequences(List.of()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("firstSignedSequence is the lowest position with a signature")
+    void firstSignedSequence() {
+        store.appendEntry(signedAt("conv_a", 0, null));
+        store.appendEntry(signedAt("conv_a", 1, " "));
+        store.appendEntry(signedAt("conv_a", 5, "v5:signed"));
+        store.appendEntry(signedAt("conv_a", 3, "v5:signed"));
+        store.appendEntry(signedAt("conv_b", 0, null));
+        store.appendEntry(signedAt("conv_b", AuditEntry.UNSEQUENCED, "signed"));
+
+        assertEquals(OptionalLong.of(3), store.firstSignedSequence("conv_a"));
+        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv_b"));
+        assertEquals(OptionalLong.empty(), store.firstSignedSequence("conv_none"));
+    }
+
+    private static AuditEntry signedAt(String conversationId, long sequence, String hmac) {
+        return new AuditEntry(UUID.randomUUID().toString(), conversationId, "agent1", 1, "user1", "production", 0, "parser", "input", 0, 10L,
+                null, null, null, null, null, 0.0, Instant.now(), hmac, null, sequence);
     }
 
     // ─── Equal timestamps (scheduling-alerts-audit-2) ───────────

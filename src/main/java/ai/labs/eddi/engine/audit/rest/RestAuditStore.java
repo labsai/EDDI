@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.jboss.logging.Logger;
@@ -215,10 +216,11 @@ public class RestAuditStore implements IRestAuditStore {
         var recoveryBudget = auditLedgerService.newRecoveryBudget();
         Instant signingSince = signingEnabled ? auditLedgerService.signingSince().orElse(null) : null;
         Map<String, Long> firstSigned = firstSignedSequences(entries);
+        Map<String, OptionalLong> firstSignedStored = new HashMap<>();
 
         for (AuditEntry entry : entries) {
             AuditVerificationStatus status = auditLedgerService.verifyEntry(entry, recoveryBudget);
-            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned)) {
+            if (status == AuditVerificationStatus.UNSIGNED && shouldBeSigned(entry, signingSince, firstSigned, firstSignedStored)) {
                 status = AuditVerificationStatus.SIGNATURE_REMOVED;
             }
             switch (status) {
@@ -272,16 +274,30 @@ public class RestAuditStore implements IRestAuditStore {
      * An entry a GDPR erasure redacted is no exception: an erasure signs a verified
      * row afresh and leaves only a row unsigned that was unsigned before, whose
      * timestamp and sequence it keeps.
+     * <p>
+     * The signed entry may lie outside the entries that were asked for. The store
+     * is asked for it only when they do not decide, once per conversation.
      */
-    private static boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned) {
+    private boolean shouldBeSigned(AuditEntry entry, Instant signingSince, Map<String, Long> firstSigned,
+                                   Map<String, OptionalLong> firstSignedStored) {
         if (signingSince != null && entry.timestamp() != null && entry.timestamp().isAfter(signingSince)) {
             return true;
         }
-        Long signed = entry.conversationId() == null ? null : firstSigned.get(entry.conversationId());
-        return signed != null && entry.sequence() > signed;
+        if (entry.conversationId() == null || entry.sequence() <= 0) {
+            return false;
+        }
+        Long signed = firstSigned.get(entry.conversationId());
+        if (signed != null && entry.sequence() > signed) {
+            return true;
+        }
+        OptionalLong stored = firstSignedStored.computeIfAbsent(entry.conversationId(), auditStore::firstSignedSequence);
+        return stored.isPresent() && entry.sequence() > stored.getAsLong();
     }
 
-    /** The lowest sequence number that carries a signature, per conversation. */
+    /**
+     * The lowest sequence number among the entries that carries a signature, per
+     * conversation.
+     */
     private static Map<String, Long> firstSignedSequences(List<AuditEntry> entries) {
         Map<String, Long> first = new HashMap<>();
         for (AuditEntry entry : entries) {

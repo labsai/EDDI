@@ -301,6 +301,21 @@ public class AuditStore implements IAuditStore {
                 .forEach(doc -> result.put(doc.getString("_id"), readSequence(doc)));
         return result;
     }
+
+    /**
+     * Walks the (conversationId, sequence) index from the start of the conversation
+     * and stops at the first signed entry.
+     */
+    @Override
+    public OptionalLong firstSignedSequence(String conversationId) {
+        Document first = collection
+                .find(Filters.and(Filters.eq(F_CONVERSATION_ID, conversationId), Filters.gte(F_SEQUENCE, 0L), Filters.regex(F_HMAC, "\\S")))
+                .sort(new Document(F_SEQUENCE, 1))
+                .projection(new Document(F_SEQUENCE, 1))
+                .limit(1)
+                .first();
+        return first == null ? OptionalLong.empty() : OptionalLong.of(readSequence(first));
+    }
     // ==================== Private Helpers ====================
 
     @Override
