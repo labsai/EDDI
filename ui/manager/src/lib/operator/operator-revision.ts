@@ -1,12 +1,8 @@
 import revisionFile from "./operator-revision.json";
 import { endpointsForScope } from "./tool-scopes";
-import { defaultOperatorPromptBody } from "./system-prompt";
-import { toVaultRef } from "./vault-ref";
 import { getProviderConfig } from "@eddi/app-kit/lib/api/agent-setup";
 import { isBaseUrlRequired, isProvisionableBySetup } from "@eddi/app-kit/lib/model-suggestions";
 import type { OperatorConfig } from "@/lib/api/operator";
-
-export { operatorProvisioningSource } from "./provisioning-source";
 
 /**
  * The operator's provisioning revision — the answer to "is the operator running
@@ -29,7 +25,11 @@ export { operatorProvisioningSource } from "./provisioning-source";
  * The backend's `OperatorRevisionCheck` computes the same sum: Maven copies the
  * JSON and writes the list of notes onto the classpath. The `Operator revision note`
  * step of CI's `UI Manager Checks` (`scripts/check-operator-revision.mjs`) keeps the count honest by failing
- * a PR that changes {@link operatorProvisioningSource} without adding a note.
+ * a PR that changes `operatorProvisioningSource` (`provisioning-source.ts`) without adding a note.
+ *
+ * This module is in the Manager's first load (the header drawer shows whether an
+ * upgrade is due), so it must not import the prompt text. What an upgrade does to
+ * the instructions is in `operator-instructions.ts`, which only the operator page loads.
  */
 export const OPERATOR_BASE_REVISION: number = revisionFile.baseRevision;
 
@@ -57,19 +57,6 @@ export const OPERATOR_REVISION_NOTES: readonly string[] = Object.keys(
 
 export const OPERATOR_REVISION: number = OPERATOR_BASE_REVISION + OPERATOR_REVISION_NOTES.length;
 
-/**
- * What an upgrade would do to the operator's instructions (the editable body).
- *
- * - `default` — the admin never edited them; the upgrade installs the new
- *   default. Nothing of theirs is lost.
- * - `customized` — they did; the upgrade keeps their text unless they choose the
- *   new default.
- * - `unknown` — a config written before this was tracked, whose text differs
- *   from today's default. It is either an older default or the admin's own
- *   edit, and nothing stored can tell the two apart, so the admin chooses.
- */
-export type InstructionsState = "default" | "customized" | "unknown";
-
 /** Why an upgrade cannot run in one click and needs the full form instead. */
 export type UpgradeBlocker = "provider" | "credential" | "llmBaseUrl";
 
@@ -83,7 +70,6 @@ export interface OperatorUpgradeAssessment {
   addedEndpoints: string[] | null;
   /** Tools the upgrade removes. `null` when the old grant was not recorded. */
   removedEndpoints: string[] | null;
-  instructions: InstructionsState;
   /** Set when the one-click upgrade cannot reproduce the current settings. */
   blocker: UpgradeBlocker | null;
 }
@@ -91,17 +77,6 @@ export interface OperatorUpgradeAssessment {
 /** Whether a stored config is running an operator that could be upgraded at all. */
 function isLiveOperator(config: OperatorConfig | null | undefined): config is OperatorConfig {
   return Boolean(config?.enabled && config.agentId);
-}
-
-/**
- * Whether the operator's stored instructions are an untouched default, an edit,
- * or — on a config written before `promptBodyIsDefault` existed — unknowable.
- */
-export function instructionsState(config: OperatorConfig): InstructionsState {
-  if (config.promptBodyIsDefault === true) return "default";
-  if (config.promptBodyIsDefault === false) return "customized";
-  // Legacy config: equality with today's default is the only evidence there is.
-  return config.promptBody === defaultOperatorPromptBody(config.scope) ? "default" : "unknown";
 }
 
 /**
@@ -140,44 +115,7 @@ export function assessOperatorUpgrade(
     currentRevision: OPERATOR_REVISION,
     addedEndpoints: previous ? current.filter((e) => !previous.includes(e)) : null,
     removedEndpoints: previous ? previous.filter((e) => !current.includes(e)) : null,
-    instructions: instructionsState(config),
     blocker: upgradeBlocker(config),
-  };
-}
-
-/** What the admin chose to do with the instructions during an upgrade. */
-export type InstructionsChoice = "use-new-default" | "keep-current";
-
-export interface UpgradeRequest {
-  config: OperatorConfig;
-  apiKey: string;
-  baseUrl?: string;
-}
-
-/**
- * The activation request that upgrades this operator in one click: every admin
- * choice carried over, only the Manager-derived parts rebuilt.
- *
- * An upgrade is a REPLACEMENT, exactly like Reconfigure — `setup-api` only ever
- * creates, so the new operator gets a new agent id, passes every activation
- * check (spec, gate read-back, gate dry-run, background probes), and only then
- * retires the old one. That is deliberate: it reuses the one path that already
- * proves a new operator safe, rather than a second path that edits a live one.
- *
- * `null` when {@link upgradeBlocker} says the stored config cannot reproduce the
- * settings; the caller then opens the full form.
- */
-export function buildUpgradeRequest(
-  config: OperatorConfig,
-  choice: InstructionsChoice,
-): UpgradeRequest | null {
-  if (upgradeBlocker(config)) return null;
-  const promptBody =
-    choice === "use-new-default" ? defaultOperatorPromptBody(config.scope) : config.promptBody;
-  return {
-    config: { ...config, promptBody },
-    apiKey: config.credentialKey ? toVaultRef(config.credentialKey) : "",
-    baseUrl: config.llmBaseUrl?.trim() || undefined,
   };
 }
 

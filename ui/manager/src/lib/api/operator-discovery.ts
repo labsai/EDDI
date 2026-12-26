@@ -23,7 +23,6 @@ import {
   type OperatorAuthMode,
   type OperatorConfig,
 } from "./operator";
-import { defaultOperatorPromptBody } from "@/lib/operator/system-prompt";
 import { extractVaultKeyName } from "@/lib/operator/vault-ref";
 import type { OperatorScope } from "@/lib/operator/tool-scopes";
 
@@ -190,6 +189,9 @@ export async function adoptOperatorAgent(
   candidate: Pick<DiscoveredOperator, "agentId" | "version" | "status">,
   environment = "production",
 ): Promise<OperatorConfig> {
+  // Loaded on demand (the prompt text is not part of the first load), and first,
+  // so a failed load changes nothing.
+  const { defaultOperatorPromptBody } = await import("@/lib/operator/system-prompt");
   const agent = await getAgent(candidate.agentId, candidate.version);
 
   let provider = "";

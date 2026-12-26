@@ -404,6 +404,10 @@ what it finds. Off by default. Worth knowing before touching it:
   the budget only on purpose, with the reason in the commit. Activation also
   asks setup-api for `promptCaching` (applied on `anthropic`; the OpenAI family
   caches by itself).
+- **The prompt text is not in the first load.** Only the lazily loaded operator page
+  may import `system-prompt.ts`, `prompt-lineage.ts` or `operator-instructions.ts`
+  statically; what the drawer and the shared hooks reach uses `await import()`.
+  `operator-prompt-on-demand.test.ts` names the import chain that breaks this.
 - **Config is one atomic JSON blob** in the `platform.operator` global variable.
   Activation writes several values that must land together and the variable
   store has no transaction.

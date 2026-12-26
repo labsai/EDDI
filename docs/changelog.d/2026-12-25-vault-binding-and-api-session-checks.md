@@ -217,6 +217,8 @@ anew and that stops part-way (or a list changes under it), the adoption's own ha
 logs the way back as before, and the answer now carries `grantsNeedConfirmation: true`
 with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
 
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
 ### Design decisions
 
 - **Time, not membership, ends the window, and a pass, not the clock, starts the

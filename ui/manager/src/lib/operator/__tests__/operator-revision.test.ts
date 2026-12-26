@@ -6,21 +6,20 @@ import {
   OPERATOR_REVISION,
   OPERATOR_REVISION_NOTES,
   assessOperatorUpgrade,
-  buildUpgradeRequest,
-  instructionsState,
   isRevisionNote,
   logOutdatedOnce,
-  operatorProvisioningSource,
   resetOutdatedLogForTests,
   upgradeBlocker,
 } from "../operator-revision";
+import { buildUpgradeRequest, instructionsState, seedConfig } from "../operator-instructions";
+import { operatorProvisioningSource } from "../provisioning-source";
 import { endpointsForScope, READ_ENDPOINTS } from "../tool-scopes";
 import { defaultOperatorPromptBody } from "../system-prompt";
-import { defaultOperatorConfig, type OperatorConfig } from "@/lib/api/operator";
+import type { OperatorConfig } from "@/lib/api/operator";
 
 /** A live operator provisioned at the CURRENT revision, with the current grant. */
 function currentOperator(overrides: Partial<OperatorConfig> = {}): OperatorConfig {
-  const base = defaultOperatorConfig();
+  const base = seedConfig(null);
   return {
     ...base,
     enabled: true,
@@ -88,7 +87,7 @@ describe("operator revision", () => {
 describe("assessOperatorUpgrade", () => {
   it("has nothing to say about an inactive or paused operator", () => {
     expect(assessOperatorUpgrade(null)).toBeNull();
-    expect(assessOperatorUpgrade(defaultOperatorConfig())).toBeNull();
+    expect(assessOperatorUpgrade(seedConfig(null))).toBeNull();
     expect(assessOperatorUpgrade(currentOperator({ enabled: false, provisionedRevision: 0 }))).toBeNull();
   });
 

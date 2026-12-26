@@ -1,19 +1,18 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { ArrowUpCircle, Loader2 } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
-import type {
-  InstructionsChoice,
-  OperatorUpgradeAssessment,
-} from "@/lib/operator/operator-revision";
+import type { InstructionsChoice, InstructionsState } from "@/lib/operator/operator-instructions";
+import type { OperatorUpgradeAssessment } from "@/lib/operator/operator-revision";
 import { diffLines, summarizeDiff } from "@/lib/operator/prompt-diff";
 import { classifyInstructions } from "@/lib/operator/prompt-lineage";
 import { cn } from "@eddi/app-kit/lib/utils";
 
 interface OperatorUpgradeNoticeProps {
   assessment: OperatorUpgradeAssessment;
+  /** Whether the stored instructions are an untouched default, an edit, or unknowable. */
+  instructions: InstructionsState;
   /** Run the one-click upgrade with the admin's choice for the instructions. */
   onUpgrade: (choice: InstructionsChoice) => void;
   /** Open the full activation form — used when the upgrade cannot run in one click. */
@@ -45,6 +44,7 @@ interface OperatorUpgradeNoticeProps {
  */
 export function OperatorUpgradeNotice({
   assessment,
+  instructions,
   onUpgrade,
   onOpenForm,
   busy,
@@ -65,13 +65,13 @@ export function OperatorUpgradeNotice({
   // click-through must never be what discards someone's words.
   const lineage = useMemo(
     () =>
-      assessment.instructions !== "default" && storedPromptBody !== undefined && defaultPromptBody !== undefined
+      instructions !== "default" && storedPromptBody !== undefined && defaultPromptBody !== undefined
         ? classifyInstructions(storedPromptBody, defaultPromptBody)
         : null,
-    [assessment.instructions, storedPromptBody, defaultPromptBody],
+    [instructions, storedPromptBody, defaultPromptBody],
   );
   const preferredChoice: InstructionsChoice =
-    assessment.instructions === "default" || (lineage !== null && lineage.lineage !== "edited")
+    instructions === "default" || (lineage !== null && lineage.lineage !== "edited")
       ? "use-new-default"
       : "keep-current";
   const [choice, setChoice] = useState<InstructionsChoice>(preferredChoice);
@@ -80,7 +80,7 @@ export function OperatorUpgradeNotice({
   // an explicit yes. A default body is ours and needs neither.
   const [reviewed, setReviewed] = useState(false);
   const needsReview =
-    assessment.instructions !== "default" && choice === "keep-current" && storedPromptBody !== undefined;
+    instructions !== "default" && choice === "keep-current" && storedPromptBody !== undefined;
   const diff = useMemo(
     () => (needsReview ? diffLines(defaultPromptBody ?? "", storedPromptBody ?? "") : []),
     [needsReview, defaultPromptBody, storedPromptBody],
@@ -205,7 +205,7 @@ export function OperatorUpgradeNotice({
           onUpgrade(choice);
         }}
       >
-        {assessment.instructions !== "default" && (
+        {instructions !== "default" && (
           <fieldset className="space-y-2 text-sm" data-testid="operator-upgrade-instructions">
             <legend className="mb-1 font-medium">
               {lineage && lineage.lineage !== "edited"
@@ -213,7 +213,7 @@ export function OperatorUpgradeNotice({
                     "operator.upgrade.instructionsTrimmed",
                     "The operator's instructions are a shortened or older version of the default.",
                   )
-                : assessment.instructions === "customized"
+                : instructions === "customized"
                   ? t("operator.upgrade.instructionsCustomized", "You edited the operator's instructions.")
                   : t(
                       "operator.upgrade.instructionsUnknown",
@@ -334,31 +334,6 @@ export function OperatorUpgradeNotice({
           </section>
         )}
       </AlertDialog>
-    </div>
-  );
-}
-
-/**
- * The compact form of the notice, for surfaces that are not the operator page
- * (the docked drawer, the dashboard): one line and a link to where the upgrade
- * is done. Upgrading from a 380-pixel drawer while chatting with the very agent
- * being replaced would be the wrong place to do it.
- */
-export function OperatorUpgradeHint({ testId }: { testId?: string }) {
-  const { t } = useTranslation();
-  return (
-    <div
-      className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-xs"
-      role="status"
-      data-testid={testId ?? "operator-upgrade-hint"}
-    >
-      <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-primary" />
-      <span className="flex-1">
-        {t("operator.upgrade.hint", "An update for the Platform Operator is available.")}
-      </span>
-      <Link to="/manage/operator" className="font-medium text-primary hover:underline">
-        {t("operator.upgrade.hintAction", "Upgrade")}
-      </Link>
     </div>
   );
 }
