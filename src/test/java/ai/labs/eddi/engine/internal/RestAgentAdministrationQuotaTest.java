@@ -316,6 +316,53 @@ class RestAgentAdministrationQuotaTest {
             admin.deployAgent(Deployment.Environment.production, agent(i), 1, true, false);
         }
 
+        private void deployNewVersion(int i) {
+            admin.deployAgent(Deployment.Environment.production, agent(i), 2, true, false);
+        }
+
+        @Test
+        @DisplayName("an agent keeps its place when its earlier version is undeployed while the new one loads")
+        void earlierVersionUndeployedMeanwhile() throws Exception {
+            recorded.add(agent(0));
+            Queue<Callable<?>> pending = holdDeployments();
+            deployNewVersion(0);
+            recorded.remove(agent(0));
+
+            assertThrows(QuotaExceededException.class, () -> deploy(1));
+            pending.remove().call();
+
+            assertEquals(Set.of(agent(0)), recorded);
+            assertEquals(List.of(), refusals);
+            assertTrue(places().isEmpty());
+        }
+
+        @Test
+        @DisplayName("a new version takes no second place while it loads")
+        void newVersionTakesNoSecondPlace() throws Exception {
+            limit(2);
+            recorded.add(agent(0));
+            Queue<Callable<?>> pending = holdDeployments();
+            deployNewVersion(0);
+            deploy(1);
+            pending.remove().call();
+            pending.remove().call();
+
+            assertEquals(Set.of(agent(0), agent(1)), recorded);
+            assertEquals(List.of(), refusals);
+            assertTrue(places().isEmpty());
+        }
+
+        @Test
+        @DisplayName("deploying an unrecorded agent again while the database still takes no records keeps one place")
+        void repeatedAttemptsKeepOnePlace() throws Exception {
+            servesUnrecorded();
+
+            deploy(0);
+            deploy(0);
+
+            assertEquals(List.of(agent(0)), List.copyOf(places()));
+        }
+
         /** Whether agent 0 serves on this node. */
         private final AtomicBoolean serving = new AtomicBoolean();
 
@@ -563,7 +610,7 @@ class RestAgentAdministrationQuotaTest {
             var reads = new AtomicInteger();
             when(deploymentStore.readDeploymentInfos(any())).thenAnswer(call -> {
                 List<DeploymentInfo> before = recorded.stream().map(id -> deployed(id, 1)).toList();
-                if (reads.incrementAndGet() == 2) {
+                if (reads.incrementAndGet() == 1) {
                     first.call();
                 }
                 return before;
@@ -692,34 +739,7 @@ class RestAgentAdministrationQuotaTest {
         }
 
         @Test
-        @DisplayName("a deployment-store error after the reservation allows the deploy when no agent quota applies any more")
-        void storeErrorAfterTheReservationWithoutQuotaAllows() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of())
-                    .thenThrow(new IResourceStore.ResourceStoreException("mongo down"));
-            when(tenantQuotaService.agentCountUnavailable(TENANT)).thenReturn(QuotaCheckResult.OK);
-
-            admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false);
-
-            verify(runtime).submitCallable(any(Callable.class), any());
-        }
-
-        @Test
-        @DisplayName("a deployment-store error after the reservation refuses the deploy (503) and frees the slot when a quota is in force")
-        void storeErrorAfterTheReservationWithQuotaFailsClosed() throws Exception {
-            when(deploymentStore.readDeploymentInfos(any())).thenReturn(List.of())
-                    .thenThrow(new IResourceStore.ResourceStoreException("mongo down"));
-            when(tenantQuotaService.agentCountUnavailable(TENANT))
-                    .thenReturn(QuotaCheckResult.unavailable("Quota accounting unavailable - denying request for safety"));
-
-            assertThrows(QuotaAccountingUnavailableException.class,
-                    () -> admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false));
-
-            verify(tenantQuotaService).releaseAgentSlot(eq(TENANT), any());
-            verify(runtime, never()).submitCallable(any(Callable.class), any());
-        }
-
-        @Test
-        @DisplayName("a deployment-store error refuses the deploy (503) when an agent quota is in force")
+        @DisplayName("a deployment-store error refuses the deploy (503) and frees the place when an agent quota is in force")
         void storeErrorWithQuotaFailsClosed() throws Exception {
             when(deploymentStore.readDeploymentInfos(any())).thenThrow(new IResourceStore.ResourceStoreException("mongo down"));
             when(tenantQuotaService.agentCountUnavailable(TENANT))
@@ -728,6 +748,7 @@ class RestAgentAdministrationQuotaTest {
             assertThrows(QuotaAccountingUnavailableException.class,
                     () -> admin.deployAgent(Deployment.Environment.production, NEW_AGENT, 1, true, false));
 
+            verify(tenantQuotaService).releaseAgentSlot(eq(TENANT), any());
             verify(runtime, never()).submitCallable(any(Callable.class), any());
         }
     }

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import io.quarkus.scheduler.Scheduled;
@@ -38,13 +39,17 @@ public class UnrecordedDeployments {
      * One kept place; compared by identity. Looked at in the org it was made in.
      */
     private static final class Place {
+        private final Deployment.Environment environment;
         private final String agentId;
+        private final Integer version;
         private final BooleanSupplier needed;
         private final Runnable release;
         private final OrgPropagation.Captured org = OrgPropagation.capture();
 
-        private Place(String agentId, BooleanSupplier needed, Runnable release) {
+        private Place(Deployment.Environment environment, String agentId, Integer version, BooleanSupplier needed, Runnable release) {
+            this.environment = environment;
             this.agentId = agentId;
+            this.version = version;
             this.needed = needed;
             this.release = release;
         }
@@ -53,13 +58,23 @@ public class UnrecordedDeployments {
     private final Set<Place> places = ConcurrentHashMap.newKeySet();
 
     /**
+     * Keeps one place for this version: one kept by an earlier attempt to deploy it
+     * is given back.
+     *
      * @param needed
      *            whether the agent still serves here without a record
      * @param release
      *            gives the place back; called once
      */
-    void keep(String agentId, BooleanSupplier needed, Runnable release) {
-        places.add(new Place(agentId, needed, release));
+    synchronized void keep(Deployment.Environment environment, String agentId, Integer version, BooleanSupplier needed, Runnable release) {
+        var kept = new Place(environment, agentId, version, needed, release);
+        places.add(kept);
+        for (Place place : places) {
+            if (place != kept && place.environment == environment && place.agentId.equals(agentId) && place.version.equals(version)
+                    && places.remove(place)) {
+                place.org.run(place.release);
+            }
+        }
     }
 
     @Scheduled(every = "1m", delayed = "1m", identity = "unrecorded-deployments", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)

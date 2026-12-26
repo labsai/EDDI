@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.rest.IRestConversationStore;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.model.DeploymentFailure;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IRuntime;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.AgentSlotReservation;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.net.URI;
 import java.util.Date;
 
@@ -475,6 +477,38 @@ class RestAgentAdministrationTest {
             assertTrue(unknown.contains("runs on this server"), unknown);
             assertTrue(unknown.contains("not confirmed yet"), unknown);
             assertFalse(readyAnswer(false).containsKey("error"), "a deployment without autoDeploy is never recorded");
+        }
+
+        @Test
+        @DisplayName("an agent that is gone when it is read again is not said to run, whatever the recording says")
+        void goneAfterTheWait() throws Exception {
+            var agent = mock(IAgent.class);
+            when(agent.getDeploymentStatus()).thenReturn(Deployment.Status.READY);
+            @SuppressWarnings("unchecked")
+            Future<String> deployment = mock(Future.class);
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(deployment);
+
+            for (String recording : Arrays.asList(null, "Agent agent-1 v1 runs on this server, but could not be recorded", "never ends")) {
+                doReturn(agent, (IAgent) null).when(agentFactory).getAgent(any(), anyString(), anyInt());
+                var waits = doThrow(new TimeoutException());
+                ("never ends".equals(recording) ? waits.doThrow(new TimeoutException()) : waits.doReturn(recording))
+                        .when(deployment).get(anyLong(), any(TimeUnit.class));
+
+                var body = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+
+                assertEquals("NOT_FOUND", body.get("status"));
+                String error = String.valueOf(body.get("error"));
+                assertTrue(error.contains("no longer is"), error);
+                assertFalse(error.contains("runs on this server"), error);
+            }
+
+            var failed = mock(IAgent.class);
+            when(failed.getDeploymentStatus()).thenReturn(Deployment.Status.ERROR);
+            when(failed.getDeploymentFailure()).thenReturn(DeploymentFailure.generic("the reason"));
+            doReturn(agent, failed).when(agentFactory).getAgent(any(), anyString(), anyInt());
+            doThrow(new TimeoutException()).when(deployment).get(anyLong(), any(TimeUnit.class));
+            var body = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+            assertEquals("the reason", body.get("error"));
         }
 
         private Map<?, ?> readyAnswer(boolean autoDeploy) {
