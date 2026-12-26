@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
@@ -268,17 +269,20 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should return empty list on SQL exception")
+        @DisplayName("reports a database that does not answer")
         void listQuotas_sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("read error"));
 
-            List<TenantQuota> result = sut.listQuotas();
-
-            assertNotNull(result);
-            assertTrue(result.isEmpty());
+            assertUnavailable(ITenantQuotaStore.NOT_READ, () -> sut.listQuotas());
         }
+    }
+
+    private static void assertUnavailable(String message, Executable call) {
+        var thrown = assertThrows(QuotaAccountingUnavailableException.class, call);
+        assertEquals(message, thrown.getMessage());
+        assertInstanceOf(SQLException.class, thrown.getCause());
     }
 
     // ─── deleteQuota ───────────────────────────────────────────────────────────
@@ -303,27 +307,27 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should rollback on inner SQL exception")
+        @DisplayName("rolls back and reports a deletion that failed half way")
         void deleteQuota_rollbackOnFailure() throws Exception {
             // First executeUpdate succeeds, second fails
             when(preparedStatement.executeUpdate())
                     .thenReturn(1)
                     .thenThrow(new SQLException("delete failed"));
 
-            assertDoesNotThrow(() -> sut.deleteQuota(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.deleteQuota(TENANT_ID));
 
             verify(connection).rollback();
             verify(connection).setAutoCommit(true);
         }
 
         @Test
-        @DisplayName("should handle outer connection exception gracefully")
+        @DisplayName("reports a database that does not answer")
         void deleteQuota_connectionException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("connection refused"));
 
-            assertDoesNotThrow(() -> sut.deleteQuota(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.deleteQuota(TENANT_ID));
         }
     }
 
@@ -857,17 +861,13 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should return empty snapshot on SQL exception")
+        @DisplayName("reports a database that does not answer, not zero usage")
         void sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("db error"));
 
-            UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
-
-            assertNotNull(snapshot);
-            assertEquals(TENANT_ID, snapshot.tenantId());
-            assertEquals(0, snapshot.conversationsToday());
+            assertUnavailable(ITenantQuotaStore.NOT_READ, () -> sut.getUsage(TENANT_ID));
         }
     }
 
@@ -954,13 +954,13 @@ class PostgresTenantQuotaStoreTest {
         }
 
         @Test
-        @DisplayName("should handle SQL exception gracefully")
+        @DisplayName("reports a reset that was not made")
         void resetUsage_sqlException() throws Exception {
             when(dataSource.getConnection())
                     .thenReturn(connection) // schema init
                     .thenThrow(new SQLException("db error"));
 
-            assertDoesNotThrow(() -> sut.resetUsage(TENANT_ID));
+            assertUnavailable(ITenantQuotaStore.NOT_CHANGED, () -> sut.resetUsage(TENANT_ID));
         }
     }
 

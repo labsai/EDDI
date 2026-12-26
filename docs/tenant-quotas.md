@@ -164,6 +164,10 @@ The third case is an agent that serves without a record, as described above, whi
 
 The monthly cost gate is the exception to the `503`, because it runs inside a turn: when the
 month's spend cannot be read, an LLM task skips its model call and serves its fallback answer
+The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, reading the usage and
+resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
+that was not made. `read_tenant_quota` over MCP returns the same message as an error.
+
 (`llm:spend_refused:<taskId>` with `reason: tenant_accounting_unavailable`), a tool call gets an
 error result, and Dream stops consolidating. The turn itself completes. Each refusal also counts on
 `eddi_tenant_quota_unavailable_total{type="cost"}`, the same on both backends.

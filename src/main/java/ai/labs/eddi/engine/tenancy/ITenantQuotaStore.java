@@ -51,6 +51,14 @@ public interface ITenantQuotaStore {
      */
     String ACCOUNTING_UNAVAILABLE = "Quota accounting unavailable — denying request for safety";
 
+    /** For an administrator whose read of quota data failed. */
+    String NOT_READ = "The quota data could not be read, because the database did not answer. Check the connection to the database, then try "
+            + "again.";
+
+    /** For an administrator whose change of quota data was not confirmed. */
+    String NOT_CHANGED = "The database did not confirm the change of the quota data. Check the connection to the database, read the data again, "
+            + "and repeat the change if it was not made.";
+
     /**
      * Refuse the request, flagged as an accounting outage rather than a limit
      * breach.
@@ -122,6 +130,8 @@ public interface ITenantQuotaStore {
      * List all configured tenant quotas.
      *
      * @return list of all quotas
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
      */
     List<TenantQuota> listQuotas();
 
@@ -138,6 +148,8 @@ public interface ITenantQuotaStore {
      *
      * @param tenantId
      *            tenant identifier
+     * @throws QuotaAccountingUnavailableException
+     *             if the store did not confirm the deletion
      */
     void deleteQuota(String tenantId);
 
@@ -342,6 +354,8 @@ public interface ITenantQuotaStore {
      *            tenant identifier
      * @return current usage snapshot (never null — returns zeros for unknown
      *         tenants)
+     * @throws QuotaAccountingUnavailableException
+     *             if the store could not be reached
      */
     UsageSnapshot getUsage(String tenantId);
 
@@ -375,6 +389,8 @@ public interface ITenantQuotaStore {
      *
      * @param tenantId
      *            tenant identifier
+     * @throws QuotaAccountingUnavailableException
+     *             if the store did not confirm the reset
      */
     void resetUsage(String tenantId);
 }

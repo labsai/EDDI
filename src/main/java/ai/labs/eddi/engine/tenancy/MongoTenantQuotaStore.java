@@ -353,16 +353,26 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     @Override
     public List<TenantQuota> listQuotas() {
         List<TenantQuota> result = new ArrayList<>();
-        for (Document doc : quotas.find()) {
-            result.add(toQuota(doc));
+        try {
+            for (Document doc : quotas.find()) {
+                result.add(toQuota(doc));
+            }
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to list quotas: %s", LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return result;
     }
 
     @Override
     public void deleteQuota(String tenantId) {
-        quotas.deleteOne(Filters.eq("tenantId", tenantId));
-        usage.deleteOne(Filters.eq("tenantId", tenantId));
+        try {
+            quotas.deleteOne(Filters.eq("tenantId", tenantId));
+            usage.deleteOne(Filters.eq("tenantId", tenantId));
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to delete quota for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
+        }
     }
 
     // ─── Atomic Usage Operations ───
@@ -932,7 +942,13 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
     @Override
     public UsageSnapshot getUsage(String tenantId) {
-        Document doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
+        Document doc;
+        try {
+            doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to read usage for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
+        }
         if (doc == null) {
             return UsageSnapshot.empty(tenantId);
         }
@@ -968,13 +984,18 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     @Override
     public void resetUsage(String tenantId) {
         // Not deleted: the document holds the ids of the charges counted so far.
-        usage.updateMany(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.combine(
-                Updates.set(FIELD_CONVERSATIONS_TODAY, 0),
-                Updates.set(FIELD_API_CALLS_THIS_MINUTE, 0),
-                Updates.set(FIELD_MONTHLY_COST, 0.0),
-                Updates.set(FIELD_RESERVED_USD, 0.0),
-                Updates.set(FIELD_RESERVED_SINCE, 0L),
-                Updates.set(FIELD_RESERVED_LAST_AT, 0L)));
+        try {
+            usage.updateMany(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.combine(
+                    Updates.set(FIELD_CONVERSATIONS_TODAY, 0),
+                    Updates.set(FIELD_API_CALLS_THIS_MINUTE, 0),
+                    Updates.set(FIELD_MONTHLY_COST, 0.0),
+                    Updates.set(FIELD_RESERVED_USD, 0.0),
+                    Updates.set(FIELD_RESERVED_SINCE, 0L),
+                    Updates.set(FIELD_RESERVED_LAST_AT, 0L)));
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to reset usage for tenant '%s': %s", LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
+        }
         LOGGER.infof("Reset usage counters for tenant '%s'", LogSanitizer.sanitize(tenantId));
     }
 

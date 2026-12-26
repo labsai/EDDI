@@ -20,6 +20,8 @@
   and an agent that serves without a record is no longer counted by the other nodes once the database took no writes
   for more than 10 minutes, or once an earlier, recorded version of it is undeployed.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
+- **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
+  to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
   the deployment was already signing. It counts as tampering. The Manager explains it.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
   in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another

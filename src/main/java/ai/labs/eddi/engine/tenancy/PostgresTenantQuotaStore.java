@@ -523,7 +523,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 result.add(toQuota(rs));
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to list quotas: %s", sanitize(e.getMessage()));
+            LOGGER.errorf("Failed to list quotas: %s", sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return result;
     }
@@ -557,8 +558,9 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 conn.setAutoCommit(true);
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to delete quota for tenant '%s': %s",
+            LOGGER.errorf("Failed to delete quota for tenant '%s': %s",
                     sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
         }
     }
 
@@ -1053,7 +1055,8 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 }
             }
         } catch (SQLException e) {
-            LOGGER.warnf("Failed to read usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            LOGGER.errorf("Failed to read usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_READ, e);
         }
         return UsageSnapshot.empty(tenantId);
     }
@@ -1095,6 +1098,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             LOGGER.infof("Reset usage counters for tenant '%s'", sanitize(tenantId));
         } catch (SQLException e) {
             LOGGER.errorf("Failed to reset usage for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            throw new QuotaAccountingUnavailableException(NOT_CHANGED, e);
         }
     }
 
