@@ -162,6 +162,12 @@ public class AgentTestService {
                 spaceReferenceGuard.requireMayUse(secretContexts, "agent test suite");
             }
         }
+        // After the space check, so nobody learns anything about a secret of a space
+        // they do not belong to.
+        String refusedSecret = runner.refusedSecretContext(suite);
+        if (refusedSecret != null) {
+            throw new BadRequestException(refusedSecret);
+        }
         RunAuthority authority = new RunAuthority(principal(), mayApprove());
 
         int resolvedAgentVersion = agentVersion != null ? agentVersion : currentVersion(agentStore, agentId, "Agent");

@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl.orchestration;
 
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -12,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -73,6 +77,37 @@ class ToolApprovalGateSupportInterimTextTest {
 
         String text = ToolApprovalGateSupport.interimTextOf(messages);
         assertFalse(text.contains("sk-ant-api03-abcdefghij"), "the key must not survive into the persisted narration: " + text);
+    }
+
+    @Test
+    @DisplayName("a task with output guardrails stores no narration until they screened it; it is never serialized")
+    void guardedTaskPersistsNoUnscreenedNarration() throws Exception {
+        List<ChatMessage> messages = List.of(AiMessage.builder().text("I'll call it now.").toolExecutionRequests(List.of(call())).build());
+        var task = new LlmConfiguration.Task();
+        var batch = new PendingToolCallBatch();
+        ToolApprovalGateSupport.putNarration(batch, task, messages);
+        assertEquals("I'll call it now.", batch.getInterimText(), "no guardrails: as before");
+
+        var guardrail = new LlmConfiguration.GuardrailConfig();
+        guardrail.setType("pii-redaction");
+        task.setOutputGuardrails(List.of(guardrail));
+        batch = new PendingToolCallBatch();
+        ToolApprovalGateSupport.putNarration(batch, task, messages);
+        assertNull(batch.getInterimText());
+        assertEquals("I'll call it now.", batch.getUnscreenedNarration());
+        assertFalse(new ObjectMapper().writeValueAsString(batch).contains("call it now"));
+    }
+
+    @Test
+    @DisplayName("a task that keeps its raw text out of the output shows no narration")
+    void noNarrationWithoutAddToOutput() {
+        var task = new LlmConfiguration.Task();
+        task.setParameters(Map.of("addToOutput", "false"));
+        var batch = new PendingToolCallBatch();
+        ToolApprovalGateSupport.putNarration(batch, task,
+                List.of(AiMessage.builder().text("{\"partial\":").toolExecutionRequests(List.of(call())).build()));
+        assertNull(batch.getInterimText());
+        assertNull(batch.getUnscreenedNarration());
     }
 
     @Test

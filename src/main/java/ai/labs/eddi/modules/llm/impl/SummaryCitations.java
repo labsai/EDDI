@@ -138,7 +138,8 @@ public final class SummaryCitations {
             "\\b(?:turns?|steps?)\\s+\\d{1," + MAX_INDEX_DIGITS + "}(?:\\s*(?:-|–|—|to)\\s*\\d{1," + MAX_INDEX_DIGITS + "})?\\b",
             Pattern.CASE_INSENSITIVE);
 
-    private static final Pattern NUMBER = Pattern.compile("(?:(?<![\\p{L}\\p{N}])-)?\\d+(?:[.,]\\d+)*%?");
+    // Possessive, so a long run of groups is matched in a loop, not by recursion.
+    private static final Pattern NUMBER = Pattern.compile("(?:(?<![\\p{L}\\p{N}])-)?\\d++(?:[.,]\\d++)*+%?+");
 
     private static final Pattern LIST_MARKER = Pattern.compile("^\\s*\\d{1,3}[.)]\\s+");
 

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
@@ -106,6 +107,18 @@ class SlackHitlEditModalTest {
         }
 
         @Test
+        @DisplayName("a call holding a redacted value has no edit button, and the card says where it can be edited")
+        void aCallHoldingASecretIsEditedInTheManager() {
+            var snapshot = toolSnapshot(call("c1", "{\"token\":\"fixture-secret-value\",\"to\":\"a\"}",
+                    "{\"token\":\"<REDACTED>\",\"to\":\"a\"}"));
+            var edits = SlackHitlEditModal.forCard("TOOL_CALL", snapshot.getHitlPendingToolCalls(), snapshot, Map.of());
+            assertFalse(edits.edit());
+            assertTrue(edits.rejectWithReason());
+            assertNotNull(edits.hint());
+            assertTrue(edits.hint().contains("Manager"), edits.hint());
+        }
+
+        @Test
         void severalCallsOrTooLongAreNot() {
             var two = toolSnapshot(call("c1", "{}", "{}"), call("c2", "{}", "{}"));
             assertFalse(SlackHitlEditModal.forCard("TOOL_CALL", two.getHitlPendingToolCalls(), two, Map.of()).edit());
@@ -190,10 +203,54 @@ class SlackHitlEditModalTest {
         }
 
         @Test
-        void unchangedRedactedLeafKeepsTheRawValue() throws Exception {
-            String merged = SlackRedactedArgumentsMerge.merge("{\"token\":\"real-secret\",\"body\":\"hi\"}",
-                    "{\"token\":\"<REDACTED>\",\"body\":\"hi\"}", "{\"token\":\"<REDACTED>\",\"body\":\"hello\"}");
-            assertEquals("{\"token\":\"real-secret\",\"body\":\"hello\"}", merged);
+        @DisplayName("an object masked as one value is kept when unchanged and cannot be replaced")
+        void anObjectMaskedAsAWhole() throws Exception {
+            String raw = "{\"authorization\":{\"mytenantcredential123\":\"x\"},\"to\":\"bob\"}";
+            String shown = HitlToolCallPreview.redactedCopyOf(raw);
+            assertEquals("{\"authorization\":\"<REDACTED>\",\"to\":\"bob\"}", shown);
+
+            assertNull(HitlToolCallPreview.notShownReason(call("c1", raw, shown)), "the call can still be approved");
+            assertEquals(raw, SlackRedactedArgumentsMerge.merge(raw, shown, shown));
+            for (String submitted : List.of("{\"authorization\":{\"a\":1},\"to\":\"bob\"}", "{\"authorization\":[],\"to\":\"bob\"}",
+                    "{\"authorization\":\"x\",\"to\":\"bob\"}")) {
+                var e = assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                        () -> SlackRedactedArgumentsMerge.merge(raw, shown, submitted));
+                assertTrue(e.getMessage().startsWith("$.authorization "), e.getMessage());
+            }
+            assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                    () -> SlackRedactedArgumentsMerge.merge(raw, shown, shown.replace("bob", "eve")));
+            assertFalse(
+                    SlackHitlEditModal.forCard("TOOL_CALL", toolSnapshot(call("c1", raw, shown)).getHitlPendingToolCalls(), null, Map.of()).edit());
+        }
+
+        @Test
+        @DisplayName("submitting the arguments exactly as shown keeps the raw values")
+        void unchangedSubmissionKeepsTheRawValues() throws Exception {
+            String raw = "{\"token\":\"real-secret\",\"body\":\"hi\"}";
+            String shown = "{\"token\":\"<REDACTED>\",\"body\":\"hi\"}";
+            assertEquals(raw, SlackRedactedArgumentsMerge.merge(raw, shown, shown));
+        }
+
+        @Test
+        @DisplayName("a call that holds a redacted value cannot be changed at all, wherever the value sits")
+        void changingAVisibleFieldBesideASecretIsRefused() {
+            var beside = assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                    () -> SlackRedactedArgumentsMerge.merge("{\"url\":\"https://a.example\",\"token\":\"fixture-secret\"}",
+                            "{\"url\":\"https://a.example\",\"token\":\"<REDACTED>\"}",
+                            "{\"url\":\"https://b.example\",\"token\":\"<REDACTED>\"}"));
+            assertTrue(beside.getMessage().contains("Manager"), beside.getMessage());
+            assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                    () -> SlackRedactedArgumentsMerge.merge("{\"target\":{\"url\":\"https://a.example\"},\"auth\":{\"token\":\"fixture-secret\"}}",
+                            "{\"target\":{\"url\":\"https://a.example\"},\"auth\":{\"token\":\"<REDACTED>\"}}",
+                            "{\"target\":{\"url\":\"https://b.example\"},\"auth\":{\"token\":\"<REDACTED>\"}}"));
+        }
+
+        @Test
+        @DisplayName("a call without a redacted value is edited as before")
+        void aCallWithoutSecretsIsEditable() throws Exception {
+            assertEquals("{\"to\":\"b\",\"body\":\"hello\"}",
+                    SlackRedactedArgumentsMerge.merge("{\"to\":\"a\",\"body\":\"hi\"}", "{\"to\":\"a\",\"body\":\"hi\"}",
+                            "{\"to\":\"b\",\"body\":\"hello\"}"));
         }
 
         @Test
@@ -363,15 +420,15 @@ class SlackHitlEditModalTest {
         @DisplayName("a tool edit is merged against the raw arguments server-side")
         void toolEdit() throws Exception {
             when(conversationService.getConversationMemorySnapshot("conv-1")).thenReturn(toolSnapshot(
-                    call("call-1", "{\"token\":\"real-secret\",\"body\":\"hi\"}", "{\"token\":\"<REDACTED>\",\"body\":\"hi\"}")));
+                    call("call-1", "{\"to\":\"team\",\"body\":\"hi\"}", "{\"to\":\"team\",\"body\":\"hi\"}")));
             String submit = submission("U_APPROVER", SlackHitlEditModal.CALLBACK_EDIT, PAUSE_ID, "call-1",
-                    "{\"token\":\"<REDACTED>\",\"body\":\"hello\"}", null);
+                    "{\"to\":\"team\",\"body\":\"hello\"}", null);
 
             handler.handlePayload(submit);
 
             var decision = ArgumentCaptor.forClass(HitlDecision.class);
             verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), notNull());
-            assertEquals("{\"token\":\"real-secret\",\"body\":\"hello\"}",
+            assertEquals("{\"to\":\"team\",\"body\":\"hello\"}",
                     decision.getValue().getToolDecisions().get("call-1").getAmendedArguments());
         }
 

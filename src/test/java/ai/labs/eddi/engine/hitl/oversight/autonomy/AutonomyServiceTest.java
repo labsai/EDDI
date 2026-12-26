@@ -173,7 +173,7 @@ class AutonomyServiceTest {
         @DisplayName("a suspended category is not evaluated")
         void suspendedSkipped() {
             stateStore.save(AutonomyState.initial(AGENT, CATEGORY)
-                    .withSuspension(new Suspension(true, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x")), 0);
+                    .withSuspension(new Suspension(true, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x", null)), 0);
             evidence.addAll(decisions(30, 0, "APPROVED"));
 
             assertFalse(service.evaluateCategory(AGENT, 3, hitl, CATEGORY));
