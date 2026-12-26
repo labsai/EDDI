@@ -25,6 +25,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -56,7 +57,11 @@ class AgentTestRunGdprParticipantTest {
         when(storage.findResources(any(), anyString(), anyInt(), anyInt())).thenAnswer(call -> {
             IResourceFilter.QueryFilter filter = call.<IResourceFilter.QueryFilters[]>getArgument(0)[0].getQueryFilters().getFirst();
             return rows.values().stream()
-                    .filter(run -> filter.getFilter().equals("error".equals(filter.getField()) ? run.error() : run.startedBy()))
+                    .filter(run -> filter.getFilter().equals(switch (filter.getField()) {
+                        case "error" -> run.error();
+                        case "cancelledBy" -> run.cancelledBy();
+                        default -> run.startedBy();
+                    }))
                     .map(run -> resource(run.id(), run)).toList();
         });
         when(storage.read(anyString(), eq(1))).thenAnswer(call -> {
@@ -83,6 +88,7 @@ class AgentTestRunGdprParticipantTest {
             held.put("status", current.status().name());
             held.put("startedBy", current.startedBy());
             held.put("error", current.error());
+            held.put("cancelledBy", current.cancelledBy());
             Map<String, String> expected = call.getArgument(1);
             if (!expected.entrySet().stream().allMatch(field -> Objects.equals(field.getValue(), held.get(field.getKey())))) {
                 throw new IResourceStore.ResourceModifiedException("changed");
@@ -190,6 +196,60 @@ class AgentTestRunGdprParticipantTest {
         assertEquals(List.of("started", "cancelled"), runs.getFirst().get("you"));
         assertEquals(List.of("cancelled"), runs.get(1).get("you"));
         assertFalse(section.toString().contains("bob"), section.toString());
+    }
+
+    /**
+     * Bob's run, which alice asked to cancel and which was closed before it ended.
+     */
+    private void closedAfterCancellation() {
+        holds("closed", Status.RUNNING, "bob", null);
+        rows.computeIfPresent("closed", (id, run) -> run.withCancellation(AgentTestRun.cancelledText("alice"), "alice").aborted("closed", 2000L));
+    }
+
+    @Test
+    @DisplayName("who cancelled a run stays in their export when the run was closed for another reason")
+    void exportsACancellationOfAClosedRun() throws Exception {
+        closedAfterCancellation();
+
+        var section = (Map<String, Object>) participant.export("alice");
+
+        assertNotNull(section);
+        assertEquals(List.of("cancelled"), ((List<Map<String, Object>>) section.get("runs")).getFirst().get("you"));
+        assertEquals("closed", rows.get("closed").error());
+    }
+
+    @Test
+    @DisplayName("erasing the person who started a run keeps who cancelled it, and the other way round")
+    void bothErasuresOfARunningRun() throws Exception {
+        holds("running", Status.RUNNING, "bob", null);
+        rows.computeIfPresent("running", (id, run) -> run.withCancellation(AgentTestRun.cancelledText("alice"), "alice"));
+
+        assertEquals(1, participant.erase("bob"));
+        assertEquals(Status.ABORTED, rows.get("running").status());
+        assertNotNull(participant.export("alice"));
+
+        assertEquals(1, participant.erase("alice"));
+        assertEquals(PSEUDONYM, rows.get("running").cancelledBy());
+        assertFalse(rows.get("running").toString().contains("alice"), rows.get("running").toString());
+        assertNull(participant.export("alice"));
+    }
+
+    @Test
+    @DisplayName("two erasures of a closed run at the same moment replace both names")
+    void concurrentErasuresOfAClosedRun() throws Exception {
+        closedAfterCancellation();
+        beforeWrite = () -> {
+            try {
+                participant.erase("alice");
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+
+        participant.erase("bob");
+
+        assertEquals(PSEUDONYM, rows.get("closed").cancelledBy());
+        assertEquals("gdpr-erased:k1:other", rows.get("closed").startedBy());
     }
 
     @Test

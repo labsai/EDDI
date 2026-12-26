@@ -537,7 +537,7 @@ public class AgentTestRunner {
             synchronized (lock) {
                 if (!stopped && stored >= 0 && ctx.cancelledBy().get() == null) {
                     try {
-                        if (!write(current -> current.withError(AgentTestRun.cancelledText(who)))) {
+                        if (!write(current -> current.withCancellation(AgentTestRun.cancelledText(who), who))) {
                             ctx.ownershipLost().set(true);
                         }
                     } catch (Exception e) {
@@ -549,13 +549,17 @@ public class AgentTestRunner {
             }
         }
 
-        /** The final record of a cancelled run with the text the record holds. */
+        /** The final record, naming who cancelled the run as the record does. */
         AgentTestRun withStoredCancellation(AgentTestRun finished) {
             synchronized (lock) {
-                if (finished.status() != AgentTestRun.Status.CANCELLED || stored < 0) {
+                if (stored < 0) {
                     return finished;
                 }
-                return finished.withError(record.error() != null ? record.error() : AgentTestRun.CANCELLED_TEXT);
+                String error = finished.error();
+                if (finished.status() == AgentTestRun.Status.CANCELLED) {
+                    error = record.error() != null ? record.error() : AgentTestRun.CANCELLED_TEXT;
+                }
+                return finished.withCancellation(error, record.cancelledBy());
             }
         }
 
@@ -1518,7 +1522,7 @@ public class AgentTestRunner {
                     current.agentId(), current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(),
                     current.durationMs(), total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(),
                     current.casesPassed(), current.casesFailed(), current.cases(), current.keepConversations(), current.error(),
-                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null);
+                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null, current.cancelledBy());
             if (heartbeat == null) {
                 runStore.update(adjusted); // a record without a heartbeat: nothing to compare
                 return adjusted;

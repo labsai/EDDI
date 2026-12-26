@@ -72,7 +72,7 @@ public class AgentTestRunGdprParticipant implements IGdprParticipant {
         if (person.equals(run.startedBy())) {
             did.add("started");
         }
-        if (AgentTestRun.cancelledText(person).equals(run.error())) {
+        if (run.isCancelledBy(person)) {
             did.add("cancelled");
         }
         Map<String, Object> entry = new LinkedHashMap<>();

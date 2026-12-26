@@ -546,6 +546,7 @@ class AgentTestRunnerTest {
 
         assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
         assertEquals(AgentTestRun.cancelledText("pseudonym"), stored.get().error());
+        assertEquals("pseudonym", stored.get().cancelledBy());
         assertEquals(stored.get(), run);
     }
 
@@ -569,6 +570,7 @@ class AgentTestRunnerTest {
 
         assertEquals(AgentTestRun.Status.CANCELLED, stored.get().status());
         assertFalse(stored.get().error().contains("bob"), stored.get().error());
+        assertNull(stored.get().cancelledBy());
     }
 
     /**

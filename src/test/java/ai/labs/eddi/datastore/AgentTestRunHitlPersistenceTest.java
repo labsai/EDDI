@@ -96,6 +96,20 @@ class AgentTestRunHitlPersistenceTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
+    @DisplayName("who cancelled a run is found and replaced after the run was closed for another reason")
+    void cancellerOfAClosedRun(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
+        var store = factory.get();
+        String id = store.create(run(List.of()).withCancellation(AgentTestRun.cancelledText("bob"), "bob").aborted("closed", 3000L));
+
+        assertEquals(List.of(id), store.listNaming("bob", 10).stream().map(AgentTestRun::id).toList(), backend);
+        assertEquals(1, store.pseudonymize("bob", "pseudonym"), backend);
+        assertEquals("pseudonym", store.read(id).cancelledBy(), backend);
+        assertEquals("closed", store.read(id).error(), backend);
+        assertEquals(List.of(), store.listNaming("bob", 10), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
     @DisplayName("a turn without the new fields loads with them absent")
     void oldTurnLoads(String backend, Supplier<IAgentTestRunStore> factory) throws Exception {
         var store = factory.get();

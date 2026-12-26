@@ -68,13 +68,17 @@ import java.util.Map;
  *            epoch milliseconds of the owner's last sign of life while the run
  *            is {@code RUNNING}; a run whose heartbeat has gone stale is an
  *            orphan any node may close
+ * @param cancelledBy
+ *            the principal that asked to cancel the run, whatever became of it
+ *            afterwards; absent when nobody did, and on runs recorded before
+ *            this field, whose {@code error} alone names them
  * @since 6.5.0
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record AgentTestRun(String id, String suiteId, Integer suiteVersion, String suiteName, String agentId, Integer agentVersion,
         Status status, String startedBy, Long startedAt, Long finishedAt, Long durationMs, Double totalCostUsd, Double maxCostPerRun,
         Boolean costCeilingReached, List<String> models, Integer casesTotal, Integer casesPassed, Integer casesFailed,
-        List<CaseResult> cases, Boolean keepConversations, String error, String ownerNode, Long heartbeatAt) {
+        List<CaseResult> cases, Boolean keepConversations, String error, String ownerNode, Long heartbeatAt, String cancelledBy) {
 
     public enum Status {
         /** Accepted and executing. */
@@ -97,21 +101,31 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
         CANCELLED
     }
 
+    /** A run that nobody asked to cancel. */
+    public AgentTestRun(String id, String suiteId, Integer suiteVersion, String suiteName, String agentId, Integer agentVersion, Status status,
+            String startedBy, Long startedAt, Long finishedAt, Long durationMs, Double totalCostUsd, Double maxCostPerRun,
+            Boolean costCeilingReached, List<String> models, Integer casesTotal, Integer casesPassed, Integer casesFailed, List<CaseResult> cases,
+            Boolean keepConversations, String error, String ownerNode, Long heartbeatAt) {
+        this(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt, durationMs, totalCostUsd,
+                maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations, error, ownerNode,
+                heartbeatAt, null);
+    }
+
     /**
      * This run, finished as {@link Status#ABORTED} with {@code reason}. The
      * heartbeat is cleared, so the owner's next compare-and-swap on it fails and
-     * the owner learns its run was closed.
+     * the owner learns its run was closed. Who asked to cancel it stays recorded.
      */
     public AgentTestRun aborted(String reason, long now) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, Status.ABORTED, startedBy, startedAt, now,
                 startedAt != null ? now - startedAt : null, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed,
-                casesFailed, cases, keepConversations, reason, ownerNode, null);
+                casesFailed, cases, keepConversations, reason, ownerNode, null, cancelledBy);
     }
 
     public AgentTestRun withId(String newId) {
         return new AgentTestRun(newId, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, error, ownerNode, heartbeatAt);
+                keepConversations, error, ownerNode, heartbeatAt, cancelledBy);
     }
 
     /** The {@link #error} of a cancelled run whose canceller is not recorded. */
@@ -132,21 +146,27 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status,
                 person.equals(startedBy) ? pseudonym : startedBy, startedAt, finishedAt, durationMs, totalCostUsd, maxCostPerRun,
                 costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases, keepConversations,
-                cancelledText(person).equals(error) ? cancelledText(pseudonym) : error, ownerNode, heartbeatAt != null ? heartbeatAt + 1 : null);
+                cancelledText(person).equals(error) ? cancelledText(pseudonym) : error, ownerNode, heartbeatAt != null ? heartbeatAt + 1 : null,
+                person.equals(cancelledBy) ? pseudonym : cancelledBy);
     }
 
-    /** This run with another {@link #error}. */
-    public AgentTestRun withError(String text) {
+    /** Whether {@code person} asked to cancel this run. */
+    public boolean isCancelledBy(String person) {
+        return person.equals(cancelledBy) || cancelledText(person).equals(error);
+    }
+
+    /** This run with another {@link #error} and {@link #cancelledBy}. */
+    public AgentTestRun withCancellation(String text, String who) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, text, ownerNode, heartbeatAt);
+                keepConversations, text, ownerNode, heartbeatAt, who);
     }
 
     /** This run with a fresh heartbeat. */
     public AgentTestRun withHeartbeat(long now) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, error, ownerNode, now);
+                keepConversations, error, ownerNode, now, cancelledBy);
     }
 
     /**

@@ -44,6 +44,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     private static final String FIELD_STATUS = "status";
     private static final String FIELD_STARTED_BY = "startedBy";
     private static final String FIELD_ERROR = "error";
+    private static final String FIELD_CANCELLED_BY = "cancelledBy";
     private static final String FIELD_HEARTBEAT_AT = "heartbeatAt";
 
     static final String STARTER_ERASED = "Stopped because the account that started the run was erased.";
@@ -111,6 +112,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         expected.put(FIELD_STATUS, asRead.status().name());
         expected.put(FIELD_STARTED_BY, asRead.startedBy());
         expected.put(FIELD_ERROR, asRead.error());
+        expected.put(FIELD_CANCELLED_BY, asRead.cancelledBy());
         try {
             storage.storeIfFieldsEqual(storage.newResource(asRead.id(), SINGLE_VERSION, run), expected);
         } catch (IOException e) {
@@ -184,6 +186,10 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         for (AgentTestRun run : listBy(FIELD_STARTED_BY, person, limit)) {
             named.put(run.id(), run);
         }
+        for (AgentTestRun run : listBy(FIELD_CANCELLED_BY, person, limit)) {
+            named.putIfAbsent(run.id(), run);
+        }
+        // Recorded before the canceller had a field of its own.
         for (AgentTestRun run : listBy(FIELD_ERROR, AgentTestRun.cancelledText(person), limit)) {
             named.putIfAbsent(run.id(), run);
         }
@@ -212,6 +218,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
     @Override
     public int pseudonymize(String person, String pseudonym) throws IResourceStore.ResourceStoreException {
         return pseudonymize(FIELD_STARTED_BY, person, person, pseudonym)
+                + pseudonymize(FIELD_CANCELLED_BY, person, person, pseudonym)
                 + pseudonymize(FIELD_ERROR, AgentTestRun.cancelledText(person), person, pseudonym);
     }
 
