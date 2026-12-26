@@ -706,7 +706,8 @@ public class RestSecretStore implements IRestSecretStore {
             boolean accepted = outcome == ISecretProvider.GrantAcceptance.ACCEPTED;
             return Response.ok(Map.of("accepted", accepted, "secret", now, "message",
                     accepted
-                            ? "The stored grant was confirmed. The secret is handed out again to the agents and hosts listed."
+                            ? "The grant was confirmed as it was stored at that moment. 'secret' is what is stored now: if its agents or hosts "
+                                    + "are not the ones you confirmed, they were changed since."
                             : "Nothing to confirm: the grant of this secret is already verified."))
                     .build();
         } catch (ISecretProvider.SecretNotFoundException e) {
@@ -862,8 +863,8 @@ public class RestSecretStore implements IRestSecretStore {
                                             + "their secrets were sealed under the lost key.")
                             + (adoption.checksumKeyReset() ? " " + ERASURE_KEY_RESET_NOTE : "")
                             + (adoption.grantsNeedConfirmation()
-                                    ? " Not every secret's allowed agents and hosts could be confirmed as stored: those secrets are "
-                                            + "not handed out until you confirm them with POST /secretstore/secrets/admin/accept-stored-grants."
+                                    ? " Not every secret's allowed agents and hosts could be confirmed as stored, and those secrets can be "
+                                            + "refused. Confirm them with POST /secretstore/secrets/admin/accept-stored-grants."
                                     : "")))
                     .build();
         } catch (ISecretProvider.SecretProviderException e) {

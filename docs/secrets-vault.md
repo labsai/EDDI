@@ -721,8 +721,10 @@ A read or a DEK rotation that needed the unbound form, secret or sealed data, is
 in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name
 `eddi.vault.legacy.unbound.opened.count`), refused ones included. The pass at each
 start is not counted there: it reports what it re-sealed, and what it could not confirm
-as bound, in the startup log. A row it could not read or open counts as not confirmed,
-so an interrupted pass never starts the countdown.
+as bound, in the startup log. A row the database did not deliver or did not store counts
+as not confirmed, so an interrupted pass never starts the countdown. A named secret that
+the current keys cannot open at all does not count: no pass can re-seal it, and reading
+it fails in either form.
 
 **One generation per row.** A grant stores both tokens under a single `dekId`. They
 are now sealed in one call (`sealAll`), against one active-DEK lookup. Sealed one
@@ -1325,7 +1327,9 @@ automatically.
 
 When the previous master key is **gone for good**:
 
-1. Start EDDI with the new `EDDI_VAULT_MASTER_KEY`.
+1. Stop every replica that still runs with the previous key, then start EDDI with the new
+   `EDDI_VAULT_MASTER_KEY` on all of them. A replica left on the previous key can write
+   grant tags the others refuse, until the grants are confirmed again (step 2).
 2. `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`. This does the
    following:
    - re-announces the check value with the configured key;
@@ -1341,8 +1345,10 @@ When the previous master key is **gone for good**:
    - when the keyed-checksum key was discarded, tags the grant lists of every secret
      anew as they are stored (their tags were made with that key). If that does not
      reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
-     in `message`: the secrets it did not reach are not handed out until
-     `POST /secretstore/secrets/admin/accept-stored-grants` has confirmed them;
+     in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
+     Until then a secret it did not reach is refused when grants are enforced; in the
+     default `auto` mode the adoption opens a new acceptance window, in which the first
+     read accepts the lists as they are stored;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
 3. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each of them, then store the
    secrets again.
