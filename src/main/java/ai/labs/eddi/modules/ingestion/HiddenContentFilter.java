@@ -114,8 +114,8 @@ public final class HiddenContentFilter {
          * {@code visibleTextOnly}: page mode, plus the elements the markup hides
          * outright ({@code display:none}, {@code hidden}, zero opacity, off-screen,
          * zero-size) and, as the script that could toggle it does not run, inline
-         * {@code visibility:hidden}. Stylesheet rules are not read, and no background
-         * is assumed.
+         * {@code visibility:hidden}. Of a style block only the animations are read,
+         * and no background is assumed.
          */
         VISIBLE
     }

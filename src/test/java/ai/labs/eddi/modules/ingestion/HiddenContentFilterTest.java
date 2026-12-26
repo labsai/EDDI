@@ -416,6 +416,16 @@ class HiddenContentFilterTest {
         }
 
         @Test
+        @DisplayName("an animation defined in a block that depends on the screen may run, and replaces none")
+        void keyframesWithinMedia() {
+            String narrow = "@media (max-width:600px){.x{color:red}@KEYFRAMES /* a */ fade{to{%s:1}}}";
+            String rule = ".f{opacity:0;animation:fade 1s forwards}";
+            assertTrue(mail("<style>" + rule + narrow.formatted("opacity") + "</style><p class=f>KEPT</p>").contains("KEPT"));
+            assertTrue(mail("<style>" + rule + "@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + "</style><p class=f>KEPT</p>").contains("KEPT"));
+            assertFalse(mail("<style>" + rule + narrow.formatted("zoom") + "</style><p class=f>GONE</p>").contains("GONE"));
+        }
+
+        @Test
         @DisplayName("a file that loads other style sheets can have animations not seen here")
         void remoteKeyframes() {
             String text = "<p style=\"clip-path:inset(50%);animation:far 1s\">REVEALED</p>";

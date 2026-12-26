@@ -21,6 +21,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -460,7 +462,11 @@ final class HiddenStylesheetRules {
                 }
                 int close = skipBlock(css, i);
                 if (keyword.equals("keyframes") || keyword.equals("-webkit-keyframes")) {
-                    readKeyframes(keyframesName(prelude.strip()), inside(css, i, close), sheet);
+                    String name = keyframesName(prelude.strip());
+                    sheet.keyframes.remove(name);
+                    readKeyframes(name, inside(css, i, close), sheet);
+                } else {
+                    readKeyframesWithin(css, i, close, sheet);
                 }
                 return close;
             }
@@ -479,9 +485,27 @@ final class HiddenStylesheetRules {
         return quoted ? unescapedString(prelude.substring(1, Math.max(1, prelude.length() - 1))) : readName(prelude, 0, new int[1]);
     }
 
+    /**
+     * The {@code @keyframes} in a block that is skipped otherwise. It may apply, so
+     * they are taken to exist, but do not replace others of the same name.
+     */
+    private static void readKeyframesWithin(String css, int from, int to, Sheet sheet) {
+        Matcher keyframes = KEYFRAMES.matcher(css).region(from, to);
+        while (keyframes.find()) {
+            int open = css.indexOf('{', keyframes.end());
+            if (open < 0 || open >= to) {
+                return;
+            }
+            int close = Math.min(skipBlock(css, open), to);
+            readKeyframes(keyframesName(stripComments(css.substring(keyframes.end(), open)).strip()), inside(css, open, close), sheet);
+            keyframes.region(close, to);
+        }
+    }
+
+    private static final Pattern KEYFRAMES = Pattern.compile("@(?:-webkit-)?keyframes(?![\\w-])", Pattern.CASE_INSENSITIVE);
+
     /** Of several with one name, the last one counts. */
     private static void readKeyframes(String name, String frames, Sheet sheet) {
-        sheet.keyframes.remove(name);
         for (int open = frames.indexOf('{'); open >= 0; open = frames.indexOf('{', open)) {
             int close = skipBlock(frames, open);
             Map<String, String> declared = HiddenContentFilter.declarations(inside(frames, open, close));
