@@ -63,16 +63,33 @@ the cascade actually finished:
 >
 > | The item says | What to do |
 > | --- | --- |
-> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`); EDDI then removes the vectors by itself |
+> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`); EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for. If they were changed, restore them |
 > | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
-> | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed |
+> | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
 >
 > The erasure need not be repeated for the removal to happen; repeat it to see
 > whether anything is left, and report it as fulfilled when `outstanding` is empty.
 > Every removal owed for a personal knowledge base is recorded with a keyed token of
 > its owner, never their id, whoever records it and when: also one that an ingestion
-> run records after the erasure, for a write it could not take back. A removal
-> recorded before this link existed is in `reviewItems` only.
+> run records after the erasure, for a write it could not take back. So that the
+> token is at hand then, a run of a personal knowledge base does not start while it
+> cannot be derived. A record without the token (written by an earlier version, or
+> while the database did not answer) is in `reviewItems` only.
+>
+> **What no answer can show.** An ingestion run that is still working when the
+> erasure ends takes back what it wrote when it stops, or puts the removal on record.
+> If the server is killed before that, or the database accepts neither, the last
+> documents of that run can stay in the vector store with nothing on record; for the
+> second case the server log has an `ERROR` naming the knowledge base. After such a
+> failure during an erasure, check the store for entries tagged with that id.
+>
+> **During a rolling upgrade**, and after a rollback: a server of the version before
+> `outstanding` does not look at these records. While removals are on record, send
+> erasure requests only to upgraded servers, or repeat the erasure once all servers
+> are upgraded; a `complete` from a server of the earlier version does not cover them.
+>
+> This answer is not that of a knowledge-base delete, which keeps its status and says
+> what it left in `warnings` with the code `VECTORS_LEFT_BEHIND` (see [rag.md](rag.md)).
 >
 > A step can fail for one part of the data while another part is owed: it is then in
 > `failedSteps`, and what is owed is in `outstanding` as well. Re-run the erasure.
@@ -103,6 +120,9 @@ the cascade actually finished:
 > store secret's grant did not allow their removal, or because whoever deleted it may not open the store. The removals on record name no person, so such a line may
 > belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
 > to do (open the grant, and the removal is made by itself; or repeat the permanent delete as an administrator).
+> A third kind names a deleted or erased knowledge base with a source whose removal is on record without saying
+> whose it was. EDDI retries it by itself; when it stays listed, the server log says for that id whether to open the
+> grant, make the store reachable or restore the store's parameters.
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the

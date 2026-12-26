@@ -29,11 +29,12 @@ import java.util.Set;
  * Erases and exports the knowledge bases only one person may read.
  *
  * <p>
- * What such a knowledge base holds is removed first, then every stored version
- * of its configuration is replaced by an empty one without an owner. The id
- * stays, because a workflow that names a missing knowledge base no longer
- * deploys. The person stays recorded until the last removal succeeded, so a
- * failed erasure can be repeated.
+ * Such a knowledge base is held first, so that nobody can write to it. Then
+ * what it holds is removed, and every stored version of its configuration is
+ * replaced by an empty one without an owner. The id stays, because a workflow
+ * that names a missing knowledge base no longer deploys. The person stays
+ * recorded until the last removal succeeded, so a failed erasure can be
+ * repeated.
  * <p>
  * One thing does not fail the erasure: a vector store whose vault secret is
  * granted to particular agents only. Knowledge-base work may not use that
@@ -43,7 +44,8 @@ import java.util.Set;
  * erasure's own answer names each of them as outstanding
  * ({@link #eraseReporting}), and so does every repeated erasure until the
  * content is gone. {@link #reviewItems} lists the knowledge bases that are owed
- * one as a whole, whoever they belonged to.
+ * one as a whole, whoever they belonged to, and those owed one on a record that
+ * does not say whose they were.
  */
 @ApplicationScoped
 public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
@@ -99,12 +101,11 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         List<String> failed = new ArrayList<>();
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             try {
-                sources.eraseContent(owned.getKey(), owned.getValue());
-                // Nobody's from here on, so a run in flight keeps nothing more and no
-                // save adds a source or renames it.
+                // Before anything is removed or put on record: nobody's from here on, so a
+                // run in flight keeps nothing more, no save adds a source, and a removal
+                // made later meets nothing newer.
                 ragStore.holdForErasure(owned.getKey(), userId);
-                // Again, and of what is stored now: a run could still write, and a save
-                // add a source, between the first sweep and the hold.
+                // Of what is stored now: a save could add a source before the hold.
                 RagConfiguration held = ragStore.readNewestIncludingDeleted(owned.getKey());
                 RagSourceIngestionService.Erasure outcome = sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
                 // After the slow part: a save finished just before the hold may still be
@@ -140,11 +141,13 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         return switch (reason) {
             case GRANT -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
                     + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
-                    + "(allowedAgents [\"*\"]) and EDDI removes them by itself; the erasure need not be repeated.";
+                    + "(allowedAgents [\"*\"]) and EDDI removes them by itself, from the store they were in when the removal was "
+                    + "recorded; the erasure need not be repeated.";
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
                     + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + " The erasure need not be repeated.";
             case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
-                    + "store failed. The removal is on record and EDDI retries it by itself; the server log says why it failed.";
+                    + "store failed. The removal is on record and EDDI retries it by itself; the server log says why it failed. If "
+                    + "the store's parameters lead to another store by now, restore them first.";
         };
     }
 
@@ -178,11 +181,12 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     /**
      * The knowledge bases whose vectors are still in their store because the vault
      * grant refused the removal, or because whoever deleted them may not open it.
-     * Read from the removals on record, which name no person: every such knowledge
-     * base of the deployment is listed, whoever it belonged to.
+     * And those with a removal on record that is not linked to its owner. Read from
+     * the removals on record, which name no person: every such knowledge base of
+     * the deployment is listed, whoever it belonged to.
      */
     @Override
-    public List<String> reviewItems(String userId) {
+    public List<String> reviewItems(String userId) throws Exception {
         List<String> items = new ArrayList<>(sources.knowledgeBasesOwedByHand().stream()
                 .map(id -> "knowledge base " + id + " (deleted; its vectors are still in its vector store, because whoever deleted it is no "
                         + "member of the space whose secret the store uses. " + BY_HAND_STEP + " The removals on record name no person, so "
@@ -193,6 +197,13 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                         + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
                         + "removes them by itself. The removals on record name no person, so this entry may belong to another "
                         + "person's earlier erasure or to a deleted knowledge base)")
+                .forEach(items::add);
+        sources.knowledgeBasesOwedUnlinked().stream()
+                .map(id -> "knowledge base " + id + " (deleted or erased; what one of its sources ingested is still to be removed, and the "
+                        + "record does not say whose knowledge base it was. EDDI retries the removal by itself. When it stays listed, the "
+                        + "server log says for this id what an administrator has to do: open the store secret's vault grant "
+                        + "(allowedAgents [\"*\"]), make the store reachable, or restore the store parameters the removal was recorded "
+                        + "with. It may be another person's knowledge base, or one that was shared)")
                 .forEach(items::add);
         return items;
     }

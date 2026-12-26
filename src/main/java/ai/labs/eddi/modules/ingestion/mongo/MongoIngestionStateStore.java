@@ -1138,6 +1138,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public List<String> knowledgeBasesOwedWithoutLink() {
+        Bson ofOneSource = Filters.not(Filters.regex(FIELD_CLEANUP_KEY,
+                "^(" + Pattern.quote(PendingCleanup.WHOLE_KNOWLEDGE_BASE) + "|" + Pattern.quote(PendingCleanup.BY_HAND) + ")"));
+        // Equal to null: also a record without the field.
+        return translating("list owed removals without a link to an owner",
+                () -> pendingCleanups.withReadPreference(ReadPreference.primary())
+                        .distinct(FIELD_RAG_CONFIG_ID, Filters.and(Filters.eq(FIELD_ERASURE_TOKEN, null), ofOneSource), String.class)
+                        .into(new ArrayList<>()));
+    }
+
+    @Override
     public void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
         translating("link owed removals to an erasure", () -> pendingCleanups.updateMany(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
                 Updates.set(FIELD_ERASURE_TOKEN, erasureToken)));

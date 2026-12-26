@@ -1484,6 +1484,25 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public List<String> knowledgeBasesOwedWithoutLink() {
+        String sql = "SELECT DISTINCT rag_config_id FROM rag_ingestion_pending_cleanups WHERE erasure_token IS NULL "
+                + "AND NOT starts_with(cleanup_key, ?) AND NOT starts_with(cleanup_key, ?)";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, PendingCleanup.WHOLE_KNOWLEDGE_BASE);
+            statement.setString(2, PendingCleanup.BY_HAND);
+            List<String> found = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    found.add(rows.getString(1));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to list the owed removals without a link to an owner", e);
+        }
+    }
+
+    @Override
     public void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
         String sql = "UPDATE rag_ingestion_pending_cleanups SET erasure_token = ? WHERE rag_config_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {

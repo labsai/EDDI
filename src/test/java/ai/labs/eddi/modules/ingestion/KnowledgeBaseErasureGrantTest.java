@@ -27,7 +27,11 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.persistence.ISecretPersistence;
+import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.filter.Filter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -38,6 +42,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,11 +57,14 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -343,6 +353,135 @@ class KnowledgeBaseErasureGrantTest {
         service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
 
         assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    /** Backed by a metadata store that can be switched off, like the database. */
+    @SuppressWarnings("unchecked")
+    private AtomicBoolean realTokens() {
+        var up = new AtomicBoolean(true);
+        var persistence = mock(ISecretPersistence.class);
+        when(persistence.setMetaValueIfAbsent(anyString(), anyString())).thenAnswer(inv -> {
+            if (!up.get()) {
+                throw new IllegalStateException("database down");
+            }
+            return "c2FsdC1mb3ItdGVzdHMtb25seQ==";
+        });
+        Instance<ISecretPersistence> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(persistence);
+        service.usePseudonymizer(new GdprPseudonymizer(null, instance));
+        return up;
+    }
+
+    @Test
+    @DisplayName("a run of a personal knowledge base does not start while its owner's token cannot be derived")
+    void noRunWithoutTheOwnersToken() {
+        realTokens().set(false);
+
+        var refused = assertThrows(SourceCleanupPendingException.class, () -> service.runAsync(KB, personal(crawl()), crawl()));
+
+        assertTrue(refused.getMessage().contains("cannot run yet") && !refused.getMessage().contains("alice"), refused.getMessage());
+        assertTrue(stateStore.listRuns(KB + ":src-1", 10).isEmpty(), "nothing was claimed");
+    }
+
+    @Test
+    @DisplayName("a run that started links what it owes at its end, though the token's salt cannot be read any more")
+    void startedRunLinksWhatItOwes() throws Exception {
+        AtomicBoolean up = realTokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        storeFails();
+        IngestionSource source = crawl();
+        source.getWeb().setStartUrl("http://127.0.0.1:1/");
+
+        var finished = new CountDownLatch(1);
+
+        service.runAsync(KB, personal(source), source, report -> finished.countDown());
+        up.set(false);
+        assertTrue(finished.await(30, TimeUnit.SECONDS));
+
+        assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
+    }
+
+    @Test
+    @DisplayName("a removal recorded while the owner's token cannot be derived says so, and is up for review once nobody is named")
+    void missingLinkIsListed() throws Exception {
+        realTokens().set(false);
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        storeFails();
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        assertNull(stateStore.pendingCleanups(KB).get(0).erasureToken());
+
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(personal(crawl()));
+        assertEquals(List.of(), service.knowledgeBasesOwedUnlinked(), "its owner's erasure still finds it");
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(null);
+        assertEquals(List.of(KB), service.knowledgeBasesOwedUnlinked());
+    }
+
+    @Test
+    @DisplayName("a removal owed for a shared knowledge base is nobody's, not one with a missing link")
+    void sharedKnowledgeBaseIsNotListed() throws Exception {
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        storeFails();
+        RagConfiguration shared = personal(crawl());
+        shared.setAudience(null);
+        shared.setOwner(null);
+
+        service.cleanUpAfterRun(KB, shared, crawl(), "run-1");
+
+        assertEquals(1, stateStore.pendingCleanups(KB).size());
+        assertEquals(List.of(), service.knowledgeBasesOwedUnlinked());
+    }
+
+    @Test
+    @DisplayName("what a late run wrote is owed when its source state cannot be invalidated, and the retry invalidates before it removes")
+    void failedInvalidationIsOwed() throws Exception {
+        IIngestionStateStore flaky = spy(stateStore);
+        pipeline = new IngestionPipeline(SourceConnectors.of(), new HtmlToMarkdownConverter(), flaky,
+                new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class), stores,
+                new SimpleMeterRegistry());
+        service = new RagSourceIngestionService(pipeline, flaky, mock(IScheduleStore.class), ragStore, files, JSON);
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        doThrow(new IllegalStateException("database down")).when(flaky).invalidateContent(anyString());
+
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
+        service.retryAllPendingCleanups();
+        verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any(), any());
+        assertEquals(1, flaky.pendingCleanups(KB).size(), "still owed: nothing is removed before the state is invalidated");
+
+        doCallRealMethod().when(flaky).invalidateContent(anyString());
+        var embeddings = mock(EmbeddingStore.class);
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddings);
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(embeddings);
+        clearInvocations(flaky);
+        service.retryAllPendingCleanups();
+
+        var order = inOrder(flaky, embeddings);
+        order.verify(flaky).invalidateContent(anyString());
+        order.verify(embeddings).removeAll(any(Filter.class));
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    @Test
+    @DisplayName("a run that ends while the configuration cannot be read leaves its removal on record; a source still there drops it")
+    void unreadableConfigurationIsDecidedLater() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IllegalStateException("database down"));
+
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
+
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        doReturn(current).when(ragStore).getCurrentResourceId(KB);
+        when(ragStore.read(KB, 1)).thenReturn(personal(crawl()));
+        service.retryAllPendingCleanups();
+
+        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
+        verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any(), any());
     }
 
     @Test
