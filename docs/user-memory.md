@@ -229,6 +229,28 @@ discussion named on that step is running on this instance, this conversation is 
 members, and it belongs to that group. Otherwise the turn is self-scoped, so a value a
 client forged before reserved keys were filtered does not keep working.
 
+### In a discussion other people take part in
+
+A member's turn in a group discussion that has a HUMAN member other than the person who started it works on that
+person's **group** memories only (see
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in)):
+
+- At the start of the member's conversation only `group` entries are loaded as properties, and no document
+  library cards. A conversation that already holds the user's own memories when another person joins gives them
+  up at its next turn.
+- `recallMemories` and `searchMemory` return only `group` entries of this group, `rememberFact` stores only with
+  visibility `group` (which `allowedVisibilities` must still permit), and `forgetFact` removes only such entries.
+  Anything else is answered with a text that says why, so the agent can tell the user and suggest a private chat.
+- At the end of the turn a `longTerm` property is persisted only when its visibility is `group`
+  (`eddi_turn_long_term_writes_total{outcome="skipped_shared_discussion"}` counts the others).
+- A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
+  memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
+  the group, and the agent a member turns to need not be one. The member has the group's memories and puts what
+  the other agent needs into its message.
+
+A group whose only human is its starter, and every 1:1 conversation, uses the user's memories in full. For a
+team with several people, store what all of them should know with visibility `group`.
+
 ## REST API
 
 Base path: `/usermemorystore/memories`. Roles: `eddi-admin` or `eddi-user`; with authorization on, a non-admin may only address their own `userId` (`403` otherwise).

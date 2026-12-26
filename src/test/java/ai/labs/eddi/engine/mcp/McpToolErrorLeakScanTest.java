@@ -54,7 +54,9 @@ class McpToolErrorLeakScanTest {
      * {@code safeMessage}. An entry needs a comment saying why the text is authored
      * for the caller.
      */
-    private static final Map<String, String> ALLOWED = Map.of();
+    private static final Map<String, String> ALLOWED = Map.of(
+            "errorJson(GroupHumanMembers.refusalText(e.getMessage(), \"Access denied\"), \"FORBIDDEN\", null)",
+            "refusalText answers one of its own two constant texts or the fallback; it never passes on another exception's message");
 
     /**
      * The whole text of every call that starts with one of {@code starts}: from the

@@ -989,6 +989,17 @@ public interface IConversationService {
         }
     }
 
+    /**
+     * A turn that may run only on a history written for a certain audience
+     * ({@code InputData#getHistoryAudience}) found a turn of another kind stored in
+     * the conversation. Nothing ran and the input was not consumed.
+     */
+    class ConversationHistoryAudienceException extends IllegalStateException {
+        public ConversationHistoryAudienceException(String conversationId) {
+            super("conversation " + conversationId + " holds a turn that the people in the discussion this turn answers into may not read");
+        }
+    }
+
     class ConversationEndedException extends Exception {
         public ConversationEndedException(String message) {
             super(message);

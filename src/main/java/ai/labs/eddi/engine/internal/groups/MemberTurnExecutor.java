@@ -33,6 +33,8 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetCeilings;
+import ai.labs.eddi.engine.memory.CheckBackChain;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -497,6 +499,9 @@ public class MemberTurnExecutor {
                 contextBuilder.scopedTranscript(transcriptSnapshot, phase, phaseIdx, member)));
         context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
         context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+        // The check-back chain the discussion was started in: a booking this member
+        // makes counts on from it.
+        CheckBackChain.put(context, gc.getFollowUpDepth());
         context.put("groupDepth", new Context(Context.ContextType.string, String.valueOf(gc.getDepth())));
         // F6: the team's budget (and, for a board, the budgets it oversees) as template
         // values.
@@ -977,6 +982,7 @@ public class MemberTurnExecutor {
         Map<String, Context> groupContext = new LinkedHashMap<>();
         groupContext.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
         groupContext.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+        CheckBackChain.put(groupContext, gc.getFollowUpDepth());
         groupContext.put("groupDepth", new Context(Context.ContextType.string, String.valueOf(gc.getDepth())));
         // Without these the startup step's LLM task fell back to the permissive
         // STANDALONE dynamic-agent default — creation enabled though the group
@@ -1377,14 +1383,19 @@ public class MemberTurnExecutor {
             // A GROUP member shares nothing itself, so every member's share counts.
             GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
-                subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
-                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
-                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
-                                // The files this discussion was handed keep their hop state in its sub-groups.
-                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        hops.depth(), hops.max()))));
+                // ... and this discussion as the one the child is started from: what the
+                // child produces is read here, by this discussion's human members too.
+                // ... and in the check-back chain this discussion was started in.
+                subConversation = DiscussionAudience.callStartedFrom(gc.getId(), () -> CheckBackChain.callStartedAt(gc.getFollowUpDepth(),
+                        () -> A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(),
+                                () -> TurnOrigin.callWith(gc.getOrigin(),
+                                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
+                                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
+                                                // The files this discussion was handed keep their hop state in its sub-groups.
+                                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
+                                                        hops.depth(), hops.max()))))));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

@@ -1,0 +1,9 @@
+# Lines of the default operator instructions that revision note 2026-12-25-delegation-and-group-scope added. Generated; see history.txt.
+03d221a5
+0ccd9e6d
+25cfa95c
+633588e3
+7ae89384
+9b26bbfd
+eab73190
+fd3a0858

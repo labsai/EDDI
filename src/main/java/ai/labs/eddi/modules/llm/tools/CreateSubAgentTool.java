@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
@@ -91,6 +92,19 @@ public class CreateSubAgentTool {
      */
     public CreateSubAgentTool markPeerOrigin(BooleanSupplier peerOrigin) {
         this.peerOrigin = peerOrigin;
+        return this;
+    }
+
+    private Map<String, Context> handOverContext = Map.of();
+
+    /**
+     * Engine-owned context the sub-agent's conversation is given, on its start and
+     * on the initial message: what it inherits from the creating turn (the
+     * discussion whose participants read the answer, the check-back chain it runs
+     * in).
+     */
+    public CreateSubAgentTool withHandOverContext(Map<String, Context> handOverContext) {
+        this.handOverContext = handOverContext == null ? Map.of() : Map.copyOf(handOverContext);
         return this;
     }
 
@@ -739,6 +753,9 @@ public class CreateSubAgentTool {
                     DelegationBudget.addCeiling(ceilingContext, remaining);
                     hold.mark(ceilingContext);
                     ceilingContext.put(CONTEXT_OPENED_BY_AGENT, new Context(Context.ContextType.string, "true"));
+                    // What the sub-agent inherits from this turn; the message turn below
+                    // copies this context, so it rides on both.
+                    handOverContext.forEach(ceilingContext::putIfAbsent);
                     if (peerOrigin.getAsBoolean()) {
                         // As converse_with_agent: a peer's sub-agent gets no document library.
                         ceilingContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
@@ -802,6 +819,10 @@ public class CreateSubAgentTool {
                         Map<String, Context> messageContext = new HashMap<>(ceilingContext);
                         DelegationBudget.addCeiling(messageContext, messageAllowance);
                         inputData.setContext(messageContext);
+                        // Somebody may join the discussion between the start and this message:
+                        // the turn is then not run on what the start loaded for its user alone.
+                        String discussionId = DiscussionAudience.idOf(messageContext);
+                        inputData.setHistoryAudience(discussionId == null ? null : Set.of(discussionId));
                     }
 
                     CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
@@ -892,7 +913,10 @@ public class CreateSubAgentTool {
                     }
                     LOGGER.warnf("[SUB-AGENT] Initial message failed for agent '%s': %s",
                             agentId, e.getMessage());
-                    response = "[Initial message failed: " + e.getMessage() + "]";
+                    response = e instanceof IConversationService.ConversationHistoryAudienceException
+                            ? "[Initial message not delivered: another person joined this discussion while the sub-agent was being started. "
+                                    + "Send it with converse_with_agent, without a conversationId]"
+                            : "[Initial message failed: " + e.getMessage() + "]";
                 }
             }
 

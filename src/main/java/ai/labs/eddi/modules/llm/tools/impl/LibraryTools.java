@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -102,6 +103,26 @@ public class LibraryTools {
     private final boolean memoryCard;
     private final String origin;
     private final Supplier<TeamLibraryTurn> teams;
+
+    /**
+     * What a call answers when other people have joined the discussion this turn
+     * answers into: the user's own files are not read, changed or added to there.
+     */
+    public static final String SHARED_DISCUSSION_REFUSAL = "Not available: other people take part in this discussion, and this would use the "
+            + "own files of the person who started it. Tell them so. They can share a file into the discussion, or ask you in a "
+            + "private chat.";
+
+    private BooleanSupplier sharedDiscussion = () -> false;
+
+    /**
+     * Asked on every call: whether somebody other than the conversation's user
+     * reads what this turn produces ({@code DiscussionAudience}). The tools are not
+     * offered to such a turn; this catches a person who joins while it runs.
+     */
+    public LibraryTools refuseWhen(BooleanSupplier sharedDiscussion) {
+        this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
+        return this;
+    }
 
     /**
      * @param memory
@@ -186,6 +207,9 @@ public class LibraryTools {
                                        @P(value = "'self' (saved for this agent only), 'global' (for all of the user's agents) or "
                                                + "'team' (team libraries); empty for all",
                                           required = false) String scope) {
+        if (sharedDiscussion.getAsBoolean()) {
+            return SHARED_DISCUSSION_REFUSAL;
+        }
         Scope scopeFilter = null;
         boolean teamOnly = false;
         if (scope != null && !scope.isBlank()) {
@@ -268,6 +292,9 @@ public class LibraryTools {
             + "conversation, so that it becomes one of the conversation's files. Name it as listLibraryDocuments shows it, e.g. "
             + "mine/annual-report or team:engineering/handbook.")
     public String openLibraryDocument(@P("The document's name from listLibraryDocuments") String name) {
+        if (sharedDiscussion.getAsBoolean()) {
+            return SHARED_DISCUSSION_REFUSAL;
+        }
         if (opens.get() >= maxOpensPerTurn) {
             return library.refuse(Reason.TURN_LIMIT, "Not opened: at most " + maxOpensPerTurn
                     + " library documents can be opened per turn. Work with what is open, or open more on the next turn.").getMessage();
@@ -316,6 +343,9 @@ public class LibraryTools {
     @Tool("Removes a document from the user's personal library. The document is hidden, not deleted: it can be restored until it "
             + "is purged. Name it as listLibraryDocuments shows it.")
     public String removeFromLibrary(@P("The document's name from listLibraryDocuments") String name) {
+        if (sharedDiscussion.getAsBoolean()) {
+            return SHARED_DISCUSSION_REFUSAL;
+        }
         Optional<QualifiedName> qualified = QualifiedName.parse(name);
         if (qualified.isPresent() && qualified.get().kind() == QualifiedName.Kind.TEAM) {
             library.countRefusal(Reason.NOT_ADMITTED);

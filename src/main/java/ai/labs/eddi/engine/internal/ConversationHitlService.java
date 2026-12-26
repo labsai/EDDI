@@ -1274,8 +1274,14 @@ class ConversationHitlService {
             // already run: its id is fixed now, so the turn can refer to it.
             decision.setDecisionId(HitlApprovalAudit.newDecisionId());
             final boolean approverOwnsConversation = CallerIdentityContext.isSameUser(approverIdentity, memory.getUserId());
-            final CallerIdentity resumeCallerIdentity = approverOwnsConversation ? approverIdentity : null;
-            final CallerIdentity approvedCallsIdentity = approverOwnsConversation ? null : approverIdentity;
+            // A decision made by a tool call that somebody else approved - in process, or
+            // through a request back into EDDI that says so - is a valid decision, but
+            // that person saw the one call, not this pause: the turn it resumes carries
+            // nobody's credentials, neither as its caller nor around the calls it
+            // approves.
+            final boolean decidedFromAnApprovedCall = callerIdentityContext.startsTurnsCallerless();
+            final CallerIdentity resumeCallerIdentity = approverOwnsConversation && !decidedFromAnApprovedCall ? approverIdentity : null;
+            final CallerIdentity approvedCallsIdentity = approverOwnsConversation || decidedFromAnApprovedCall ? null : approverIdentity;
 
             // The decision is committed and the resumed turn is about to run: a streamed
             // client hears so exactly once, before any event of the continued turn. Called

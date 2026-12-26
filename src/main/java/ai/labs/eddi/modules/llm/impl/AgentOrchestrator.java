@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
@@ -1537,7 +1538,30 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     ContextualToolsProvider contextualToolsProvider() {
         return new ContextualToolsProvider(userMemoryStore, attachmentStore, attachmentTextExtractor, liveDiscussionRegistry, guardrailService)
-                .withDocumentSettings(documentSettings).withProcessing(documentProcessing);
+                .withDocumentSettings(documentSettings).withProcessing(documentProcessing).withTeamEnvironment(teamLibraryEnvironment);
+    }
+
+    /** What {@link #sharedDiscussionNotice} adds to the system prompt. */
+    static final String SHARED_DISCUSSION_NOTICE = "\n\n## Shared discussion\n"
+            + "Other people take part in this discussion. The personal document library and the personal memories of the person who "
+            + "started it are therefore not available to you here, and nothing said here is saved to them; files shared into the "
+            + "discussion and memories shared with the group still are. If something personal is needed, say so plainly and suggest "
+            + "that they share the file into the discussion or ask you in a private chat.";
+
+    @Override
+    public String sharedDiscussionNotice(LlmConfiguration.Task task, IConversationMemory memory) {
+        if (task == null || memory == null || !TeamLibraryEnvironment.sharedAtStart(teamLibraryEnvironment, memory)) {
+            return "";
+        }
+        boolean memories = memory.isMemoryToolsEnabled() && memory.getUserMemoryConfig() != null;
+        boolean library = false;
+        try {
+            library = EffectiveDocumentsConfig.resolve(task.getDocuments(), documentSettings != null ? documentSettings : DocumentSettings.none())
+                    .library().enabled();
+        } catch (RuntimeException e) {
+            // An unreadable documents block offers no library tools either.
+        }
+        return memories || library ? SHARED_DISCUSSION_NOTICE : "";
     }
 
     /**
@@ -1607,7 +1631,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 .withDescriptorStore(documentDescriptorStore)
                 .withChangeContext(configChangeContext)
                 .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext))
-                .withGroupLauncher(groupDiscussionLauncher(groupConversationService, identityContext));
+                .withGroupLauncher(groupDiscussionLauncher(groupConversationService, identityContext))
+                .withTeamEnvironment(teamLibraryEnvironment);
         provider.standaloneAgents = standaloneDynamicAgents;
         return provider;
     }
@@ -1616,7 +1641,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * The launcher {@code delegate_to_group} starts its discussions with, or
      * {@code null} when no group service is available. The work it prepares runs on
      * the tool's worker thread carrying what the tool's own thread carries: the
-     * caller's identity and the turn's origin taint, as a nested group does
+     * caller's identity (none when somebody other than the conversation's owner
+     * approved the call) and the turn's origin taint, as a nested group does
      * ({@code MemberTurnExecutor}). The discussion runs under its own cost ceiling.
      */
     static GroupDiscussionLauncher groupDiscussionLauncher(Instance<GroupConversationService> services,
@@ -1633,7 +1659,9 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 String origin = TurnOrigin.current();
                 Callable<GroupConversation> work = () -> TurnOrigin.callWith(origin, () -> service.discussDelegated(groupId, question, userId,
                         depth, listener, attachments, sourceConversationId, shareDepth, shareDepthMax));
-                return identityContext != null ? identityContext.propagate(work) : work;
+                // Not the approver's identity when somebody else approved this call: the
+                // discussion's member turns work on text the approver never saw.
+                return identityContext != null ? identityContext.propagateToStartedDiscussion(work) : work;
             }
 
             @Override

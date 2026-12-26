@@ -601,7 +601,7 @@ public class TaskForceEngine {
             List<CompletableFuture<Void>> futures = new ArrayList<>();
             // Task workers are a further fan-out of their own; without this every
             // task wave loses ${caller:...}.
-            final var waveCaller = callerIdentityContext.captureOrCurrent();
+            final var waveCaller = callerIdentityContext.callerForStartedTurn();
 
             for (Map.Entry<String, List<TaskItem>> agentEntry : tasksByAgent.entrySet()) {
                 String agentId = agentEntry.getKey();
@@ -2511,7 +2511,7 @@ public class TaskForceEngine {
         turnCounter.addAndGet(bidders.size());
 
         var cancellation = new MemberTurnCancellation();
-        final var bidCaller = callerIdentityContext.captureOrCurrent();
+        final var bidCaller = callerIdentityContext.callerForStartedTurn();
         List<CompletableFuture<List<TaskBidEngine.Bid>>> futures = bidders.stream()
                 .map(member -> CompletableFuture.supplyAsync(callerIdentityContext.withIdentitySupplying(bidCaller, () -> {
                     try {

@@ -48,6 +48,18 @@ public interface IPropertiesHandler {
         return null;
     }
 
+    /**
+     * Whether somebody other than its starter reads the discussion
+     * {@code discussionId} ({@code DiscussionAudience}): a HUMAN member who is not
+     * the starter, or a roster nobody can read. A turn that answers into such a
+     * discussion loads and stores none of its user's own memories, only those
+     * shared with the group. {@code null} or blank is no discussion: {@code false}.
+     * The default cannot read a roster, so any discussion counts as shared.
+     */
+    default boolean isSharedDiscussion(String discussionId) {
+        return discussionId != null && !discussionId.isBlank();
+    }
+
     /** The userId this handler is scoped to. */
     String getUserId();
 

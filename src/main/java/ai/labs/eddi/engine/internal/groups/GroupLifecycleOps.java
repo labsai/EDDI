@@ -25,12 +25,14 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.memory.CheckBackChain;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupCostCeilingExceededException;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -439,6 +441,7 @@ public class GroupLifecycleOps {
                 context.put("groupTranscript", new Context(Context.ContextType.object, followUpTranscript));
                 context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
                 context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+                CheckBackChain.put(context, gc.getFollowUpDepth());
                 // As a phase turn: the files other members shared since this member's
                 // last turn, and the hop state they arrived with.
                 List<AttachmentSelector> pendingMarks = new ArrayList<>();
@@ -1132,6 +1135,8 @@ public class GroupLifecycleOps {
         pending.addAll(conversationStore.findByState(GroupConversationState.AWAITING_HUMAN_INPUT, groupId, clamped));
         pending.sort(Comparator.comparing(GroupConversation::getPausedAt,
                 Comparator.nullsLast(Comparator.naturalOrder())));
+        // One read of each group's configuration per listing.
+        var members = new GroupHumanMembers.Lookup(groupStore);
         return pending.stream()
                 .limit(clamped)
                 .map(gc -> {
@@ -1147,6 +1152,9 @@ public class GroupLifecycleOps {
                     if (gc.getPendingHumanInput() != null) {
                         summary.setPendingMemberId(gc.getPendingHumanInput().memberId());
                         summary.setPendingKind(PendingHumanInputView.kindOf(gc));
+                        if (members.pendingMemberRemoved(gc)) {
+                            summary.setPendingMemberRemoved(Boolean.TRUE);
+                        }
                     }
                     return summary;
                 })

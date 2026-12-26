@@ -1070,10 +1070,11 @@ public class PhaseExecutionEngine {
         }
 
         // Each speaker fans out to a further virtual thread; a ThreadLocal does not
-        // follow, so carry the caller explicitly. captureOrCurrent, not current: a
-        // synchronous discuss() runs on the REST thread, where nothing has bound a
-        // caller yet and only the request can supply one.
-        final var phaseCaller = callerIdentityContext.captureOrCurrent();
+        // follow, so carry the caller explicitly. From the request where there is one:
+        // a synchronous discuss() runs on the REST thread, where nothing has bound a
+        // caller yet and only the request can supply one - nobody, when that request
+        // says the turns it starts run without a caller.
+        final var phaseCaller = callerIdentityContext.callerForStartedTurn();
         List<CompletableFuture<TranscriptEntry>> futures = batchSpeakers.stream()
                 .map(speaker -> CompletableFuture.supplyAsync(callerIdentityContext.withIdentitySupplying(phaseCaller, () -> {
                     try {

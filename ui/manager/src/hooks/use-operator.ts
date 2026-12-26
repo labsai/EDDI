@@ -22,7 +22,6 @@ import {
   apiAuthForMode,
   unusableEndpointsFromResult,
   unusableEndpointsMessage,
-  defaultOperatorConfig,
   verifyGateInstalled,
   reportOperatorGateStatus,
   fetchPlatformSelfUrl,
@@ -51,7 +50,6 @@ import {
 import { endpointsForScope } from "@/lib/operator/tool-scopes";
 import { carryOverVaultGrants } from "@/lib/operator/carry-grants";
 import { assessOperatorTrust, type OperatorTrust } from "@/lib/operator/operator-trust";
-import { defaultOperatorPromptBody } from "@/lib/operator/system-prompt";
 import {
   OPERATOR_REVISION,
   assessOperatorUpgrade,
@@ -365,6 +363,9 @@ export function useActivateOperator() {
         // persisted on the config, so the operator screen can show it and a later
         // reconfigure reuses the admin's choice instead of re-deriving it.
         const apiBaseUrl = await resolveOperatorApiBaseUrl(config);
+        // On demand: the prompt text is not part of the first load. Inside this
+        // `try`, so a failed load counts as "not started" and touches no agent.
+        const { defaultOperatorPromptBody } = await import("@/lib/operator/system-prompt");
         effectiveConfig = {
           ...config,
           apiBaseUrl,
@@ -1107,11 +1108,6 @@ export function useOperatorUpgradeAssessment(
 }
 
 /* ─── Helpers ─── */
-
-/** The config to seed the activation form with. */
-export function seedConfig(existing: OperatorConfig | null | undefined): OperatorConfig {
-  return existing ?? defaultOperatorConfig();
-}
 
 /**
  * Sets a freshly provisioned operator to `internal` visibility when workspaces

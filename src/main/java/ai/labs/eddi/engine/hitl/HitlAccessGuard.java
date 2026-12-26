@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import io.quarkus.security.ForbiddenException;
@@ -284,8 +285,9 @@ public class HitlAccessGuard {
         if (callerId == null || callerId.isBlank()) {
             return List.of();
         }
+        // A person taken out of the group since is no longer waited on.
         return scoped.filter(summary -> callerId.equals(summary.getUserId())
-                || callerId.equals(summary.getPendingMemberId())).toList();
+                || (callerId.equals(summary.getPendingMemberId()) && !Boolean.TRUE.equals(summary.getPendingMemberRemoved()))).toList();
     }
 
     /**
@@ -315,9 +317,19 @@ public class HitlAccessGuard {
             throw new NotFoundException("Group conversation not found.");
         }
         String callerId = identity != null && identity.getPrincipal() != null ? identity.getPrincipal().getName() : null;
-        if (gc.getPendingHumanInput() != null && callerId != null
-                && callerId.equals(gc.getPendingHumanInput().memberId())) {
-            return;
+        if (isPendingMember(gc, callerId)) {
+            // One answer for the whole decision: admitted as the pending member only
+            // when that answer is "member".
+            GroupHumanMembers.PendingMember membership = groupConversationService.pendingMember(gc);
+            if (membership == GroupHumanMembers.PendingMember.MEMBER) {
+                return;
+            }
+            // Taken out of the group since, or nobody can tell right now: only what the
+            // owner rule gives them, and told why when that is nothing.
+            if (!ownershipValidator.isAdmin(identity) && !ownershipValidator.isApprover(identity)
+                    && !ownershipValidator.isOwner(identity, gc.getUserId())) {
+                throw new ForbiddenException(refusalFor(membership));
+            }
         }
         ownershipValidator.requireOwnerAdminOrApprover(identity, gc.getUserId(), "group conversation");
     }
@@ -337,8 +349,7 @@ public class HitlAccessGuard {
             return true;
         }
         String callerId = OwnershipValidator.principalName(identity);
-        if (gc.getPendingHumanInput() != null && callerId != null
-                && callerId.equals(gc.getPendingHumanInput().memberId())) {
+        if (isPendingMember(gc, callerId) && groupConversationService.pendingMember(gc) == GroupHumanMembers.PendingMember.MEMBER) {
             return true;
         }
         return gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -385,5 +396,25 @@ public class HitlAccessGuard {
                     sanitize(memberId), sanitize(groupConversationId), sanitize(callerId));
             throw new ForbiddenException("Access denied: only the pending member (or an admin) may submit this turn");
         }
+        // The member the turn waits on, from one read of the group: taken out of it
+        // since, the turn is no longer theirs; unreadable, they are refused for now and
+        // keep the turn. An administrator (above) can still answer for them.
+        if (isPendingMember(gc, callerId)) {
+            GroupHumanMembers.PendingMember membership = groupConversationService.pendingMember(gc);
+            if (membership != GroupHumanMembers.PendingMember.MEMBER) {
+                LOGGER.infof("Human-input submission for %s denied: the pending member's membership is %s", sanitize(groupConversationId),
+                        membership);
+                throw new ForbiddenException(refusalFor(membership));
+            }
+        }
+    }
+
+    /** What a pending member who is not admitted is told. */
+    private static String refusalFor(GroupHumanMembers.PendingMember membership) {
+        return membership == GroupHumanMembers.PendingMember.REMOVED ? GroupHumanMembers.REMOVED_MESSAGE : GroupHumanMembers.UNCHECKED_MESSAGE;
+    }
+
+    private static boolean isPendingMember(GroupConversation gc, String callerId) {
+        return gc.getPendingHumanInput() != null && callerId != null && callerId.equals(gc.getPendingHumanInput().memberId());
     }
 }

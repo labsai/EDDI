@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentityResolver.CallerIdentityException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -364,5 +366,72 @@ class CallerIdentityResolverTest {
         var error = assertThrows(CallerIdentityException.class, () -> resolver.rejectUnsupportedReference("Bearer ${caller:tokn}"));
 
         assertTrue(error.getMessage().contains("tokn"), error.getMessage());
+    }
+
+    // ==================== Shared discussions ====================
+
+    @SuppressWarnings("unchecked")
+    private void rosterReads(Boolean sharedNow) {
+        if (sharedNow == null) {
+            resolver.teamLibraryEnvironment = null;
+            return;
+        }
+        var environment = mock(TeamLibraryEnvironment.class);
+        when(environment.isShared("gc-1")).thenReturn(sharedNow);
+        Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(environment);
+        resolver.teamLibraryEnvironment = instance;
+    }
+
+    private static ResolutionPrincipal aliceIn(String discussionId, boolean shared) {
+        return new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion(discussionId, shared);
+    }
+
+    private String refusedToken() {
+        String message = assertThrows(CallerIdentityException.class, () -> resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET)).getMessage();
+        assertFalse(message.contains("jwt-abc"), message);
+        assertEquals("alice", resolver.resolveValue("${caller:userId}", SELF_TARGET), "a name is no credential");
+        return message;
+    }
+
+    @Test
+    @DisplayName("the token is not released in a discussion other people take part in: at the start of the turn, only now, or when nobody can tell")
+    void refusesTokenInASharedDiscussion() {
+        withCaller(new CallerIdentity("jwt-abc", "alice", SELF));
+        var principals = new ResolutionPrincipalContext();
+        try {
+            principals.bind(aliceIn("gc-1", true));
+            rosterReads(false);
+            String message = refusedToken();
+            assertTrue(message.contains("other people take part in this discussion"), message);
+            assertTrue(message.contains("private chat") && message.contains("service account"), message);
+
+            principals.bind(aliceIn("gc-1", false));
+            rosterReads(true);
+            refusedToken();
+            rosterReads(null);
+            refusedToken();
+        } finally {
+            principals.clear();
+        }
+    }
+
+    @Test
+    @DisplayName("released as before in a discussion only its starter reads, and outside any discussion")
+    void releasesTokenWithOnlyTheStarter() {
+        withCaller(new CallerIdentity("jwt-abc", "alice", SELF));
+        var principals = new ResolutionPrincipalContext();
+        try {
+            principals.bind(aliceIn("gc-1", false));
+            rosterReads(false);
+            assertEquals("Bearer jwt-abc", resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET));
+
+            principals.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED));
+            rosterReads(null);
+            assertEquals("Bearer jwt-abc", resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET));
+        } finally {
+            principals.clear();
+        }
     }
 }

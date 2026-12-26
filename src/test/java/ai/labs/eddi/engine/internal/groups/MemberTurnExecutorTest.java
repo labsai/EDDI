@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
@@ -1391,6 +1394,34 @@ class MemberTurnExecutorTest {
         // later children add to — rather than replace — its earlier ones.
         assertEquals(0.42, gc.getMemberCosts().get("sub-group-1:sub-gc-1"));
         assertEquals(0.42, gc.getTotalCost());
+    }
+
+    @Test
+    void executeGroupMemberTurn_startsTheChildDiscussionFromThisOne() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setSynthesizedAnswer("Nested answer");
+        var startedFrom = new AtomicReference<String>();
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenAnswer(inv -> {
+                    // What the service records on the child it creates: its human members
+                    // count among the child's audience.
+                    startedFrom.set(DiscussionAudience.startedFrom());
+                    return subConversation;
+                });
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+
+        executor.executeAgentTurn(new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP), gc, "input",
+                protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals("gc-1", startedFrom.get());
+        assertNull(DiscussionAudience.startedFrom(), "the binding ends with the call");
     }
 
     @Test

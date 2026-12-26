@@ -122,6 +122,8 @@ export interface AgentOpsConfig {
     maxPerTurn?: number;
     maxHorizonDays?: number;
     maxCostPerFireUsd?: number;
+    /** Check-backs that may follow one another without a message from the user; server default 3. */
+    maxChainLength?: number;
   };
 }
 

@@ -14,12 +14,14 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.spaces.Subjects;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -142,6 +144,126 @@ public class TeamLibraryEnvironment {
     }
 
     /**
+     * The facts of the discussion whose participants read what this turn produces
+     * ({@link DiscussionAudience#idOf(IConversationMemory)}): the discussion the
+     * turn is a member's turn of, or the one its work was handed over from. Empty
+     * for a turn with no such discussion; {@link GroupFacts#unreadable()} when
+     * there is one that cannot be read.
+     */
+    public Optional<GroupFacts> audience(IConversationMemory memory) {
+        return audience(DiscussionAudience.idOf(memory), memory);
+    }
+
+    /**
+     * As {@link #audience(IConversationMemory)}, for a discussion id the caller
+     * already resolved; {@code null} or blank is no discussion.
+     */
+    public Optional<GroupFacts> audience(String discussionId, IConversationMemory memory) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.of(group(discussionId, memory).orElse(GroupFacts.unreadable()));
+    }
+
+    /**
+     * Whether somebody other than the discussion's starter reads it: a HUMAN member
+     * who is not the starter, or a roster that cannot be read. What such a turn
+     * produces is not for the starter alone, so nothing that is the starter's own
+     * may go into it.
+     */
+    public static boolean sharedWithOtherHumans(GroupFacts group) {
+        return group != null && (group.rosterUnreadable() || (group.humanMemberIds() != null
+                && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId()))));
+    }
+
+    /**
+     * Whether what this turn produces is read by somebody other than the user of
+     * its conversation, as the turn recorded it when it started
+     * ({@link DiscussionAudience#markedShared}); a turn that recorded nothing is
+     * judged now ({@link #sharedNow}). What a turn is <em>offered</em> is decided
+     * by this.
+     *
+     * @param environment
+     *            {@code null} when none is wired: a turn with a discussion then
+     *            counts as shared
+     */
+    public static boolean sharedAtStart(TeamLibraryEnvironment environment, IConversationMemory memory) {
+        Boolean marked = DiscussionAudience.markedShared(memory);
+        return marked != null ? marked : sharedNow(environment, memory);
+    }
+
+    /**
+     * As {@link #sharedAtStart}, read from the discussion as it is now: a person
+     * can join while a turn runs, so whatever acts on somebody's own data asks this
+     * when it runs.
+     */
+    public static boolean sharedNow(TeamLibraryEnvironment environment, IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return false;
+        }
+        return environment == null || environment.audience(discussionId, memory).map(TeamLibraryEnvironment::sharedWithOtherHumans).orElse(true);
+    }
+
+    /**
+     * The ids of the discussion {@code discussionId} and of every discussion it was
+     * started from, as far as they can be read ({@link #MAX_ORIGIN_HOPS} at most).
+     * Empty for {@code null} or blank.
+     */
+    public Set<String> discussionChain(String discussionId) {
+        Set<String> chain = new LinkedHashSet<>();
+        String id = discussionId;
+        while (id != null && !id.isBlank() && chain.size() <= MAX_ORIGIN_HOPS && chain.add(id)) {
+            String next = null;
+            try {
+                GroupConversation discussion = groupConversations != null && groupConversations.isResolvable()
+                        ? groupConversations.get().read(id)
+                        : null;
+                next = discussion == null ? null : discussion.getOriginGroupConversationId();
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read a discussion of the chain: %s", e.getClass().getSimpleName());
+            }
+            id = next;
+        }
+        return chain;
+    }
+
+    /**
+     * Whether somebody other than its starter reads the discussion
+     * {@code discussionId}; one that cannot be read counts as shared, {@code null}
+     * or blank is no discussion.
+     */
+    public boolean isShared(String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return false;
+        }
+        return group(discussionId).map(TeamLibraryEnvironment::sharedWithOtherHumans).orElse(true);
+    }
+
+    /**
+     * As {@link #isShared(String)}, for a caller that may have no environment to
+     * ask: a discussion then counts as shared.
+     */
+    public static boolean isShared(Instance<TeamLibraryEnvironment> environment, String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return false;
+        }
+        return environment == null || !environment.isResolvable() || environment.get().isShared(discussionId);
+    }
+
+    /**
+     * Whether a credential that is a person's own (a linked account, a credential
+     * or token that came with their request) must not be used for this turn: it
+     * answers into a discussion other people take part in, so what others wrote
+     * steers the call and they read its result. True when the turn recorded that at
+     * its start, and when it is so now, since a person can join while the turn
+     * runs. Never for a turn with no discussion.
+     */
+    public static boolean refusesPersonalCredentials(Instance<TeamLibraryEnvironment> environment, ResolutionPrincipal principal) {
+        return principal != null && (principal.sharedDiscussion() || isShared(environment, principal.discussionId()));
+    }
+
+    /**
      * Whether {@code memberConversationId} is a member's conversation in a standing
      * team's run that is going on now. Such a conversation has no library user,
      * whoever its stored user is and however they were verified: it may only be
@@ -180,15 +302,63 @@ public class TeamLibraryEnvironment {
     }
 
     /**
-     * Every HUMAN member of the discussion: those its group configuration declares
-     * (the principal ids in {@code agentId}), as it is stored now and as the
-     * running discussion was started with, those recruited into it at runtime, and
-     * those recorded as having been asked for a turn. A configuration that cannot
-     * be read marks the roster unreadable: the discussion is then treated as having
-     * a member outside the team.
+     * How many discussions up the roster follows
+     * {@code GroupConversation#getOriginGroupConversationId()}. Discussions nest
+     * and delegate only a few levels deep; a longer chain, or one that returns to
+     * itself, is not followed and makes the roster unreadable.
+     */
+    static final int MAX_ORIGIN_HOPS = 8;
+
+    /**
+     * Every HUMAN who reads what the discussion produces: its own HUMAN members —
+     * those its group configuration declares (the principal ids in
+     * {@code agentId}), as it is stored now and as the running discussion was
+     * started with, those recruited into it at runtime, and those recorded as
+     * having been asked for a turn — and, for a discussion started from another one
+     * (a nested sub-group, a delegation), the same of every discussion up that
+     * chain together with its starter, since the result goes back there. A
+     * configuration or a discussion up the chain that cannot be read marks the
+     * roster unreadable: the discussion is then treated as having a member outside
+     * the team.
      */
     private Roster roster(String groupConversationId, GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
+        boolean unreadable = addHumansOf(humans, groupConversationId, discussion);
+        Set<String> seen = new LinkedHashSet<>();
+        seen.add(groupConversationId);
+        String originId = discussion.getOriginGroupConversationId();
+        for (int hop = 0; originId != null; hop++) {
+            if (hop >= MAX_ORIGIN_HOPS || !seen.add(originId)) {
+                unreadable = true;
+                break;
+            }
+            GroupConversation origin = null;
+            try {
+                origin = groupConversations.get().read(originId);
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read the discussion a discussion was started from: %s", e.getClass().getSimpleName());
+            }
+            if (origin == null) {
+                unreadable = true;
+                break;
+            }
+            unreadable |= addHumansOf(humans, originId, origin);
+            // Its starter reads its transcript: somebody else than this discussion's
+            // starter is one more reader.
+            if (origin.getUserId() != null && !origin.getUserId().isBlank()) {
+                humans.add(origin.getUserId());
+            }
+            originId = origin.getOriginGroupConversationId();
+        }
+        return new Roster(new ArrayList<>(humans), unreadable);
+    }
+
+    /**
+     * Adds the HUMAN members of one discussion to {@code humans}.
+     *
+     * @return whether its group configuration could not be read
+     */
+    private boolean addHumansOf(Set<String> humans, String groupConversationId, GroupConversation discussion) {
         boolean unreadable = false;
         try {
             AgentGroupConfiguration config = null;
@@ -217,7 +387,7 @@ public class TeamLibraryEnvironment {
                 }
             });
         }
-        return new Roster(new ArrayList<>(humans), unreadable);
+        return unreadable;
     }
 
     private static void addJoined(Set<String> humans, GroupConversation discussion) {

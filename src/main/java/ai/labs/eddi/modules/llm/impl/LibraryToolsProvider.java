@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.attachments.ConversationListing;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
@@ -55,6 +56,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -438,6 +440,15 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (agentId == null || agentId.isBlank() || conversationId == null || conversationId.isBlank() || !library.available()) {
             return;
         }
+        // A turn that answers into a discussion somebody other than its user reads (a
+        // member's turn, or work handed over from one) gets none of the user's own
+        // library: what it lists or opens ends up in front of the other people. Nor a
+        // team's, which such a discussion is outside of anyway. The tools ask again
+        // when they run, for a person who joins while the turn does.
+        if (TeamLibraryEnvironment.sharedAtStart(teamEnvironment, memory)) {
+            return;
+        }
+        BooleanSupplier sharedNow = () -> TeamLibraryEnvironment.sharedNow(teamEnvironment, memory);
         Caller caller = new Caller(user.get(), agentId, conversationId);
         // Computed here, on the turn's thread, like the memory tool's: a memory card
         // the
@@ -446,25 +457,29 @@ class LibraryToolsProvider implements ToolSourceProvider {
         TurnCounter changes = TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES);
         int maxChanges = effectiveSettings.libraryMaxChangesPerTurn();
         Memberships members = memberships(config, memory);
-        Supplier<TeamLibraryTurn> decideTeams = teamTurns(config, effectiveSettings, memory, groupConversationId, members.current());
+        // The discussion whose participants read this turn's answer: the one it is a
+        // member's turn of, or the one its work was handed over from (an agent a member
+        // conversed with, a sub-agent). Team documents are judged by that roster.
+        String audienceId = groupConversationId != null && !groupConversationId.isBlank() ? groupConversationId : DiscussionAudience.idOf(memory);
+        Supplier<TeamLibraryTurn> decideTeams = teamTurns(config, effectiveSettings, memory, audienceId, members.current());
         TeamLibraryTurn teams = decideTeams.get();
         // A discussion's roster can change while the turn runs (a HUMAN member joins),
         // so
         // its listing and opening ask again; a 1:1 turn's facts are its own token's.
-        Supplier<TeamLibraryTurn> readTeams = groupConversationId != null && !groupConversationId.isBlank() ? decideTeams : () -> teams;
+        Supplier<TeamLibraryTurn> readTeams = audienceId != null && !audienceId.isBlank() ? decideTeams : () -> teams;
         tools.add(new LibraryTools(memory, attachmentStore, library, caller, changes, maxChanges, TurnCounter.onStep(memory, LibraryTools.KEY_OPENS),
-                effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard(), origin, readTeams));
+                effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard(), origin, readTeams).refuseWhen(sharedNow));
         if (config.promote() == EffectiveDocumentsConfig.Promote.TOOL) {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
             if (!offered.isEmpty()) {
                 tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard(),
-                        origin, effectiveSettings.libraryRetentionFor(config.retentionDays())));
+                        origin, effectiveSettings.libraryRetentionFor(config.retentionDays())).refuseWhen(sharedNow));
             }
             // The add stays offered on a resume, so that the approved call finds its tool
             // and is told why; the tool itself needs the current membership.
             TeamLibraryTurn adding = members.offered().equals(members.current())
                     ? teams
-                    : teamTurns(config, effectiveSettings, memory, groupConversationId, members.offered()).get();
+                    : teamTurns(config, effectiveSettings, memory, audienceId, members.offered()).get();
             notMemberOf = members.missing();
             if (!adding.addable().isEmpty()) {
                 tools.add(new LibraryTeamAddTool(memory, attachmentStore, library, caller, adding, changes, maxChanges,
@@ -512,6 +527,12 @@ class LibraryToolsProvider implements ToolSourceProvider {
      * {@link TeamLibraryTurn#none()} without a team environment, with team
      * libraries off, or when the agent names no team and is filed in none. A group
      * turn's discussion is read on every call.
+     *
+     * @param groupConversationId
+     *            the discussion whose participants read the turn's answer
+     *            ({@code DiscussionAudience}): the one the turn is a member's turn
+     *            of, or the one its work was handed over from; {@code null} for a
+     *            conversation only its user reads
      */
     private Supplier<TeamLibraryTurn> teamTurns(EffectiveDocumentsConfig.Library config, DocumentSettings effectiveSettings,
                                                 IConversationMemory memory, String groupConversationId, List<String> memberSpaceIds) {

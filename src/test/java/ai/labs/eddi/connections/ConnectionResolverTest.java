@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.connections;
 
+import jakarta.enterprise.inject.Instance;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
@@ -89,6 +91,20 @@ class ConnectionResolverTest {
             return new SecretResolver.BoundValue(
                     i.<String>getArgument(0).replace("${vault:jira-token}", "live-token").replace("${vault:jira-password}", "hunter2"), "binding");
         });
+    }
+
+    @SuppressWarnings("unchecked")
+    private ConnectionResolver resolverReading(Boolean sharedNow) {
+        var resolver = resolver(true);
+        if (sharedNow != null) {
+            var environment = mock(TeamLibraryEnvironment.class);
+            when(environment.isShared("gc-1")).thenReturn(sharedNow);
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(environment);
+            resolver.teamLibraryEnvironment = instance;
+        }
+        return resolver;
     }
 
     @AfterEach
@@ -209,6 +225,56 @@ class ConnectionResolverTest {
 
             assertEquals("x-api-key", credential.headerName());
             assertEquals("key-id:secret", credential.headerValue());
+        }
+
+        private String refusalInTheDiscussion(ConnectionResolver resolver) {
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver.resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+            assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
+            assertFalse(error.getMessage().contains("key-id"), error.getMessage());
+            return error.getMessage();
+        }
+
+        @Test
+        @DisplayName("not sent in a discussion other people take part in, whether that was so at the start of the turn or only now")
+        void refusesInADiscussionOtherPeopleTakePartIn() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var alice = new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", true));
+            String message = refusalInTheDiscussion(resolverReading(false));
+            assertTrue(message.contains("other people take part in this discussion"), message);
+            assertTrue(message.contains("private chat") && message.contains("service account"), "says what to do instead: " + message);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", false));
+            refusalInTheDiscussion(resolverReading(true));
+            refusalInTheDiscussion(resolverReading(null));
+        }
+
+        @Test
+        @DisplayName("the refusal comes before the one about a missing header, which attaching a header would not cure")
+        void sharedDiscussionIsNamedBeforeAMissingHeader() {
+            register(acmeConnection());
+            callerSupplies(Map.of());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", true));
+
+            assertFalse(refusalInTheDiscussion(resolverReading(true)).contains("resume"));
+        }
+
+        @Test
+        @DisplayName("still sent in a discussion only its starter reads, and in a conversation outside any discussion")
+        void sentWithOnlyTheStarter() {
+            register(acmeConnection());
+            callerSupplies(Map.of("acme", "key-id:secret"));
+            var alice = new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED);
+
+            resolutionPrincipalContext.bind(alice.inDiscussion("gc-1", false));
+            assertEquals("key-id:secret", resolverReading(false)
+                    .resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
+            resolutionPrincipalContext.bind(alice);
+            assertEquals("key-id:secret", resolverReading(null)
+                    .resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
         }
 
         @Test
@@ -655,6 +721,50 @@ class ConnectionResolverTest {
 
             assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
             assertFalse(error.getMessage().contains("__service__"), "falling back to the service grant is the failure mode, not the fix");
+        }
+
+        @Test
+        @DisplayName("a turn that answers into a discussion other people take part in is not handed the user's own account")
+        void refusesInADiscussionOtherPeopleTakePartIn() {
+            // The verified owner's turn, but what it does is steered by, and shown to,
+            // the other people in the discussion.
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inSharedDiscussion());
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver(true).resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, error.getReason());
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            assertTrue(error.getMessage().contains("private chat"), "says what to do instead");
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("the discussion is read again when the credential is released: a person who joined during the turn is seen")
+        void refusesWhenSomebodyJoinedWhileTheTurnRan() {
+            register(perUserConnection());
+            // The turn recorded "only the starter" when it began.
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+
+            var error = assertThrows(ConnectionException.class, () -> resolverReading(true).resolve("${connection:drive}", ALLOWED_TARGET,
+                    "alice", SecretAccess.outsideAgentGrants("test")));
+
+            assertTrue(error.getMessage().contains("other people take part in this discussion"), error.getMessage());
+            verify(accessTokenSupplier, never()).accessToken(any(), any());
+        }
+
+        @Test
+        @DisplayName("a discussion whose only human is still its starter keeps the linked account; one nobody can read does not")
+        void resolvesInADiscussionOnlyTheStarterReads() {
+            register(perUserConnection());
+            resolutionPrincipalContext.bind(new ResolutionPrincipal("alice", ResolutionPrincipal.Provenance.VERIFIED).inDiscussion("gc-1", false));
+            when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
+
+            assertEquals("Bearer ya29.token", resolverReading(false)
+                    .resolve("${connection:drive}", ALLOWED_TARGET, "alice", SecretAccess.outsideAgentGrants("test")).headerValue());
+            assertThrows(ConnectionException.class, () -> resolverReading(null).resolve("${connection:drive}", ALLOWED_TARGET, "alice",
+                    SecretAccess.outsideAgentGrants("test")), "no environment to read the roster through");
         }
 
         @Test

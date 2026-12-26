@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.internal.GroupConversationService;
@@ -87,5 +90,59 @@ class AgentOrchestratorGroupLauncherTest {
         assertEquals(TurnOrigin.EMAIL, originOnWorker.get());
         verify(service).discussDelegated(eq(GROUP), eq("summarize"), eq("user-1"), eq(2), eq(listener), eq(files), eq(SOURCE), eq(-1), eq(-1));
         assertEquals(4, launcher.maxDepth());
+    }
+
+    @Test
+    @DisplayName("a discussion launched by a call somebody else approved binds no caller and no approver")
+    void discussionLaunchedUnderForeignApproverBindsNoCallerAndNoApprover() throws Exception {
+        var context = new CallerIdentityContext(null, null);
+        var approver = new CallerIdentity("approver-token", "approver", "https://eddi.example:443");
+        var service = mock(GroupConversationService.class);
+        AtomicReference<CallerIdentity[]> seen = new AtomicReference<>();
+        when(service.discussDelegated(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyString(), anyInt(), anyInt()))
+                .thenAnswer(inv -> {
+                    seen.set(new CallerIdentity[]{context.current(), context.approver(), context.callerForStartedTurn()});
+                    return new GroupConversation();
+                });
+        GroupDiscussionLauncher launcher = AgentOrchestrator.groupDiscussionLauncher(instance(service, true), context);
+
+        Callable<GroupConversation> work = context.withIdentity(null, context.withApprover(approver,
+                () -> context.callAsApprover(() -> launcher.prepare(GROUP, "summarize", "user-1", 2, null, List.of(), SOURCE)))).call();
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return work.call();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }).get();
+
+        assertArrayEquals(new CallerIdentity[]{null, null, null}, seen.get());
+    }
+
+    @Test
+    @DisplayName("a discussion launched by the owner's own call runs as the owner")
+    void discussionLaunchedByTheOwnerRunsAsTheOwner() throws Exception {
+        var context = new CallerIdentityContext(null, null);
+        var owner = new CallerIdentity("owner-token", "owner", "https://eddi.example:443");
+        var service = mock(GroupConversationService.class);
+        AtomicReference<CallerIdentity> seen = new AtomicReference<>();
+        when(service.discussDelegated(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyString(), anyInt(), anyInt()))
+                .thenAnswer(inv -> {
+                    seen.set(context.callerForStartedTurn());
+                    return new GroupConversation();
+                });
+        GroupDiscussionLauncher launcher = AgentOrchestrator.groupDiscussionLauncher(instance(service, true), context);
+
+        Callable<GroupConversation> work = context
+                .withIdentity(owner, () -> launcher.prepare(GROUP, "summarize", "user-1", 2, null, List.of(), SOURCE)).call();
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return work.call();
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }).get();
+
+        assertEquals(owner, seen.get());
     }
 }

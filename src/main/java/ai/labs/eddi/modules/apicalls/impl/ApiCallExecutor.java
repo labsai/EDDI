@@ -1068,6 +1068,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
             var headers = withCallerReferencesUnresolved(
                     requestMap.get(IRequest.KEY_HEADERS) instanceof Map<?, ?> h ? (Map<String, ?>) h : Map.<String, Object>of(),
                     built.callerResolvedHeaders());
+            // Not part of what an approval is pinned to: the engine adds this header only
+            // while somebody other than the owner approved, which is known at the resume
+            // and not when the call was previewed. With it in the fingerprint, exactly
+            // those approvals were refused as "the request changed". It still goes out
+            // on the wire, and a configured header of that name is never sent at all.
+            headers.keySet().removeIf(name -> CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER.equalsIgnoreCase(name));
             var queryParams = normalizeQueryParams(requestMap.get(IRequest.KEY_QUERY_PARAMS));
             built.callerResolvedQueryParams().forEach((name, unresolved) -> {
                 if (queryParams.containsKey(name)) {
@@ -1446,6 +1452,19 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (request != null && origin != null) {
             request.setHttpHeader(TurnOrigin.HEADER, origin);
             request.setHttpHeader(TurnOrigin.APPROVED_HEADER, String.valueOf(approved));
+        }
+        applyStartedTurnsCallerless(request);
+    }
+
+    /**
+     * Sets {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} on
+     * {@code request} while an approver is bound to this thread: an EDDI the
+     * request reaches then starts turns with no caller, whatever token the request
+     * carries.
+     */
+    static void applyStartedTurnsCallerless(IRequest request) {
+        if (request != null && CallerIdentityContext.approverBoundHere()) {
+            request.setHttpHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
         }
     }
 
@@ -2048,6 +2067,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
         boolean headerCarriesCredential = false;
         boolean callerTokenReleased = false;
         for (String headerName : headers.keySet()) {
+            if (CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER.equalsIgnoreCase(headerName)) {
+                // The engine's own header (applyStartedTurnsCallerless): a configured
+                // one of that name is never sent, so nothing a config writes under it
+                // reaches the target, and an approval's pin has nothing of it to bind.
+                continue;
+            }
             String headerValue = prePostUtils.templateValues(headers.get(headerName), templateDataObjects);
             // Resolve global variable references, then vault references in headers
             headerValue = resolveGuardedVariables(headers.get(headerName), headerValue, "header '" + headerName + "'", templateDataObjects,

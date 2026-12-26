@@ -388,7 +388,25 @@ public class AttachmentShareService {
      */
     public ShareResult share(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
                              String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties) {
-        return run(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, true);
+        return share(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, List.of());
+    }
+
+    /**
+     * {@link #share(String, ConversationListing, List, String, ShareReason, SharePolicy, ShareParties)}
+     * for the second attempt of one call, whose first target was granted files and
+     * then did not take them. A grant cannot be withdrawn, so without this the
+     * first attempt could use up the allowance the second one needs.
+     *
+     * @param grantedBefore
+     *            storage references of the files the same call has already granted,
+     *            one entry per grant. Each entry lets that file be granted once
+     *            more although {@code maxSharesPerTurn} is reached. Every other
+     *            check applies, and the grant is counted like any other
+     */
+    public ShareResult share(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
+                             String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties,
+                             List<String> grantedBefore) {
+        return run(sourceConversationId, listing, selectors, targetConversationId, reason, policy, parties, true, grantedBefore);
     }
 
     /**
@@ -410,7 +428,7 @@ public class AttachmentShareService {
      */
     public ShareResult vet(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
                            ShareReason reason, SharePolicy policy) {
-        return run(sourceConversationId, listing, selectors, null, reason, policy, ShareParties.UNKNOWN, false);
+        return run(sourceConversationId, listing, selectors, null, reason, policy, ShareParties.UNKNOWN, false, List.of());
     }
 
     /**
@@ -443,7 +461,8 @@ public class AttachmentShareService {
     }
 
     private ShareResult run(String sourceConversationId, ConversationListing listing, List<AttachmentSelector> selectors,
-                            String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties, boolean grant) {
+                            String targetConversationId, ShareReason reason, SharePolicy policy, ShareParties parties, boolean grant,
+                            List<String> grantedBefore) {
         List<ShareResult.Shared> shared = new ArrayList<>();
         List<ShareResult.Refused> refused = new ArrayList<>();
         if (selectors == null || selectors.isEmpty()) {
@@ -464,6 +483,7 @@ public class AttachmentShareService {
         }
         int sharedByThisCall = 0;
         int partsTried = 0;
+        List<String> regrantable = new ArrayList<>(grantedBefore);
         Set<AttachmentSelector> seen = new HashSet<>();
         for (AttachmentSelector selector : selectors) {
             if (selector != null && !seen.add(selector)) {
@@ -519,7 +539,8 @@ public class AttachmentShareService {
             // Check now, count after the grant: safe because the tool calls of a turn
             // run one at a time (TurnCounter), so nothing races the slot in between.
             // A vetting call counts nothing yet, so its own admitted files count here.
-            if (policy.sharesThisTurn().get() + (grant ? 0 : sharedByThisCall) >= policy.maxSharesPerTurn()) {
+            if (policy.sharesThisTurn().get() + (grant ? 0 : sharedByThisCall) >= policy.maxSharesPerTurn()
+                    && !regrantable.contains(e.selector().storageRef())) {
                 refuse(refused, name, Refusal.SHARES_PER_TURN);
                 continue;
             }
@@ -584,6 +605,8 @@ public class AttachmentShareService {
             }
             sharedByThisCall++;
             policy.sharesThisTurn().increment();
+            // Used up by any grant of the file, also one the allowance still covered.
+            regrantable.remove(effective.storageRef());
             shared.add(new ShareResult.Shared(effective, e.displayName(), e.mimeType(), e.sizeBytes()));
             if (meterRegistry != null) {
                 meterRegistry.counter(SHARED_METER, "path", reason.tag()).increment();

@@ -684,7 +684,7 @@ eddi_runtime_executor_max_threads           # Worker pool size (quarkus.thread-p
 eddi_turn_rejected_total                    # Turns refused before they were queued; tag: reason (in_flight_limit|conversation_queue = 503 capacity_exceeded, caller_timed_out = 408)
 eddi_turn_skipped_total                     # Queued turns dropped unrun; tag: reason (caller_timed_out)
 eddi_turn_not_stored_total                  # Turns that ran but are not (verifiably) stored; tag: reason (conversation_too_large|data_rejected|conflict|fenced|conversation_ended|store_failure|outcome_unknown)
-eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer)
+eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer|skipped_shared_discussion)
 eddi_conversation_max_in_flight_turns       # The node's resolved eddi.conversation.max-in-flight-turns (gauge; heap-derived with auto)
 eddi_datastore_pool_wait_seconds            # Wait for a pooled MongoDB connection, per checkout (timer; PostgreSQL: agroal_blocking_time_*)
 eddi_datastore_pool_wait_timeouts_total     # Checkouts that gave up waiting for a connection
@@ -764,7 +764,10 @@ up, which can fail again while the long-term store is unavailable);
 `outcome="skipped_newer"` counts make-up writes left out because the stored entry is
 newer (another conversation wrote it, possibly between the make-up write's read of the
 entry and its conditional write), already holds the same value, or was removed after
-that read.
+that read. `outcome="skipped_shared_discussion"` counts `longTerm` properties that were
+not written because the turn answered into a group discussion other people take part in
+and the property was not shared with the group
+([group-conversations.md](group-conversations.md#discussions-other-people-take-part-in)).
 
 ### Pipeline Metrics
 
