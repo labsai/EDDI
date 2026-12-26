@@ -88,6 +88,8 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
     // Leaving a stored host out counts as narrowing the list and needs its tick.
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByTestId("grant-hosts-left-out")).toHaveTextContent(/could not be read/);
+    expect(within(dialog).queryByTestId("grant-hosts-any-chosen")).not.toBeInTheDocument();
     await userEvent.click(await within(dialog).findByRole("checkbox"));
     await userEvent.click(within(dialog).getByRole("button", { name: /save/i }));
 
@@ -99,6 +101,47 @@ describe("SecretsPage — a secret whose access needs review", () => {
         expectedAllowedHosts: ["api.example.com", null],
       }),
     );
+  });
+
+  it("does not lift the destination restriction when no stored host could be read, unless that is chosen", async () => {
+    let saved: unknown = null;
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([secret("old-key", { grantUnverified: true, allowedAgents: ["agent-a"], allowedHosts: [null] })]),
+      ),
+      http.put("*/secretstore/secrets/default/old-key/grant", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return HttpResponse.json({ agentsLosingAccess: [], complete: true });
+        }
+        saved = await request.json();
+        return HttpResponse.json(secret("old-key"));
+      }),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
+    const dialog = await screen.findByRole("dialog");
+    const save = within(dialog).getByRole("button", { name: /save/i });
+    const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
+    expect(choice).not.toBeChecked();
+    expect(save).toBeDisabled();
+
+    await userEvent.click(choice);
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+
+    await waitFor(() => expect(saved).toMatchObject({ allowedHosts: [], expectedAllowedHosts: [null] }));
+  });
+
+  it("asks for no choice when the stored destinations are readable", async () => {
+    server.use(
+      http.get("*/secretstore/secrets/default", () => HttpResponse.json([secret("open-key", { allowedHosts: [] })])),
+    );
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-open-key"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByTestId("grant-hosts-left-out")).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId("grant-hosts-any-chosen")).not.toBeInTheDocument();
   });
 
   it("does not confirm when the access changed since the row was loaded, and shows the new state", async () => {
