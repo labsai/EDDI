@@ -661,9 +661,9 @@ public class ToolExecutionService {
         ConnectionException notPermitted = causeOfType(failure, ConnectionException.class);
         if (notPermitted != null && notPermitted.getReason() == ConnectionException.Reason.NOT_PERMITTED) {
             // A connection that was deliberately not used (a person's own account in an
-            // agent nobody approved). Its message is one plain sentence written for the
-            // person, with no setting or internal name in it, and it says who can change
-            // that — "the tool failed (reference …)" would send them looking for a fault.
+            // agent nobody approved). Its message is written for the person: it names the
+            // connection but no setting, and it says who can change that — "the tool failed
+            // (reference …)" would send them looking for a fault.
             LOGGER.debugf("Tool '%s' was refused a connection (%dms): %s", sanitize(toolName), executionTime,
                     sanitize(notPermitted.getMessage()));
             return "Error: " + capped(sanitize(notPermitted.getMessage()));

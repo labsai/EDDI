@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.attachments.ClearedFiles;
 import ai.labs.eddi.engine.attachments.EgressGate;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
@@ -222,6 +223,26 @@ class A2AOutboundFilesTest {
             assertFalse(result.sent());
             assertTrue(result.text().contains("its credential cannot be used for this agent"), result.text());
             assertFalse(result.text().contains("peer-key"), result.text());
+            verify(http, never()).send(any(), any());
+        }
+
+        @Test
+        @DisplayName("an account that is not used on purpose is answered with the sentence written for the person, and nothing is sent")
+        void accountNotUsedOnPurpose() throws Exception {
+            var secrets = mock(SecretResolver.class);
+            when(secrets.resolveValue(any(), any())).thenThrow(new ConnectionException(ConnectionException.Reason.NOT_PERMITTED,
+                    "The connection 'mail' is not used for this agent. Its owner can allow it."));
+            var variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue(any())).thenAnswer(inv -> inv.getArgument(0));
+            var config = new A2AAgentConfig();
+            config.setApiKey("${vault:peer-key}");
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), config);
+
+            A2AToolProviderManager.FileCallResult result = new A2AToolProviderManager(variables, secrets, false, 1024, 32_768, 524_288L,
+                    null, http).executeWithFiles(peer, "x", List.of(file()));
+
+            assertFalse(result.sent());
+            assertEquals("Error: The connection 'mail' is not used for this agent. Its owner can allow it.", result.text());
             verify(http, never()).send(any(), any());
         }
 
