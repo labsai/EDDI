@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 /**
  * The {@code <style>}-block half of the mail hidden-content pass: elements a
@@ -177,22 +178,31 @@ final class HiddenStylesheetRules {
         }
     }
 
+    /**
+     * What a hiding rule matches, and which
+     * {@linkplain HiddenContentFilter#DISPLAY_KINDS kinds} of element it hides: a
+     * vertical margin, for one, does not move an inline element.
+     */
+    record Rule(Compound compound, Set<String> displayKinds) {
+    }
+
     /** Hiding rules indexed by the most specific thing they name. */
     static final class Index {
-        final Map<String, List<Compound>> byId = new HashMap<>();
-        final Map<String, List<Compound>> byClass = new HashMap<>();
-        final Map<String, List<Compound>> byTag = new HashMap<>();
-        final List<Compound> universal = new ArrayList<>();
+        final Map<String, List<Rule>> byId = new HashMap<>();
+        final Map<String, List<Rule>> byClass = new HashMap<>();
+        final Map<String, List<Rule>> byTag = new HashMap<>();
+        final List<Rule> universal = new ArrayList<>();
 
-        void add(Compound compound) {
+        void add(Rule rule) {
+            Compound compound = rule.compound();
             if (compound.id() != null) {
-                byId.computeIfAbsent(compound.id(), k -> new ArrayList<>()).add(compound);
+                byId.computeIfAbsent(compound.id(), k -> new ArrayList<>()).add(rule);
             } else if (!compound.classes().isEmpty()) {
-                byClass.computeIfAbsent(compound.classes().iterator().next(), k -> new ArrayList<>()).add(compound);
+                byClass.computeIfAbsent(compound.classes().iterator().next(), k -> new ArrayList<>()).add(rule);
             } else if (compound.tag() != null) {
-                byTag.computeIfAbsent(compound.tag(), k -> new ArrayList<>()).add(compound);
+                byTag.computeIfAbsent(compound.tag(), k -> new ArrayList<>()).add(rule);
             } else {
-                universal.add(compound);
+                universal.add(rule);
             }
         }
 
@@ -201,7 +211,7 @@ final class HiddenStylesheetRules {
         }
 
         boolean hides(Element element, Position position) {
-            List<List<Compound>> candidates = new ArrayList<>();
+            List<List<Rule>> candidates = new ArrayList<>();
             int count = 0;
             Set<String> ownClasses = new HashSet<>();
             for (String name : element.classNames()) {
@@ -222,9 +232,18 @@ final class HiddenStylesheetRules {
             if (count > MAX_CANDIDATES) {
                 return true;
             }
-            for (List<Compound> list : candidates) {
-                for (Compound compound : list) {
-                    if (compound.matches(element, ownClasses, position)) {
+            // Read once per element, and only when a matching rule asks for it.
+            String kind = null;
+            for (List<Rule> list : candidates) {
+                for (Rule rule : list) {
+                    if (!rule.compound().matches(element, ownClasses, position)) {
+                        continue;
+                    }
+                    if (rule.displayKinds().containsAll(HiddenContentFilter.DISPLAY_KINDS)) {
+                        return true;
+                    }
+                    kind = kind == null ? HiddenContentFilter.displayKind(element) : kind;
+                    if (rule.displayKinds().contains(kind)) {
                         return true;
                     }
                 }
@@ -232,7 +251,7 @@ final class HiddenStylesheetRules {
             return false;
         }
 
-        private static int collect(List<Compound> list, List<List<Compound>> into) {
+        private static int collect(List<Rule> list, List<List<Rule>> into) {
             if (list == null || list.isEmpty()) {
                 return 0;
             }
@@ -556,11 +575,12 @@ final class HiddenStylesheetRules {
         String body = css.substring(i + 1, Math.max(i + 1, close - 1));
         // declarations() removes the comments itself, outside strings.
         Map<String, String> declarations = HiddenContentFilter.declarations(body);
-        if (hides(declarations)) {
+        Set<String> hidden = hiddenKinds(declarations);
+        if (!hidden.isEmpty()) {
             for (String selector : splitTopLevel(selectors.toString())) {
                 Compound compound = rightmostCompound(selector);
                 if (compound != null) {
-                    index.add(compound);
+                    index.add(new Rule(compound, hidden));
                 }
             }
         }
@@ -568,18 +588,26 @@ final class HiddenStylesheetRules {
     }
 
     /**
-     * Whether a rule hides what it matches. The ways other than {@code display},
+     * Which kinds of element a rule hides. The ways other than {@code display},
      * {@code visibility} and {@code mso-hide} are often only where an animation
      * starts, so they do not count beside one. A zero font size is left alone: it
      * is common on wrappers whose children set their own.
      */
-    private static boolean hides(Map<String, String> declarations) {
+    private static Set<String> hiddenKinds(Map<String, String> declarations) {
         if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
                 || "all".equals(declarations.get("mso-hide"))) {
-            return true;
+            return HiddenContentFilter.DISPLAY_KINDS;
         }
-        return !declarations.containsKey("animation") && !declarations.containsKey("animation-name")
-                && !declarations.containsKey("transition") && HiddenContentFilter.hidesElement(declarations);
+        if (declarations.containsKey("animation") || declarations.containsKey("animation-name") || declarations.containsKey("transition")) {
+            return Set.of();
+        }
+        if (declarations.containsKey("display")) {
+            return HiddenContentFilter.hidesElement(declarations) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
+        }
+        return HiddenContentFilter.DISPLAY_KINDS.stream().filter(kind -> {
+            declarations.put("display", kind);
+            return HiddenContentFilter.hidesElement(declarations);
+        }).collect(Collectors.toSet());
     }
 
     private static String stripComments(String css) {

@@ -16,6 +16,7 @@ import org.jsoup.select.NodeVisitor;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,8 +27,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Removes HTML content a reader never sees, so it never reaches a model.
@@ -315,6 +318,19 @@ public final class HiddenContentFilter {
     /** Elements jsoup calls blocks and browsers show inline. */
     private static final Set<String> INLINE_BLOCKS = Set.of("ins", "del", "s");
 
+    /**
+     * The kinds of {@code display} that {@link #hidesElement} tells apart: with a
+     * box, inline, and what is neither.
+     */
+    static final Set<String> DISPLAY_KINDS = Set.of("block", "inline", "table-cell");
+
+    /** The kind of {@code element} by its own {@code style} and its name. */
+    static String displayKind(Element element) {
+        Map<String, String> style = declarations(element.attr("style"));
+        style.putIfAbsent("display", defaultDisplay(element));
+        return hasBox(style) ? "block" : "inline".equals(style.get("display")) ? "inline" : "table-cell";
+    }
+
     private static final Set<String> TABLE_PARTS = Set.of("tr", "td", "th", "tbody", "thead", "tfoot");
 
     /** What an element is without a declared {@code display}, roughly. */
@@ -329,8 +345,7 @@ public final class HiddenContentFilter {
 
     /**
      * Whether an element has a box, which vertical margins and
-     * {@code content-visibility} need. A rule that names no {@code display} is
-     * taken to be about one that has.
+     * {@code content-visibility} need.
      */
     private static boolean hasBox(Map<String, String> style) {
         String position = style.get("position");
@@ -856,17 +871,13 @@ public final class HiddenContentFilter {
         if (!"text".equals(style.getOrDefault("background-clip", items(background).contains("text") ? "text" : "border-box"))) {
             return false;
         }
-        for (String item : items(style.getOrDefault("background-image", background))) {
-            if (isImage(item) && (!item.contains("-gradient(") || hasVisibleStop(item, behind))) {
-                return true;
-            }
-        }
-        return false;
+        return images(style.getOrDefault("background-image", background)).stream()
+                .anyMatch(image -> !image.contains("-gradient(") || hasVisibleStop(image, behind));
     }
 
     private static boolean hasVisibleStop(String gradient, Rgb behind) {
         boolean colours = false;
-        for (String stop : TOP_LEVEL_COMMA.split(gradient.substring(gradient.indexOf('(') + 1, gradient.length() - 1))) {
+        for (String stop : arguments(gradient)) {
             String candidate = items(cssTrim(stop)).get(0);
             Rgb colour = colour(candidate);
             boolean transparent = isTransparent(candidate);
@@ -879,8 +890,25 @@ public final class HiddenContentFilter {
         return !colours;
     }
 
-    /** A comma outside parentheses that nest no further. */
-    private static final Pattern TOP_LEVEL_COMMA = Pattern.compile(",(?![^(]*\\))");
+    /** The arguments of one function call, between its own commas. */
+    private static List<String> arguments(String call) {
+        return HiddenStylesheetRules.splitTopLevel(call.substring(call.indexOf('(') + 1, call.length() - 1));
+    }
+
+    /**
+     * Whether a layer of a background is a gradient with an argument missing, as in
+     * {@code linear-gradient()} and {@code linear-gradient(,red)}.
+     */
+    private static boolean holdsBrokenGradient(String value) {
+        return images(value).stream().filter(image -> image.contains("-gradient("))
+                .anyMatch(gradient -> arguments(gradient).stream().anyMatch(argument -> cssTrim(argument).isEmpty()));
+    }
+
+    /** The images in the layers of a background. */
+    private static List<String> images(String value) {
+        return HiddenStylesheetRules.splitTopLevel(value).stream().flatMap(layer -> items(cssTrim(layer)).stream())
+                .filter(HiddenContentFilter::isImage).toList();
+    }
 
     private static Rgb backgroundColour(Map<String, String> style) {
         String value = style.get("background-color");
@@ -1092,6 +1120,9 @@ public final class HiddenContentFilter {
                 for (String longhand : List.of("background-image", "background-clip")) {
                     if (isImportant || !important.contains(longhand)) {
                         result.remove(longhand);
+                    }
+                    if (isImportant && valid != null) {
+                        important.add(longhand);
                     }
                 }
             }
@@ -1383,7 +1414,8 @@ public final class HiddenContentFilter {
             case "clip-path" -> value.equals("none") ? Boolean.TRUE : validClipPath(value);
             case "filter" -> value.equals("none") ? Boolean.TRUE : validFilter(value);
             case "content-visibility" -> validKeyword(value, Set.of("visible", "auto", "hidden"));
-            case "background" -> validBackground(value);
+            case "background" -> holdsBrokenGradient(value) ? Boolean.FALSE : validBackground(value);
+            case "background-image" -> holdsBrokenGradient(value) ? Boolean.FALSE : null;
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
@@ -1409,7 +1441,10 @@ public final class HiddenContentFilter {
 
     private static final Set<String> RADIUS_KEYWORDS = Set.of("closest-side", "farthest-side", "closest-corner", "farthest-corner");
 
-    private static final Set<String> PLACES = Set.of("left", "right", "top", "bottom", "center");
+    /** A {@code <position>}, with a 0 for every length. */
+    private static final Pattern PLACE = Pattern
+            .compile("(?:left|center|right|0)(?: (?:top|center|bottom|0))?|(?:top|bottom)(?: (?:left|center|right))?"
+                    + "|center (?:left|right)|(?:left|right) 0 (?:top|bottom) 0|(?:top|bottom) 0 (?:left|right) 0");
 
     /**
      * {@code inset()} and {@code circle()} are judged; another shape, or one beside
@@ -1428,13 +1463,14 @@ public final class HiddenContentFilter {
         if (arguments.indexOf('(') >= 0) {
             return null;
         }
-        List<String> items = items(arguments);
+        List<String> items = items(SLASH.matcher(arguments).replaceAll(" / "));
         if (shape.equals("inset")) {
             int round = items.indexOf("round");
-            List<String> sides = round < 0 ? items : items.subList(0, round);
             List<String> radii = round < 0 ? List.of("0") : items.subList(round + 1, items.size());
-            return !sides.isEmpty() && sides.size() <= 4 && sides.stream().allMatch(HiddenContentFilter::isLength) && !radii.isEmpty()
-                    && radii.stream().allMatch(item -> item.equals("/") || isLength(item));
+            int slash = radii.indexOf("/");
+            return areSides(round < 0 ? items : items.subList(0, round), HiddenContentFilter::isLength)
+                    && areSides(slash < 0 ? radii : radii.subList(0, slash), HiddenContentFilter::isSize)
+                    && (slash < 0 || areSides(radii.subList(slash + 1, radii.size()), HiddenContentFilter::isSize));
         }
         if (!shape.equals("circle")) {
             return Boolean.FALSE;
@@ -1443,8 +1479,14 @@ public final class HiddenContentFilter {
         List<String> radius = at < 0 ? items : items.subList(0, at);
         List<String> place = at < 0 ? List.of("center") : items.subList(at + 1, items.size());
         return arguments.isEmpty() || radius.size() <= 1
-                && radius.stream().allMatch(item -> RADIUS_KEYWORDS.contains(item) || isLength(item) && !item.startsWith("-")) && !place.isEmpty()
-                && place.size() <= 4 && place.stream().allMatch(item -> PLACES.contains(item) || isLength(item));
+                && radius.stream().allMatch(item -> RADIUS_KEYWORDS.contains(item) || isSize(item))
+                && PLACE.matcher(place.stream().map(item -> isLength(item) ? "0" : item).collect(Collectors.joining(" "))).matches();
+    }
+
+    private static final Pattern SLASH = Pattern.compile(" ?/ ?");
+
+    private static boolean areSides(List<String> values, Predicate<String> valid) {
+        return !values.isEmpty() && values.size() <= 4 && values.stream().allMatch(valid);
     }
 
     /** A length with a unit, a percentage or zero, as CSS takes it everywhere. */
@@ -1453,10 +1495,40 @@ public final class HiddenContentFilter {
         return length != null && (!length.unit().isEmpty() || length.amount() == 0);
     }
 
+    /** The same, not negative. */
+    private static boolean isSize(String value) {
+        return isLength(value) && length(value).amount() >= 0;
+    }
+
     private static final Set<String> FILTER_FUNCTIONS = Set.of("blur", "brightness", "contrast", "drop-shadow", "grayscale", "hue-rotate",
             "invert", "opacity", "saturate", "sepia", "url", "var", "env", "attr");
 
-    /** A list of filter functions; only the argument of opacity() is judged. */
+    /**
+     * The argument of a filter function, {@code null} when it nests another
+     * function, is a reference or is fetched.
+     */
+    private static Boolean validFilterArgument(String name, String argument) {
+        if (argument.indexOf('(') >= 0 || Set.of("url", "var", "env", "attr").contains(name)) {
+            return null;
+        }
+        if (name.equals("drop-shadow")) {
+            // Two offsets, a radius and a colour, before or after them.
+            List<String> items = items(argument);
+            List<String> lengths = items.stream().filter(HiddenContentFilter::isLength).toList();
+            return lengths.size() >= 2 && lengths.size() <= 3 && lengths.stream().noneMatch(item -> item.endsWith("%"))
+                    && (lengths.size() < 3 || isSize(lengths.get(2))) && items.size() - lengths.size() <= 1
+                    && Collections.indexOfSubList(items, lengths) >= 0
+                    && items.stream().allMatch(item -> isLength(item) || Boolean.TRUE.equals(validColour(item)));
+        }
+        return argument.isEmpty() || switch (name) {
+            case "blur" -> isSize(argument) && !argument.endsWith("%");
+            // An angle; only zero goes without its unit.
+            case "hue-rotate" -> HUE.matcher(argument).matches() && (number(argument) == null || number(argument) == 0);
+            default -> OPACITY_VALUE.matcher(argument).matches() && number(argument) >= 0;
+        };
+    }
+
+    /** A list of filter functions. */
     private static Boolean validFilter(String value) {
         Boolean result = Boolean.TRUE;
         int i = 0;
@@ -1466,11 +1538,12 @@ public final class HiddenContentFilter {
             if (close < 0 || !FILTER_FUNCTIONS.contains(value.substring(i, open))) {
                 return Boolean.FALSE;
             }
-            String argument = cssTrim(value.substring(open + 1, close));
-            if (!value.substring(i, open).equals("opacity") || argument.indexOf('(') >= 0) {
-                result = null;
-            } else if (!argument.isEmpty() && (!OPACITY_VALUE.matcher(argument).matches() || argument.startsWith("-"))) {
+            Boolean valid = validFilterArgument(value.substring(i, open), cssTrim(value.substring(open + 1, close)));
+            if (Boolean.FALSE.equals(valid)) {
                 return Boolean.FALSE;
+            }
+            if (valid == null) {
+                result = null;
             }
             i = close + 1;
             if (i < value.length() && value.charAt(i) == ' ') {
