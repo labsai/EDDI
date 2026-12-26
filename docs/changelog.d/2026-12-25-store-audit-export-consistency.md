@@ -20,9 +20,9 @@
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
   and an agent that serves without a record is no longer counted by the other nodes once the database took no writes
   for more than 10 minutes, or once an earlier, recorded version of it is undeployed.
-- **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
 - **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
   to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
+- **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
   the deployment was already signing. It counts as tampering. The Manager explains it.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
   in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
@@ -30,9 +30,9 @@
   was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
   it ended is remembered until its temporary conversations are deleted, also when its server stops first (new field
   `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
-- **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
 - **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
   as `ABORTED` a few minutes later, also when its server did not restart.
+- **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
   and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
   Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
 - **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it
@@ -65,7 +65,10 @@
 - **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
   cannot save such a document until its credential is a reference.
 - **Give every node the same audit signing key.** An entry written by a node without it is reported as
-  `SIGNATURE_REMOVED`. The moment signing began is recorded at the first start of this release.
+  `SIGNATURE_REMOVED`, also when the whole deployment ran without its key for a time. The moment signing began is
+  recorded at the first start of this release.
+- **Keep the clocks of the servers in agreement**, well under 10 minutes apart. Otherwise the agent limit and the
+  spending ceiling can be exceeded, see [Tenant quotas](../tenant-quotas.md#clocks-of-the-servers).
 - **Repeat an erasure** that was done before this release if the person started test runs, proposed or decided
   spending changes, or used version 5.
 - PostgreSQL gets the table `tenant_agent_reservations` by itself.

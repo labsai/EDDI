@@ -26,9 +26,23 @@ tenant's per-tenant `enabled` flag. Nothing is enforced for a tenant until its r
 | `maxMonthlyCostUsd` | Dollar spend in the current calendar month | `-1` |
 | `enabled` | Whether enforcement is active for this tenant at all | — |
 
-Windows are **calendar-aligned, not sliding**. The daily counter resets at the start of the day in
-the store's clock, the per-minute counter at the start of the minute, and the cost counter at the
-start of the month.
+Windows are **calendar-aligned, not sliding**. The daily counter resets at midnight UTC, the
+per-minute counter at the start of the minute, and the cost counter at the start of the month in UTC.
+Each server decides this by its own clock, not by the database's: see
+[Clocks of the servers](#clocks-of-the-servers).
+
+## Clocks of the servers
+
+Keep the clocks of all servers in agreement, for example with NTP. The difference has to stay well under
+the 10 minutes that a reserved place of an agent and a cost reservation last
+(`eddi.tenant.quota.cost-reservation.ttl`, if you changed it), because each server compares their expiry
+with its own clock. If one server's clock is ahead by about that much, it treats a place or a
+reservation that another server still uses as expired. Then:
+
+- the agent limit can be exceeded by one agent for each deployment affected, and
+- the spending ceiling can be exceeded by the amount that was reserved.
+
+A server whose clock is ahead also starts a new day, minute or month earlier than the others.
 
 ## The monthly cost budget
 
@@ -150,6 +164,10 @@ same message, `Quota accounting unavailable — denying request for safety`, sur
 caller cannot tell which backend refused and cannot get a different answer by retrying against
 another node.
 
+The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, reading the usage and
+resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
+that was not made. `read_tenant_quota` over MCP returns the same message as an error.
+
 The agent gate (`maxAgentsPerTenant`) is exact (with three exceptions, below), also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed. While the deployment runs, its server extends the place every minute, so a deployment that takes long keeps it; a place whose server died, or could not reach the database, is free again 10 minutes after it was last extended. Before the loaded agent goes into service the deployment checks that the place is still its own, and asks for a new one if it is not. If the limit is full by then, or cannot be checked, the deployment ends in `ERROR` with the reason, and the agent serves nobody. A deployment that hangs on a running server keeps its place until it ends or the server is restarted. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
 
 The gate counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
@@ -164,10 +182,6 @@ The third case is an agent that serves without a record, as described above, whi
 
 The monthly cost gate is the exception to the `503`, because it runs inside a turn: when the
 month's spend cannot be read, an LLM task skips its model call and serves its fallback answer
-The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, reading the usage and
-resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
-that was not made. `read_tenant_quota` over MCP returns the same message as an error.
-
 (`llm:spend_refused:<taskId>` with `reason: tenant_accounting_unavailable`), a tool call gets an
 error result, and Dream stops consolidating. The turn itself completes. Each refusal also counts on
 `eddi_tenant_quota_unavailable_total{type="cost"}`, the same on both backends.
