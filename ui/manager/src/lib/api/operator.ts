@@ -107,7 +107,7 @@ export interface OperatorConfig {
    * Whether `promptBody` was the untouched default for its scope when it was
    * provisioned. An upgrade replaces a default body with the new default and
    * keeps an edited one. Absent on configs written before upgrades existed —
-   * see `instructionsState` in `operator-revision.ts` for how that is read.
+   * see `instructionsState` in `operator-instructions.ts` for how that is read.
    */
   promptBodyIsDefault?: boolean;
   /**

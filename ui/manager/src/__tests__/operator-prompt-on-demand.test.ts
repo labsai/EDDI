@@ -22,7 +22,7 @@ function resolveModule(from: string, specifier: string): string | null {
 function staticImports(file: string): string[] {
   if (!/\.tsx?$/.test(file)) return [];
   const text = readFileSync(file, "utf8");
-  return [...text.matchAll(/^(?:import|export)\s+(?!type\b)(?:[^"';]*?\sfrom\s+)?"([^"]+)"/gm)]
+  return [...text.matchAll(/^(?:import|export)\s+(?!type\b)(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gm)]
     .map((match) => resolveModule(file, match[1]!))
     .filter((target): target is string => target !== null);
 }
