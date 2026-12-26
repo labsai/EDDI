@@ -653,6 +653,12 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 .toList();
     }
 
+    @Override
+    public synchronized List<String> knowledgeBasesOwedWholeRemoval() {
+        return pendingCleanups.values().stream().filter(PendingCleanup::isWholeKnowledgeBase).map(PendingCleanup::ragConfigId).distinct()
+                .toList();
+    }
+
     /**
      * As both backends sort: never attempted first, then least recently attempted.
      */

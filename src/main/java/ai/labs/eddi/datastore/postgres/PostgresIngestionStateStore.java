@@ -1461,6 +1461,23 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         }
     }
 
+    @Override
+    public List<String> knowledgeBasesOwedWholeRemoval() {
+        String sql = "SELECT DISTINCT rag_config_id FROM rag_ingestion_pending_cleanups WHERE starts_with(cleanup_key, ?)";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, PendingCleanup.WHOLE_KNOWLEDGE_BASE);
+            List<String> found = new ArrayList<>();
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    found.add(rows.getString(1));
+                }
+            }
+            return found;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to list the knowledge bases owed a removal", e);
+        }
+    }
+
     private static List<PendingCleanup> readPendingCleanups(PreparedStatement statement) throws SQLException {
         List<PendingCleanup> found = new ArrayList<>();
         try (ResultSet resultSet = statement.executeQuery()) {
