@@ -445,6 +445,7 @@ own:
 | Personal memories (properties loaded at start, `rememberFact`, `recallMemories`, `searchMemory`, `forgetFact`) | Only entries with visibility `group`; nothing said here is saved to the starter's own memories | [Group memory](user-memory.md#group-memory) |
 | Document library cards | Not loaded | — |
 | Linked accounts (`PER_USER` [connections](connections.md)) | Refused with a message that names the reason | `SERVICE` connections |
+| Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
 | Check-backs (`schedule_followup`) | Not booked | Listing and cancelling |
 | Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
 
@@ -480,8 +481,8 @@ was, the agent is told only that the message was not delivered, and to try again
 `conversationId`.
 
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
-read once when a turn starts and again whenever a tool acts on personal data or a `PER_USER` credential is about
-to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already
+read once when a turn starts and again whenever a tool acts on personal data or a person's own credential is
+about to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already
 writing at that moment is still delivered.
 
 ## Facilitator with bounded moves (I12)

@@ -110,6 +110,9 @@ than degrading quietly:
   may be used in headers and query parameters.
 - **Authenticated turns only.** The identity comes from the request that drove
   the turn, so scheduled jobs and triggers cannot satisfy `${caller:token}`.
+- **Not in a shared group discussion.** Where other people than the starter take
+  part, `${caller:token}` is refused; `${caller:userId}` still resolves. See
+  [Group Conversations](group-conversations.md#discussions-other-people-take-part-in).
 - **Fails closed.** An unsatisfiable reference raises an error instead of
   resolving to an empty string, which would send `Bearer ` and surface later as
   a confusing `401`.

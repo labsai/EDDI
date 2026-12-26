@@ -1795,6 +1795,15 @@ public class ConnectionResolver {
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED but names no staticAuth.headerName, so there is no "
                             + "header to send the caller's credential in. Re-save the connection to apply the current validation rules.");
         }
+        // Before anything about a missing header: attaching one would not help.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment,
+                resolutionPrincipalContext == null ? null : resolutionPrincipalContext.current())) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses the credential that came with a person's own request (CALLER_SUPPLIED), "
+                            + "and other people take part in this discussion: that credential is not used on what others wrote, nor is what "
+                            + "it opens shown to them. That person can ask for this in a private chat with the agent; an administrator can "
+                            + "bind the connection to a service account if the whole team should use it.");
+        }
         CallerIdentity caller = callerIdentityContext == null ? null : callerIdentityContext.current();
         String value = caller == null ? null : caller.connectionCredential(connection.getName());
         if (value == null) {
@@ -1911,10 +1920,9 @@ public class ConnectionResolver {
         // userId read from template data, so it agrees with the bound principal on
         // every path that has both; a disagreement means the two disagree about
         // whose call this is, and that is never a question to answer by picking one.
-        // A turn that answers into a group discussion other people take part in is
-        // steered by what they wrote, and its result is read by them: the user's own
-        // account is not spent on it.
-        if (principal.sharedDiscussion() || sharedDiscussionNow(principal.discussionId())) {
+        // ... except that a turn in a discussion other people take part in uses
+        // nobody's own account, whoever's call it is.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment, principal)) {
             throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
                     "Connection '" + connection.getName() + "' uses each user's own linked account (PER_USER), and other people take part "
                             + "in this discussion: the account of the person who started it is not used on what others wrote, nor shown "
@@ -1948,19 +1956,6 @@ public class ConnectionResolver {
      */
     @Inject
     Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
-
-    /**
-     * Whether somebody other than its starter reads the discussion now. Asked when
-     * a {@code PER_USER} credential is about to be released, in addition to what
-     * the turn recorded when it started: a person can join while the turn runs.
-     * {@code null} is no discussion.
-     */
-    private boolean sharedDiscussionNow(String discussionId) {
-        if (discussionId == null) {
-            return false;
-        }
-        return teamLibraryEnvironment == null || !teamLibraryEnvironment.isResolvable() || teamLibraryEnvironment.get().isShared(discussionId);
-    }
 
     /**
      * Whether a request identity is bound here at all.

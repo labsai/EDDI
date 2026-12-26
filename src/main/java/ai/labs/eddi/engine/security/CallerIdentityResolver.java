@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -56,6 +58,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * that contains {@code ${caller:token}} therefore needs one of
  * {@code eddi.caller-identity.author-roles} ({@link CallerTokenAuthorPolicy}).
  * {@code ${caller:userId}} is not a credential and stays open to editors.</li>
+ * <li><b>Not in a discussion other people take part in.</b> There
+ * {@code ${caller:token}} is refused, as a {@code PER_USER} connection is
+ * ({@link TeamLibraryEnvironment#refusesPersonalCredentials}).</li>
  * </ul>
  *
  * @author ginccc
@@ -149,6 +154,18 @@ public class CallerIdentityResolver {
      */
     @Inject
     CallerTokenChainPolicy callerTokenChainPolicy;
+
+    /**
+     * Reads who takes part in a group discussion. Field-injected like the beans
+     * above; without it a turn in a discussion counts as read by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
+
+    /**
+     * Stateless over a static thread binding, so this instance sees every turn's.
+     */
+    private static final ResolutionPrincipalContext PRINCIPALS = new ResolutionPrincipalContext();
 
     private final CallerIdentityContext callerIdentityContext;
     private final boolean enabled;
@@ -349,6 +366,13 @@ public class CallerIdentityResolver {
             record("no_token", REF_TOKEN);
             throw new CallerIdentityException(
                     "This API call references ${caller:token}, but the caller's request carried no bearer token.");
+        }
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment, PRINCIPALS.current())) {
+            record("shared_discussion", REF_TOKEN);
+            throw new CallerIdentityException("This API call references ${caller:token}, a person's own sign-in, and other people take part in "
+                    + "this discussion: that sign-in is not used on what others wrote, nor is what it opens shown to them. That person can "
+                    + "ask for this in a private chat with the agent; an administrator can configure the call with a service account if the "
+                    + "whole team should use it.");
         }
         if (callerTokenChainPolicy != null) {
             // Who assembled what runs around the call, before where it goes: a token

@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.spaces.Subjects;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -248,6 +249,18 @@ public class TeamLibraryEnvironment {
             return false;
         }
         return environment == null || !environment.isResolvable() || environment.get().isShared(discussionId);
+    }
+
+    /**
+     * Whether a credential that is a person's own (a linked account, a credential
+     * or token that came with their request) must not be used for this turn: it
+     * answers into a discussion other people take part in, so what others wrote
+     * steers the call and they read its result. True when the turn recorded that at
+     * its start, and when it is so now, since a person can join while the turn
+     * runs. Never for a turn with no discussion.
+     */
+    public static boolean refusesPersonalCredentials(Instance<TeamLibraryEnvironment> environment, ResolutionPrincipal principal) {
+        return principal != null && (principal.sharedDiscussion() || isShared(environment, principal.discussionId()));
     }
 
     /**
