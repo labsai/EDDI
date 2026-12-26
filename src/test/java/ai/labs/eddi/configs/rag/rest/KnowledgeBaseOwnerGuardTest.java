@@ -18,6 +18,7 @@ import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
@@ -43,6 +44,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -185,6 +189,20 @@ class KnowledgeBaseOwnerGuardTest {
         signIn("bob");
         assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("alice")));
         assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, PersonalKnowledgeBases.ownedBy("bob")));
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+    }
+
+    @ParameterizedTest(name = "owner \"{0}\"")
+    @NullSource
+    @ValueSource(strings = {"", "erasure-pending:alice"})
+    @DisplayName("an erased knowledge base takes no new settings from anybody, and the answer says to create a new one")
+    void erasedIsNeverSavedAgain(String owner) throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> PersonalKnowledgeBases.ownedBy(owner));
+        var saved = PersonalKnowledgeBases.ownedBy(null);
+
+        var refused = assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, saved));
+        assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
+        assertThrows(ForbiddenException.class, () -> RestRagStore.updateOlderConfig(rest, KB, 1, saved), "the lenient save as well");
         verify(ragStore, never()).update(anyString(), anyInt(), any());
     }
 
@@ -501,7 +519,7 @@ class KnowledgeBaseOwnerGuardTest {
             return null;
         }).when(ragStore).delete(KB, 1);
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
-        doThrow(new IllegalStateException("down")).doNothing().when(sources).eraseContent(any(), any());
+        doThrow(new IllegalStateException("down")).doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any());
 
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         assertTrue(deleted.get());
@@ -549,7 +567,7 @@ class KnowledgeBaseOwnerGuardTest {
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         verify(ragStore, never()).deleteAllPermanently(any());
 
-        doNothing().when(sources).eraseContent(any(), any());
+        doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any());
         rest.deleteRag(KB, 1, true, true);
         verify(ragStore).deleteAllPermanently(KB);
     }

@@ -54,6 +54,8 @@ class RestSlackWebhookTest {
         objectMapper = new ObjectMapper();
         workspaceVerifier = mock(SlackWorkspaceVerifier.class);
         when(workspaceVerifier.verify(any(), any())).thenReturn(SlackWorkspaceVerifier.Outcome.VERIFIED);
+        when(workspaceVerifier.workspaceOf(any()))
+                .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
 
         webhook = new RestSlackWebhook(channelTargetRouter, signatureVerifier,
                 eventHandler, interactivityHandler, objectMapper, workspaceVerifier);
@@ -284,23 +286,93 @@ class RestSlackWebhookTest {
             verifyNoInteractions(eventHandler);
         }
 
-        @Test
-        @DisplayName("an owned channel whose owner declares no teamId does not trust the payload team")
-        void ownedChannelOnTeamlessIntegrationIgnoresPayloadTeam() {
+        private ChannelIntegrationConfiguration teamlessWithToken(String botToken) {
+            var cfg = withTeam(null);
+            var pc = new HashMap<>(cfg.getPlatformConfig());
+            pc.put("botToken", botToken);
+            cfg.setPlatformConfig(pc);
+            return cfg;
+        }
+
+        private void ownedByTeamless(String botToken) {
             pooledCheckPasses();
             when(channelTargetRouter.isChannelOwned("slack", "C_OWNED")).thenReturn(true);
             when(channelTargetRouter.getSigningSecretForChannel("slack", "C_OWNED")).thenReturn(Optional.of("secret-b"));
             when(signatureVerifier.verifyWithSecret("ts", CHANNEL_EVENT, "sig", "secret-b")).thenReturn(true);
-            // The owner declares no teamId. Its secret signs the event, but that proves
-            // the integration, not the workspace: team_id=T1 may be forged by the secret's
-            // holder to reach slack:T1:U1. The identity must be team-less.
-            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.of(withTeam(null)));
+            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.of(teamlessWithToken(botToken)));
+        }
+
+        private static SlackWorkspaceVerifier.Workspace workspace(SlackWorkspaceVerifier.Outcome outcome, String team) {
+            return new SlackWorkspaceVerifier.Workspace(outcome, team);
+        }
+
+        @Test
+        @DisplayName("an owner that declares no teamId gets the workspace Slack names for its bot token, never a team-less identity")
+        void teamlessIntegrationUsesTheTokensWorkspace() {
+            ownedByTeamless("xoxb-own");
+            when(workspaceVerifier.workspaceOf("xoxb-own")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T1"));
 
             Response response = webhook.handleEvents(CHANNEL_EVENT, "sig", "ts");
 
             assertEquals(200, response.getStatus());
             verify(eventHandler).handleEventAsync(eq("evt-9"), any(), isNull(),
-                    eq(new SlackEventHandler.EventOrigin(null, null, "secret-b")));
+                    eq(new SlackEventHandler.EventOrigin("T1", null, "secret-b")));
+        }
+
+        @Test
+        @DisplayName("an owner that declares no teamId and whose token belongs to another workspace than the event claims: 403")
+        void teamlessIntegrationDoesNotTrustThePayloadTeam() {
+            // Its secret signs the event, but that proves the integration, not the
+            // workspace: team_id=T1 may be forged by the secret's holder to reach
+            // slack:T1:U1. The token says the integration lives in TOWN.
+            ownedByTeamless("xoxb-own");
+            when(workspaceVerifier.workspaceOf("xoxb-own")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TOWN"));
+
+            Response response = webhook.handleEvents(CHANNEL_EVENT, "sig", "ts");
+
+            assertEquals(403, response.getStatus());
+            verifyNoInteractions(eventHandler);
+        }
+
+        @Test
+        @DisplayName("an owner that declares no teamId and has no token Slack accepts: 403, nothing dispatched")
+        void teamlessWithRefusedTokenIs403() {
+            ownedByTeamless("xoxb-revoked");
+            when(workspaceVerifier.workspaceOf(any())).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+
+            assertEquals(403, webhook.handleEvents(CHANNEL_EVENT, "sig", "ts").getStatus());
+
+            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.of(withTeam(null)));
+            assertEquals(403, webhook.handleEvents(CHANNEL_EVENT, "sig", "ts").getStatus());
+            verifyNoInteractions(eventHandler);
+        }
+
+        @Test
+        @DisplayName("an owner that declares no teamId while Slack cannot be asked: 503, so Slack delivers the event again")
+        void teamlessWhileSlackIsUnavailableIs503() {
+            ownedByTeamless("xoxb-own");
+            when(workspaceVerifier.workspaceOf("xoxb-own")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null));
+
+            assertEquals(503, webhook.handleEvents(CHANNEL_EVENT, "sig", "ts").getStatus());
+            verifyNoInteractions(eventHandler);
+        }
+
+        @Test
+        @DisplayName("a legacy connector, which has no integration document, takes the workspace from the channel's own token")
+        void legacyConnectorUsesItsChannelsToken() {
+            pooledCheckPasses();
+            when(channelTargetRouter.isChannelOwned("slack", "C_OWNED")).thenReturn(true);
+            when(channelTargetRouter.getSigningSecretForChannel("slack", "C_OWNED")).thenReturn(Optional.of("secret-b"));
+            when(signatureVerifier.verifyWithSecret("ts", CHANNEL_EVENT, "sig", "secret-b")).thenReturn(true);
+            when(channelTargetRouter.getIntegration("slack", "C_OWNED")).thenReturn(Optional.empty());
+            when(channelTargetRouter.getBotToken("slack", "C_OWNED")).thenReturn("xoxb-legacy");
+            when(workspaceVerifier.workspaceOf("xoxb-legacy")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T1"));
+
+            Response response = webhook.handleEvents(CHANNEL_EVENT, "sig", "ts");
+
+            assertEquals(200, response.getStatus());
+            verify(eventHandler).handleEventAsync(eq("evt-9"), any(), isNull(),
+                    eq(new SlackEventHandler.EventOrigin("T1", null, "secret-b")));
         }
 
         @Test
@@ -364,21 +436,38 @@ class RestSlackWebhookTest {
         }
 
         @Test
-        @DisplayName("residual #1: a forged team on a teamId-less integration resolves to no victim workspace")
-        void dmForgedTeamOnTeamlessIntegrationResolvesToNoVictim() {
+        @DisplayName("residual #1: a forged team on a teamId-less integration is rejected: only the token's workspace is believed")
+        void dmForgedTeamOnTeamlessIntegrationIsRejected() {
             pooledCheckPasses();
             when(channelTargetRouter.getSigningIdentities("slack")).thenReturn(List.of(
                     new ChannelTargetRouter.SigningIdentity("int-b", "secret-b")));
             when(signatureVerifier.verifyWithSecret("ts", DM_EVENT, "sig", "secret-b")).thenReturn(true);
             // int-b declares no teamId; the event's team_id=T1 (the victim's) must NOT
-            // be trusted — the identity is team-less, so slack:T1:U1 is never reached.
-            when(channelTargetRouter.getIntegrationByName("slack", "int-b")).thenReturn(Optional.of(withTeam(null)));
+            // be trusted. Its token belongs to TOWN, so slack:T1:U1 is never reached.
+            when(channelTargetRouter.getIntegrationByName("slack", "int-b")).thenReturn(Optional.of(teamlessWithToken("xoxb-own")));
+            when(workspaceVerifier.workspaceOf("xoxb-own")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TOWN"));
+
+            Response response = webhook.handleEvents(DM_EVENT, "sig", "ts");
+
+            assertEquals(403, response.getStatus());
+            verifyNoInteractions(eventHandler);
+        }
+
+        @Test
+        @DisplayName("a DM to a teamId-less integration is dispatched with the workspace of its token")
+        void dmOnTeamlessIntegrationUsesTheTokensWorkspace() {
+            pooledCheckPasses();
+            when(channelTargetRouter.getSigningIdentities("slack")).thenReturn(List.of(
+                    new ChannelTargetRouter.SigningIdentity("int-b", "secret-b")));
+            when(signatureVerifier.verifyWithSecret("ts", DM_EVENT, "sig", "secret-b")).thenReturn(true);
+            when(channelTargetRouter.getIntegrationByName("slack", "int-b")).thenReturn(Optional.of(teamlessWithToken("xoxb-own")));
+            when(workspaceVerifier.workspaceOf("xoxb-own")).thenReturn(workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "T1"));
 
             Response response = webhook.handleEvents(DM_EVENT, "sig", "ts");
 
             assertEquals(200, response.getStatus());
             verify(eventHandler).handleEventAsync(eq("evt-10"), any(), isNull(),
-                    eq(new SlackEventHandler.EventOrigin(null, "int-b", "secret-b")));
+                    eq(new SlackEventHandler.EventOrigin("T1", "int-b", "secret-b")));
         }
 
         @Test

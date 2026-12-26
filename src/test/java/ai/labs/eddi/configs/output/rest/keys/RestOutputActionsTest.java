@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.output.rest.keys;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.output.IOutputStore;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -32,6 +34,7 @@ class RestOutputActionsTest {
     private IWorkflowStore workflowStore;
     private IRuleSetStore behaviorStore;
     private IOutputStore outputStore;
+    private ResourceAccessGuard accessGuard;
     private RestOutputActions restOutputActions;
 
     @BeforeEach
@@ -39,7 +42,9 @@ class RestOutputActionsTest {
         workflowStore = mock(IWorkflowStore.class);
         behaviorStore = mock(IRuleSetStore.class);
         outputStore = mock(IOutputStore.class);
-        restOutputActions = new RestOutputActions(workflowStore, behaviorStore, outputStore, mock(ResourceAccessGuard.class));
+        accessGuard = mock(ResourceAccessGuard.class);
+        when(accessGuard.hasAccess(VALID_ID, AccessLevel.VIEW)).thenReturn(true);
+        restOutputActions = new RestOutputActions(workflowStore, behaviorStore, outputStore, accessGuard);
     }
 
     @Test
@@ -176,6 +181,28 @@ class RestOutputActionsTest {
 
         List<String> result = restOutputActions.readOutputActions("wf-1", 1, "", 20);
         assertTrue(result.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a referenced resource the caller may not read contributes nothing, and is not read")
+    void leavesOutWhatTheCallerMayNotRead() throws Exception {
+        String foreignId = "ddee000011112222cccc";
+        var wfConfig = new WorkflowConfiguration();
+        var steps = new ArrayList<WorkflowStep>();
+        for (String uri : List.of("/rulesstore/rules/" + foreignId, "/outputstore/outputsets/" + foreignId, "/outputstore/outputsets/" + VALID_ID)) {
+            var step = new WorkflowStep();
+            step.setType(URI.create(uri.startsWith("/rules") ? "eddi://ai.labs.rules" : "eddi://ai.labs.output"));
+            step.setConfig(Map.of("uri", uri + "?version=1"));
+            steps.add(step);
+        }
+        wfConfig.setWorkflowSteps(steps);
+        when(workflowStore.read("wf-1", 1)).thenReturn(wfConfig);
+        when(outputStore.readActions(VALID_ID, 1, "", 20)).thenReturn(List.of("own_action"));
+
+        assertEquals(List.of("own_action"), restOutputActions.readOutputActions("wf-1", 1, "", 20));
+
+        verifyNoInteractions(behaviorStore);
+        verify(outputStore, never()).readActions(eq(foreignId), any(), any(), any());
     }
 
     private WorkflowConfiguration createWorkflowWithRulesStep() {

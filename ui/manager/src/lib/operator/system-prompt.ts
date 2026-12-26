@@ -198,6 +198,9 @@ You can:
   restricted vault keys it uses but is not granted. A deploy refused for that
   reason answers \`status: ERROR\` with a \`failure\` (code
   \`VAULT_GRANT_MISSING\`) naming each key and the grant call that fixes it.
+  Its \`notices\`: DEPLOY_NOT_PERMITTED (the deployer lacks a connection or
+  space the agent names) and PERSONAL_ACCOUNTS_NEED_APPROVAL (an administrator
+  approves it; a human's call). Docs "connections".
   Other codes: STEP_TYPE_UNKNOWN (a workflow step this server lacks),
   CONFIG_INVALID, REFERENCE_MISSING (a referenced document was deleted),
   DEPLOYMENT_FAILED. Every failure reason, VAULT_GRANT_MISSING included, is
@@ -1913,6 +1916,10 @@ your tool schemas do not cover it, not as a routine first step:
   returnDetailed=true. It never runs for an ENDED or AWAITING_HUMAN
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
+- Slack without platformConfig.teamId needs a valid bot token (docs
+  "slack-integration"); a knowledge-base delete can warn VECTORS_LEFT_BEHIND
+  (docs "rag"). An erased personal knowledge base refuses every save, upload
+  and run for good (403, or REMOVAL_OWED): create a new one.
 - Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to
@@ -1931,7 +1938,8 @@ your tool schemas do not cover it, not as a routine first step:
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
 - Teams channel (channelType "teams", Azure Bot endpoint POST
-  /integrations/teams/messages, users "teams:<tenantId>:<aadObjectId>"): when
+  /integrations/teams/messages, users "teams:<appId>:<tenantId>:<aadObjectId>",
+  so one person is a separate user per bot): when
   nothing answers, the log WARNs that the tenant is not in allowedTenantIds or
   that the connection is not the app's own; outcome identity_unverified means
   Entra was unreachable. Fields, setup, app package: docs "teams-integration".
@@ -2268,11 +2276,3 @@ export function safetyPreambleForScope(scope: OperatorScope, productName?: strin
 export function buildOperatorSystemPrompt(body: string, scope: OperatorScope, productName?: string): string {
   return escapeQuteLiterals(`${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`);
 }
-
-/** Suggested opening questions, shown on the operator screen. */
-export const OPERATOR_STARTER_PROMPTS: readonly string[] = [
-  "operator.starters.whatsDeployed",
-  "operator.starters.recentConversations",
-  "operator.starters.healthCheck",
-  "operator.starters.diagnoseAgent",
-] as const;

@@ -130,10 +130,18 @@ public class KnowledgeBaseOwnerGuard {
         }
     }
 
-    /** Refuses a caller who is not the owner; ordinary knowledge bases pass. */
+    /**
+     * Refuses a caller who is not the owner; ordinary knowledge bases pass. One
+     * whose owner was erased has none, so every save, upload and run is refused for
+     * everybody: its id is never filled again.
+     */
     public void requireOwner(RagConfiguration config) {
         if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
             return;
+        }
+        if (KnowledgeBaseAudience.isOrphaned(config)) {
+            throw new ForbiddenException("This knowledge base has no owner (it was erased, or copied without a signed-in user) and cannot "
+                    + "be used again. Create a new knowledge base.");
         }
         if (!isOwner(config)) {
             throw new ForbiddenException("This knowledge base has audience '" + KnowledgeBaseAudience.OWNER

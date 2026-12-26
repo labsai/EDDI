@@ -1563,5 +1563,21 @@
       "busy": "O arquivo não pode ser salvo agora. Se o agente ainda estiver respondendo, espere terminar e tente de novo.",
       "tryLater": "A biblioteca de documentos não responde agora. Tente de novo em instantes."
     }
+  },
+  "personalAccounts": {
+    "title": "Este agente age com as contas próprias das pessoas",
+    "loadFailed": "Não foi possível carregar a pergunta de aprovação, por isso a implantação foi cancelada. Recarregue a página e tente novamente.",
+    "requestText": "Por favor, aprove o agente \"{{agent}}\" ({{agentId}}, versão {{version}}) para agir com as contas próprias das pessoas. Ele usa estas conexões: {{connections}}. Abra-o no Manager e implante-o, ou chame POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}. {{link}}",
+    "approved": "\"{{agent}}\" está aprovado como versão {{version}}. Ele age com as contas próprias das pessoas assim que essa versão for implantada.",
+    "deployApproved": "Implantar a versão aprovada",
+    "intro": "\"{{agent}}\" usa conexões que levam a conta de quem conversa com ele. Até que um administrador aprove esta versão, uma conta vinculada é usada apenas para a pessoa que salvou o agente e os seus fluxos de trabalho, para que ele possa ser construído e testado. Para todas as outras pessoas, e para credenciais fornecidas por quem chama, essas chamadas são recusadas, porque quem constrói um agente decide para onde vão as respostas.",
+    "vouchTitle": "Ao aprovar, você responde por tudo o que este agente executa:",
+    "whatTitle": "O que um administrador vai verificar:",
+    "connections": "Conexões com as contas próprias das pessoas:",
+    "unapprovedParts": "Partes que ninguém com uma função de autor salvou:",
+    "signInToken": "Este agente também encaminha o token de login de quem conversa com ele. A mesma aprovação libera esse token; verifique para onde cada uma dessas chamadas o envia.",
+    "nonAdmin": "Somente um administrador pode aprovar isto. Peça a um e depois implante a versão aprovada. Você já pode implantá-lo para os seus próprios testes.",
+    "deployUnapproved": "Implantar sem aprovação",
+    "approve": "Aprovar esta versão"
   }
 }

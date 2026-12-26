@@ -1181,6 +1181,7 @@ public class GdprComplianceService {
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
         List<String> reviewItems = new ArrayList<>();
+        List<String> outstanding = new ArrayList<>();
         boolean finalRecordWritten = false;
         for (IGdprParticipant participant : participants()) {
             if (participant.order() >= IGdprParticipant.LAST && !finalRecordWritten) {
@@ -1201,12 +1202,18 @@ public class GdprComplianceService {
             collectAuditBasis(participant, userId, participantBases, pseudonym);
             collectNotices(participant, userId, IGdprParticipant.Operation.ERASURE, notices, pseudonym);
             try {
-                long removed = participant.erase(userId);
+                IGdprParticipant.Erased erased = participant.eraseReporting(userId);
+                long removed = erased.removed();
                 additionalDeleted.put(participant.name(), removed);
+                erased.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
                 if (removed > 0) {
                     LOGGER.infof("[GDPR] %s: %d records [%s]", participant.name(), removed, pseudonym);
                 }
             } catch (Exception e) {
+                if (e instanceof IGdprParticipant.PartlyErasedException partly) {
+                    // Both are true: the step has to be repeated, and this is owed as well.
+                    partly.outstanding().forEach(item -> outstanding.add(participant.name() + ": " + item));
+                }
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
                 continue;
             }
@@ -1246,7 +1253,7 @@ public class GdprComplianceService {
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
                 checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
                 schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, Instant.now(), additionalDeleted,
-                auditRedacted, notices, reviewItems);
+                auditRedacted, notices, reviewItems, outstanding);
 
         if (result.complete()) {
             LOGGER.infof("[GDPR] Erasure cascade complete [%s]: "
@@ -1256,10 +1263,10 @@ public class GdprComplianceService {
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         } else {
-            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s. "
+            LOGGER.errorf("[GDPR] Erasure cascade INCOMPLETE [%s] — failed steps: %s, outstanding: %s. "
                     + "memories=%d, conversations=%d, checkpoints=%d, mappings=%d, "
                     + "groupConversations=%d, sharedArtifacts=%d, schedules=%d, connectionGrants=%d, logs=%d, audit=%d",
-                    pseudonym, result.failedSteps(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
+                    pseudonym, result.failedSteps(), result.outstanding(), memoriesDeleted, conversationsDeleted, checkpointsDeleted,
                     mappingsDeleted, groupConversationsDeleted, sharedArtifactsDeleted, schedulesDeleted,
                     connectionGrantsDeleted, logsPseudonymized, auditPseudonymized);
         }
@@ -1290,6 +1297,9 @@ public class GdprComplianceService {
             // The number only: an item names a document, whose name can name the person,
             // and a ledger entry cannot be corrected later.
             auditDetails.put("reviewItemsCount", reviewItems.size());
+        }
+        if (!outstanding.isEmpty()) {
+            auditDetails.put("outstandingCount", outstanding.size());
         }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
+import { toast } from "sonner";
 import {
   deployAgentAndWait,
   preflightDeploy,
@@ -220,26 +221,62 @@ export async function runDeployWithGrants(options: DeployWithGrantsOptions): Pro
       failure: options.failure,
     });
     if (decision === "cancel") return { kind: "cancelled", failure: options.failure };
-  } else {
-    // An older backend (404), or a caller who may not edit the agent (403):
-    // deploy anyway and let a refusal, if any, come back with its reason.
-    const preflight: DeploymentPreflight | null = await preflightDeploy(
-      environment,
-      options.agentId,
-      options.version,
-    ).catch(() => null);
-    if (preflight && preflight.checked && preflight.enforcement !== "OFF" && preflight.grantIssues.length > 0) {
-      const decision = await requestGrantDecision({
-        ...base,
-        enforcement: preflight.enforcement,
-        issues: issuesFromPreflight(preflight),
-        source: "preflight",
-      });
-      if (decision === "cancel") return { kind: "cancelled" };
-    }
+    return deployAndSettle(base, options.signal);
   }
+  // An older backend (404), or a caller who may not edit the agent (403):
+  // deploy anyway and let a refusal, if any, come back with its reason.
+  const preflight: DeploymentPreflight | null = await preflightDeploy(
+    environment,
+    options.agentId,
+    options.version,
+  ).catch(() => null);
+  // Notices are rare, so what they lead to is loaded only when there is one.
+  const notices = preflight?.notices?.length ? await import("../lib/deploy-notices") : null;
+  // Refused for sure: said now, with its next step, rather than after a deploy
+  // that can only fail (and before asking for a key that would not help).
+  const blocked = notices?.blockingMessage(preflight!.notices!);
+  if (blocked) return refused(base, blocked);
+  if (preflight && preflight.checked && preflight.enforcement !== "OFF" && preflight.grantIssues.length > 0) {
+    const decision = await requestGrantDecision({
+      ...base,
+      enforcement: preflight.enforcement,
+      issues: issuesFromPreflight(preflight),
+      source: "preflight",
+    });
+    if (decision === "cancel") return { kind: "cancelled" };
+  }
+  if (!notices) return deployAndSettle(base, options.signal);
+  // An agent that acts with people's own accounts and is not approved yet: asked
+  // here, where the deployment is started.
+  const verdict = await notices.settleNotices(base, preflight!.notices!);
+  if (verdict.kind === "cancel") return { kind: "cancelled" };
+  if (verdict.kind === "blocked") return refused(base, verdict.message);
+  const outcome = await deployAndSettle({ ...base, version: verdict.version }, options.signal);
+  if (verdict.said && outcome.kind === "deployed" && outcome.result.warnings) {
+    outcome.result.warnings = outcome.result.warnings.filter((warning) => warning !== verdict.said);
+  }
+  return outcome;
+}
 
-  return deployAndSettle(base, options.signal);
+/** The outcome of a deploy that was not started because it would be refused. */
+function refused(base: DeployBase, message: string): DeployWithGrantsOutcome {
+  return {
+    kind: "failed",
+    result: { status: "ERROR", agentId: base.agentId, version: base.version, environment: base.environment, error: message },
+    message,
+  };
+}
+
+/**
+ * Show what a deployment went through with. One toast per sentence, kept until
+ * dismissed: each names a next step, and a toast that leaves by itself takes
+ * the step with it. Shown from here, not from a chunk that could fail to load.
+ */
+export function toastDeployWarnings(outcome: DeployWithGrantsOutcome): void {
+  if (outcome.kind !== "deployed") return;
+  for (const warning of outcome.result.warnings ?? []) {
+    toast.warning(warning, { id: `deploy-warning-${warning}`, duration: Infinity, closeButton: true });
+  }
 }
 
 type DeployBase = Pick<GrantRequest, "agentId" | "agentName" | "version" | "environment" | "offerAllowAll">;
@@ -353,9 +390,16 @@ export async function runDeployManyWithGrants(options: DeployManyOptions): Promi
       preflightDeploy(environment, target.agentId, target.version).catch((): DeploymentPreflight | null => null),
     ),
   );
+  // Refused for sure, so not deployed and not asked about: a key would not help.
+  // A chunk that does not load leaves the refusal to the deploy itself.
+  const notices = preflights.some((preflight) => preflight?.notices?.length)
+    ? await import("../lib/deploy-notices").catch(() => null)
+    : null;
+  const blocked = preflights.map((preflight) => notices?.blockingMessage(preflight?.notices ?? []) ?? null);
   const needing: { target: DeployTarget; preflight: DeploymentPreflight }[] = [];
   targets.forEach((target, i) => {
     const preflight = preflights[i];
+    if (blocked[i]) return;
     if (preflight && preflight.checked && preflight.enforcement !== "OFF" && preflight.grantIssues.length > 0) {
       needing.push({ target, preflight });
     }
@@ -387,6 +431,8 @@ export async function runDeployManyWithGrants(options: DeployManyOptions): Promi
     // Left the page (or the caller gave up): deploy nothing more.
     if (options.signal?.aborted) return { target, outcome: { kind: "cancelled" } };
     try {
+      const refusal = blocked[targets.indexOf(target)];
+      if (refusal) return { target, outcome: refused(baseOf(target), refusal) };
       return { target, outcome: await deployAndSettle(baseOf(target), options.signal, askOneAtATime) };
     } catch (err) {
       const message = getErrorMessage(err);
@@ -442,6 +488,7 @@ export function useDeployWithGrants() {
       setIsRunning(true);
       try {
         const result = await runDeployWithGrants(options);
+        toastDeployWarnings(result);
         void queryClient.invalidateQueries(agentDeploymentQueries([options.agentId]));
         void queryClient.invalidateQueries({ queryKey: chatKeys.deployedAgents });
         return result;
@@ -459,6 +506,7 @@ export function useDeployWithGrants() {
       setIsRunning(true);
       try {
         const result = await runDeployManyWithGrants(options);
+        result.forEach(({ outcome }) => toastDeployWarnings(outcome));
         void queryClient.invalidateQueries(agentDeploymentQueries(options.targets.map((t) => t.agentId)));
         void queryClient.invalidateQueries({ queryKey: chatKeys.deployedAgents });
         return result;

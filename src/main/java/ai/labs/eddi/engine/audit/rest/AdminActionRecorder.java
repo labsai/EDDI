@@ -188,6 +188,33 @@ public class AdminActionRecorder {
                 note);
     }
 
+    /** The method recorded for something a request left for a person to finish. */
+    public static final String LEFT_BEHIND_METHOD = "LEFT-BEHIND";
+
+    /**
+     * Records that a request finished but left something outside EDDI that a person
+     * has to remove by hand, as {@value #LEFT_BEHIND_METHOD}
+     * {@code /<root>/<what>...}: the caller, what was left and where. Each segment
+     * is an id or a name of a place (a store type, a table), never a person and
+     * never a value; it is made harmless and bounded like a tool call's target.
+     *
+     * @param root
+     *            the resource root, such as {@code ragstore/rags}
+     * @param segments
+     *            what was left and where; null or blank ones are left out
+     * @param resource
+     *            the method that left it, as {@code Class#method}
+     */
+    public void recordLeftBehind(String root, List<String> segments, String resource) {
+        StringBuilder path = new StringBuilder("/").append(root);
+        for (String segment : segments == null ? List.<String>of() : segments) {
+            if (segment != null && !segment.isBlank()) {
+                path.append('/').append(pathSegment(segment));
+            }
+        }
+        submit(LEFT_BEHIND_METHOD, resource, 200, auditLedger -> path.toString(), null, null, null);
+    }
+
     static String pathSegment(String id) {
         // "%" first, so an id that already contains "%2F" cannot pass for one that
         // contained a "/" (the recorded segment stays unambiguous).

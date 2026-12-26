@@ -98,7 +98,8 @@ public class McpGdprTools {
             + "Returns status='completed' only when every step succeeded; "
             + "status='partially_completed' with a non-empty 'failedSteps' means "
             + "some of the user's data still exists and the erasure must NOT be "
-            + "reported to the data subject as fulfilled. A non-empty 'notices' names data "
+            + "reported to the data subject as fulfilled. The same status with a non-empty 'outstanding' means every step ran, "
+            + "but data named there is still stored: EDDI removes it by itself once what each entry names is done. A non-empty 'notices' names data "
             + "a step deliberately did not erase and the remedy; act on it before reporting. A non-empty "
             + "'reviewItems' lists what was kept and can still contain the person's data (documents they added to a "
             + "team's library): a human has to look at each one.")
@@ -157,10 +158,11 @@ public class McpGdprTools {
                 // e-mail address) and what the operator does about it.
                 map.put("notices", result.notices());
                 map.put("reviewItems", result.reviewItems());
+                map.put("outstanding", result.outstanding());
                 map.put("completedAt", result.completedAt().toString());
                 if (!result.complete()) {
-                    LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s",
-                            result.failedSteps());
+                    LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s, outstanding: %s",
+                            result.failedSteps(), result.outstanding());
                 }
                 return jsonSerialization.serialize(map);
             } catch (Exception e) {

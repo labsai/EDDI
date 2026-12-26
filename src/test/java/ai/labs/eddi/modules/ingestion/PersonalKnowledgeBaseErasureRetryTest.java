@@ -150,21 +150,21 @@ class PersonalKnowledgeBaseErasureRetryTest {
     }
 
     @Test
-    @DisplayName("a failed last sweep leaves the knowledge base findable, and no writer takes it for the owner's")
-    void repeatAfterTheSecondSweepFailed() throws Exception {
+    @DisplayName("a failed sweep leaves the knowledge base findable, and no writer takes it for the owner's")
+    void repeatAfterTheSweepFailed() throws Exception {
         var calls = new ArrayList<RagConfiguration>();
         var ownerAtSweep = new ArrayList<String>();
         doAnswer(invocation -> {
             calls.add(invocation.getArgument(1));
             ownerAtSweep.add(current == null ? null : current.getOwner());
-            if (calls.size() == 2) {
+            if (calls.size() == 1) {
                 throw new IllegalStateException("vector store down");
             }
             return null;
         }).when(sources).eraseContent(eq(KB), any());
 
         assertThrows(IllegalStateException.class, () -> participant.erase("alice"));
-        assertNotEquals("alice", ownerAtSweep.get(1), "an ingestion in flight must see that it is no longer hers");
+        assertNotEquals("alice", ownerAtSweep.get(0), "an ingestion in flight must see that it is no longer hers");
 
         assertEquals(1, participant.erase("alice"), "the repeated erasure finds it again");
         assertNotNull(currentVersion, "the id stays");

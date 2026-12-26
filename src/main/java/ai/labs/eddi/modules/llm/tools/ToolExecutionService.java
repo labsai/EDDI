@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
@@ -636,6 +637,9 @@ public class ToolExecutionService {
      * {@code isError: true} result: its text is passed on, cleaned and capped,
      * because it is the server's answer to the model (it was dropped into the
      * generic branch below, so the model could not correct its arguments).</li>
+     * <li>A {@link ConnectionException} with reason {@code NOT_PERMITTED} is a
+     * connection that was not used on purpose; its plain sentence is passed
+     * on.</li>
      * <li>Anything else is reported generically with a reference the log line
      * carries. The raw message used to go to the model verbatim — a driver's
      * connection string, an internal host name, a stack-derived class name — which
@@ -653,6 +657,16 @@ public class ToolExecutionService {
             LOGGER.debugf("Tool '%s' reported a failure (%dms): %s", sanitize(toolName), executionTime, sanitize(toolFailure.getMessage()));
             String message = toolFailure.getMessage() != null ? toolFailure.getMessage() : "Error: the tool failed.";
             return message.startsWith("Error") ? message : "Error: " + message;
+        }
+        ConnectionException notPermitted = causeOfType(failure, ConnectionException.class);
+        if (notPermitted != null && notPermitted.getReason() == ConnectionException.Reason.NOT_PERMITTED) {
+            // A connection that was deliberately not used (a person's own account in an
+            // agent nobody approved). Its message is written for the person: it names the
+            // connection but no setting, and it says who can change that — "the tool failed
+            // (reference …)" would send them looking for a fault.
+            LOGGER.debugf("Tool '%s' was refused a connection (%dms): %s", sanitize(toolName), executionTime,
+                    sanitize(notPermitted.getMessage()));
+            return "Error: " + capped(sanitize(notPermitted.getMessage()));
         }
         ToolArgumentsException badArguments = causeOfType(failure, ToolArgumentsException.class);
         if (badArguments != null) {

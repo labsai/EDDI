@@ -283,14 +283,18 @@ public class RagContextProvider {
                 // configuration's id — never by its name, which another knowledge base
                 // may share.
                 String ragConfigId = ragConfigIdOf(step.stepConfig());
+                // Retrieval runs for the conversation's agent.
+                SecretAccess access = SecretAccess.agent(memory.getAgentId());
+                // The store's grant first: the vector-space check below may read the
+                // store's catalogue, with the store's credential and no grant check of
+                // its own.
+                embeddingStoreFactory.requireGranted(ragConfig, access);
                 if (vectorSpaceGuard != null) {
                     // Another model's vectors rank by meaningless scores: better no
                     // knowledge-base context, with the reason in the trace and the log,
                     // than context that looks right and is not.
                     vectorSpaceGuard.requireCompatible(ragConfigId, ragConfig);
                 }
-                // Retrieval runs for the conversation's agent.
-                SecretAccess access = SecretAccess.agent(memory.getAgentId());
                 EmbeddingModel embeddingModel = embeddingModelFactory.getOrCreate(ragConfig, EmbeddingInputType.QUERY, access);
                 EmbeddingStore<TextSegment> store = embeddingStoreFactory.getOrCreate(ragConfigId, ragConfig, access);
                 // The model is held across opening the store, which can read vault grant

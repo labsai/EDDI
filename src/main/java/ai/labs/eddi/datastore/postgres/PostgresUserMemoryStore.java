@@ -311,8 +311,10 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_GLOBAL = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin,
+                access_count, created_at, updated_at)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?, ?,
+                COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
             ON CONFLICT (user_id, key) WHERE visibility = 'global'
             DO NOTHING
             RETURNING id
@@ -320,8 +322,10 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
 
     private static final String INSERT_IF_ABSENT_SCOPED = """
             INSERT INTO usermemories (user_id, key, value, category, visibility, source_agent_id,
-                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin)
-            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                group_ids, source_conversation_id, conflicted, assessment, superseded_by, source_entry_ids, last_writer_agent_id, origin,
+                access_count, created_at, updated_at)
+            VALUES (?, ?, ?::jsonb, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?::jsonb, ?, ?, ?,
+                COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
             ON CONFLICT (user_id, key, source_agent_id) WHERE visibility != 'global'
             DO NOTHING
             RETURNING id
@@ -335,7 +339,19 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     @Override
     public String insertIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
         IUserMemoryStore.rejectReservedKey(entry.key());
-        entry = entry.asStatement();
+        return insertIfAbsent(entry.asStatement(), 0, null, null);
+    }
+
+    @Override
+    public String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        IUserMemoryStore.rejectReservedKey(entry.key());
+        return insertIfAbsent(entry.withAssessment(entry.assessment(), entry.supersededBy()), entry.accessCount(), entry.createdAt(),
+                entry.updatedAt());
+    }
+
+    /** A {@code null} time is the time of the insert. */
+    private String insertIfAbsent(UserMemoryEntry entry, int accessCount, Instant createdAt, Instant updatedAt)
+            throws IResourceStore.ResourceStoreException {
         ensureSchema();
         String sql = entry.visibility() == Visibility.global ? INSERT_IF_ABSENT_GLOBAL : INSERT_IF_ABSENT_SCOPED;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -353,6 +369,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             ps.setString(12, PostgresText.json(MAPPER.writeValueAsString(entry.sourceEntryIds())));
             ps.setString(13, writerOf(entry));
             ps.setString(14, entry.origin());
+            ps.setInt(15, accessCount);
+            ps.setTimestamp(16, createdAt != null ? Timestamp.from(createdAt) : null);
+            ps.setTimestamp(17, updatedAt != null ? Timestamp.from(updatedAt) : null);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString("id") : null;
             }

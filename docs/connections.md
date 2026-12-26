@@ -475,6 +475,30 @@ and browser history before the provider ever sees it. A credential in a body is
 not one the provider will read. All three are refused rather than sent as literal
 text and answered with an unexplained 401.
 
+### Naming a connection is using it
+
+A deployed agent sends a connection's credential for everyone who chats with it.
+So with workspaces enforced, **deploying an agent needs use access to every
+connection its configuration names** — in an API call header, an MCP server's or
+an A2A agent's `apiKey`, or behind a `${vars:…}` that holds the reference. This
+is the rule a channel integration and an ingestion source already apply when they
+are saved. An administrator is exempt, and nothing is checked without workspace
+enforcement.
+
+A deploy that fails the rule answers **403** and lists every connection concerned
+at once, in one sentence that reads the same for a connection that does not exist
+and one that was not shared with you. The next step is in it: ask each connection's
+owner or an administrator to share it with you (use access), or ask an
+administrator to deploy. The deployment preflight
+(`GET /administration/{environment}/deploy/{agentId}/preflight`) reports the same
+refusal as a blocking notice (`DEPLOY_NOT_PERMITTED`) before anything is deployed.
+
+Agents that are already deployed keep running: the check is made when somebody
+deploys, and a restart redeploys with no caller to ask. After upgrading, review
+deployed agents for `${connection:` references their editors were never given.
+A global variable that is changed *after* a deploy to name another connection is
+not seen until the next deploy.
+
 ### The value must be the reference, and nothing else
 
 A connection supplies the **whole** header value — scheme included — so a value
@@ -803,6 +827,114 @@ turning it on. It is also the status whose body actually arrives, since the erro
 mapper copies a message into the response only for 4xx — a 503 here delivered an
 empty body and left the one sentence naming the setting in the server log.
 
+### Who may build agents that use them
+
+A linked account is the user's own: their mail, their files, their tickets. The
+connection's `baseUrlAllowlist` says where the token may be sent. It does not say
+where the *answer* goes next — the agent's author decides that, with the next
+call in the workflow — and the person chatting is never asked.
+
+So a `PER_USER` connection, and a `CALLER_SUPPLIED` one, is used **only from an
+agent version and a workflow version that were saved by an author role**
+(`eddi.caller-identity.author-roles`, default `eddi-admin`). This is the rule
+`${caller:token}` is released under, for the same reason, and it uses the same
+mark on each stored version. Among the agent's other workflows, one that no
+author saved counts as soon as a configuration it runs names any connection,
+because a language-model step finds its tools across all of the agent's
+workflows. A turn that runs with the caller's credentials withheld — a member turn
+of a group nobody vouched for, an agent called by such an agent — uses no linked
+account either. `SERVICE` connections are not affected, and nothing is checked
+with `authorization.enabled=false`.
+
+**Your own account in your own agent needs no approval.** A `PER_USER` call still
+goes through when the person whose account it uses is the person who saved this
+agent version and every one of its workflow versions that no author saved, and
+the conversation's user id is authenticated as theirs. Nobody else's
+configuration is then involved in where that account's data goes, so an editor
+can build an agent and try it with their own linked account. Each agent and
+workflow version records who saved it (`savedBy`, set by the store, whatever the
+body says). The value is a keyed one-way token of the user id (the deployment's
+erasure token), never the id itself, so stored versions and exports name nobody
+and an erasure has nothing to rewrite; without the deployment's salt nobody is
+recorded. A version saved by somebody else, by nobody signed in, or before the
+field existed does not count. Nor does a version the cascade wrote when somebody
+else changed a configuration further down: a cascade only moves version numbers,
+so it keeps the writer when that is the caller and records none otherwise. The
+writer then saves the agent again to go on trying it. Anybody else chatting with the same agent is
+refused until it is approved. This does not apply to `CALLER_SUPPLIED`
+credentials, which belong to whoever sent the request.
+
+What each person sees:
+
+| Who | When | What |
+| --- | --- | --- |
+| Whoever saves an API-call, MCP-call or language-model configuration that names such a connection, without an author role | on saving | the save goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and a `warnings` sentence, which the Manager shows above the editor. Never a refusal |
+| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking. In the Manager a dialog opens where the deployment is started: whoever holds an author role sees what an approval vouches for and can approve and deploy the approved version; anyone else gets a request to copy for an administrator. Both may deploy the version as it is, and the same version is not asked about again |
+| The agent's author | on deploying | the deploy goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and the same sentence in `warnings` |
+| An administrator | at startup, after an upgrade | a `[PERSONAL-ACCOUNT]` warning that lists every agent concerned with its connections |
+| The person chatting | when a call would have used their account | the call is refused like any other refused connection (`NOT_PERMITTED`), with one plain sentence: the connection was not used because the assistant has not been approved to act with people's own accounts, and an administrator can approve it. No setting or role name is in it |
+
+**Approving an agent** is one call for an author role:
+
+```
+GET  /agentstore/agents/{agentId}/personal-accounts?version=3            → what it would vouch for
+POST /agentstore/agents/{agentId}/personal-accounts/approval?version=3   → {"approvedVersion": 4, …}
+```
+
+The first names the personal-account connections and the agent and workflow
+versions no author saved, and says in `mayApprove` whether the caller holds an
+author role; the Manager's dialog offers the approval by that answer. The second
+vouches for them: each of those workflows is
+saved again, unchanged, as a new version, and the agent as a new version that uses
+them — exactly what an administrator re-saving them by hand does. Nothing is
+marked in place and nothing is deployed; deploy the approved version afterwards.
+Check first what the agent runs: every call, and where each one sends its data.
+
+**The approval also releases `${caller:token}`.** The mark an approval sets is
+the one that lets an agent forward the sign-in token of whoever chats with it. An
+agent whose configuration contains `${caller:token}` is therefore reported with
+`alsoForwardsSignInToken: true` — by the `GET`, in the approval's answer and in
+the Manager's dialog — together with a sentence saying so, so that whoever
+approves sees everything they vouch for. Check where each of those calls sends
+the token.
+
+The approval reads and checks every workflow before it writes anything, so a
+refusal (`409`, or `503` when a workflow cannot be read) leaves nothing changed.
+If a write fails afterwards, the answer says so with `approved: false` and lists
+the workflows that were already saved again in `workflowsSavedAgain`; the agent
+itself is then not saved and not approved. An error answer with `approved: true`
+means the opposite: `approvedVersion` is stored, and the sentence names what is
+left. With `deployable: false` that version cannot be used yet: repeat the call for
+`approvedVersion`, which finishes it. Repeating the call is always safe: a workflow
+that an earlier attempt saved again is taken as it is, not saved a second time.
+The approval is for that version only. A later change by someone without an author
+role needs a new approval; an agent that did not change is never asked again. The
+call answers **409** when the version is not the agent's current one, or when the
+agent pins a workflow at an older version than that workflow's current one and
+the two differ.
+
+**After upgrading.** No connection document changes. Agents whose current version
+or workflows were last saved by an editor stop using linked accounts until an
+administrator approves them; the startup warning lists them. Versions saved before
+author marks existed are refused too, unless
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts them.
+
+**What remains.** An approval vouches for the documents as they were saved. An
+approved agent whose other call takes its target from a `${vars:…}` value or a
+prompt snippet still follows a later change to that value by anyone who may edit
+it. And for an agent called by another agent, the calling agent's other workflows
+are judged by the `${caller:token}` rule, which counts only workflows that run a
+caller-token configuration. The rule for one's own account trusts the person to
+have looked at what they save: someone who saves a copy of another person's agent
+and chats with it uses their own account in it.
+
+**Outside a conversation** nothing changed for people: a personal account was
+never used there. MCP and A2A discovery (also the Manager's tool discovery, which
+refuses a `${connection:…}` altogether) is sent without a per-user credential, as
+before; a document source reads its owner's files through its own path, which
+this rule does not touch; scheduled turns and test conversations run as
+conversations and are judged like any other.
+
 ### When a refusal escapes to a REST caller
 
 A connection refusal reaching a REST boundary is answered with the status that
@@ -813,6 +945,7 @@ describes it, message included:
 | `INVALID_CONFIGURATION`, `TARGET_NOT_ALLOWED`, `UNSUPPORTED_PLACEMENT`, `NO_CALLER_CREDENTIAL` | **400** |
 | `NOT_FOUND` — no connection of that name in this tenant | **404** |
 | `NOT_CONNECTED`, `NO_VERIFIED_PRINCIPAL`, `GRANT_UNUSABLE` | **409** |
+| `SECRET_NOT_GRANTED`, `NOT_PERMITTED` — the agent may not use the vault secret behind the connection, or has not been approved to act with people's own accounts | **403** |
 | `TOKEN_ENDPOINT_UNAVAILABLE` | **503** |
 
 The three "you have not linked an account" reasons are **409** rather than 401 or
@@ -1456,6 +1589,9 @@ ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL
 | `POST`, `PUT`, `DELETE` and the duplicate `POST /{id}` | `eddi-admin` only |
 | `GET /connectionstore/connections/jsonSchema` | `eddi-admin` only |
 | `POST /connections/{name}/authorize`, `GET /connections/mine`, `DELETE /connections/{name}/grant` | any authenticated user — see [Per-user accounts](#per-user-accounts) |
+| `GET /agentstore/agents/{id}/personal-accounts` — which personal-account connections an agent version names, and whether it may use them | `eddi-admin`, `eddi-editor` with edit access to the agent |
+| `POST /agentstore/agents/{id}/personal-accounts/approval` — approve an agent version to act with people's own accounts | an author role (`eddi.caller-identity.author-roles`, default `eddi-admin`) — see [Who may build agents that use them](#who-may-build-agents-that-use-them) |
+| Deploying an agent that names a connection | use access to each connection, with workspaces enforced — see [Naming a connection is using it](#naming-a-connection-is-using-it) |
 | `POST /connections/{name}/mailbox-grants/authorize`, `POST …/mailbox-grants/unlink`, `GET /connections/{name}/mailbox-grants` | `eddi-admin` only — see [Dedicated mailboxes](#dedicated-mailboxes-mailbox) |
 
 Writes are admin-only because a connection is an egress channel plus a

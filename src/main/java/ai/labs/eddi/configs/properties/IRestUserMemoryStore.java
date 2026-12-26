@@ -67,6 +67,19 @@ public interface IRestUserMemoryStore {
     @Operation(summary = "Upsert a memory entry", description = "Insert or update a memory entry. Upsert key depends on visibility.")
     Response upsertMemory(UserMemoryEntry entry);
 
+    @POST
+    @Path("/slack/teamless-copy")
+    @RolesAllowed("eddi-admin")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Copy a Slack user's memories from the team-less id to the workspace id", description = "For an administrator, "
+            + "after the upgrade that names every Slack user with their workspace: copies the memories stored under the old "
+            + "team-less id slack:<slackUserId> (written by an integration that declared no platformConfig.teamId) to "
+            + "slack:<teamId>:<slackUserId>, so new conversations of that person find them. An entry the workspace id already has is "
+            + "kept as it is; a superseded entry is linked to the copy of its replacement, or left out and counted in "
+            + "supersededNotCopied when that is not there; the old entries stay until they are deleted (DELETE /usermemorystore/memories/slack:<slackUserId>). "
+            + "The administrator names the workspace: nothing a Slack event carries ever triggers this.")
+    Response copyTeamlessSlackMemories(@QueryParam("slackUserId") String slackUserId, @QueryParam("teamId") String teamId);
+
     @DELETE
     @Path("/entry/{entryId}")
     @Operation(summary = "Delete a specific memory entry")

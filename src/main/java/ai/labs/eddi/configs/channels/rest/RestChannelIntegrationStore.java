@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import ai.labs.eddi.integrations.slack.SlackConfig;
+import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
@@ -26,6 +29,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalPatterns;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
@@ -73,10 +77,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -547,6 +554,45 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      */
     static final String HELD_SENDER_ALREADY_ALLOWED = "email.held-sender-already-allowed";
 
+    /**
+     * Warning code of a Slack integration whose workspace Slack does not confirm.
+     */
+    public static final String WARNING_SLACK_WORKSPACE_UNCONFIRMED = "slack-workspace-unconfirmed";
+
+    /**
+     * A saved Slack integration that declares no workspace takes the workspace of
+     * its users from its bot token. When Slack does not confirm one for that token
+     * the integration is stored — it may be completed later, and an import must not
+     * fail on it — but it will receive no events, so the answer says so now: the
+     * code in the warnings header, the sentence in the body.
+     */
+    private Response withSlackWorkspaceWarning(ChannelIntegrationConfiguration configuration, Response response) {
+        if (response == null || response.getStatus() >= 300 || slackWorkspaceVerifier == null || configuration.getPlatformConfig() == null
+                || !"slack".equalsIgnoreCase(configuration.getChannelType())
+                || blankToNull(configuration.getPlatformConfig().get("teamId")) != null) {
+            return response;
+        }
+        SlackWorkspaceVerifier.Workspace workspace;
+        try {
+            workspace = effectiveSlackWorkspace(configuration);
+        } catch (RuntimeException e) {
+            return response;
+        }
+        if (workspace.outcome() != SlackWorkspaceVerifier.Outcome.REFUSED) {
+            return response;
+        }
+        String warning = "Saved, but this Slack integration cannot receive messages yet: it declares no workspace "
+                + "(platformConfig.teamId), so the workspace is taken from platformConfig.botToken, and Slack does not accept that "
+                + "token (it is missing, not in the vault yet, revoked, or not a bot token). Store a valid bot token (xoxb-…) for it; "
+                + "nothing else has to change.";
+        LOG.warnf("Slack integration '%s': %s", sanitize(configuration.getName()), warning);
+        Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, WARNING_SLACK_WORKSPACE_UNCONFIRMED);
+        if (!response.hasEntity()) {
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(warning)));
+        }
+        return answered.build();
+    }
+
     private EmailChannelSupport emailSupport() {
         if (emailSupport == null || !emailSupport.isResolvable()) {
             throw new ServiceUnavailableException("Email channel support is not available on this node.");
@@ -559,7 +605,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * warnings header of an email integration.
      */
     private Response withEmailFollowUp(String id, ChannelIntegrationConfiguration configuration, Response response) {
-        if (!isEmail(configuration) || id == null || response.getStatus() >= 300) {
+        if (!isEmail(configuration)) {
+            return withSlackWorkspaceWarning(configuration, response);
+        }
+        if (id == null || response.getStatus() >= 300) {
             return response;
         }
         EmailChannelSupport support = emailSupport();
@@ -615,16 +664,53 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
+     * Whether the caller belongs to the spaces whose secrets and variables an
+     * integration's credentials name. Field-injected so the constructors keep their
+     * shape; null when built outside the container, where the check is skipped.
+     */
+    @Inject
+    SpaceReferenceGuard spaceReferenceGuard;
+
+    /**
+     * Saving a channel integration is using the secrets it names: the router
+     * resolves its credentials later, outside any agent grant and with no caller to
+     * ask. So whoever saves it must belong to every space whose secret or variable
+     * {@code platformConfig} names — the rule a deployment applies to an agent.
+     * <p>
+     * The document is judged as it was sent. {@code platformConfig.connection} is
+     * left out: a shared connection is governed by USE on the connection, and
+     * following it would hold the caller to its owner's space. Not
+     * {@code requireMayUse}: the agent grant of a secret has never governed a
+     * channel's credentials.
+     */
+    private void requireMemberOfReferencedSpaces(ChannelIntegrationConfiguration configuration) {
+        if (spaceReferenceGuard == null || configuration == null || configuration.getPlatformConfig() == null) {
+            return;
+        }
+        Map<String, String> credentials = new LinkedHashMap<>(configuration.getPlatformConfig());
+        credentials.remove(ChannelTypeDescriptor.KEY_CONNECTION);
+        spaceReferenceGuard.requireSpaceMember(credentials, "channel integration");
+    }
+
+    /**
      * Refuses a webhook whose vault secret already exists but is shorter than
      * {@link WebhookChannelSettings#MIN_SECRET_LENGTH}: the endpoint would answer
      * 401 to every request. A secret that is not in the vault yet (or cannot be
      * read) cannot be judged here - the vault reference alone is checked by
      * {@link WebhookChannelSettings#validate}, and the router re-checks the
-     * resolved value on every refresh.
+     * resolved value on every refresh. Only an administrator's save is judged: the
+     * vault is theirs to read.
      */
     private void requireUsableWebhookSecret(Map<String, String> platformConfig) {
         String reference = platformConfig == null ? null : platformConfig.get(WebhookChannelSettings.KEY_SIGNING_SECRET);
         if (secretResolver == null || reference == null) {
+            return;
+        }
+        // Measured only for someone who manages the vault. For anyone else the answer
+        // would say something about a secret they cannot read: that it exists, and
+        // that it is short. The router checks the resolved value on every refresh and
+        // logs a secret that is too short, whoever saved the integration.
+        if (!resourceAccessGuard.isAdmin()) {
             return;
         }
         try {
@@ -754,6 +840,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                                  String reason, EmailSenderLists.View before, boolean rolesEdit) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
+        requireMemberOfReferencedSpaces(channelConfiguration);
         synchronized (uniquenessLock) {
             // The one version this save is judged against, compared at, audited at and
             // written to: ?version=0 names the current one, and resolving it again for
@@ -877,6 +964,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     public Response createChannel(ChannelIntegrationConfiguration channelConfiguration) {
         validateConfiguration(channelConfiguration);
         requireUseOnTargets(channelConfiguration);
+        requireMemberOfReferencedSpaces(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
             refuseBorrowedSlackIdentity(channelConfiguration, null);
@@ -910,6 +998,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         refuseApplicationTakeoverByDuplicate(id, config);
         validateConfiguration(config);
+        // The copy carries the original's credential references, and whoever makes it
+        // is the one who saves them.
+        requireMemberOfReferencedSpaces(config);
         // A copy is a new standing route, so its targets need the same USE check a
         // create runs: duplicating an old version used to restore a route to an
         // agent the caller may not use.
@@ -2157,9 +2248,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Refuses a Slack integration that declares a workspace ({@code teamId}), or
-     * names a vault bot token or signing secret, that another Slack integration
-     * already declares or names, unless the caller may edit that other integration.
+     * Refuses a Slack integration that serves a workspace, or names a vault bot
+     * token or signing secret, that another Slack integration already serves or
+     * names, unless the caller may edit that other integration.
+     * <p>
+     * The workspace compared is the effective one on both sides
+     * ({@link #effectiveSlackWorkspace}): the declared {@code teamId}, else the
+     * workspace of the bot token. So an integration that declares nothing is
+     * covered like one that does, whichever side it is on. When Slack cannot be
+     * asked and the answer is needed, the save is refused for now (503).
      * <p>
      * These three settings identify the Slack app and its workspace, so sharing
      * them takes edit access on both sides. A team that runs several channel
@@ -2173,27 +2270,163 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (resourceAccessGuard == null || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
             return;
         }
-        String teamId = blankToNull(config.getPlatformConfig().get("teamId"));
         Set<SecretReference> tokenReferences = vaultReferences(config.getPlatformConfig().get("botToken"));
         Set<SecretReference> signingReferences = vaultReferences(config.getPlatformConfig().get("signingSecret"));
-        if (teamId == null && tokenReferences.isEmpty() && signingReferences.isEmpty()) {
+        if (blankToNull(config.getPlatformConfig().get("teamId")) == null && blankToNull(config.getPlatformConfig().get("botToken")) == null
+                && signingReferences.isEmpty()) {
+            // No workspace, no token to take one from, no shared secret: nothing of
+            // another integration's can be borrowed.
             return;
         }
+        // Asked of Slack at most once, and only when an integration the caller may
+        // not edit has to be compared with.
+        SlackWorkspaceVerifier.Workspace[] mine = new SlackWorkspaceVerifier.Workspace[1];
         forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
-            if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())) {
+            if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())
+                    || resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
                 return;
             }
-            boolean sameTeam = teamId != null && teamId.equals(blankToNull(existing.getPlatformConfig().get("teamId")));
             boolean sameToken = !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
             boolean sameSigning = !Collections.disjoint(signingReferences,
                     vaultReferences(existing.getPlatformConfig().get("signingSecret")));
-            if ((sameTeam || sameToken || sameSigning) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
+            boolean sameTeam = false;
+            if (!sameToken && !sameSigning) {
+                if (mine[0] == null) {
+                    mine[0] = effectiveSlackWorkspace(config);
+                }
+                requireSlackAnswered(mine[0]);
+                // An integration with no workspace of its own (no usable token) is named
+                // in none, so there is nothing of the other's to share.
+                if (mine[0].team() != null) {
+                    SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(existing);
+                    requireSlackAnswered(theirs);
+                    sameTeam = mine[0].team().equals(theirs.team());
+                }
+            }
+            if (sameTeam || sameToken || sameSigning) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
-                throw new BadRequestException("Another Slack integration you may not edit already declares this platformConfig.teamId or "
-                        + "uses this platformConfig.botToken or platformConfig.signingSecret reference. Ask its owner to share it with "
-                        + "you for editing, or an administrator to save it.");
+                throw new BadRequestException("Another Slack integration you may not edit already serves this Slack workspace (its "
+                        + "platformConfig.teamId, or the workspace of its bot token) or uses this platformConfig.botToken or "
+                        + "platformConfig.signingSecret reference. Ask its owner to share it with you for editing, or an administrator "
+                        + "to save it.");
             }
         });
+    }
+
+    /**
+     * Whether the integration being saved serves the workspace a legacy connector's
+     * users are named in — the workspace of that connector's bot token.
+     *
+     * @param mine
+     *            the saved integration's own workspace, asked of Slack once
+     */
+    private boolean servesTheWorkspaceOf(Map<String, String> legacyConnector, ChannelIntegrationConfiguration config,
+                                         SlackWorkspaceVerifier.Workspace[] mine) {
+        if (mine[0] == null) {
+            mine[0] = effectiveSlackWorkspace(config);
+        }
+        requireSlackAnswered(mine[0]);
+        if (mine[0].team() == null || legacyConnector == null) {
+            return false;
+        }
+        var connector = new ChannelIntegrationConfiguration();
+        Map<String, String> token = new HashMap<>();
+        token.put("botToken", legacyConnector.get("botToken"));
+        connector.setPlatformConfig(token);
+        SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(connector);
+        requireSlackAnswered(theirs);
+        return mine[0].team().equals(theirs.team());
+    }
+
+    /**
+     * The workspace rule cannot be judged without Slack's answer: the save is
+     * refused for now rather than stored unjudged.
+     */
+    private static void requireSlackAnswered(SlackWorkspaceVerifier.Workspace workspace) {
+        if (workspace.outcome() == SlackWorkspaceVerifier.Outcome.UNAVAILABLE) {
+            throw new ServiceUnavailableException("Slack could not be asked which workspace a bot token belongs to, which is needed "
+                    + "to check this integration against the other Slack integrations. Nothing was saved; please retry in a moment.");
+        }
+    }
+
+    /**
+     * Asks Slack which workspace a bot token belongs to. Field-injected so the
+     * constructors keep their shape; null when built outside the container, where
+     * only declared workspaces are compared.
+     */
+    @Inject
+    SlackWorkspaceVerifier slackWorkspaceVerifier;
+
+    /**
+     * Which hosts a vault secret may be sent to, and the Slack Web API base URL the
+     * token would go to: the check the router makes before it uses a bot token.
+     * Field-injected like {@link #slackWorkspaceVerifier}, null outside the
+     * container.
+     */
+    @Inject
+    VaultHostAllowlist vaultHostAllowlist;
+
+    @Inject
+    SlackConfig slackConfig;
+
+    /**
+     * The workspace the users of a Slack integration are named in: the one it
+     * declares ({@code platformConfig.teamId}), else the one Slack names for its
+     * bot token — what the webhook uses for an integration that declares none. A
+     * token that cannot be resolved here, whose secret may not be sent to Slack
+     * ({@code allowedHosts}) or that Slack refuses gives no workspace
+     * ({@code REFUSED}); such an integration receives no events either. An allow
+     * list that cannot be read is no answer ({@code UNAVAILABLE}).
+     */
+    private SlackWorkspaceVerifier.Workspace effectiveSlackWorkspace(ChannelIntegrationConfiguration config) {
+        String declared = blankToNull(config.getPlatformConfig().get("teamId"));
+        if (declared != null) {
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, declared);
+        }
+        String token;
+        try {
+            token = resolvedSlackBotToken(config);
+        } catch (VaultHostAllowlist.HostNotAllowedException e) {
+            LOG.warnf("The hosts a Slack bot token may be sent to could not be read: %s", sanitize(e.getMessage()));
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
+        }
+        if (slackWorkspaceVerifier == null || token == null) {
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null);
+        }
+        return slackWorkspaceVerifier.workspaceOf(token);
+    }
+
+    /**
+     * The integration's bot token as the router would resolve it, or null. The
+     * hosts its secrets may be sent to are checked first, so a secret not meant for
+     * Slack is neither resolved nor sent.
+     *
+     * @throws VaultHostAllowlist.HostNotAllowedException
+     *             if those hosts could not be read (a refusal gives null)
+     */
+    private String resolvedSlackBotToken(ChannelIntegrationConfiguration config) {
+        String configured = blankToNull(config.getPlatformConfig().get("botToken"));
+        if (configured == null) {
+            return null;
+        }
+        if (vaultHostAllowlist != null && slackConfig != null) {
+            try {
+                vaultHostAllowlist.requireAllowed(List.copyOf(VaultHostAllowlist.referencesIn(List.of(configured))), slackConfig.getApiBaseUrl(),
+                        "Slack integration bot token");
+            } catch (VaultHostAllowlist.HostRefusedException e) {
+                return null;
+            }
+        }
+        try {
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials; the value is only handed to Slack's auth.test.
+            String resolved = secretResolver == null ? configured : secretResolver.resolveValue(configured, CHANNEL_SECRET_ACCESS);
+            // A reference that did not resolve (no vault here, or no such secret yet)
+            // is no token.
+            return resolved == null || resolved.isBlank() || !VaultHostAllowlist.referencesIn(List.of(resolved)).isEmpty() ? null : resolved;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -2214,24 +2447,38 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         Set<SecretReference> tokenReferences = newSlackReferences(config, stored, "botToken");
         Set<SecretReference> signingReferences = newSlackReferences(config, stored, "signingSecret");
-        if (tokenReferences.isEmpty() && signingReferences.isEmpty()) {
+        // The workspace too, as between two integrations: a legacy connector declares
+        // none, so its users are named in the workspace of its bot token, and an
+        // integration that serves that workspace names the same people. Judged when
+        // the integration is new, was another channel type until now, or its workspace
+        // settings changed, like a reference.
+        boolean workspaceIsNew = stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
+                        blankToNull(stored.getPlatformConfig().get("botToken")));
+        if (tokenReferences.isEmpty() && signingReferences.isEmpty() && !workspaceIsNew) {
             return;
         }
+        SlackWorkspaceVerifier.Workspace[] mine = new SlackWorkspaceVerifier.Workspace[1];
         Set<String> agentIds;
         try {
             agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
-                    connector -> !Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
-                            || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret"))));
+                    // Edit access first: an agent the caller may edit is not compared, so its
+                    // connector's token is not sent to Slack and cannot fail the save.
+                    (agentId, connector) -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)
+                            && (!Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
+                                    || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
+                                    || (workspaceIsNew && servesTheWorkspaceOf(connector, config, mine))));
         } catch (IllegalStateException e) {
             LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
             throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "
                     + "platformConfig.botToken or platformConfig.signingSecret reference. Please retry.");
         }
-        if (agentIds.stream().anyMatch(agentId -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT))) {
+        if (!agentIds.isEmpty()) {
             channelTypes.recordRejected("slack", "workspace_not_yours");
             throw new BadRequestException("The legacy channel connector of a deployed agent you may not edit already uses this "
-                    + "platformConfig.botToken or platformConfig.signingSecret reference. Ask the agent's owner to share it with you for "
-                    + "editing, or an administrator to save the integration.");
+                    + "platformConfig.botToken or platformConfig.signingSecret reference, or serves the same Slack workspace. Ask the "
+                    + "agent's owner to share it with you for editing, or an administrator to save the integration.");
         }
     }
 

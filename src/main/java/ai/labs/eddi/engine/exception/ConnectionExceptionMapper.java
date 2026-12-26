@@ -60,7 +60,9 @@ public class ConnectionExceptionMapper implements ExceptionMapper<ConnectionExce
             case TOKEN_ENDPOINT_UNAVAILABLE, SECRET_CHANGING -> Response.Status.SERVICE_UNAVAILABLE;
             // A vault grant that leaves the agent out: fixed by an admin widening the
             // grant, not by retrying or by the caller sending something else.
-            case SECRET_NOT_GRANTED -> Response.Status.FORBIDDEN;
+            // Likewise for an agent not approved to act with people's own accounts: an
+            // administrator approves it.
+            case SECRET_NOT_GRANTED, NOT_PERMITTED -> Response.Status.FORBIDDEN;
         };
     }
 }

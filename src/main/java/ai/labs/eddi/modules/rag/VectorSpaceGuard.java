@@ -378,7 +378,9 @@ public class VectorSpaceGuard {
      * read from the store, not from this node's cache, so a re-embed or a model
      * change made on another node a moment ago is seen — a write into the wrong
      * space would stay in the knowledge base, a stale search only lasts the cache's
-     * lifetime. One state-store read per call.
+     * lifetime. A knowledge base whose earlier content is still owed a removal is
+     * refused as well ({@link #requireNoRemovalOwed}). Two state-store reads per
+     * call.
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config) {
         requireCompatibleForWrite(ragConfigId, config, null);
@@ -399,6 +401,7 @@ public class VectorSpaceGuard {
      *            and then the configuration is resolved now
      */
     public void requireCompatibleForWrite(String ragConfigId, RagConfiguration config, VectorSpace embeddedWith) {
+        requireNoRemovalOwed(ragConfigId);
         requireCompatible(ragConfigId, config, true, true, embeddedWith);
     }
 
@@ -412,7 +415,47 @@ public class VectorSpaceGuard {
      * back.
      */
     public void requireCompatibleBeforeEmbedding(String ragConfigId, RagConfiguration config) {
+        requireNoRemovalOwed(ragConfigId);
         requireCompatible(ragConfigId, config, true, false, null);
+    }
+
+    /**
+     * Nothing is ingested into a knowledge base whose earlier content is still owed
+     * a removal.
+     */
+    public static class RemovalOwedException extends IllegalStateException {
+
+        /** What a REST answer carries as {@code code} for this refusal. */
+        public static final String CODE = "REMOVAL_OWED";
+
+        public RemovalOwedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Refuses a write into a knowledge base while the removal of everything it held
+     * is still owed. Such a removal is recorded when the knowledge base is erased
+     * or permanently deleted and its vector store may not be opened yet; it deletes
+     * by the knowledge base's tag once it may. Such a knowledge base has no owner
+     * any more, so new work on it is refused before it gets here; this stops a
+     * writer that was accepted before the erasure and has not written yet.
+     *
+     * @throws RemovalOwedException
+     *             when such a removal is owed, or the records cannot be read
+     */
+    public void requireNoRemovalOwed(String ragConfigId) {
+        boolean owed;
+        try {
+            owed = stateStore.pendingCleanups(ragConfigId).stream().anyMatch(cleanup -> cleanup.isWholeKnowledgeBase() || cleanup.isByHand());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the removals knowledge base %s is owed", LogSanitizer.sanitize(ragConfigId));
+            throw new RemovalOwedException("Whether an earlier erasure of this knowledge base still owes a removal could not be read, so "
+                    + "nothing is ingested for now. Try again.");
+        }
+        if (owed) {
+            throw new RemovalOwedException("This knowledge base was erased or deleted and cannot be used again. Create a new knowledge base.");
+        }
     }
 
     private void requireCompatible(String ragConfigId, RagConfiguration config, boolean fresh, boolean adoptIfAbsent) {

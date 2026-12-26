@@ -4,7 +4,10 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.VaultGrantChecker;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import io.quarkus.security.ForbiddenException;
@@ -13,6 +16,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -53,6 +57,14 @@ public class SpaceReferenceGuard {
     @ConfigProperty(name = "eddi.vault.grant-enforcement", defaultValue = VaultGrantGate.DEFAULT_MODE_NAME)
     String grantEnforcement;
 
+    /**
+     * Looks a named connection up for the USE check at deployment. Field-injected
+     * so the constructor keeps its shape; null in a guard built with {@code new},
+     * where an agent that names a connection is refused (nothing can be looked up).
+     */
+    @Inject
+    IConnectionStore connectionStore;
+
     @Inject
     public SpaceReferenceGuard(VaultGrantChecker checker, ResourceAccessGuard accessGuard) {
         this.checker = checker;
@@ -75,13 +87,85 @@ public class SpaceReferenceGuard {
             throw new ForbiddenException(e.getMessage() + ". Try again once it can be read, or ask an administrator to deploy it.");
         }
         List<String> foreign = foreignTenants(referenced);
-        if (foreign.isEmpty()) {
+        List<String> unusable = connectionsTheCallerMayNotUse(agentId, agentVersion);
+        if (foreign.isEmpty() && unusable.isEmpty()) {
             return;
         }
-        LOGGER.warnf("Deployment of agent '%s' v%s refused: it references space tenant(s) %s that '%s' is not a member of", sanitize(agentId),
-                agentVersion, sanitize(String.valueOf(foreign)), sanitize(accessGuard.currentPrincipal()));
-        throw new ForbiddenException("This agent uses secrets or variables of a space you are not a member of (" + String.join(", ", foreign)
-                + "). Only a member of that space may deploy it — ask one to, or remove the references.");
+        // Everything that stands in the way, in one answer: fixing one thing only to
+        // be told the next is a round trip per item.
+        StringBuilder refusal = new StringBuilder();
+        if (!foreign.isEmpty()) {
+            LOGGER.warnf("Deployment of agent '%s' v%s refused: it references space tenant(s) %s that '%s' is not a member of",
+                    sanitize(agentId), agentVersion, sanitize(String.valueOf(foreign)), sanitize(accessGuard.currentPrincipal()));
+            refusal.append("This agent uses secrets or variables of ").append(foreign.size() == 1 ? "a space" : "spaces")
+                    .append(" you are not a member of (").append(String.join(", ", foreign)).append("). Only a member of ")
+                    .append(foreign.size() == 1 ? "that space" : "each")
+                    .append(" may deploy it — ask one to, ask an administrator, or remove the references.");
+        }
+        if (!unusable.isEmpty()) {
+            LOGGER.warnf("Deployment of agent '%s' v%s refused: '%s' may not use, or there is no, connection(s) %s", sanitize(agentId),
+                    agentVersion, sanitize(accessGuard.currentPrincipal()), sanitize(String.valueOf(unusable)));
+            boolean one = unusable.size() == 1;
+            refusal.append(refusal.length() > 0 ? " Also: this agent uses " : "This agent uses ")
+                    .append(one ? "a connection" : unusable.size() + " connections").append(" that ").append(one ? "does" : "do")
+                    .append(" not exist or that you may not use: '").append(String.join("', '", unusable)).append("'. Deploying sends ")
+                    .append(one ? "its credential" : "their credentials")
+                    .append(" for everyone who chats with the agent, so it needs use access to ").append(one ? "it" : "each of them")
+                    .append(". Ask ").append(one ? "the connection's owner" : "each connection's owner")
+                    .append(" or an administrator to share ").append(one ? "it" : "them")
+                    .append(" with you (Connections → Share), or ask an administrator to deploy this agent.");
+        }
+        throw new ForbiddenException(refusal.toString());
+    }
+
+    /**
+     * Naming a connection is using it: once deployed, the server sends the
+     * connection's credential for whoever chats, so the person deploying must hold
+     * USE on every connection the agent names — the rule a channel integration and
+     * an ingestion source already apply when they are saved. Separate from space
+     * membership above, which is about whose secrets a document names.
+     * <p>
+     * Every connection concerned is reported in one refusal, together with the
+     * spaces above. A connection that does not exist and one the caller may not use
+     * read the same, so the answer does not say which names exist.
+     *
+     * @return the names concerned, sorted; empty when the caller may use them all
+     * @throws ForbiddenException
+     *             when the check could not be made
+     */
+    private List<String> connectionsTheCallerMayNotUse(String agentId, Integer agentVersion) {
+        Set<ConnectionReference> references;
+        try {
+            references = checker.referencedConnections(agentId, agentVersion);
+        } catch (VaultGrantChecker.UnverifiableReferencesException e) {
+            LOGGER.warnf("Deployment of agent '%s' v%s refused: %s", sanitize(agentId), agentVersion, sanitize(e.getMessage()));
+            throw new ForbiddenException(e.getMessage() + ". Try again once it can be read, or ask an administrator to deploy it.");
+        }
+        if (references == null || references.isEmpty()) {
+            return List.of();
+        }
+        List<String> unusable = new ArrayList<>();
+        for (ConnectionReference reference : references) {
+            String id;
+            try {
+                id = connectionStore == null ? null : connectionStore.idOfName(reference.tenantId(), reference.name());
+            } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+                LOGGER.warnf("Deployment of agent '%s' v%s refused: connection '%s' could not be looked up: %s", sanitize(agentId),
+                        agentVersion, sanitize(reference.name()), sanitize(e.getMessage()));
+                throw new ForbiddenException("The connections this agent uses could not be checked right now. Try again, or ask an "
+                        + "administrator to deploy it.");
+            }
+            if (id == null) {
+                unusable.add(reference.name());
+                continue;
+            }
+            try {
+                accessGuard.requireUseAccess(id, "connection");
+            } catch (ForbiddenException e) {
+                unusable.add(reference.name());
+            }
+        }
+        return unusable.stream().distinct().sorted().toList();
     }
 
     /**
@@ -104,6 +188,48 @@ public class SpaceReferenceGuard {
         // Before the workspace check, and whether or not workspaces are enforced: a
         // secret's agent grant binds on every deployment, not only a multi-space one.
         requireNoAgentRestrictedSecrets(configuration, what);
+        requireMemberOfReferencedSpaces(configuration, what, "run");
+    }
+
+    /**
+     * The workspace half of {@link #requireMayUse} on its own: the caller must
+     * belong to every space tenant {@code configuration} names in a
+     * {@code ${vault:<tenant>/…}} or {@code ${vars:<tenant>/…}} reference,
+     * connections followed. No agent-grant rule. For a configuration that is
+     * <em>saved</em> to be run later by the server with no caller to ask — a
+     * knowledge base, whose maintenance and deletion open its vector store; a
+     * channel integration, whose credentials the router resolves — and for a stored
+     * one before a request connects anywhere with it.
+     * <p>
+     * Administrators pass, and nothing is checked without workspace enforcement. A
+     * variable or connection that cannot be read refuses.
+     *
+     * @param what
+     *            what the configuration is, for the message
+     * @throws ForbiddenException
+     *             naming every space tenant the caller does not belong to
+     */
+    public void requireSpaceMember(Object configuration, String what) {
+        if (configuration == null || accessGuard.isAdmin()) {
+            return;
+        }
+        requireMemberOfReferencedSpaces(configuration, what, "save");
+    }
+
+    /**
+     * {@link #requireSpaceMember} as a question, for a caller that goes on either
+     * way and only decides what it may open.
+     */
+    public boolean isSpaceMember(Object configuration, String what) {
+        try {
+            requireSpaceMember(configuration, what);
+            return true;
+        } catch (ForbiddenException e) {
+            return false;
+        }
+    }
+
+    private void requireMemberOfReferencedSpaces(Object configuration, String what, String action) {
         if (!accessGuard.settings().isEnforcing()) {
             return;
         }
@@ -120,8 +246,9 @@ public class SpaceReferenceGuard {
         }
         LOGGER.warnf("Use of a %s refused: it references space tenant(s) %s that '%s' is not a member of", sanitize(what),
                 sanitize(String.valueOf(foreign)), sanitize(accessGuard.currentPrincipal()));
-        throw new ForbiddenException("This " + what + " uses secrets or variables of a space you are not a member of ("
-                + String.join(", ", foreign) + "). Only a member of that space may run it — ask one to, or remove the references.");
+        throw new ForbiddenException("This " + what + " uses secrets or variables of " + (foreign.size() == 1 ? "a space" : "spaces")
+                + " you are not a member of (" + String.join(", ", foreign) + "). Only a member of " + (foreign.size() == 1 ? "that space" : "each")
+                + " may " + action + " it — ask one to, ask an administrator, or remove the references.");
     }
 
     /**

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.llm.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -30,6 +31,7 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * @author ginccc
@@ -38,6 +40,18 @@ import java.util.Set;
 @OrgBound
 public class RestLlmStore implements IRestLlmStore {
     private static final Logger LOGGER = Logger.getLogger(RestLlmStore.class);
+
+    /**
+     * Tells a saver without an author role that a personal-account connection this
+     * document names needs an approved agent. Field-injected so the constructors
+     * keep their shape; null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    private Response withSaveNotice(Response response, LlmConfiguration saved) {
+        return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
+    }
 
     /**
      * What a non-administrator reads in place of a plaintext credential — the
@@ -149,19 +163,22 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, id, target);
         warnOnPlaintextSecrets(llmConfiguration);
-        return restVersionInfo.update(id, target, llmConfiguration);
+        return withSaveNotice(restVersionInfo.update(id, target, llmConfiguration), llmConfiguration);
     }
 
     @Override
     public Response patchLlm(String id, Integer version, String jsonPatch) {
         final Integer target = restVersionInfo.validateParameters(id, version);
-        return restVersionInfo.patch(id, target, jsonPatch, LlmConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
+        AtomicReference<LlmConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, target, jsonPatch, LlmConfiguration.class, jsonPatcher, NOT_CONFIGURATION, patched -> {
             // The same pre-write checks updateLlm runs.
             requireMayAuthorCallerToken(patched);
             requireMayAuthorProvider(patched, id, target);
             warnOnPlaintextSecrets(patched);
+            saved.set(patched);
             return null;
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override
@@ -169,7 +186,7 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, null, null);
         warnOnPlaintextSecrets(llmConfiguration);
-        return restVersionInfo.create(llmConfiguration);
+        return withSaveNotice(restVersionInfo.create(llmConfiguration), llmConfiguration);
     }
 
     /**
@@ -215,7 +232,7 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, null, null);
         // A copy of a config that exists: the save-time checks only warn.
-        return LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration));
+        return withSaveNotice(LenientConfigWrite.call(() -> restVersionInfo.create(llmConfiguration)), llmConfiguration);
     }
 
     /**

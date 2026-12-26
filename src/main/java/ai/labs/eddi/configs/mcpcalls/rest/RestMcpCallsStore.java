@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.mcpcalls.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -40,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -52,6 +54,18 @@ import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 public class RestMcpCallsStore implements IRestMcpCallsStore {
 
     private static final Logger LOGGER = Logger.getLogger(RestMcpCallsStore.class);
+
+    /**
+     * Tells a saver without an author role that a personal-account connection this
+     * document names needs an approved agent. Field-injected so the constructors
+     * keep their shape; null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    private Response withSaveNotice(Response response, McpCallsConfiguration saved) {
+        return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
+    }
 
     private final IMcpCallsStore mcpCallsStore;
     private final IJsonSchemaCreator jsonSchemaCreator;
@@ -123,22 +137,25 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
     @Override
     public Response updateMcpCalls(String id, Integer version, McpCallsConfiguration mcpCallsConfiguration) {
         validateForWrite(mcpCallsConfiguration);
-        return restVersionInfo.update(id, version, mcpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.update(id, version, mcpCallsConfiguration), mcpCallsConfiguration);
     }
 
     @Override
     public Response patchMcpCalls(String id, Integer version, String jsonPatch) {
-        return restVersionInfo.patch(id, version, jsonPatch, McpCallsConfiguration.class, jsonPatcher, patched -> {
+        AtomicReference<McpCallsConfiguration> saved = new AtomicReference<>();
+        Response response = restVersionInfo.patch(id, version, jsonPatch, McpCallsConfiguration.class, jsonPatcher, patched -> {
             // The same pre-write check updateMcpCalls runs.
             validateForWrite(patched);
+            saved.set(patched);
             return null;
         });
+        return withSaveNotice(response, saved.get());
     }
 
     @Override
     public Response createMcpCalls(McpCallsConfiguration mcpCallsConfiguration) {
         validateForWrite(mcpCallsConfiguration);
-        return restVersionInfo.create(mcpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.create(mcpCallsConfiguration), mcpCallsConfiguration);
     }
 
     @Override
@@ -152,7 +169,7 @@ public class RestMcpCallsStore implements IRestMcpCallsStore {
         McpCallsConfiguration config = restVersionInfo.read(id, version);
         // A copy is a new resource authored by whoever duplicates it.
         requireMayAuthorCallerToken(config);
-        return restVersionInfo.create(config);
+        return withSaveNotice(restVersionInfo.create(config), config);
     }
 
     /**

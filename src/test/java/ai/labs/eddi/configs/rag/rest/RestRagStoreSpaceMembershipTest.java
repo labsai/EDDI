@@ -1,0 +1,366 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.rag.rest;
+
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
+import ai.labs.eddi.engine.security.spaces.SpaceTenants;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
+import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultGrantChecker;
+import io.quarkus.security.ForbiddenException;
+import jakarta.ws.rs.ServiceUnavailableException;
+import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * A knowledge base's vector store is opened by the server later, with no caller
+ * to ask. So saving one needs membership of every space whose secrets it names,
+ * and a stored one is never opened for a request whose caller lacks it: the
+ * deletion still completes and says what it left where.
+ */
+@DisplayName("RestRagStore — knowledge bases that name another space's secrets")
+class RestRagStoreSpaceMembershipTest {
+
+    private static final String KB = "aabbccddee1122334455667788";
+    private static final String OWN_SPACE = "team:research";
+    private static final String FOREIGN_TENANT = SpaceTenants.tenantFor("team:finance");
+
+    private final IRagStore ragStore = mock(IRagStore.class);
+    private final RagSourceIngestionService sources = mock(RagSourceIngestionService.class);
+    private final EmbeddingStoreFactory stores = mock(EmbeddingStoreFactory.class);
+    private final VaultGrantChecker checker = mock(VaultGrantChecker.class);
+    private final ResourceAccessGuard accessGuard = mock(ResourceAccessGuard.class);
+    private final WorkspaceSettings settings = mock(WorkspaceSettings.class);
+    private final AdminActionRecorder adminActions = mock(AdminActionRecorder.class);
+    private RestRagStore rest;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        when(accessGuard.settings()).thenReturn(settings);
+        when(settings.isEnforcing()).thenReturn(true);
+        when(accessGuard.callerSpaces()).thenReturn(new CallerSpaces(Set.of("alice"), Set.of(OWN_SPACE), Set.of()));
+        rest = new RestRagStore(ragStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class), accessGuard, sources, stores);
+        rest.useSpaceReferenceGuard(new SpaceReferenceGuard(checker, accessGuard));
+        rest.useAdminActions(adminActions);
+        IResourceStore.IResourceId created = mock(IResourceStore.IResourceId.class);
+        when(created.getId()).thenReturn(KB);
+        when(created.getVersion()).thenReturn(1);
+        when(ragStore.create(any())).thenReturn(created);
+        when(ragStore.update(anyString(), anyInt(), any())).thenReturn(2);
+    }
+
+    private void names(String... tenants) {
+        when(checker.referencedTenantsOf(any())).thenReturn(Set.of(tenants));
+    }
+
+    private static RagConfiguration pgVector(String password) {
+        var config = new RagConfiguration();
+        config.setName("docs");
+        config.setStoreNamespace("id");
+        config.setStoreType("pgvector");
+        config.setStoreParameters(Map.of("host", "db.example", "password", password, "dimension", "8"));
+        config.setEmbeddingProvider("openai");
+        config.setEmbeddingParameters(Map.of("model", "m", "apiKey", "${vault:embedding-key}"));
+        return config;
+    }
+
+    private static RagConfiguration personal(RagConfiguration config) {
+        config.setAudience(KnowledgeBaseAudience.OWNER);
+        config.setOwner("alice");
+        return config;
+    }
+
+    private static IngestionSource crawl() {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://example.com/");
+        var source = new IngestionSource();
+        source.setId("src-1");
+        source.setName("site");
+        source.setWeb(web);
+        return source;
+    }
+
+    private void gone() throws Exception {
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> warnings(Response response) {
+        Object entity = response.getEntity();
+        return entity == null ? List.of() : (List<String>) ((Map<String, Object>) entity).get("warnings");
+    }
+
+    @Nested
+    @DisplayName("saving")
+    class Saving {
+
+        @Test
+        @DisplayName("a create that names a space the caller is not a member of is refused, and nothing is stored")
+        void createNeedsMembership() throws Exception {
+            names(FOREIGN_TENANT);
+
+            var refused = assertThrows(ForbiddenException.class, () -> rest.createRag(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}")));
+
+            assertTrue(refused.getMessage().contains(FOREIGN_TENANT), refused.getMessage());
+            verify(ragStore, never()).create(any());
+        }
+
+        @Test
+        @DisplayName("an update and a copy are held to the same rule")
+        void updateAndDuplicateNeedMembership() throws Exception {
+            names(FOREIGN_TENANT);
+            when(ragStore.read(KB, 1)).thenReturn(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+
+            assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}")));
+            assertThrows(ForbiddenException.class, () -> rest.duplicateRag(KB, 1));
+
+            verify(ragStore, never()).update(anyString(), anyInt(), any());
+            verify(ragStore, never()).create(any());
+        }
+
+        @Test
+        @DisplayName("a member, an administrator and a deployment without workspace enforcement save as before")
+        void membersAndAdministratorsSave() throws Exception {
+            names(SpaceTenants.tenantFor(OWN_SPACE), "default");
+            assertEquals(201, rest.createRag(pgVector("${vault:" + SpaceTenants.tenantFor(OWN_SPACE) + "/db-pass}")).getStatus());
+
+            names(FOREIGN_TENANT);
+            when(accessGuard.isAdmin()).thenReturn(true);
+            assertEquals(201, rest.createRag(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}")).getStatus());
+
+            when(accessGuard.isAdmin()).thenReturn(false);
+            when(settings.isEnforcing()).thenReturn(false);
+            assertEquals(201, rest.createRag(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}")).getStatus());
+        }
+
+        @Test
+        @DisplayName("an update that removes a source of a stored knowledge base the caller may not open is refused before anything is recorded")
+        void removingASourceNeedsMembershipOfTheStoredVersion() throws Exception {
+            RagConfiguration stored = pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}");
+            stored.setSources(new ArrayList<>(List.of(crawl())));
+            when(ragStore.read(KB, 1)).thenReturn(stored);
+            RagConfiguration incoming = pgVector("${vault:db-pass}");
+            when(checker.referencedTenantsOf(incoming)).thenReturn(Set.of("default"));
+            when(checker.referencedTenantsOf(stored)).thenReturn(Set.of(FOREIGN_TENANT));
+            when(sources.removesSourceContent(any(), any())).thenReturn(true);
+
+            var refused = assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, incoming));
+
+            assertTrue(refused.getMessage().contains("administrator"), refused.getMessage());
+            verify(sources, never()).announceRemovals(any(), any(), any(), any());
+            verify(sources, never()).discardRemovedSources(any(), any(), any(), anyList());
+            verify(ragStore, never()).update(anyString(), anyInt(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("deleting a stored one")
+    class Deleting {
+
+        @Test
+        @DisplayName("a caller who is no member deletes it, nothing is opened, and the answer says where the vectors are")
+        void nonMemberDeleteOpensNothing() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            stored.setSources(new ArrayList<>(List.of(crawl())));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+
+            Response response = rest.deleteRag(KB, 1, false, false);
+
+            assertEquals(200, response.getStatus());
+            verify(sources).eraseContentWithoutStore(KB, stored);
+            verify(sources, never()).removeSchedules(any(), any());
+            verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+            List<String> warnings = warnings(response);
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains("pgvector") && warnings.get(0).contains("not a member")
+                    && warnings.get(0).contains("administrator"), warnings.get(0));
+            assertEquals("VECTORS_LEFT_BEHIND", ((Map<?, ?>) response.getEntity()).get("code"));
+            verify(adminActions).recordLeftBehind(eq("ragstore/rags"), anyList(), anyString());
+        }
+
+        @Test
+        @DisplayName("a permanent delete by a caller who is no member completes without the store, and removes what EDDI itself holds")
+        void nonMemberPermanentDeleteCompletes() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+
+            Response response = rest.deleteRag(KB, 1, true, true);
+
+            verify(sources, atLeastOnce()).eraseContentWithoutStore(KB, stored);
+            verify(sources, never()).eraseContent(any(), any());
+            verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+            verify(ragStore).deleteAllPermanently(KB);
+            assertEquals(1, warnings(response).size(), "said once, not once per stage");
+            assertTrue(warnings(response).get(0).contains("repeat this delete") && warnings(response).get(0).contains("permanent=true"),
+                    warnings(response).get(0));
+            var order = inOrder(sources, ragStore);
+            order.verify(sources).linkOwedRemovalsTo(KB, "alice");
+            order.verify(sources).oweRemovalByHand(KB, stored);
+            order.verify(ragStore).deleteAllPermanently(KB);
+        }
+
+        @Test
+        @DisplayName("what is left must be on record before a permanent delete goes on")
+        void unrecordedVectorsKeepTheConfiguration() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+            doThrow(new IllegalStateException("database down")).when(sources).oweRemovalByHand(KB, stored);
+
+            assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+
+            verify(ragStore, never()).deleteAllPermanently(any());
+        }
+
+        @Test
+        @DisplayName("repeating the permanent delete settles what an earlier one had to leave, for a caller who may open the store")
+        void repeatedPermanentDeleteSettles() throws Exception {
+            RagConfiguration left = pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}");
+            names(FOREIGN_TENANT);
+            gone();
+            when(sources.settleOwedByHand(eq(KB), any())).thenAnswer(inv -> {
+                Predicate<RagConfiguration> mayOpen = inv.getArgument(1);
+                return mayOpen.test(left) ? List.of() : List.of(new StillByHand(left, false));
+            });
+
+            assertEquals(1, warnings(rest.deleteRag(KB, 1, true, false)).size(), "still no member");
+
+            when(accessGuard.isAdmin()).thenReturn(true);
+            Response byAdministrator = rest.deleteRag(KB, 1, true, false);
+
+            assertEquals(200, byAdministrator.getStatus());
+            assertEquals(List.of(), warnings(byAdministrator));
+        }
+
+        @Test
+        @DisplayName("a permanent delete the vault grant refuses completes, and the answer says the removal is on record")
+        void refusedGrantDoesNotBlockAPermanentDelete() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:agent-only}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.eraseContent(KB, stored)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
+
+            Response response = rest.deleteRag(KB, 1, true, true);
+
+            var order = inOrder(sources, ragStore);
+            order.verify(sources).linkOwedRemovalsTo(KB, stored.getOwner());
+            order.verify(ragStore).deleteAllPermanently(KB);
+            List<String> warnings = warnings(response);
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains("allowedAgents") && warnings.get(0).contains("by itself"), warnings.get(0));
+            verifyNoInteractions(adminActions);
+        }
+
+        @Test
+        @DisplayName("a store that is merely unreachable still fails a permanent delete, to be repeated")
+        void unreachableStoreStillFails() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:db-pass}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.eraseContent(KB, stored)).thenThrow(new IllegalStateException("down"));
+
+            assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+
+            verify(ragStore, never()).deleteAllPermanently(any());
+        }
+
+        @Test
+        @DisplayName("an ordinary delete whose removal the vault grant refuses says so instead of only logging it")
+        void refusedGrantOnAnOrdinaryDeleteIsReported() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:agent-only}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names("default");
+            gone();
+            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(stores).removeKnowledgeBaseVectors(KB, stored);
+
+            Response response = rest.deleteRag(KB, 1, false, false);
+
+            assertEquals(200, response.getStatus());
+            assertTrue(warnings(response).get(0).contains("permanent=true"), warnings(response).get(0));
+        }
+
+        @Test
+        @DisplayName("a member's delete opens the store as before and answers without a body")
+        void memberDeleteIsUnchanged() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:db-pass}"));
+            stored.setSources(new ArrayList<>(List.of(crawl())));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names("default");
+            gone();
+
+            Response response = rest.deleteRag(KB, 1, false, false);
+
+            verify(sources).removeSchedules(KB, stored);
+            verify(stores).removeKnowledgeBaseVectors(KB, stored);
+            assertNull(response.getEntity());
+            verifyNoInteractions(adminActions);
+        }
+
+        @Test
+        @DisplayName("a shared knowledge base without sources keeps its vectors on every delete, so nothing is reported as left")
+        void sharedKnowledgeBaseWithoutSourcesReportsNothing() throws Exception {
+            RagConfiguration stored = pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}");
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+
+            Response response = rest.deleteRag(KB, 1, false, false);
+
+            assertNull(response.getEntity());
+            verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+        }
+    }
+}

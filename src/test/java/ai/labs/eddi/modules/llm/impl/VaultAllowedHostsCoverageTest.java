@@ -231,6 +231,8 @@ class VaultAllowedHostsCoverageTest {
         void destinations() {
             assertEquals(List.of("localhost:5432"), EmbeddingStoreFactory.destinationsOf("pgvector", Map.of()));
             assertEquals(List.of("q.example:7000"), EmbeddingStoreFactory.destinationsOf("qdrant", Map.of("host", "q.example", "port", "7000")));
+            assertEquals(List.of("[::1]:5432"), EmbeddingStoreFactory.destinationsOf("pgvector", Map.of("host", "::1")));
+            assertEquals(List.of("[fd00::5]:6334"), EmbeddingStoreFactory.destinationsOf("qdrant", Map.of("host", "[fd00::5]")));
             assertEquals(List.of("http://localhost:9200"), EmbeddingStoreFactory.destinationsOf("elasticsearch", Map.of()));
             assertEquals(List.of("https://c.example"), EmbeddingStoreFactory.destinationsOf("chroma", Map.of("baseUrl", "https://c.example")));
             assertEquals(List.of("a.example:27017", "b.example:27018"),

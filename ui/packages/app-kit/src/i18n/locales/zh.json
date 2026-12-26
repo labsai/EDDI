@@ -1554,5 +1554,21 @@
       "busy": "目前无法保存该文件。如果代理仍在回答，请等它完成后再试。",
       "tryLater": "文档库目前没有响应。请稍后重试。"
     }
+  },
+  "personalAccounts": {
+    "title": "此智能体使用用户本人的账户进行操作",
+    "loadFailed": "无法加载审批问题，因此已取消部署。请重新加载页面后重试。",
+    "requestText": "请批准智能体“{{agent}}”（{{agentId}}，版本 {{version}}）使用用户本人的账户进行操作。它使用以下连接：{{connections}}。请在 Manager 中打开并部署它，或调用 POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}。{{link}}",
+    "approved": "“{{agent}}”已批准为版本 {{version}}。部署该版本后，它将使用用户本人的账户进行操作。",
+    "deployApproved": "部署已批准的版本",
+    "intro": "“{{agent}}”使用的连接带有与其对话者本人的账户。在管理员批准此版本之前，已关联的账户仅用于保存该智能体及其工作流的人，以便构建和试用。对其他所有人，以及调用方自行提供的凭据，这些调用会被拒绝，因为构建智能体的人决定了回答发往何处。",
+    "vouchTitle": "批准即表示您为此智能体运行的一切负责：",
+    "whatTitle": "管理员将检查的内容：",
+    "connections": "带有用户本人账户的连接：",
+    "unapprovedParts": "没有任何作者角色的人保存过的部分：",
+    "signInToken": "此智能体还会转发与其对话者的登录令牌。同一项批准也会放行该令牌，请检查这些调用分别把它发送到哪里。",
+    "nonAdmin": "只有管理员可以批准。请联系管理员，然后部署已批准的版本。您现在可以先部署它用于自己的测试。",
+    "deployUnapproved": "不经批准直接部署",
+    "approve": "批准此版本"
   }
 }
