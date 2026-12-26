@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,6 +22,7 @@ import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -439,7 +441,7 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     }
 
     /** A stored grant that means "every agent": absent, empty or the wildcard. */
-    private static final String AGENTS_WILDCARD_CONDITION = "(allowed_agents IS NULL OR allowed_agents = '[]'::jsonb OR allowed_agents @> '[\"*\"]'::jsonb)";
+    private static final String AGENTS_WILDCARD_CONDITION = "(allowed_agents IS NULL OR allowed_agents = 'null'::jsonb OR allowed_agents = '[]'::jsonb OR allowed_agents @> '[\"*\"]'::jsonb)";
 
     /** Containment both ways is set equality; two parameters, the same list. */
     private static final String AGENTS_LIST_CONDITION = "(allowed_agents @> ?::jsonb AND allowed_agents <@ ?::jsonb)";
@@ -723,6 +725,11 @@ public class PostgresSecretPersistence implements ISecretPersistence {
     // ─── Metadata ───
 
     @Override
+    public boolean keepsMetadata() {
+        return true;
+    }
+
+    @Override
     public String getMetaValue(String key) {
         ensureSchema();
         String sql = "SELECT value FROM secret_vault_meta WHERE key = ?";
@@ -730,8 +737,13 @@ public class PostgresSecretPersistence implements ISecretPersistence {
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, key);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next())
-                    return rs.getString("value");
+                if (rs.next()) {
+                    String value = rs.getString("value");
+                    if (value == null) {
+                        throw new DamagedMetadataException(key);
+                    }
+                    return value;
+                }
             }
         } catch (SQLException e) {
             throw new PersistenceException("Failed to read meta value: " + key, e);
@@ -817,7 +829,6 @@ public class PostgresSecretPersistence implements ISecretPersistence {
 
     // ─── Conversion helpers ───
 
-    @SuppressWarnings("unchecked")
     private EncryptedSecret resultSetToSecret(ResultSet rs) throws SQLException {
         var secret = new EncryptedSecret();
         secret.setId(rs.getString("id"));
@@ -829,27 +840,10 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         secret.setChecksum(rs.getString("checksum"));
         secret.setDescription(rs.getString("description"));
 
-        String allowedJson = rs.getString("allowed_agents");
-        if (allowedJson != null) {
-            try {
-                secret.setAllowedAgents(StoredNames.of(MAPPER.readValue(allowedJson, Object.class)));
-            } catch (Exception e) {
-                secret.setAllowedAgents(List.of("*"));
-            }
-        } else {
-            secret.setAllowedAgents(List.of("*"));
-        }
-        String hostsJson = rs.getString("allowed_hosts");
-        if (hostsJson != null) {
-            try {
-                secret.setAllowedHosts(StoredNames.of(MAPPER.readValue(hostsJson, Object.class)));
-            } catch (Exception e) {
-                // A column this code cannot read is not "any destination": refuse to
-                // resolve the secret anywhere until an operator rewrites the list.
-                throw new PersistenceException("Secret " + secret.getTenantId() + "/" + secret.getKeyName()
-                        + " has an unreadable allowed_hosts column; rewrite it with PUT .../grant", e);
-            }
-        }
+        List<String> allowedAgents = names(rs.getString("allowed_agents"));
+        secret.setAllowedAgents(allowedAgents == null ? List.of("*") : allowedAgents);
+        // SQL NULL reads as null ("any destination").
+        secret.setAllowedHosts(names(rs.getString("allowed_hosts")));
 
         secret.setAllowedAgentsTag(rs.getString("allowed_agents_tag"));
         secret.setAllowedHostsTag(rs.getString("allowed_hosts_tag"));
@@ -861,6 +855,21 @@ public class PostgresSecretPersistence implements ISecretPersistence {
         secret.setLastAccessedAt(accessedTs != null ? accessedTs.toInstant() : null);
         secret.setLastRotatedAt(rotatedTs != null ? rotatedTs.toInstant() : null);
         return secret;
+    }
+
+    /**
+     * The names in a JSON column. One this code cannot parse reads as "not a list",
+     * which refuses that secret alone until its lists are replaced.
+     */
+    private static List<String> names(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            return StoredNames.of(MAPPER.readValue(json, Object.class));
+        } catch (JsonProcessingException e) {
+            return Collections.singletonList(null);
+        }
     }
 
     private static EncryptedDek resultSetToDek(ResultSet rs) throws SQLException {

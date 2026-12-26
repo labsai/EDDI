@@ -418,6 +418,13 @@ public interface ISecretPersistence {
     // ─── Metadata ───
 
     /**
+     * Whether this store keeps metadata at all. A property of the implementation,
+     * never concluded from what a read returned: on a store that does, a missing or
+     * damaged entry is a finding, and grants are not believed without a check.
+     */
+    boolean keepsMetadata();
+
+    /**
      * Read a vault infrastructure metadata value by key. Used for per-deployment
      * configuration like the KEK salt.
      *
@@ -426,6 +433,9 @@ public interface ISecretPersistence {
      * @return the value, or null if not found
      * @throws PersistenceException
      *             if the read fails
+     * @throws DamagedMetadataException
+     *             if the entry exists but holds no text; an entry that exists is
+     *             never answered with null
      */
     default String getMetaValue(String key) {
         return null; // Default = no metadata store available

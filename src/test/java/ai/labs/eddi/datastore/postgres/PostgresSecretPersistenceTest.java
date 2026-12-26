@@ -322,6 +322,12 @@ class PostgresSecretPersistenceTest extends PostgresTestBase {
     class MetadataCrud {
 
         @Test
+        @DisplayName("keeps metadata, by its type")
+        void keepsMetadata() {
+            assertTrue(persistence.keepsMetadata());
+        }
+
+        @Test
         @DisplayName("set + get round-trip")
         void setAndGet() {
             persistence.setMetaValue("vault.version", "2");
@@ -440,6 +446,43 @@ class PostgresSecretPersistenceTest extends PostgresTestBase {
                     List.of("api.example.com"), "g1:h"));
             assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
             assertEquals(List.of("api.example.com"), row("k1").getAllowedHosts());
+        }
+
+        @Test
+        @DisplayName("a list that holds a null is not an absent or empty list: no guarded write that expects one of those lands on it")
+        void aListWithANullIsNotAnOpenList() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            for (String list : List.of("[null]", "[\"x\", null]")) {
+                writeRaw("k1", list, list);
+
+                for (List<String> open : Arrays.asList(null, List.<String>of())) {
+                    assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", open, List.of("eu.example.com"), "g1:x"));
+                    assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", open, List.of("agent-b"), null, "g1:x"));
+                    assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, open, "g1:hosts", "g1:x"));
+                    assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, open, "g1:agents", "g1:x"));
+                    assertFalse(persistence.confirmSecretGrantTags("t1", "k1", open, "g1:agents", "g1:x", open, "g1:hosts", "g1:x"));
+                }
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("*"), List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("x"), List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("x"), List.of("eu.example.com"), "g1:x"));
+            }
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("a stored JSON null is an absent list, and a value that is not a list matches no expectation and fails no statement")
+        void aNullListAndAValueThatIsNoList() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            writeRaw("k1", "null", "null");
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, List.of("*"), "g1:agents", "g1:a"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, null, "g1:hosts", "g1:h"));
+
+            writeRaw("k1", "\"*\"", "\"x\"");
+            for (List<String> expected : Arrays.asList(List.of("*"), List.of("x"), Collections.<String>singletonList(null))) {
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", expected, List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", expected, List.of("eu.example.com"), "g1:x"));
+            }
         }
 
         @Test

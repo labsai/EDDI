@@ -7,6 +7,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A persistence that actually stores things, so a write can be followed by a
@@ -72,8 +74,25 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     /** The key {@link #metaWriteFailure} applies to; null = every key. */
     String metaWriteFailureKey;
 
-    /** When true, the double behaves like a store that keeps no metadata at all. */
+    /** When true, the double is a store that by its type keeps no metadata. */
     boolean noMetadata;
+
+    /**
+     * Metadata entries that exist and hold no text, as MongoDB can: reading one
+     * fails, insert-if-absent leaves it, a write or a delete ends it.
+     */
+    final Set<String> damagedMeta = new HashSet<>();
+
+    /** Turns the stored entry into one that holds no text. */
+    void damageMeta(String key) {
+        meta.remove(key);
+        damagedMeta.add(key);
+    }
+
+    @Override
+    public boolean keepsMetadata() {
+        return !noMetadata;
+    }
 
     /**
      * Runs once, immediately after the next {@link #findSecret} has taken its copy
@@ -112,6 +131,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
                 s.getLastRotatedAt());
         copy.setAllowedAgentsTag(s.getAllowedAgentsTag());
         copy.setAllowedHostsTag(s.getAllowedHostsTag());
+        copy.setUnreadableFields(s.getUnreadableFields());
         return copy;
     }
 
@@ -482,6 +502,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
             hideMetaOnceFor = null;
             return null;
         }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
+        }
         return noMetadata ? null : meta.get(key);
     }
 
@@ -491,6 +514,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
             throw metaWriteFailure;
         }
         if (!noMetadata) {
+            damagedMeta.remove(key);
             meta.put(key, value);
         }
     }
@@ -522,6 +546,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (noMetadata) {
             return null;
         }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
+        }
         meta.putIfAbsent(key, value);
         return meta.get(key);
     }
@@ -536,6 +563,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (failure != null) {
             throw failure;
         }
+        damagedMeta.remove(key);
         meta.remove(key);
     }
 

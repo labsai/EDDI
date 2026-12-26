@@ -15,6 +15,7 @@ import ai.labs.eddi.secrets.crypto.VaultMasterKeyStrength;
 import ai.labs.eddi.secrets.crypto.VaultSaltManager;
 import io.quarkus.runtime.LaunchMode;
 import ai.labs.eddi.secrets.model.*;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.Counter;
@@ -43,6 +44,7 @@ import java.util.function.Supplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -236,7 +238,7 @@ public class VaultSecretProvider implements ISecretProvider {
         this.meterRegistry = meterRegistry;
         this.rotationParticipants = rotationParticipants;
         Supplier<byte[]> tagKey = () -> deploymentSubkey(VaultGrantBinding.KEY_LABEL);
-        this.grantGuard = new VaultGrantGuard(persistence, tagKey, () -> grantMode, () -> bindingSettlePeriod,
+        this.grantGuard = new VaultGrantGuard(persistence, tagKey, this::holdsStoredChecksumKey, () -> grantMode, () -> bindingSettlePeriod,
                 () -> clock.get(), meterRegistry);
         this.unboundRetirement = new VaultUnboundRetirement(persistence, tagKey, () -> acceptUnboundLegacyData, () -> bindingSettlePeriod,
                 () -> clock.get());
@@ -2194,7 +2196,7 @@ public class VaultSecretProvider implements ISecretProvider {
                 // tag died with it. Adopting a master key is the administrator's decision
                 // to go on with what the store holds: the grants are tagged as they stand.
                 try {
-                    grants = confirmations(grantGuard.restartAfterKeyReplaced());
+                    grants = confirmations(grantGuard.retagAfterKeyReplaced());
                     grantsOpen = grants.interrupted() || !grants.unresolved().isEmpty();
                     LOGGER.warnf("[VAULT] The grant lists of %d secret(s) were tagged anew as they are stored. Review who may use each "
                             + "secret and where it may be sent (GET /secretstore/secrets/{tenantId}). Restart every other EDDI server: one "
@@ -2638,10 +2640,16 @@ public class VaultSecretProvider implements ISecretProvider {
         // Wrapped under this node's KEK, so only while that is still the vault's KEK: a
         // replica a KEK rotation left on the retired master key would otherwise create
         // a key no restarted node can open (see KEK_CHECK_META_KEY).
-        String check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        String check;
+        try {
+            check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        } catch (DamagedMetadataException e) {
+            check = ""; // Recorded, and opens with no key.
+        }
         if (check != null && !kekCheckOpens(check, kek)) {
-            throw new PersistenceException("This node's EDDI_VAULT_MASTER_KEY is no longer the vault's master key — a KEK rotation has run. "
-                    + "Restart this node with the new master key; the keyed-checksum key was not created.");
+            throw new VaultGrantGuard.MasterKeyMismatchException(
+                    "This node's EDDI_VAULT_MASTER_KEY is no longer the vault's master key — a KEK rotation has run. "
+                            + "Restart this node with the new master key; the keyed-checksum key was not created.");
         }
         byte[] raw = new byte[32];
         new SecureRandom().nextBytes(raw);
@@ -2651,7 +2659,7 @@ public class VaultSecretProvider implements ISecretProvider {
             // A store that keeps no metadata cannot hold the key durably. A key that
             // lived only for this process would make every h1: checksum it wrote
             // unverifiable after the next restart, so refuse rather than write one.
-            throw new VaultGrantGuard.NoMetadataException("The secret store keeps no vault metadata, so the keyed-checksum key cannot be "
+            throw new PersistenceException("The secret store does not keep the vault metadata it was given, so the keyed-checksum key cannot be "
                     + "persisted; refusing to write a checksum no restart could verify");
         }
         if (winner.equals(wrapped)) {
@@ -2692,8 +2700,9 @@ public class VaultSecretProvider implements ISecretProvider {
             LOGGER.error("[VAULT] Could not take back the keyed-checksum key, wrapped under a retired KEK", e);
         }
         errorCounter.increment();
-        throw new PersistenceException("A KEK rotation ran while this node was creating the keyed-checksum key. The key was taken back "
-                + "before any checksum was computed with it. Restart this node with the new master key.");
+        throw new VaultGrantGuard.MasterKeyMismatchException(
+                "A KEK rotation ran while this node was creating the keyed-checksum key. The key was taken back "
+                        + "before any checksum was computed with it. Restart this node with the new master key.");
     }
 
     /**
@@ -2733,6 +2742,19 @@ public class VaultSecretProvider implements ISecretProvider {
         throw failure;
     }
 
+    /**
+     * Whether the checksum key this node holds is the one stored now. False on a
+     * node that was not restarted after that key, or the master key, was replaced.
+     */
+    private boolean holdsStoredChecksumKey() {
+        try {
+            String stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+            return stored != null && MessageDigest.isEqual(unwrapChecksumKey(stored), checksumKey());
+        } catch (EnvelopeCrypto.CryptoException | DamagedMetadataException e) {
+            return false;
+        }
+    }
+
     private static boolean checksumKeyOpens(String serialized, byte[] candidateKek) {
         try {
             unwrapChecksumKeyWith(serialized, candidateKek);
@@ -2750,7 +2772,12 @@ public class VaultSecretProvider implements ISecretProvider {
      * @return whether a key was discarded
      */
     private boolean discardUnopenableChecksumKey() {
-        String stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+        String stored;
+        try {
+            stored = persistence.getMetaValue(CHECKSUM_KEY_META);
+        } catch (DamagedMetadataException e) {
+            stored = ""; // Opens with no key.
+        }
         if (stored == null || checksumKeyOpens(stored, kek)) {
             return false;
         }

@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.mongo;
 import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.MongoSecretPersistence;
 import org.bson.Document;
 import org.junit.jupiter.api.*;
@@ -237,6 +238,36 @@ class MongoSecretPersistenceTest extends MongoTestBase {
     class Meta {
 
         @Test
+        @DisplayName("keeps metadata; an entry whose value is null or not text is reported as damaged, never as absent, and can be replaced or removed")
+        void damagedEntry() {
+            assertTrue(persistence.keepsMetadata());
+            var meta = getDatabase().getCollection("secretvault_meta");
+            for (Object value : Arrays.asList(null, 5, List.of("x"))) {
+                meta.insertOne(new Document("key", "damaged").append("value", value));
+
+                assertThrows(DamagedMetadataException.class, () -> persistence.getMetaValue("damaged"));
+                assertThrows(DamagedMetadataException.class, () -> persistence.setMetaValueIfAbsent("damaged", "v"));
+                persistence.setMetaValue("damaged", "v");
+                assertEquals("v", persistence.getMetaValue("damaged"));
+                persistence.deleteMetaValue("damaged");
+                assertNull(persistence.getMetaValue("damaged"));
+            }
+        }
+
+        @Test
+        @DisplayName("a data key document without a tenant is left out of the list, and one with other types opens nothing but is listed")
+        void dekDocumentsWithOtherTypes() {
+            var deks = getDatabase().getCollection("secretvault_deks");
+            deks.insertOne(new Document("tenantId", 5).append("generation", 1));
+            deks.insertOne(new Document("tenantId", "t9").append("generation", 1).append("encryptedDek", 1).append("iv", false));
+
+            List<EncryptedDek> listed = persistence.listAllDeks();
+            assertEquals(1, listed.size());
+            assertEquals("t9", listed.getFirst().getTenantId());
+            assertNull(listed.getFirst().getEncryptedDek());
+        }
+
+        @Test
         @DisplayName("set + get meta value")
         void setAndGet() {
             persistence.setMetaValue("vault.salt", "random-salt");
@@ -339,6 +370,66 @@ class MongoSecretPersistenceTest extends MongoTestBase {
                     List.of("api.example.com"), "g1:h"));
             assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
             assertEquals(List.of("api.example.com"), row("k1").getAllowedHosts());
+        }
+
+        @Test
+        @DisplayName("a list that holds a null is not an absent or empty list: no guarded write that expects one of those lands on it")
+        void aListWithANullIsNotAnOpenList() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            for (String list : List.of("[null]", "[\"x\", null]")) {
+                writeRaw("k1", list, list);
+
+                for (List<String> open : Arrays.asList(null, List.<String>of())) {
+                    assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", open, List.of("eu.example.com"), "g1:x"));
+                    assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", open, List.of("agent-b"), null, "g1:x"));
+                    assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, open, "g1:hosts", "g1:x"));
+                    assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, open, "g1:agents", "g1:x"));
+                    assertFalse(persistence.confirmSecretGrantTags("t1", "k1", open, "g1:agents", "g1:x", open, "g1:hosts", "g1:x"));
+                }
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("*"), List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("x"), List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("x"), List.of("eu.example.com"), "g1:x"));
+            }
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("a stored JSON null is an absent list, and a value that is not a list matches no expectation and fails no statement")
+        void aNullListAndAValueThatIsNoList() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            writeRaw("k1", "null", "null");
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, List.of("*"), "g1:agents", "g1:a"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, null, "g1:hosts", "g1:h"));
+
+            writeRaw("k1", "\"*\"", "\"x\"");
+            for (List<String> expected : Arrays.asList(List.of("*"), List.of("x"), Collections.<String>singletonList(null))) {
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", expected, List.of("agent-b"), null, "g1:x"));
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", expected, List.of("eu.example.com"), "g1:x"));
+            }
+        }
+
+        @Test
+        @DisplayName("a document with fields that are not text is one marked row: every other secret is still listed, and an update repairs it")
+        void aDocumentWithOtherTypesIsOneMarkedRow() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), null));
+            persistence.upsertSecret(tagged("k2", List.of("agent-a"), null));
+            var secrets = getDatabase().getCollection("secretvault_secrets");
+            secrets.insertOne(new Document("_id", 7).append("tenantId", "t1").append("keyName", 5).append("createdAt", 1));
+            secrets.updateOne(new Document("keyName", "k1"), new Document("$set", new Document("iv", 1).append("allowedAgentsTag", true)
+                    .append("lastAccessedAt", new Document("a", 1)).append("description", List.of("x"))));
+
+            assertEquals(3, persistence.listSecretsByTenant("t1").size());
+            assertEquals(List.of("iv", "description", "allowedAgentsTag"), row("k1").getUnreadableFields());
+            assertEquals(List.of(), row("k2").getUnreadableFields());
+            EncryptedSecret unnamed = persistence.listSecretsByTenant("t1").stream().filter(s -> s.getUnreadableFields().contains("keyName"))
+                    .findFirst().orElseThrow();
+            assertTrue(unnamed.getKeyName().contains("_id 7"), unnamed.getKeyName());
+
+            EncryptedSecret again = tagged("k1", List.of("agent-a"), null);
+            again.setDescription("again");
+            assertTrue(persistence.updateSecretIfPresent(again));
+            assertEquals(List.of(), row("k1").getUnreadableFields());
         }
 
         @Test

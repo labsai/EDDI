@@ -121,11 +121,16 @@ principal when one exists, so the refusal's own advice works.
 | Record and every tag removed | indistinguishable from "not upgraded"; only `enforce` refuses | `Record.everythingRemovedLooksLikeAFirstUpgrade` |
 | Secrets from before the tags restored into an upgraded store | refused; `accept-stored-grants` repairs all | `RestoredCopy.olderSecretsIntoNewerStore` |
 | Older list and its own older tag put back | verifies (a tag is not a version) | `RestoredCopy.olderStateOfTheSameRow` |
+| No tag key stored and the master key check does not open | every row refused, tagged or not; the two named calls repair it | `Unusable.aMasterKeyCheckThatDoesNotOpen` |
+| Metadata entry that holds no text | damaged, not missing: refused, `adopt-master-key` replaces it | `Unusable.aKeyEntryWithoutText`, `aRecordWithoutText` |
+| Record with a field that is not text | that row alone refused in every mode; storing it again repairs it | `UnreadableRecord` |
 | Tag key stored but does not open | every row refused, tagged or not; `adopt-master-key` is the way back | `Unusable.anUnusableKeyRefusesUntaggedRows` |
-| Database does not answer | untagged row as before, tagged row refused with "try again" | `Unusable.aStoreFailureIsNotADamagedKey` |
+| Database does not answer, nothing loaded yet | every row refused with "try again"; ends by itself | `Unusable.aStoreFailureRefusesUntilTheStoreAnswers` |
+| Database does not answer on a running node | verified rows keep resolving | `Unusable.aRunningNodeKeepsWhatItLoaded` |
 | List with an entry that is not text | that row alone refused and marked; a grant edit repairs it | `MalformedList` |
-| Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action | `ReplacedKey` |
-| Store without metadata | nothing recorded, nothing refused | `NoMetadata` |
+| Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action, no new window | `ReplacedKey` |
+| Server that still holds the replaced key | leaves the record and the new tags alone | `ReplacedKey.aNodeWithTheReplacedKeyOverwritesNothing` |
+| Store that by its type keeps no metadata | nothing recorded, untagged rows handed out with one warning | `NoMetadata` |
 | Unbound named secret nobody reads; unbound OAuth token | re-sealed by the startup pass | `VaultUnboundRetirementTest.passResealsEverything`, `ConnectionGrantResealerTest` |
 | Clean pass, period over, last pass clean | unbound refused, on every node | `retiresAfterTheLastPass` |
 | Unbound value written late in the period, nobody reads it | re-sealed by the last pass, not refused | `anOlderNodeWritingLate` |
@@ -183,8 +188,7 @@ then have been tagged long after the upgrade. Both instants come from the signed
 such bound is added: an absent record already means "accept" there by design, and
 `=false` is the setting that does not depend on the database. Reading an unbound value
 no longer withdraws the record, so an allowed read does not depend on a metadata write.
-`adopt-master-key` removes the record of an earlier window's last pass, so the window it
-opens ends with a pass of its own.
+`adopt-master-key` opens no window of its own (see 17).
 
 **13. More review follow-ups.** The MCP session check also matches the endpoint below
 `quarkus.http.root-path`. The background re-seal of an OAuth grant writes only if the
@@ -225,7 +229,7 @@ with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
 **16. A key that does not open, lists that are not text, and who confirmed.**
 - `auto` now tells a tag key that is stored but does not open from a store that keeps no
   metadata. In the first case every secret is refused, tagged or not, with the way back in
-  the message and one `[SECURITY]` line; the second is as before. A database that does not
+  the message and one `[SECURITY]` line. A database that does not
   answer is reported as that and not as a damaged key.
 - `adopt-master-key` returns the grants it tagged anew (`accepted`, `unresolved`, as
   `accept-stored-grants`) and says to restart every other server: each reads the key once.
@@ -239,6 +243,29 @@ with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
   endpoint accepted the message, and ids over 256 characters are refused.
 - Every confirmation names its actor in the log and in the audit ledger
   (`vault.grant.confirm`).
+
+**17. When a check cannot be made, and what an adoption leaves open.**
+- Whether a store keeps vault metadata is now a property of the store
+  (`ISecretPersistence.keepsMetadata`), no longer concluded from what was read. MongoDB and
+  PostgreSQL both keep it, so in `auto` every secret is refused whenever the tag key cannot
+  be had: the database does not answer, the key or the master key check does not open, or a
+  metadata entry holds no text. The message names which of these it is and what to do. A
+  server that has loaded the key keeps checking with it through a database failure.
+- A MongoDB document with fields of another type is one marked and refused secret instead of
+  a failed listing. PostgreSQL treats a list it cannot parse the same way.
+- Whenever a row is handed out without a check (`off`, or a store that keeps no metadata) the
+  log says so once with the reason.
+- `adopt-master-key` tags what is stored once, returns it, and opens no new acceptance
+  window. A server whose key is not the stored one writes neither the record nor tags over
+  the new ones.
+- A provisional claim on a session of the older MCP transport ends with its request and after
+  a minute at the latest, and an accepted message takes over nobody else's session.
+- `PUT …/grant` is audited (`vault.grant.update`) with the actor and both lists before and
+  after. Edits and confirmations are recorded before cached values are dropped.
+- The Manager's access dialog says when stored destinations could not be read and were left
+  out, and saves "no restriction" for such a secret only when that is chosen.
+- Both stores' guarded writes agree that a list holding `null` is neither an absent nor an
+  empty list.
 
 The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
 

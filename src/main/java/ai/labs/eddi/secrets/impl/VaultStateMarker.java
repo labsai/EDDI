@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.impl;
 
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 
 import javax.crypto.Mac;
@@ -54,7 +55,12 @@ final class VaultStateMarker {
     }
 
     Read read() {
-        String raw = persistence.getMetaValue(metaKey);
+        String raw;
+        try {
+            raw = persistence.getMetaValue(metaKey);
+        } catch (DamagedMetadataException e) {
+            return new Read("", null, true); // There is a record, and not one of ours.
+        }
         if (raw == null) {
             return new Read(null, null, false);
         }
@@ -91,9 +97,13 @@ final class VaultStateMarker {
 
     /** Removes the record as it stands; one written meanwhile is left alone. */
     void remove() {
-        String raw = persistence.getMetaValue(metaKey);
-        if (raw != null) {
-            persistence.deleteMetaValueIfEquals(metaKey, raw);
+        try {
+            String raw = persistence.getMetaValue(metaKey);
+            if (raw != null) {
+                persistence.deleteMetaValueIfEquals(metaKey, raw);
+            }
+        } catch (DamagedMetadataException e) {
+            persistence.deleteMetaValue(metaKey);
         }
     }
 

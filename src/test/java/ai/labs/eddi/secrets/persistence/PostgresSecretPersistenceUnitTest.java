@@ -17,6 +17,7 @@ import org.mockito.MockitoAnnotations;
 import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -763,7 +764,7 @@ class PostgresSecretPersistenceUnitTest {
     // ─── resultSetToSecret — allowed_agents JSON parsing ───
 
     @Test
-    void findSecret_invalidAllowedAgentsJson_defaultsToWildcard() throws Exception {
+    void findSecret_invalidAllowedAgentsJson_isNotTheWildcard() throws Exception {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(true);
         when(resultSet.getString("id")).thenReturn("sec-1");
@@ -781,7 +782,7 @@ class PostgresSecretPersistenceUnitTest {
 
         Optional<EncryptedSecret> result = persistence.findSecret("t", "k");
         assertTrue(result.isPresent());
-        assertEquals(List.of("*"), result.get().getAllowedAgents());
+        assertEquals(Collections.singletonList(null), result.get().getAllowedAgents(), "a list that cannot be read is not 'every agent'");
     }
 
     @Test

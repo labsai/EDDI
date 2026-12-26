@@ -749,7 +749,7 @@ class MongoSecretPersistenceTest {
         verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
         String rendered = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
         // m5: set equality, which tolerates a stored duplicate; $all+$size did not.
-        assertTrue(rendered.contains("$setEquals") && rendered.contains("$ifNull"), rendered);
+        assertTrue(rendered.contains("$setEquals") && rendered.contains("$isArray"), rendered);
     }
 
     @Test
