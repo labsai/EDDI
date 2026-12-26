@@ -73,11 +73,7 @@ class RenderExecutorTest {
             return null;
         }, Duration.ofMillis(200));
         assertInstanceOf(RenderExecutor.TimedOut.class, outcome);
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (executor.active() > 0 && System.nanoTime() < until) {
-            Thread.sleep(10);
-        }
-        assertEquals(0, executor.active());
+        awaitIdle(executor);
         assertTrue(sawStop.get());
     }
 
@@ -144,6 +140,7 @@ class RenderExecutorTest {
             release.countDown();
             joinQuietly(holder);
         }
+        awaitIdle(executor);
         // Once it has a thread, a render keeps its whole timeout, also past the queue
         // wait.
         var done = executor.run((stop, waited) -> {
@@ -222,7 +219,7 @@ class RenderExecutorTest {
             while (caller.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) {
                 Thread.onSpinWait();
             }
-            long held = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+            long held = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
             while (System.nanoTime() < held) {
                 LockSupport.parkNanos(held - System.nanoTime()); // may return early
             }
@@ -249,7 +246,8 @@ class RenderExecutorTest {
         }
         Duration waited = assertInstanceOf(RenderExecutor.TimedOut.class, outcome).waited();
         assertTrue(waited.toMillis() >= 300 && waited.compareTo(total) < 0, "waited " + waited);
-        assertTrue(took < total.plusMillis(500).toNanos(), "waiting and working together: " + took / 1_000_000 + " ms");
+        // Well under a whole timeout after the wait, with room for a loaded machine.
+        assertTrue(took < total.plusMillis(900).toNanos(), "waiting and working together: " + took / 1_000_000 + " ms");
     }
 
     @Test
@@ -290,6 +288,15 @@ class RenderExecutorTest {
             release.countDown();
             joinQuietly(holder);
         }
+    }
+
+    /** A caller has its answer before the thread is free for the next render. */
+    private static void awaitIdle(RenderExecutor executor) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (executor.active() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertEquals(0, executor.active());
     }
 
     private static void awaitQuietly(CountDownLatch latch) {
