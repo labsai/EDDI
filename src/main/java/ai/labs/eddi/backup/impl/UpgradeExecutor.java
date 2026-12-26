@@ -1085,7 +1085,9 @@ public class UpgradeExecutor {
             }
         }
         if (adoptSourceConfig && adoptionBlocker == null) {
-            List<String> fields = ConfigSecretRedactor.markerPaths(sourceWf.config());
+            WorkflowConfiguration adopted = adoptedConfig(sourceWf, wfDiff);
+            List<String> fields = ConfigSecretRedactor.markerPaths(adopted).stream().map(path -> WorkflowExtensions.namingStep(path, adopted))
+                    .toList();
             return fields.isEmpty()
                     ? null
                     : "nothing in this workflow was changed: its steps have a hidden credential at " + String.join(", ", fields)
@@ -1128,6 +1130,19 @@ public class UpgradeExecutor {
                     LogSanitizer.sanitize(extension.name()), LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
+    }
+
+    /** What {@link #updateMatchedWorkflow} writes for a workflow it adopts. */
+    private WorkflowConfiguration adoptedConfig(WorkflowSourceData sourceWf, ResourceDiff wfDiff) {
+        WorkflowConfiguration target = null;
+        try {
+            target = RestWorkflowStore.readUnredacted(workflowStore, wfDiff.targetId(), wfDiff.targetVersion());
+        } catch (Exception e) {
+            // Reported where the workflow is written.
+            LOGGER.debugf("Could not read workflow %s to look for hidden credentials: %s", LogSanitizer.sanitize(wfDiff.targetId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+        return WorkflowOnTarget.of(sourceWf.config(), target);
     }
 
     private List<String> hiddenCredentialsOfTarget(ResourceDiff wfDiff) {
@@ -2024,9 +2039,8 @@ public class UpgradeExecutor {
             // Unredacted, because it is written back.
             WorkflowConfiguration targetConfig = RestWorkflowStore.readUnredacted(workflowStore, workflowId, workflowVersion);
 
-            // Where the target currently points, so an adopted source config can be
-            // rewritten onto the target's own resources instead of the source
-            // instance's ids, which do not exist here.
+            // What the target has a reference for: a source step naming anything else
+            // would keep a resource id that exists only on the source instance.
             Map<String, URI> targetRefs = new LinkedHashMap<>();
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(targetConfig)) {
                 targetRefs.put(ref.key(), ref.extensionUri());
@@ -2040,10 +2054,7 @@ public class UpgradeExecutor {
             } else if (adoptSourceConfig && hasSteps(sourceWf.config())) {
                 refusedAdoption = adoptableSourceConfig(sourceWf.config(), targetRefs, createdForAdoption);
                 if (refusedAdoption == null) {
-                    // A copy: the loop below repoints it in place, and the source's
-                    // config is shared by every position that names the same workflow
-                    // (IResourceSource#atPosition).
-                    configToWrite = copyOf(sourceWf.config());
+                    configToWrite = WorkflowOnTarget.of(sourceWf.config(), targetConfig);
                 }
             }
 
@@ -2054,8 +2065,6 @@ public class UpgradeExecutor {
                 if (newExtUri != null) {
                     unconsumed.remove(ref.key());
                     placedKeys.add(ref.key());
-                } else if (configToWrite != targetConfig) {
-                    newExtUri = targetRefs.get(ref.key());
                 }
                 if (newExtUri != null && !newExtUri.equals(ref.extensionUri())) {
                     ref.repointTo(newExtUri);
@@ -2122,45 +2131,6 @@ public class UpgradeExecutor {
             outcome.failed(workflowId, "workflow", null, withValidatorFindings(Outcome.reasonOf(e), unwritten));
             return null;
         }
-    }
-
-    /**
-     * A copy of the workflow whose steps' maps and lists are its own, so repointing
-     * a reference in it leaves the original as it was.
-     */
-    static WorkflowConfiguration copyOf(WorkflowConfiguration workflow) {
-        WorkflowConfiguration copy = new WorkflowConfiguration();
-        List<WorkflowConfiguration.WorkflowStep> steps = new ArrayList<>();
-        if (workflow.getWorkflowSteps() != null) {
-            for (WorkflowConfiguration.WorkflowStep step : workflow.getWorkflowSteps()) {
-                if (step == null) {
-                    steps.add(null);
-                    continue;
-                }
-                WorkflowConfiguration.WorkflowStep stepCopy = new WorkflowConfiguration.WorkflowStep();
-                stepCopy.setType(step.getType());
-                stepCopy.setConfig(deepCopy(step.getConfig()));
-                stepCopy.setExtensions(deepCopy(step.getExtensions()));
-                steps.add(stepCopy);
-            }
-        }
-        copy.setWorkflowSteps(steps);
-        return copy;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static <T> T deepCopy(T value) {
-        if (value instanceof Map<?, ?> map) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
-            map.forEach((key, entry) -> copy.put(key, deepCopy(entry)));
-            return (T) copy;
-        }
-        if (value instanceof List<?> list) {
-            List<Object> copy = new ArrayList<>(list.size());
-            list.forEach(entry -> copy.add(deepCopy(entry)));
-            return (T) copy;
-        }
-        return value;
     }
 
     /**

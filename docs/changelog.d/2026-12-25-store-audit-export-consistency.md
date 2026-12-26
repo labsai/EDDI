@@ -42,6 +42,10 @@
   neither does a credential this instance has its own value for. If the source's steps cannot be applied after all,
   because a new resource could not be created, a workflow stored here with a hidden credential stays as it is; the
   report names the resources that were already written.
+- **A sync or upgrade keeps the credential inside a workflow step** (a parser step's
+  `semanticFallback.embeddingParameters.apiKey`, for example), like the credentials of the other configurations. A
+  workflow that differs only there is shown as unchanged and is not written. Where it is not certain which step a
+  credential belongs to, the placeholder is written and a warning names the step that needs its credential.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.
 - Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.
@@ -59,19 +63,21 @@
 - An erasure withdraws a pending spending-control proposal the person made, because the rule that nobody approves
   their own proposal compares the name. It also stops a test run of theirs that is still executing.
 - Who last saved a deployment setting stays recorded; the GDPR page lists it and how to replace it.
+- A workflow step has no id. The sync matches it by its type, and by its place or its content where a type occurs
+  several times. It never guesses: a credential entered again costs less than one in the wrong step.
 
 ### After upgrading
 
+- **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
+  no place, so agents deployed at the same time through old and new servers can exceed the limit.
+- **Repeat erasures made during the upgrade.** A server of the previous version can write back a spending change it
+  had read before the erasure, with the erased name.
 - **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
   cannot save such a document until its credential is a reference.
 - **Give every node the same audit signing key.** An entry written by a node without it is reported as
   `SIGNATURE_REMOVED`, also when the whole deployment ran without its key for a time. The moment signing began is
   recorded at the first start of this release.
 - **Keep the clocks of the servers in agreement**, well under 10 minutes apart. Otherwise the agent limit and the
-- **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
-  no place, so agents deployed at the same time through old and new servers can exceed the limit.
-- **Repeat erasures made during the upgrade.** A server of the previous version can write back a spending change it
-  had read before the erasure, with the erased name.
   spending ceiling can be exceeded, see [Tenant quotas](../tenant-quotas.md#clocks-of-the-servers).
 - **Repeat an erasure** that was done before this release if the person started test runs, proposed or decided
   spending changes, or used version 5.

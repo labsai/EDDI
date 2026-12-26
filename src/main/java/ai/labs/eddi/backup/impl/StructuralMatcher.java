@@ -355,12 +355,13 @@ public class StructuralMatcher {
         Map<String, ExtensionSourceData> sourceExtensions = sourceWf.extensions();
         Map<String, TargetExtension> targetExtensions = readTargetExtensions(targetId, targetVersion);
 
-        // Workflow-level diff, on the source's steps pointed at the target's own
-        // resources. Compared as written, the two name each other's ids and never
-        // agree, so every workflow read as changed on every sync even when its
-        // pipeline was identical.
-        String sourceJson = repointedWorkflowJson(sourceWf.config(), targetExtensions);
-        String targetJson = readTargetWorkflowJson(targetId, targetVersion);
+        // Workflow-level diff, on the document the upgrade would write. Compared as
+        // the source has it, the two name each other's ids and hold each other's
+        // credentials, so a workflow read as changed even when its pipeline was
+        // identical.
+        WorkflowConfiguration targetWorkflow = readTargetWorkflow(targetId, targetVersion);
+        String sourceJson = serializeSafe(WorkflowOnTarget.of(sourceWf.config(), targetWorkflow));
+        String targetJson = serializeSafe(targetWorkflow);
         // A step added or reconfigured here would be dropped by adopting the source's
         // steps, so a structural edit on this instance is a CONFLICT too. The synced
         // version's steps are pointed at today's resources before comparing: an
@@ -370,7 +371,8 @@ public class StructuralMatcher {
         if (contentEquals(sourceJson, targetJson)) {
             wfAction = DiffAction.SKIP;
         } else if (changedLocally(targetId, targetVersion, targetJson,
-                version -> repointedWorkflowJson(RestWorkflowStore.readUnredacted(workflowStore, targetId, version), targetExtensions))) {
+                version -> serializeSafe(
+                        WorkflowOnTarget.of(RestWorkflowStore.readUnredacted(workflowStore, targetId, version), targetWorkflow)))) {
             wfAction = DiffAction.CONFLICT;
         } else {
             wfAction = DiffAction.UPDATE;
@@ -514,35 +516,6 @@ public class StructuralMatcher {
     }
 
     /**
-     * The source workflow's JSON with every reference the target also has pointed
-     * at the target's copy, exactly as the target workflow names it. What is left
-     * different is what a sync would actually change: a step added, removed,
-     * reordered or reconfigured.
-     */
-    private String repointedWorkflowJson(WorkflowConfiguration source, Map<String, TargetExtension> targetExtensions) {
-        String raw = serializeSafe(source);
-        if (raw == null) {
-            return null;
-        }
-        try {
-            WorkflowConfiguration copy = jsonSerialization.deserialize(raw, WorkflowConfiguration.class);
-            if (copy == null) {
-                return raw;
-            }
-            for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(copy)) {
-                TargetExtension counterpart = targetExtensions.get(ref.key());
-                if (counterpart != null && counterpart.uri != null) {
-                    ref.repointTo(counterpart.uri);
-                }
-            }
-            return serializeSafe(copy);
-        } catch (Exception e) {
-            LOGGER.debugf("Could not repoint the source workflow onto the target's resources: %s", e.getMessage());
-            return raw;
-        }
-    }
-
-    /**
      * A REMOVE row for a workflow the target agent has past the end of the source
      * agent's list, or null when the URI names no resource.
      */
@@ -554,7 +527,7 @@ public class StructuralMatcher {
         return new ResourceDiff(
                 resId.getId(), "workflow", readDescriptorName(resId.getId()),
                 DiffAction.REMOVE, resId.getId(), resId.getVersion(), "position",
-                null, includeContent ? readTargetWorkflowJson(resId.getId(), resId.getVersion()) : null, position);
+                null, includeContent ? serializeSafe(readTargetWorkflow(resId.getId(), resId.getVersion())) : null, position);
     }
 
     /** Reads one version of a target resource as JSON; throws when it cannot. */
@@ -714,12 +687,11 @@ public class StructuralMatcher {
     private record TargetAgent(AgentConfiguration config, int version) {
     }
 
-    private String readTargetWorkflowJson(String workflowId, int version) {
+    private WorkflowConfiguration readTargetWorkflow(String workflowId, int version) {
         try {
             // Unredacted: this is compared with the source, and PreviewRedaction hides
             // literals again in the preview an editor sees.
-            WorkflowConfiguration config = RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
-            return serializeSafe(config);
+            return RestWorkflowStore.readUnredacted(workflowStore, workflowId, version);
         } catch (Exception e) {
             LOGGER.warnf(e, "Could not read target workflow %s v%d", workflowId, version);
             return null;
@@ -730,8 +702,7 @@ public class StructuralMatcher {
      * One resource the target workflow references.
      *
      * @param uri
-     *            the reference exactly as the target workflow holds it — what a
-     *            repointed source step must equal for the two to compare equal
+     *            the reference exactly as the target workflow holds it
      * @param type
      *            the file-extension label, for a REMOVE row
      */
