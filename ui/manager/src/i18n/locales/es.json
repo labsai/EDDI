@@ -4211,7 +4211,10 @@
     "type": "Tipo",
     "unnamed": "Canal sin nombre",
     "version": "Versión",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: no indica ningún espacio de trabajo y Slack no aceptó su token de bot, por lo que no se pudo leer el espacio de trabajo a partir de él. Introduzca el ID del espacio de trabajo (empieza por T) o corrija el token de bot y guarde de nuevo."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal guardado",

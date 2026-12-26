@@ -344,6 +344,45 @@ export interface DeployResult {
   /** Set when the deploy failed; also filled from `failure.message` when the deploy itself raised nothing. */
   error?: string;
   failure?: DeploymentFailure;
+  /** Things the deployment went through with and the person should know; each is a whole sentence. */
+  warnings?: string[];
+}
+
+/** Stable code of the notice "this agent acts with people's own accounts and is not approved yet". */
+export const PERSONAL_ACCOUNTS_NEED_APPROVAL = "PERSONAL_ACCOUNTS_NEED_APPROVAL";
+
+/** Something a deployment would run into, said before it is started. */
+export interface DeploymentNotice {
+  /** Stable code, e.g. `DEPLOY_NOT_PERMITTED`, `PERSONAL_ACCOUNTS_NEED_APPROVAL`. */
+  code: string;
+  /** True when the deploy would be refused for it. */
+  blocking: boolean;
+  /** What it is, why, and the next step. */
+  message: string;
+}
+
+/** `GET /agentstore/agents/{id}/personal-accounts`: what an approval of this version vouches for. */
+export interface PersonalAccountUse {
+  agentId: string;
+  version: number;
+  /** The connections that carry a person's own account. */
+  connections: string[];
+  /** The agent and workflow versions no author role saved. */
+  notSavedByAnAuthor: string[];
+  needsApproval: boolean;
+  /** The agent also forwards the sign-in token of whoever chats; the same approval releases it. */
+  alsoForwardsSignInToken?: boolean;
+  message?: string | null;
+}
+
+/** `POST /agentstore/agents/{id}/personal-accounts/approval`. */
+export interface PersonalAccountApproval {
+  agentId: string;
+  approvedVersion: number;
+  changed: boolean;
+  connections?: string[];
+  alsoForwardsSignInToken?: boolean;
+  message?: string;
 }
 
 /** `eddi.vault.grant-enforcement` as the preflight reports it. */
@@ -372,6 +411,8 @@ export interface DeploymentPreflight {
   /** False only in ENFORCE mode with at least one issue: exactly when the deploy would be refused. */
   ready: boolean;
   grantIssues: PreflightGrantIssue[];
+  /** Absent from an older backend. */
+  notices?: DeploymentNotice[];
 }
 
 /** Parse resource URI to extract id and version.
@@ -774,6 +815,22 @@ export function preflightDeploy(
 ): Promise<DeploymentPreflight> {
   return api.get<DeploymentPreflight>(
     `/administration/${seg(environment)}/deploy/${seg(agentId)}/preflight?version=${version}`
+  );
+}
+
+/** What approving this agent version to act with people's own accounts would vouch for. Read-only. */
+export function getPersonalAccountUse(agentId: string, version: number): Promise<PersonalAccountUse> {
+  return api.get<PersonalAccountUse>(`/agentstore/agents/${seg(agentId)}/personal-accounts?version=${version}`);
+}
+
+/**
+ * Approve this agent version to act with people's own accounts. Saves a new,
+ * approved version (named in the answer) and deploys nothing. Needs an author
+ * role; never called without the person's explicit confirmation.
+ */
+export function approvePersonalAccountUse(agentId: string, version: number): Promise<PersonalAccountApproval> {
+  return api.post<PersonalAccountApproval>(
+    `/agentstore/agents/${seg(agentId)}/personal-accounts/approval?version=${version}`
   );
 }
 

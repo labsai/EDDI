@@ -4179,7 +4179,10 @@
     "type": "类型",
     "unnamed": "未命名频道",
     "version": "版本",
-    "duplicated": "已复制频道"
+    "duplicated": "已复制频道",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "已保存，但此 Slack 集成尚不能接收消息：它没有指定工作区，且 Slack 未接受其机器人令牌，因此无法从令牌读取工作区。请输入工作区 ID（以 T 开头）或更正机器人令牌，然后重新保存。"
+    }
   },
   "channelDetail": {
     "saveSuccess": "频道已保存",

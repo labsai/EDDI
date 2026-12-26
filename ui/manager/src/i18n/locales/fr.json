@@ -4211,7 +4211,10 @@
     "type": "Type",
     "unnamed": "Canal sans nom",
     "version": "Version",
-    "duplicated": "Canal dupliqué"
+    "duplicated": "Canal dupliqué",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : elle n'indique aucun espace de travail et Slack n'a pas accepté son jeton de bot, l'espace de travail n'a donc pas pu en être déduit. Saisissez l'identifiant de l'espace de travail (il commence par T) ou corrigez le jeton de bot, puis enregistrez de nouveau."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal enregistré",

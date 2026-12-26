@@ -1,4 +1,6 @@
 Knows the deploy preflight's notices (a connection the deployer may not use, personal-account
-connections that need an administrator's approval) and where an administrator approves them;
+connections that work only for the version's own writer until an administrator approves it, an
+approval that also releases the caller's sign-in token) and where an administrator approves;
 knows the Teams user id now carries the bot, that a Slack integration without teamId needs a
-valid bot token, and that a knowledge-base delete can report vectors left behind.
+valid bot token, that a knowledge-base delete can report vectors left behind and that ingestion
+is then refused until the owed removal is made.

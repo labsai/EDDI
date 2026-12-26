@@ -4179,7 +4179,10 @@
     "type": "Typ",
     "unnamed": "Unbenannter Kanal",
     "version": "Version",
-    "duplicated": "Kanal dupliziert"
+    "duplicated": "Kanal dupliziert",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Sie nennt keinen Workspace, und Slack hat ihr Bot-Token nicht akzeptiert, sodass der Workspace nicht daraus gelesen werden konnte. Geben Sie die Workspace-ID ein (sie beginnt mit T) oder korrigieren Sie das Bot-Token und speichern Sie erneut."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Kanal gespeichert",

@@ -4211,7 +4211,10 @@
     "type": "Tipo",
     "unnamed": "Canal sem nome",
     "version": "Versão",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: ela não indica nenhum workspace e o Slack não aceitou o token do bot, portanto o workspace não pôde ser lido a partir dele. Informe o ID do workspace (começa com T) ou corrija o token do bot e salve novamente."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal salvo",

@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ThemeProvider } from "@eddi/ui";
 import { type ReactNode } from "react";
 import { delay, http, HttpResponse } from "msw";
+import { toast } from "sonner";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import {
   useResourceDescriptors,
@@ -171,6 +172,37 @@ describe("useDeleteResource", () => {
       result.current.mutate({ id: "beh1", version: 1 });
     });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  });
+});
+
+describe("useDeleteResource — a knowledge base whose vectors stayed in its store", () => {
+  it("says what was left behind and what to do, in a warning that stays until dismissed", async () => {
+    const leftBehind =
+      "The vectors of this knowledge base are still in its vector store. Open the secret's grant and they are removed.";
+    server.use(
+      http.delete("*/ragstore/rags/:id", () =>
+        HttpResponse.json({ warnings: [leftBehind], code: "VECTORS_LEFT_BEHIND" }),
+      ),
+    );
+    const warned = vi.spyOn(toast, "warning");
+    const { result } = renderHook(() => useDeleteResource("rag"), { wrapper: createWrapper() });
+    await act(async () => {
+      result.current.mutate({ id: "kb1", version: 1 });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(warned).toHaveBeenCalledWith(leftBehind, expect.objectContaining({ duration: Infinity, closeButton: true }));
+    warned.mockRestore();
+  });
+
+  it("says nothing after an ordinary delete", async () => {
+    const warned = vi.spyOn(toast, "warning");
+    const { result } = renderHook(() => useDeleteResource("rules"), { wrapper: createWrapper() });
+    await act(async () => {
+      result.current.mutate({ id: "beh1", version: 1 });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(warned).not.toHaveBeenCalled();
+    warned.mockRestore();
   });
 });
 

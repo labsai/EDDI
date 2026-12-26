@@ -1554,5 +1554,25 @@
       "busy": "The file cannot be saved right now. If the agent is still answering, wait for it to finish and try again.",
       "tryLater": "The document library cannot answer right now. Try again in a moment."
     }
+  },
+  "personalAccounts": {
+    "title": "This agent acts with people's own accounts",
+    "loadFailed": "The approval question could not be loaded, so the deployment was cancelled. Reload the page and try again.",
+    "requestText": "Please approve the agent \"{{agent}}\" ({{agentId}}, version {{version}}) to act with people's own accounts. It uses these connections: {{connections}}. Open it in the Manager and deploy it, or call POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}. {{link}}",
+    "copied": "Request copied. Send it to an administrator.",
+    "approved": "\"{{agent}}\" is approved as version {{version}}. It acts with people's own accounts once that version is deployed.",
+    "deployLater": "Not now",
+    "deployApproved": "Deploy approved version",
+    "intro": "\"{{agent}}\" uses connections that carry the account of whoever chats with it. Until an administrator has approved this version, those calls work only for the person who saved the agent and its workflows, so it can be built and tried out. For everybody else they are refused, because whoever builds an agent decides where the answers go.",
+    "vouchTitle": "Approving vouches for everything this agent runs:",
+    "whatTitle": "What an administrator will check:",
+    "loading": "Reading what this version uses…",
+    "connections": "Connections with people's own accounts:",
+    "unapprovedParts": "Parts nobody with an author role has saved:",
+    "signInToken": "This agent also forwards the sign-in token of whoever chats with it. The same approval releases that token, so check where each of those calls sends it.",
+    "nonAdmin": "Only an administrator can approve this. Ask one, then deploy the approved version. You can deploy it now for your own testing.",
+    "copyRequest": "Copy request for an administrator",
+    "deployUnapproved": "Deploy without approval",
+    "approve": "Approve this version"
   }
 }

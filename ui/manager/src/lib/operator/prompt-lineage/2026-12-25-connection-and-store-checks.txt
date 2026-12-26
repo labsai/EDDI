@@ -1,13 +1,13 @@
 # Lines of the default operator instructions that revision note 2026-12-25-connection-and-store-checks added. Generated; see history.txt.
-02a1a5da
-03ff1484
+012cfe55
+065bdafa
+112dee60
 1e438ce0
 1fe6b318
+21552b84
 2c82f312
-32c15189
-3763edf4
 3ecc1866
 7433cb6c
-78c6885a
 7933f26d
 bd9d584b
+e0110b7f

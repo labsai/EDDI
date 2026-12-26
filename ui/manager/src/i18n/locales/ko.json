@@ -4179,7 +4179,10 @@
     "type": "유형",
     "unnamed": "이름 없는 채널",
     "version": "버전",
-    "duplicated": "채널을 복제했습니다"
+    "duplicated": "채널을 복제했습니다",
+    "warning": {
+      "slackWorkspaceUnconfirmed": "저장했지만 이 Slack 연동은 아직 메시지를 받을 수 없습니다. 워크스페이스를 지정하지 않았고 Slack이 봇 토큰을 받아들이지 않아 토큰에서 워크스페이스를 읽을 수 없었습니다. 워크스페이스 ID(T로 시작)를 입력하거나 봇 토큰을 수정한 뒤 다시 저장하세요."
+    }
   },
   "channelDetail": {
     "saveSuccess": "채널이 저장되었습니다",

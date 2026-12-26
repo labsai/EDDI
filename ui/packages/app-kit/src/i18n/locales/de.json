@@ -1554,5 +1554,25 @@
       "busy": "Die Datei kann gerade nicht gespeichert werden. Wenn der Agent noch antwortet, warten Sie, bis er fertig ist, und versuchen Sie es erneut.",
       "tryLater": "Die Dokumentbibliothek antwortet gerade nicht. Versuchen Sie es gleich noch einmal."
     }
+  },
+  "personalAccounts": {
+    "title": "Dieser Agent handelt mit den eigenen Konten der Nutzer",
+    "loadFailed": "Die Freigabefrage konnte nicht geladen werden, daher wurde die Bereitstellung abgebrochen. Laden Sie die Seite neu und versuchen Sie es erneut.",
+    "requestText": "Bitte geben Sie den Agenten „{{agent}}“ ({{agentId}}, Version {{version}}) dafür frei, mit den eigenen Konten der Nutzer zu handeln. Er verwendet diese Verbindungen: {{connections}}. Öffnen Sie ihn im Manager und stellen Sie ihn bereit, oder rufen Sie POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}} auf. {{link}}",
+    "copied": "Anfrage kopiert. Senden Sie sie an einen Administrator.",
+    "approved": "„{{agent}}“ ist als Version {{version}} freigegeben. Sobald diese Version bereitgestellt ist, handelt er mit den eigenen Konten der Nutzer.",
+    "deployLater": "Nicht jetzt",
+    "deployApproved": "Freigegebene Version bereitstellen",
+    "intro": "„{{agent}}“ verwendet Verbindungen, die das Konto der Person nutzen, die mit ihm chattet. Solange kein Administrator diese Version freigegeben hat, funktionieren diese Aufrufe nur für die Person, die den Agenten und seine Workflows gespeichert hat, damit er gebaut und ausprobiert werden kann. Für alle anderen werden sie abgelehnt, denn wer einen Agenten baut, bestimmt, wohin die Antworten gehen.",
+    "vouchTitle": "Mit der Freigabe bürgen Sie für alles, was dieser Agent ausführt:",
+    "whatTitle": "Das prüft ein Administrator:",
+    "loading": "Es wird gelesen, was diese Version verwendet …",
+    "connections": "Verbindungen mit den eigenen Konten der Nutzer:",
+    "unapprovedParts": "Teile, die niemand mit einer Autorenrolle gespeichert hat:",
+    "signInToken": "Dieser Agent leitet außerdem das Anmelde-Token der Person weiter, die mit ihm chattet. Dieselbe Freigabe gibt auch dieses Token frei. Prüfen Sie daher, wohin jeder dieser Aufrufe es sendet.",
+    "nonAdmin": "Nur ein Administrator kann das freigeben. Bitten Sie einen darum und stellen Sie dann die freigegebene Version bereit. Für Ihre eigenen Tests können Sie ihn schon jetzt bereitstellen.",
+    "copyRequest": "Anfrage für einen Administrator kopieren",
+    "deployUnapproved": "Ohne Freigabe bereitstellen",
+    "approve": "Diese Version freigeben"
   }
 }

@@ -1,0 +1,278 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, Copy, Loader2, Rocket, ShieldCheck } from "lucide-react";
+import { toast } from "sonner";
+import { AccessibleDialog } from "../ui/accessible-dialog";
+import { Button } from "@eddi/ui";
+import { useHasRole } from "../../hooks/use-auth";
+import {
+  rememberDeployedUnapproved,
+  usePersonalAccountDialogStore,
+  type PersonalAccountDecision,
+  type PersonalAccountRequest,
+} from "../../hooks/use-personal-account-approval";
+import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/agents";
+import { getErrorMessage } from "../../lib/api-client";
+
+interface PersonalAccountApprovalDialogProps {
+  /** `null` closes the dialog. */
+  request: PersonalAccountRequest | null;
+  onDecision: (decision: PersonalAccountDecision) => void;
+}
+
+/**
+ * "This agent acts with people's own accounts and nobody has approved it yet."
+ *
+ * Shown where a deployment is started. An administrator sees what an approval
+ * vouches for — the connections, the parts nobody with an author role saved,
+ * and whether the agent also forwards people's sign-in token — and approves
+ * with an explicit click; the approved version is then offered for deployment.
+ * Anyone else gets the explanation and a request to copy for an administrator.
+ * Both may deploy the version as it is: it then works for the person who built
+ * it only. Approving is never automatic.
+ */
+export function PersonalAccountApprovalDialog({ request, onDecision }: PersonalAccountApprovalDialogProps) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  return (
+    // Asked in the middle of a deploy: a change note given before it still holds.
+    <div className="contents" data-continues-action>
+      <AccessibleDialog
+        open={request !== null}
+        onClose={() => {
+          // Not while the approval is being written: the flow would end
+          // "cancelled" while a new version was still being saved.
+          if (busy) return;
+          onDecision({ kind: "cancel" });
+        }}
+        title={t("personalAccounts.title", "This agent acts with people's own accounts")}
+        maxWidth="max-w-lg"
+        testId="personal-account-dialog"
+      >
+        {request && (
+          <PersonalAccountBody
+            key={`${request.agentId}/${request.version}`}
+            request={request}
+            onDecision={onDecision}
+            busy={busy}
+            setBusy={setBusy}
+          />
+        )}
+      </AccessibleDialog>
+    </div>
+  );
+}
+
+function PersonalAccountBody({
+  request,
+  onDecision,
+  busy,
+  setBusy,
+}: {
+  request: PersonalAccountRequest;
+  onDecision: (decision: PersonalAccountDecision) => void;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const isAdmin = useHasRole("eddi-admin");
+  const [error, setError] = useState<string | null>(null);
+  /** Set once the approval is saved: the version to deploy. */
+  const [approvedVersion, setApprovedVersion] = useState<number | null>(null);
+  const agentLabel = request.agentName || request.agentId;
+
+  const use = useQuery({
+    queryKey: ["agents", "personal-accounts", request.agentId, request.version],
+    queryFn: () => getPersonalAccountUse(request.agentId, request.version),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  /** Only answer the request this body was opened for; a newer one must not inherit the answer. */
+  const finish = (decision: PersonalAccountDecision) => {
+    if (usePersonalAccountDialogStore.getState().pending !== request) return;
+    onDecision(decision);
+  };
+
+  const handleApprove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const approval = await approvePersonalAccountUse(request.agentId, request.version);
+      setApprovedVersion(approval.approvedVersion);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeployUnapproved = () => {
+    rememberDeployedUnapproved(request.agentId, request.version);
+    finish({ kind: "deploy" });
+  };
+
+  const handleCopy = async () => {
+    const link = `${window.location.origin}${window.location.pathname}`;
+    const text = t("personalAccounts.requestText", {
+      agent: agentLabel,
+      agentId: request.agentId,
+      version: request.version,
+      connections: (use.data?.connections ?? []).join(", ") || "-",
+      link,
+      defaultValue:
+        "Please approve the agent \"{{agent}}\" ({{agentId}}, version {{version}}) to act with people's own accounts. It uses these connections: {{connections}}. Open it in the Manager and deploy it, or call POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}. {{link}}",
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(t("personalAccounts.copied", "Request copied. Send it to an administrator."));
+    } catch {
+      toast.error(t("common.copyFailed", "Failed to copy to clipboard"));
+    }
+  };
+
+  if (approvedVersion !== null) {
+    return (
+      <div className="space-y-4 p-5" data-testid="personal-account-approved">
+        <p className="flex items-start gap-2 text-sm" role="status">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <span>
+            {t("personalAccounts.approved", {
+              agent: agentLabel,
+              version: approvedVersion,
+              defaultValue:
+                "\"{{agent}}\" is approved as version {{version}}. It acts with people's own accounts once that version is deployed.",
+            })}
+          </span>
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => finish({ kind: "cancel" })} data-testid="personal-account-later">
+            {t("personalAccounts.deployLater", "Not now")}
+          </Button>
+          <Button
+            onClick={() => finish({ kind: "approved", approvedVersion })}
+            data-testid="personal-account-deploy-approved"
+          >
+            <Rocket className="me-2 h-4 w-4" aria-hidden="true" />
+            {t("personalAccounts.deployApproved", "Deploy approved version")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 p-5" data-testid="personal-account-body">
+      <p className="text-sm">
+        {t("personalAccounts.intro", {
+          agent: agentLabel,
+          defaultValue:
+            "\"{{agent}}\" uses connections that carry the account of whoever chats with it. Until an administrator has approved this version, those calls work only for the person who saved the agent and its workflows, so it can be built and tried out. For everybody else they are refused, because whoever builds an agent decides where the answers go.",
+        })}
+      </p>
+
+      <div className="space-y-2 rounded-lg border border-border px-3 py-2 text-xs" data-testid="personal-account-vouched">
+        <p className="font-medium">
+          {isAdmin
+            ? t("personalAccounts.vouchTitle", "Approving vouches for everything this agent runs:")
+            : t("personalAccounts.whatTitle", "What an administrator will check:")}
+        </p>
+        {use.isLoading && (
+          <p className="flex items-center gap-2 text-muted-foreground" role="status">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            {t("personalAccounts.loading", "Reading what this version uses…")}
+          </p>
+        )}
+        {use.isError && (
+          <p className="text-muted-foreground" data-testid="personal-account-fallback">
+            {request.message}
+          </p>
+        )}
+        {use.data && (
+          <>
+            <p>{t("personalAccounts.connections", "Connections with people's own accounts:")}</p>
+            <ul className="list-disc ps-4" data-testid="personal-account-connections">
+              {use.data.connections.map((name) => (
+                <li key={name}>
+                  <code>{name}</code>
+                </li>
+              ))}
+            </ul>
+            {use.data.notSavedByAnAuthor.length > 0 && (
+              <>
+                <p>{t("personalAccounts.unapprovedParts", "Parts nobody with an author role has saved:")}</p>
+                <ul className="list-disc ps-4" data-testid="personal-account-parts">
+                  {use.data.notSavedByAnAuthor.map((part) => (
+                    <li key={part}>{part}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {use.data.alsoForwardsSignInToken && (
+              <p className="flex items-start gap-2 text-warning" role="alert" data-testid="personal-account-sign-in-token">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {t(
+                    "personalAccounts.signInToken",
+                    "This agent also forwards the sign-in token of whoever chats with it. The same approval releases that token, so check where each of those calls sends it.",
+                  )}
+                </span>
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      {!isAdmin && (
+        <div className="space-y-2 rounded-lg border border-border px-3 py-2" data-testid="personal-account-non-admin">
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "personalAccounts.nonAdmin",
+              "Only an administrator can approve this. Ask one, then deploy the approved version. You can deploy it now for your own testing.",
+            )}
+          </p>
+          <Button variant="outline" size="sm" onClick={handleCopy} data-testid="personal-account-copy">
+            <Copy className="me-2 h-3.5 w-3.5" aria-hidden="true" />
+            {t("personalAccounts.copyRequest", "Copy request for an administrator")}
+          </Button>
+        </div>
+      )}
+
+      {error && (
+        <p className="text-xs text-destructive" role="alert" data-testid="personal-account-error">
+          {error}
+        </p>
+      )}
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          variant="ghost"
+          onClick={() => finish({ kind: "cancel" })}
+          disabled={busy}
+          data-testid="personal-account-cancel"
+        >
+          {t("common.cancel", "Cancel")}
+        </Button>
+        <Button
+          variant="outline"
+          onClick={handleDeployUnapproved}
+          disabled={busy}
+          data-testid="personal-account-deploy-unapproved"
+        >
+          {t("personalAccounts.deployUnapproved", "Deploy without approval")}
+        </Button>
+        {isAdmin && (
+          <Button onClick={handleApprove} disabled={busy || use.isLoading} data-testid="personal-account-approve">
+            {busy ? (
+              <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="me-2 h-4 w-4" aria-hidden="true" />
+            )}
+            {t("personalAccounts.approve", "Approve this version")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
