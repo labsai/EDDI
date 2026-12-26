@@ -1173,7 +1173,8 @@ public class AgentGroupConfiguration {
      *            allowed the discussion counts as one other people read from its
      *            start, unless they started it themselves: its member agents then
      *            use nothing that is the starter's own (personal memories, library,
-     *            linked accounts)
+     *            linked accounts). Not while the group runs as a GROUP member of
+     *            another discussion, where the move is refused
      */
     public record FacilitatorConfig(boolean enabled, String agentId, List<FacilitatorMove> allowedMoves,
             FacilitatorCheckpoint checkAfter, int maxMovesPerDiscussion, String escalateTo) {

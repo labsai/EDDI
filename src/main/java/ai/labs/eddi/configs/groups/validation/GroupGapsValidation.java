@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TiePolicy;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.VoteConfig;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig.OnTieBreakTimeout;
 
@@ -158,21 +159,27 @@ public final class GroupGapsValidation {
     }
 
     /**
-     * The people the configuration names as somebody who may be asked about a
-     * discussion without being a member of it: the facilitator's
+     * The people the configuration names as somebody who may be asked about
+     * {@code discussion} without being a member of it: the facilitator's
      * {@code escalateTo}, while {@code ESCALATE_HUMAN} is a move it may make, and
      * whoever decides a tie of a {@code HUMAN_DECIDES} vote
      * ({@link #resolveDecider}). Either is shown a question written from the
      * transcript, so they count as readers of the discussion from its start. Only
      * explicit phases are read: no preset style expands to that tie policy.
+     * <p>
+     * The facilitator of a discussion that runs as a GROUP member's turn cannot
+     * escalate, so {@code escalateTo} is left out there. Whoever decides a tie is
+     * not: a tied vote pauses there too and shows them the question until the
+     * parent cancels the pause.
      */
-    public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config) {
+    public static Set<String> peopleWhoMayBeAsked(AgentGroupConfiguration config, GroupConversation discussion) {
         var people = new LinkedHashSet<String>();
         if (config == null) {
             return people;
         }
         FacilitatorConfig facilitator = config.getFacilitator();
-        if (facilitator != null && facilitator.enabled() && facilitator.allowedMoves().contains(FacilitatorMove.ESCALATE_HUMAN)
+        if (!discussion.runsAsMembersTurn()
+                && facilitator != null && facilitator.enabled() && facilitator.allowedMoves().contains(FacilitatorMove.ESCALATE_HUMAN)
                 && facilitator.escalateTo() != null && !facilitator.escalateTo().isBlank()) {
             people.add(facilitator.escalateTo());
         }

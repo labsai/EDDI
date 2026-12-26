@@ -374,7 +374,7 @@ public class TeamLibraryEnvironment {
             if (config == null) {
                 unreadable = true;
             } else {
-                addConfigured(humans, config);
+                addConfigured(humans, config, discussion);
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
@@ -390,7 +390,7 @@ public class TeamLibraryEnvironment {
                 addJoined(humans, running);
                 addAskedByTheDiscussion(humans, running, running.getGoverningConfig() != null ? running.getGoverningConfig() : stored);
                 if (running.getGoverningConfig() != null) {
-                    addConfigured(humans, running.getGoverningConfig());
+                    addConfigured(humans, running.getGoverningConfig(), running);
                 }
             });
         }
@@ -401,9 +401,9 @@ public class TeamLibraryEnvironment {
      * The HUMAN members a configuration declares, and the people it names who may
      * be asked about the discussion without being members.
      */
-    private static void addConfigured(Set<String> humans, AgentGroupConfiguration config) {
+    private static void addConfigured(Set<String> humans, AgentGroupConfiguration config, GroupConversation discussion) {
         addHumans(humans, config.getMembers());
-        humans.addAll(GroupGapsValidation.peopleWhoMayBeAsked(config));
+        humans.addAll(GroupGapsValidation.peopleWhoMayBeAsked(config, discussion));
     }
 
     /**

@@ -1968,6 +1968,16 @@ public class GroupConversation {
         return depth == 0 || delegated;
     }
 
+    /**
+     * Whether this discussion is a GROUP member's turn of another one. Such a turn
+     * has no resume point: a pause in it is cancelled, so its facilitator cannot
+     * escalate to a person. A delegated discussion keeps its pause. A record that
+     * says nothing about its depth reads as 0, so not as such a turn.
+     */
+    public boolean runsAsMembersTurn() {
+        return depth > 0 && !delegated;
+    }
+
     public int getDepth() {
         return depth;
     }

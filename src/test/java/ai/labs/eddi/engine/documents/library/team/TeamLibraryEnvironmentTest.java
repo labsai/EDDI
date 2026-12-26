@@ -222,6 +222,59 @@ class TeamLibraryEnvironmentTest {
         assertFalse(env.isShared(GC), "a facilitator that is off asks nobody");
     }
 
+    /** Its facilitator cannot escalate there, so nobody is asked. */
+    @Test
+    void whoeverTheFacilitatorMayEscalateTo_isNoReaderOfAGroupMembersTurn() throws Exception {
+        var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        config.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        when(groups.read(GROUP, 1)).thenReturn(config);
+        discussion.setDepth(1);
+        assertFalse(env.isShared(GC), "the stored configuration");
+
+        discussion.setPendingHumanInput(new GroupConversation.PendingHumanInput("erin", "Erin", 0, 0, 0, "FOLLOW_UP", "Which one?",
+                "SKIP_TURN", Instant.now()));
+        assertTrue(env.isShared(GC), "whoever it is waiting for counts all the same");
+    }
+
+    @Test
+    void whoeverTheFacilitatorMayEscalateTo_isNoReaderOfARunningGroupMembersTurn() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        discussion.setDepth(1);
+        var governing = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        governing.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        var running = new GroupConversation();
+        running.setId(GC);
+        running.setDepth(1);
+        running.setGoverningConfig(governing);
+        var registry = new LiveDiscussionRegistry();
+        registry.register(running);
+        env.liveDiscussions = instance(registry);
+
+        assertFalse(env.isShared(GC), "the configuration it runs with");
+        running.setDepth(0);
+        assertTrue(env.isShared(GC), "no depth known: counted");
+    }
+
+    @Test
+    void whoeverTheFacilitatorMayEscalateTo_readsADelegatedDiscussion() throws Exception {
+        var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        config.setFacilitator(facilitator(true, FacilitatorMove.ESCALATE_HUMAN, "erin"));
+        when(groups.read(GROUP, 1)).thenReturn(config);
+        discussion.setDepth(1);
+        discussion.setDelegated(true);
+        assertTrue(env.isShared(GC), "it can pause for them");
+    }
+
+    /** A tied vote pauses there too and shows them its question. */
+    @Test
+    void whoeverDecidesATie_readsAlsoAGroupMembersTurn() throws Exception {
+        var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));
+        config.setPhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("erin", null, null))));
+        when(groups.read(GROUP, 1)).thenReturn(config);
+        discussion.setDepth(1);
+        assertTrue(env.isShared(GC));
+    }
+
     @Test
     void whoeverDecidesATie_readsFromTheStart() throws Exception {
         var config = config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT));

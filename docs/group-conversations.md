@@ -449,6 +449,9 @@ group's configuration (it is a role) and do not make a discussion shared, as in 
 Editing the group does not change this for a discussion that already runs on phases of its own (a paused one, or one
 whose facilitator inserted a vote): the person who decides a tie there, and somebody the discussion is waiting for, still
 count. A changed `escalateTo` applies from the next time the discussion goes on.
+While the group runs as a GROUP member of another discussion, its `escalateTo` person does not count, because its
+facilitator cannot ask anybody there. The person who decides a tie does: a tied vote shows them its question before the
+parent discussion cancels the wait.
 
 | The starter's own | In a shared discussion | What still works |
 | --- | --- | --- |
@@ -555,8 +558,8 @@ arithmetic, roster, entry counts, capped excerpts, *never the full transcript*
   counts as a [reader of the discussion](#discussions-other-people-take-part-in)
   from its start. While the group runs as a GROUP member of another discussion
   the move is **not offered**, and refused if chosen anyway: a nested discussion
-  cannot pause, so nobody is asked and the facilitator goes on with another
-  move. The same group started on its own, or by `delegate_to_group`, keeps it.
+  cannot pause, so nobody is asked, that person does not count as a reader, and
+  the facilitator goes on with another move. The same group started on its own, or by `delegate_to_group`, keeps it.
 
 **Bounds and honesty.** The consult itself is a real LLM turn (counted, cost
 on the I1 ledger, skipped once either budget is gone). Executed non-CONTINUE
