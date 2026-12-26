@@ -1205,6 +1205,47 @@ class VaultGrantBindingTest {
     }
 
     @Nested
+    @DisplayName("a tag that cannot be written inside the open window")
+    class TagWriteFails {
+
+        @Test
+        @DisplayName("does not fail the read, is logged once, keeps a pass unfinished, and the row is tagged by the next read")
+        void theReadGoesOn() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.bindTagFailure = new PersistenceException("not primary");
+
+            var said = LogCaptureSupport.captureRecordsOf(VaultGrantGuard.class, () -> {
+                assertEquals("s3cret", assertDoesNotThrow(() -> vault.resolve(KEY)));
+                assertDoesNotThrow(() -> vault.getMetadata(KEY));
+            });
+            assertEquals(1, said.stream().filter(line -> line.message().contains("could not be tagged just now")).count());
+            assertNull(row().getAllowedAgentsTag());
+
+            afterThePeriod();
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertThrows(PersistenceException.class, () -> vault.grantGuard.sweep());
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "no last pass is recorded over a row it could not tag");
+
+            persistence.bindTagFailure = null;
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertNotNull(row().getAllowedAgentsTag());
+        }
+
+        @Test
+        @DisplayName("opens nothing: under enforce and after the window the row is refused as before")
+        void refusalsStay() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.bindTagFailure = new PersistenceException("not primary");
+            vault.grantMode = VaultGrantGuard.Mode.ENFORCE;
+            assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
+
+            vault.grantMode = VaultGrantGuard.Mode.AUTO;
+            afterTheWindow();
+            assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
+        }
+    }
+
+    @Nested
     @DisplayName("a database record with a field that is not text")
     class UnreadableRecord {
 
@@ -1272,6 +1313,27 @@ class VaultGrantBindingTest {
 
             assertThrows(GrantIntegrityException.class, () -> other.resolve(fresh));
             assertThrows(GrantIntegrityException.class, () -> node("another-master-key-5544332211").resolve(fresh));
+        }
+
+        @Test
+        @DisplayName("a repeated adoption answers from the rows: still to confirm while one is refused, and not once all are confirmed")
+        void aRepeatedAdoptionReportsWhatIsStillOpen() throws Exception {
+            // The first call replaced the key and stopped before any row was tagged.
+            VaultSecretProvider other = node("another-master-key-5544332211");
+            persistence.metaWriteFailure = new PersistenceException("store unreachable");
+            persistence.metaWriteFailureKey = VaultGrantGuard.META_KEY;
+            assertTrue(other.adoptCurrentMasterKey().grantsNeedConfirmation());
+            persistence.metaWriteFailure = null;
+
+            for (VaultSecretProvider node : List.of(other, node("another-master-key-5544332211"))) {
+                var again = node.adoptCurrentMasterKey();
+                assertFalse(again.checksumKeyReset());
+                assertTrue(node.isGrantUnverified(KEY));
+                assertTrue(again.grantsNeedConfirmation());
+            }
+
+            other.acceptStoredGrants(null, null);
+            assertFalse(other.adoptCurrentMasterKey().grantsNeedConfirmation());
         }
 
         @Test

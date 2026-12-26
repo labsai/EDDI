@@ -264,6 +264,13 @@ with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
   after. Edits and confirmations are recorded before cached values are dropped.
 - The Manager's access dialog says when stored destinations could not be read and were left
   out, and saves "no restriction" for such a secret only when that is chosen.
+- Storing a value for a space secret whose grant awaits confirmation works and says so in the
+  warnings header. Agent setup and `POST …/grant/agents/{agentId}` answer such a secret with
+  the reason and the way to confirm it instead of an internal error.
+- Inside the upgrade period a tag that cannot be written no longer fails the read that the
+  period allows; the row is tagged at a later read or pass.
+- `grantsNeedConfirmation` in the answer of `adopt-master-key` follows from the stored secrets,
+  so repeating an interrupted adoption still says what is left to confirm.
 - Both stores' guarded writes agree that a list holding `null` is neither an absent nor an
   empty list.
 

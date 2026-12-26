@@ -624,7 +624,7 @@ leave the tags valid.
   - otherwise `POST /secretstore/secrets/admin/adopt-master-key?confirm=true` replaces
     the key, tags every grant as it is stored and returns those grants for review. Then
     restart every other server (see [Lost master key](#lost-master-key)). If the answer
-    says that no key was replaced, confirm the grants with `accept-stored-grants` as well.
+    says `grantsNeedConfirmation: true`, confirm the grants with `accept-stored-grants` as well.
 - **While the database does not answer**, a server that has already loaded the tag key goes
   on checking with it, so a short failure refuses nothing that was accepted before. A server
   that could not load the key yet refuses every secret with "try again". Nothing has to be
@@ -636,7 +636,8 @@ leave the tags valid.
 - **Upgrading.** Nothing to run. The first node that starts with this check records
   when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
-  accepted, tagged and logged — that covers every existing secret and every grant
+  accepted, tagged and logged (if the tag cannot be written just then, the secret is still
+  handed out and tagged at a later read) — that covers every existing secret and every grant
   edit a node of the previous version still makes while the cluster is mixed. Every
   start also tags what is left, so secrets nobody uses are tagged too.
   The end of the period does not refuse anything by itself. When it ends, **one last
