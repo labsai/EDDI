@@ -2162,26 +2162,26 @@ public class EmbeddingStoreFactory {
     }
 
     /**
-     * Resolves a host the MongoDB driver is about to dial, after holding it to
-     * {@link #guardStoreHost}'s rule. {@link #guardConnectionStringHosts} sees only
-     * the hosts written in the connection string; the driver also dials the hosts
-     * an SRV record ({@code mongodb+srv://}) names and the members a replica set
-     * reports, which nobody wrote down. Installed as the client's address resolver,
-     * so each of those is checked where it is resolved: a refused one is reported
+     * Resolves a host the MongoDB driver is about to dial and holds every address
+     * of the answer to {@link #guardStoreHost}'s rule.
+     * {@link #guardConnectionStringHosts} sees only the hosts written in the
+     * connection string; the driver also dials the hosts an SRV record
+     * ({@code mongodb+srv://}) names and the members a replica set reports, which
+     * nobody wrote down. Installed as the client's address resolver, so each of
+     * those is checked where it is resolved: the name is looked up once, and the
+     * driver gets exactly the addresses that were judged. A refused one is reported
      * to the driver as unknown, and nothing connects to it.
      * <p>
      * Not covered: a connection through {@code proxyHost}, where the proxy resolves
-     * the names (the proxy itself is checked as a destination); and a name whose
-     * answer changes between this check and the lookup that follows it.
+     * the names (the proxy itself is checked as a destination).
      */
     List<InetAddress> resolveCheckedMongoHost(String host) throws UnknownHostException {
         try {
-            targetPolicy.validateHost(hostAndPort(host, null));
+            return targetPolicy.resolveValidatedHost(hostAndPort(host, null));
         } catch (IllegalArgumentException e) {
             LOGGER.warnf("A MongoDB vector store was not connected to %s: %s", sanitize(host), sanitize(e.getMessage()));
             throw new UnknownHostException("mongodb-atlas host refused: " + e.getMessage());
         }
-        return List.of(InetAddress.getAllByName(host));
     }
 
     /**

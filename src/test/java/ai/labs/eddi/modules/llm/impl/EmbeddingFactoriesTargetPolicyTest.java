@@ -19,8 +19,10 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -262,6 +264,33 @@ class EmbeddingFactoriesTargetPolicyTest {
             assertEquals("10.0.0.5", off.resolveCheckedMongoHost("10.0.0.5").get(0).getHostAddress());
             assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("169.254.169.254"));
             assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("::ffff:a9fe:a9fe"));
+        }
+
+        @Test
+        @DisplayName("the MongoDB driver is handed exactly the addresses that were judged, and one bad address among several refuses the name")
+        void mongoHostIsResolvedOnceAndEveryAddressIsJudged() throws Exception {
+            var lookups = new AtomicInteger();
+            InetAddress publicOne = InetAddress.getByAddress("multi.example", new byte[]{93, (byte) 184, (byte) 216, 34});
+            InetAddress publicTwo = InetAddress.getByAddress("multi.example", new byte[]{93, (byte) 184, (byte) 216, 35});
+            InetAddress privateOne = InetAddress.getByAddress("multi.example", new byte[]{10, 0, 0, 7});
+            InetAddress metadata = InetAddress.getByAddress("multi.example", new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254});
+            InetAddress[][] answer = {{publicOne, publicTwo}};
+            UrlValidationUtils.HostResolver resolver = host -> {
+                lookups.incrementAndGet();
+                return answer[0];
+            };
+            var on = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, resolver));
+
+            assertEquals(List.of(publicOne, publicTwo), on.resolveCheckedMongoHost("multi.example"));
+            assertEquals(1, lookups.get(), "one lookup: what is judged is what is returned");
+
+            answer[0] = new InetAddress[]{publicOne, privateOne};
+            assertThrows(UnknownHostException.class, () -> on.resolveCheckedMongoHost("multi.example"));
+
+            var off = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(false, null, resolver));
+            assertEquals(List.of(publicOne, privateOne), off.resolveCheckedMongoHost("multi.example"));
+            answer[0] = new InetAddress[]{publicOne, metadata};
+            assertThrows(UnknownHostException.class, () -> off.resolveCheckedMongoHost("multi.example"));
         }
 
         @Test
