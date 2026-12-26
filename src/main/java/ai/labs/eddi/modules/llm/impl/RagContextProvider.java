@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -70,6 +71,11 @@ public class RagContextProvider {
 
     private static final Logger LOGGER = Logger.getLogger(RagContextProvider.class);
     private static final String RAG_TYPE = "eddi://ai.labs.rag";
+    private static final String TRACE_PREFIX = "rag:trace:";
+    /**
+     * In a trace entry: the id of the personal knowledge base that was found in.
+     */
+    private static final String PERSONAL = "personalKnowledgeBase";
 
     private final IAgentStore agentStore;
     private final IWorkflowStore workflowStore;
@@ -277,7 +283,8 @@ public class RagContextProvider {
             // And only on an agent version its owner approved, because the agent decides
             // which model and which tools receive the text. Before anything of the
             // knowledge base is opened.
-            if (KnowledgeBaseAudience.isOwnerOnly(ragConfig) || KnowledgeBaseAudience.isOwnerOnly(current)) {
+            boolean personal = KnowledgeBaseAudience.isOwnerOnly(ragConfig) || KnowledgeBaseAudience.isOwnerOnly(current);
+            if (personal) {
                 String unapproved = missingApproval(memory, templateData, step.stepConfig(), kbName,
                         KnowledgeBaseAudience.isOwnerOnly(current) ? current.getOwner() : ragConfig.getOwner());
                 if (unapproved != null) {
@@ -396,6 +403,9 @@ public class RagContextProvider {
                 traceEntry.put("maxResults", maxResults);
                 traceEntry.put("minScore", minScore);
                 traceEntry.put("retrievedCount", relevant.size());
+                if (personal && !relevant.isEmpty()) {
+                    traceEntry.put(PERSONAL, ragConfigId);
+                }
                 traceEntries.add(traceEntry);
 
                 allResults.addAll(relevant.stream().map(c -> new RetrievalResult(kbName, c)).toList());
@@ -422,7 +432,7 @@ public class RagContextProvider {
 
         // Step 6: Store audit trace in memory
         if (!traceEntries.isEmpty()) {
-            var ragTraceData = dataFactory.createData("rag:trace:" + taskId, traceEntries);
+            var ragTraceData = dataFactory.createData(TRACE_PREFIX + taskId, traceEntries);
             currentStep.storeData(ragTraceData);
         }
 
@@ -495,6 +505,41 @@ public class RagContextProvider {
             return "Not searched: whether the owner of knowledge base '" + kbName + "' has approved version " + memory.getAgentVersion()
                     + " of this agent could not be checked just now. Asking again in a moment may help; if it does not, the owner can look at "
                     + "the agent in the Manager under the knowledge base.";
+        }
+    }
+
+    /**
+     * The personal knowledge bases this turn already holds passages of and whose
+     * owner's approval does not cover the agent as it is now, by name. To be asked
+     * when a paused turn goes on, before those passages are sent to a model again.
+     * What cannot be checked is not approved.
+     *
+     * @param templateData
+     *            what the turn has rendered now
+     */
+    public List<String> noLongerApproved(IConversationMemory memory, Map<String, Object> templateData) {
+        List<String> names = new ArrayList<>();
+        for (IData<Object> trace : memory.getCurrentStep().<Object>getAllData(TRACE_PREFIX)) {
+            if (!(trace.getResult() instanceof List<?> entries)) {
+                continue;
+            }
+            for (Object entry : entries) {
+                if (entry instanceof Map<?, ?> searched && searched.get(PERSONAL) instanceof String ragId
+                        && !isApproved(memory, templateData, ragId, memory.getUserId())) {
+                    names.add(String.valueOf(searched.get("kb")));
+                }
+            }
+        }
+        return names.stream().distinct().toList();
+    }
+
+    private boolean isApproved(IConversationMemory memory, Map<String, Object> templateData, String ragId, String owner) {
+        try {
+            return approvals != null && approvals.isApproved(ragId, owner, memory.getAgentId(), memory.getAgentVersion(), templateData);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Whether the owner of knowledge base %s still approves agent %s v%s could not be checked (%s)", LogSanitizer.sanitize(ragId),
+                    LogSanitizer.sanitize(memory.getAgentId()), memory.getAgentVersion(), LogSanitizer.sanitize(e.getMessage()));
+            return false;
         }
     }
 

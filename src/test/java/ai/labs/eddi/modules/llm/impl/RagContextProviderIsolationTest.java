@@ -38,6 +38,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -51,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -79,6 +81,7 @@ class RagContextProviderIsolationTest {
     private EmbeddingStoreFactory embeddingStoreFactory;
     private RagContextProvider provider;
     private IConversationMemory memory;
+    private IDataFactory dataFactory;
     private final InMemoryEmbeddingStore<TextSegment> sharedStore = new InMemoryEmbeddingStore<>();
 
     @BeforeEach
@@ -92,7 +95,7 @@ class RagContextProviderIsolationTest {
                 .thenAnswer(invocation -> RestUtilities.extractResourceId(invocation.getArgument(0)));
         var embeddingModelFactory = mock(EmbeddingModelFactory.class);
         embeddingStoreFactory = mock(EmbeddingStoreFactory.class);
-        var dataFactory = mock(IDataFactory.class);
+        dataFactory = mock(IDataFactory.class);
         @SuppressWarnings("unchecked")
         IData<Object> data = mock(IData.class);
         lenient().when(dataFactory.createData(anyString(), any())).thenReturn(data);
@@ -367,6 +370,35 @@ class RagContextProviderIsolationTest {
 
         assertFalse(context.contains("NOTES"), context);
         assertTrue(context.contains("version 2 of this agent"), context);
+    }
+
+    @Test
+    @DisplayName("what a turn found in a personal knowledge base is remembered, and its approval can be asked for again")
+    void remembersWhatNeedsTheApprovalAgain() throws Exception {
+        var step = memory.getCurrentStep();
+        List<IData<Object>> stored = new ArrayList<>();
+        when(dataFactory.createData(anyString(), any())).thenAnswer(call -> new Data<>(call.getArgument(0), call.getArgument(1)));
+        doAnswer(call -> {
+            IData<Object> data = call.getArgument(0);
+            if (data.getKey().startsWith("rag:trace:")) {
+                stored.add(data);
+            }
+            return null;
+        }).when(step).storeData(any());
+        when(step.<Object>getAllData("rag:trace:")).thenReturn(stored);
+        Map<String, Object> rendered = Map.of("vars", Map.of());
+        assertEquals(List.of(), provider.noLongerApproved(memory, rendered));
+
+        assertNotNull(retrieve(alices()));
+        assertEquals(List.of(), provider.noLongerApproved(memory, rendered));
+
+        when(provider.approvals.isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), same(rendered))).thenReturn(false);
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, rendered));
+
+        when(provider.approvals.isApproved(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("down"));
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, rendered));
+        provider.approvals = null;
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, rendered));
     }
 
     @Test

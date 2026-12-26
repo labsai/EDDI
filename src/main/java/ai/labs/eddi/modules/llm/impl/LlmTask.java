@@ -2722,6 +2722,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             return;
         }
 
+        // The frozen transcript can hold what this turn found in a personal knowledge
+        // base. It goes to a model again only while its owner's approval covers the
+        // agent as it is now; the approval may be older than the pause.
+        List<String> notApproved = ragContextProvider.noLongerApproved(memory, templateDataObjects);
+        if (!notApproved.isEmpty()) {
+            endResumeWithoutApproval(memory, batch, resumeDecision, currentStep, task, notApproved);
+            return;
+        }
+
         final int revisionOutputMark = outputListSize(currentStep, MEMORY_OUTPUT_IDENTIFIER);
         final int revisionQuickRepliesMark = outputListSize(currentStep, MemoryKeys.QUICK_REPLIES_PREFIX);
 
@@ -3072,6 +3081,31 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
+     * Ends a resume whose transcript may no longer be sent: no gated call runs and
+     * no model is asked, and the conversation says why, what became of the calls
+     * and how to go on.
+     */
+    private void endResumeWithoutApproval(IConversationMemory memory, PendingToolCallBatch batch, HitlDecision resumeDecision,
+                                          IWritableConversationStep currentStep, Task task, List<String> knowledgeBases) {
+        var calls = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                "a personal knowledge base is not approved for this agent");
+        clearToolPauseState(memory);
+        List<Map<String, Object>> trace = new ArrayList<>(batch.getTraceSoFar() != null ? batch.getTraceSoFar() : List.of());
+        trace.addAll(calls.trace());
+        recordUncommittedTrace(currentStep, task, trace);
+        String names = "'" + String.join("', '", knowledgeBases) + "'";
+        String text = "This question was not continued: its answer needs what was found in the personal knowledge base " + names
+                + ", and its owner's approval does not cover version " + memory.getAgentVersion() + " of this agent as it is now, or could not be "
+                + "checked. The owner can approve the agent in the Manager under the knowledge base, and then ask again. " + calls.notice();
+        currentStep.storeData(dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":approval", text.trim()));
+        currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(text.trim(), 0)));
+        LOGGER.warnf("hitl.tool.knowledge_base_not_approved: the resume of conversation '%s' (task '%s') ended without a model call. Approved and "
+                + "not executed: %s; executed by an earlier attempt: %s; with unknown outcome: %s", sanitize(memory.getConversationId()),
+                sanitize(task.getId()), sanitize(calls.approvedNotRun().toString()), sanitize(calls.alreadyRan().toString()),
+                sanitize(calls.outcomeUnknown().toString()));
+    }
+
+    /**
      * The same-model re-ask (R5) of a resumed turn's final answer: one model call
      * over the resumed transcript (system, history, every tool exchange up to the
      * answer, corrective message), through
@@ -3239,6 +3273,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         Revision revision;
         try {
             templateDataObjects = templateData(memory);
+            // As when a paused tool call goes on: the kept request can hold passages.
+            if (!ragContextProvider.noLongerApproved(memory, templateDataObjects).isEmpty()) {
+                LOGGER.warnf("hitl.revision.knowledge_base_not_approved: the answer in conversation '%s' is not revised — a personal knowledge "
+                        + "base it used is not approved for this agent as it is now; the rejection applies as is",
+                        sanitize(memory.getConversationId()));
+                return false;
+            }
             revision = produceRevision(memory, task, candidate, request.note(), templateDataObjects, currentStep);
         } catch (LifecycleException | RuntimeException | ChatModelRegistry.UnsupportedLlmTaskException e) {
             LOGGER.warnf("hitl.revision.failed: revising the answer of task '%s' in conversation '%s' failed (%s) — the rejection applies as is",
