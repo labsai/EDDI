@@ -705,7 +705,7 @@ that record". An explicit value wins:
   re-seals everything), remove it again.
 - `false` never opens them, whatever the database says. The record lives in the same
   database as the data, so somebody who can write the database can remove it and
-  unbound values are accepted again until the next clean start; `false` is the one
+  unbound values are accepted again until a clean start and the last pass a period after it; `false` is the one
   state that cannot be undone from the database. Set it once the startup log has
   reported that every sealed value is bound.
 

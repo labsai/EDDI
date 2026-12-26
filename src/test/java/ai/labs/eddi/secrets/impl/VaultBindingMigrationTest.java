@@ -122,13 +122,32 @@ class VaultBindingMigrationTest {
     }
 
     @Test
-    @DisplayName("a last pass that was due and did not finish, or failed, is repeated further and further apart, then left alone")
+    @DisplayName("while grant lists are owed an unfinished last pass goes on hourly after the listed waits, until nothing is owed")
+    void forGrantListsTheLastPassIsRepeatedUntilItIsOver() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(true);
+        BindingMigration owed = owedAt(LATER);
+        when(vault.migrateBindings()).thenReturn(owed, owed, owed, owed, owed, owed, owed, owed, SETTLED);
+        List<Duration> waits = new ArrayList<>();
+
+        runner(vault, waits).runUntilSettled();
+
+        List<Duration> expected = new ArrayList<>(VaultBindingMigration.RETRY_AFTER);
+        expected.addAll(List.of(Duration.ofHours(1), Duration.ofHours(1), Duration.ofHours(1)));
+        assertEquals(expected, waits);
+        verify(vault, times(9)).migrateBindings();
+    }
+
+    @Test
+    @DisplayName("when only sealed values are owed, a pass that does not finish, or fails, is repeated further apart and then left alone")
     void anUnfinishedLastPassIsRepeatedAndThenLeft() throws Exception {
         VaultSecretProvider vault = mock(VaultSecretProvider.class);
         when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
         when(vault.claimLastPass()).thenReturn(true);
-        when(vault.migrateBindings()).thenReturn(owedAt(LATER)).thenThrow(new IllegalStateException("store unreachable"))
-                .thenReturn(owedAt(LATER));
+        BindingMigration valuesOwed = new BindingMigration(0, List.of(), null, 0, 1, null, LATER);
+        when(vault.migrateBindings()).thenReturn(valuesOwed).thenThrow(new IllegalStateException("store unreachable"))
+                .thenReturn(valuesOwed);
         List<Duration> waits = new ArrayList<>();
         VaultBindingMigration migration = runner(vault, waits);
 
@@ -147,12 +166,28 @@ class VaultBindingMigrationTest {
         VaultSecretProvider vault = mock(VaultSecretProvider.class);
         when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
         when(vault.claimLastPass()).thenReturn(false);
+        when(vault.lastPassOwed()).thenReturn(true);
         when(vault.migrateBindings()).thenReturn(owedAt(LATER), SETTLED);
         List<Duration> waits = new ArrayList<>();
 
         runner(vault, waits).runUntilSettled();
 
         assertEquals(List.of(VaultBindingMigration.RETRY_AFTER.getFirst(), VaultBindingMigration.CLAIMED_ELSEWHERE), waits);
+        verify(vault, times(2)).migrateBindings();
+    }
+
+    @Test
+    @DisplayName("when the other node finished the pass, this one does not walk the rows again")
+    void doesNotRepeatWhatAnotherNodeFinished() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(false);
+        when(vault.lastPassOwed()).thenReturn(false);
+        when(vault.migrateBindings()).thenReturn(owedAt(LATER));
+
+        runner(vault, new ArrayList<>()).runUntilSettled();
+
+        verify(vault, times(1)).migrateBindings();
     }
 
     @Test

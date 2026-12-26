@@ -533,6 +533,24 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("the pass is claimed by one node for ten minutes: another stands back, the holder may repeat, and a stale claim is taken over")
+        void oneNodeAtATimeTakesTheLastPass() {
+            VaultSecretProvider second = node();
+            afterThePeriod();
+
+            assertTrue(vault.claimLastPass());
+            assertFalse(second.claimLastPass(), "another node holds it");
+            now = now.plus(Duration.ofMinutes(5));
+            assertTrue(vault.claimLastPass(), "the holder's own repeat is not turned away");
+            assertFalse(second.claimLastPass());
+            assertTrue(second.lastPassOwed(), "and it can tell without walking the rows that the pass is still owed");
+
+            now = now.plus(Duration.ofMinutes(11));
+            assertTrue(second.claimLastPass(), "a claim nobody renewed is taken over");
+            assertFalse(vault.claimLastPass());
+        }
+
+        @Test
         @DisplayName("under enforce nothing waits for a last pass")
         void enforceDoesNotWait() {
             persistence.stripTags(TENANT, KEY.keyName());
@@ -804,6 +822,9 @@ class VaultGrantBindingTest {
         @Test
         @DisplayName("adopting a master key after the old one was lost tags every list anew instead of leaving all of them refused")
         void adoptionRetags() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
             afterTheWindow();
             String before = row().getAllowedAgentsTag();
             VaultSecretProvider other = node("another-master-key-5544332211");
@@ -812,6 +833,7 @@ class VaultGrantBindingTest {
 
             assertTrue(adoption.checksumKeyReset());
             assertNotEquals(before, row().getAllowedAgentsTag());
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "the new window gets a last pass of its own");
             now = now.plus(SETTLE).plusSeconds(1);
             assertFalse(other.unverifiedGrantKeys(TENANT).contains(KEY.keyName()));
         }

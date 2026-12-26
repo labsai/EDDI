@@ -198,6 +198,11 @@ public class VaultSecretProvider implements ISecretProvider {
     /** Which node runs the last pass; a courtesy, never what makes it correct. */
     private final VaultStateMarker lastPassClaim;
 
+    /**
+     * The claim this node wrote last, so that its own repeat is not turned away.
+     */
+    private volatile Instant ownClaim;
+
     /** How long a claim on the last pass keeps other nodes waiting. */
     private static final Duration LAST_PASS_CLAIM = Duration.ofMinutes(10);
 
@@ -932,20 +937,34 @@ public class VaultSecretProvider implements ISecretProvider {
      */
     public boolean claimLastPass() {
         try {
-            Instant now = clock.get();
+            Instant now = Instant.ofEpochMilli(clock.get().toEpochMilli());
             VaultStateMarker.Read held = lastPassClaim.read();
-            if (held.present() && now.isBefore(held.since().plus(LAST_PASS_CLAIM)) && !now.isBefore(held.since())) {
+            boolean fresh = held.present() && now.isBefore(held.since().plus(LAST_PASS_CLAIM)) && !now.isBefore(held.since());
+            if (fresh && !held.since().equals(ownClaim)) {
                 return false;
             }
             if (held.absent()) {
                 VaultStateMarker.Read written = lastPassClaim.writeIfAbsent(now);
-                return !written.present() || written.since().toEpochMilli() == now.toEpochMilli();
+                if (written.present() && !written.since().equals(now)) {
+                    return false; // Another node wrote first.
+                }
+            } else {
+                lastPassClaim.overwrite(now);
             }
-            lastPassClaim.overwrite(now);
+            ownClaim = now;
             return true;
         } catch (RuntimeException e) {
             return true; // Cannot tell: run it, the pass is safe to repeat.
         }
+    }
+
+    /**
+     * Whether a last pass is still owed, for grant lists or for sealed values.
+     * Reads the records only: what a node asks after it stood back for another one,
+     * before it walks every row itself.
+     */
+    public boolean lastPassOwed() {
+        return grantGuard.lastPassOwed() || unboundRetirement.lastPassDue().isPresent();
     }
 
     /** The time the two migrations go by. */

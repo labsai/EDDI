@@ -175,7 +175,7 @@ final class VaultGrantGuard {
     private volatile Window window;
     private volatile Instant lastRefresh = Instant.MIN;
 
-    /** The window whose last pass this node has seen recorded; never unset. */
+    /** The window whose last pass this node has seen recorded. */
     private volatile Instant finishedFor;
 
     /** Told when a row was accepted while the last pass is still owed. */
@@ -202,6 +202,16 @@ final class VaultGrantGuard {
     void onLastPassOwed(Runnable request) {
         this.lastPassRequest = request == null ? () -> {
         } : request;
+    }
+
+    /**
+     * Whether a list without a valid tag is still accepted: the period is running,
+     * or it ended and the last pass has not finished. Reads the records, walks no
+     * rows.
+     */
+    boolean lastPassOwed() {
+        Checker checker = checker();
+        return checker != null && phase(mode.get(), checker.window()) != Phase.CLOSED;
     }
 
     // ─── Tags for writers ───
@@ -560,6 +570,11 @@ final class VaultGrantGuard {
         this.window = null;
         this.unsupportedAt = Instant.MIN;
         marker.overwrite(clock.get());
+        // The record of an earlier window's last pass was signed with the key that is
+        // gone; left in place it would read as "recorded" and the new window would
+        // end without a pass of its own.
+        finalMarker.remove();
+        this.finishedFor = null;
         try {
             return acceptStored(null, null).confirmed().size();
         } catch (GrantIntegrityException e) {

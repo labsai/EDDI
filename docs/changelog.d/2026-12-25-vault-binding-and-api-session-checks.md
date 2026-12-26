@@ -161,10 +161,11 @@ the new `/v1` check accepts.
 value that a node of the previous version wrote late in the period, on a row nobody read
 before the deadline, used to be met for the first time after it and refused. Now the end
 of the period starts one more pass over everything (`VaultBindingMigration` waits for
-the deadline in a virtual thread, takes a ten-minute claim so a cluster's nodes do not
-all walk the rows at once, and repeats an unfinished pass after 1, 5, 15, 60 and 60
-minutes; a start after the deadline runs it too, and a read that meets such a row asks
-for it). Refusal starts when that pass has finished and recorded so
+the deadline in a virtual thread and takes a ten-minute claim; a node that finds the
+pass claimed stands back and walks the rows itself only if the records then still say a
+pass is owed. An unfinished pass is repeated after 1, 5, 15, 60 and 60 minutes, and then
+hourly for as long as grant lists are owed; a start after the deadline runs it too, and
+a read that meets such a row asks for it). Refusal starts when that pass has finished and recorded so
 (`vault-grant-binding-final`, `vault-unbound-data-retired-final`, both signed). A pass
 counts as the last one only if it began after the period had ended and left no row
 untagged or unbound. `enforce` and an explicit `accept-unbound-legacy-data` are
@@ -177,6 +178,8 @@ then have been tagged long after the upgrade. Both instants come from the signed
 such bound is added: an absent record already means "accept" there by design, and
 `=false` is the setting that does not depend on the database. Reading an unbound value
 no longer withdraws the record, so an allowed read does not depend on a metadata write.
+`adopt-master-key` removes the record of an earlier window's last pass, so the window it
+opens ends with a pass of its own.
 
 **13. More review follow-ups.** The MCP session check also matches the endpoint below
 `quarkus.http.root-path`. The background re-seal of an OAuth grant writes only if the
