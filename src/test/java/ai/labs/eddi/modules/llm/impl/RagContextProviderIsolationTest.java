@@ -6,12 +6,15 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -20,6 +23,8 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.IDataFactory;
@@ -399,6 +404,25 @@ class RagContextProviderIsolationTest {
         assertEquals(List.of("alpha"), provider.noLongerApproved(memory, rendered));
         provider.approvals = null;
         assertEquals(List.of("alpha"), provider.noLongerApproved(memory, rendered));
+    }
+
+    @Test
+    @DisplayName("what was found is still known when a stored turn is read back to go on")
+    void remembersAcrossAPause() throws Exception {
+        RagConfiguration config = alices();
+        when(dataFactory.createData(anyString(), any())).thenAnswer(call -> new Data<>(call.getArgument(0), call.getArgument(1)));
+        var live = new ConversationMemory("conversation", "agent-iso", 1, "alice");
+        live.setResolutionProvenance(ResolutionPrincipal.Provenance.VERIFIED);
+        memory = live;
+        String found = retrieve(config);
+        assertTrue(found.contains("ALICES NOTES"), found);
+
+        var stored = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
+        IConversationMemory readBack = ConversationMemoryUtilities.convertConversationMemorySnapshot(stored
+                .deserialize(stored.serialize(ConversationMemoryUtilities.convertConversationMemory(live)), ConversationMemorySnapshot.class));
+        assertEquals(List.of(), provider.noLongerApproved(readBack, Map.of()));
+        when(provider.approvals.isApproved(any(), any(), any(), any(), any())).thenReturn(false);
+        assertEquals(List.of("alpha"), provider.noLongerApproved(readBack, Map.of()));
     }
 
     @Test
