@@ -393,6 +393,18 @@ class OfficePackageIndexTest {
         }
 
         @Test
+        @DisplayName("a relationship is named by the id of the relationships namespace, not by another one's")
+        void foreignRelationshipId() {
+            String listed = presentation("a").replace("<p:sldId ", "<p:sldId xmlns:x=\"urn:x\" x:id=\"b\" ");
+            assertTrue(listed.contains("x:id"));
+            String text = extractor.extract(OfficeFixtures.zip(parts("ppt/slides/slide1.xml", text("Kept"), "ppt/slides/slide2.xml", text("OTHER"),
+                    "ppt/presentation.xml", listed, "ppt/_rels/presentation.xml.rels",
+                    relationships("a|" + TRANSITIONAL + "slide|slides/slide1.xml", "b|" + TRANSITIONAL + "slide|slides/slide2.xml"))), LIMITS);
+
+            assertEquals("## Slide 1\n\nKept", text.strip());
+        }
+
+        @Test
         @DisplayName("only the slide itself is marked as hidden, and only the presentation's own list has its slides")
         void nestedNames() {
             String nested = "<x:a><p:sldIdLst><p:sldId r:id=\"b\"/></p:sldIdLst></x:a><p:sldIdLst>";

@@ -440,10 +440,20 @@ class DocumentExtractorsTest {
                 var decoded = new ByteArrayOutputStream();
                 jpeg.decode(new ByteArrayInputStream(image.toByteArray()), decoded, new COSDictionary(), 0);
                 assertEquals(64, decoded.size());
-                assertThrows(PdfDecodeBudget.BudgetExceeded.class, () -> jpeg.decode(new ByteArrayInputStream(large), new ByteArrayOutputStream(),
+                // Nothing after the frame header, so only a check before decoding can tell.
+                byte[] header = Arrays.copyOf(large, frameEnd(large));
+                assertThrows(PdfDecodeBudget.BudgetExceeded.class, () -> jpeg.decode(new ByteArrayInputStream(header), new ByteArrayOutputStream(),
                         new COSDictionary(), 0));
                 assertTrue(budget.exceeded());
             }
+        }
+
+        private static int frameEnd(byte[] jpeg) {
+            int at = 2;
+            while ((jpeg[at + 1] & 0xFF) != 0xC0) {
+                at += 2 + ((jpeg[at + 2] & 0xFF) << 8 | jpeg[at + 3] & 0xFF);
+            }
+            return at + 2 + ((jpeg[at + 2] & 0xFF) << 8 | jpeg[at + 3] & 0xFF);
         }
 
         @Test
