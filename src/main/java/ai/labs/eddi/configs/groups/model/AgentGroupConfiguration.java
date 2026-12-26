@@ -1228,6 +1228,8 @@ public class AgentGroupConfiguration {
         /**
          * Pause the discussion for input from the configured {@code escalateTo}
          * principal, carrying the facilitator's question (I6 pending-input machinery).
+         * Not offered while the group runs as a GROUP member's turn of another
+         * discussion, which cannot pause.
          */
         ESCALATE_HUMAN
     }

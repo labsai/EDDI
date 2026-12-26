@@ -440,8 +440,23 @@ public class FacilitatorEngine {
         return FacilitatorAction.none(); // applied here — nothing for the loop to do
     }
 
+    /**
+     * Whether this discussion is a GROUP member's turn of another one. Such a turn
+     * has no resume point: a pause in it is cancelled, so nobody is asked. The
+     * group is not refused when saved, because it can also run on its own. A
+     * delegated discussion keeps its pause.
+     */
+    private static boolean runsAsMembersTurn(GroupConversation gc) {
+        return gc.getDepth() > 0 && !gc.isDelegated();
+    }
+
     private FacilitatorAction executeEscalate(GroupConversation gc, FacilitatorConfig fc, DiscussionPhase phase,
                                               CheckpointContext ctx, ParsedMove parsed) {
+        if (runsAsMembersTurn(gc)) {
+            recordRejection(gc, fc, phase, ctx, parsed.move().name(), parsed.reason(),
+                    "a nested discussion cannot pause for a person — go on with another move and name the open question in the result");
+            return FacilitatorAction.none();
+        }
         if (fc.escalateTo() == null || fc.escalateTo().isBlank()) {
             recordRejection(gc, fc, phase, ctx, parsed.move().name(), parsed.reason(),
                     "no escalateTo principal configured");
@@ -708,6 +723,9 @@ public class FacilitatorEngine {
                 .append("Respond with ONLY this JSON: {\"move\": \"<MOVE>\", \"args\": {…}, \"reason\": \"<one sentence>\"}\n\n")
                 .append("Moves you may choose:\n");
         for (FacilitatorMove move : fc.allowedMoves()) {
+            if (move == FacilitatorMove.ESCALATE_HUMAN && runsAsMembersTurn(gc)) {
+                continue;
+            }
             sb.append("- ").append(moveContract(move)).append('\n');
         }
 
