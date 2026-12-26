@@ -3707,7 +3707,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.3.1";
+        private static final String EXPECTED_CHART_VERSION = "3.3.2";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and
@@ -5333,24 +5333,20 @@ class DeploymentManifestsTest {
         }
 
         /**
-         * {@code SetAccessRuleProtection} only changes the in-memory ACL; the copied
-         * inherited ACEs stay inherited in that object, so {@code RemoveAccessRule}
-         * cannot match them and Users / Authenticated Users survived on
-         * first-login.txt. The ACL has to be written and read back first.
+         * Editing a file's existing ACL once left entries behind: copied inherited
+         * entries cannot be removed from the object in memory. The rules are therefore
+         * built from scratch, for a fixed list of accounts, and take nothing over.
          */
         @Test
-        @DisplayName("install.ps1 persists the broken inheritance before removing broad ACEs")
-        void powerShellPersistsAclBeforeRemovingInheritedRules() throws IOException {
+        @DisplayName("install.ps1 writes new access rules for secret files instead of editing the old ones")
+        void powerShellReplacesTheAccessRulesOfSecretFiles() throws IOException {
             String ps1 = read(INSTALL_PS1).replace("\r\n", "\n");
-            String protect = InstallerGrafanaCredential.functionBody(ps1, "function Protect-SensitiveFile([string]$SecurePath) {")
-                    .replaceAll("#[^\n]*", "");
-            int protection = protect.indexOf("$acl.SetAccessRuleProtection($true, $true)");
-            int persist = protect.indexOf("Set-Acl", protection);
-            int reload = protect.indexOf("$acl = Get-Acl $SecurePath", protection);
-            int removal = protect.indexOf("foreach ($rule in $acl.Access)");
-            assertTrue(protection >= 0 && persist > protection && reload > persist && removal > reload,
-                    INSTALL_PS1 + ": Protect-SensitiveFile must Set-Acl and re-read the ACL between "
-                            + "SetAccessRuleProtection and the removal loop, or inherited broad ACEs survive");
+            String protect = InstallerGrafanaCredential.functionBody(ps1, "function Protect-SensitiveFile([string]$SecurePath) {");
+            assertTrue(protect.contains("Get-OwnerOnlySecurity $false") && !protect.contains("Get-Acl"),
+                    INSTALL_PS1 + ": Protect-SensitiveFile must not start from the file's existing rules");
+            String rules = InstallerGrafanaCredential.functionBody(ps1, "function Get-OwnerOnlySecurity([bool]$Folder) {");
+            assertTrue(rules.contains("$security.SetAccessRuleProtection($true, $false)"),
+                    INSTALL_PS1 + ": inherited rules must be dropped, not copied");
         }
 
         private record BannerRun(int exitCode, String output, String curlArguments) {

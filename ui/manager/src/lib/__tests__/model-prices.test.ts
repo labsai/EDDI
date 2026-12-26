@@ -87,6 +87,16 @@ describe("parseCatalogImport", () => {
     expect(() => parseCatalogImport("not json")).toThrow();
   });
 
+  it("says nothing about the policy when the file does not", () => {
+    expect(parseCatalogImport('{"entries":[]}').unpricedPolicy).toBeUndefined();
+    expect(parseCatalogImport('{"unpricedPolicy":null,"entries":[]}').unpricedPolicy).toBeUndefined();
+  });
+
+  it("refuses a policy that is none of the known ones", () => {
+    expect(() => parseCatalogImport('{"unpricedPolicy":"FOO","entries":[]}')).toThrow(/FOO/);
+    expect(() => parseCatalogImport('{"unpricedPolicy":1,"entries":[]}')).toThrow();
+  });
+
   it("rejects entries without a provider and model", () => {
     expect(() => parseCatalogImport('{"entries":[null]}')).toThrow();
     expect(() => parseCatalogImport('{"entries":[{"model":"m"}]}')).toThrow();

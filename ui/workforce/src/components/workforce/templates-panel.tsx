@@ -4,6 +4,7 @@ import { Bookmark, Users, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { useTemplates, type DiscussionTemplate } from "@/hooks/use-templates";
+import { OlderWorkNotice } from "@/components/workforce/older-work-notice";
 import { styleLabel } from "@eddi/conversation/team";
 import { Badge } from "@eddi/ui";
 import { Button } from "@eddi/ui";
@@ -36,6 +37,8 @@ export function TemplatesPanel({ onUseTemplate }: TemplatesPanelProps) {
           </Badge>
         )}
       </div>
+
+      <OlderWorkNotice />
 
       {/* Empty state */}
       {templates.length === 0 && (

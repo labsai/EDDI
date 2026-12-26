@@ -154,9 +154,8 @@ describe("useActivateOperator — retiring the superseded operator", () => {
 
   /**
    * The operator page passes `retirePredecessor: false` when the registered
-   * agent failed the trust checks: `platform.operator` is editor-writable, so the
-   * id may name an agent nobody provisioned as an operator, and retiring it here
-   * would permanently delete that agent on the editor's say-so. Left alone, and
+   * agent failed the trust checks: the id may name an agent nobody provisioned as an
+   * operator, and retiring it here would permanently delete that agent. Left alone, and
    * reported — the admin decides on the Agents screen.
    */
   it("leaves the predecessor untouched when told not to retire it, and says so", async () => {

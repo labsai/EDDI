@@ -101,7 +101,7 @@ Under the widget's original policy, `img-src 'self' data: blob:`, the browser re
 | `https://cdn.example.com https://img.example.org` | Only those hosts |
 | `'self'` | None beyond EDDI itself (the old behaviour). An empty value falls back to the default |
 
-**The trade-off.** Markdown images in model-written text are never rendered as `<img>`: the widget turns them into links, so a model cannot make the browser fetch a URL of its choosing, whatever this setting says. What `https:` gives up is `img-src` as a second line of defence. If some other flaw let markup into the page, an injected `<img>` could send data to any https host. If you know where your designers' images live, list those hosts. The setting applies to `/chat` only. The Manager and Swagger UI keep their own `img-src`.
+**The trade-off.** Markdown images in model-written text are never rendered as `<img>`: the widget turns them into links, and a Mermaid diagram that asks for outside content is shown as its source instead of being drawn. So a model cannot make the browser fetch a URL of its choosing, whatever this setting says. What `https:` gives up is `img-src` as a second line of defence. If some other flaw let markup into the page, an injected `<img>` could send data to any https host. If you know where your designers' images live, list those hosts. The setting applies to `/chat` only. The Manager and Swagger UI keep their own `img-src`.
 
 ## 4. Agent appearance and controls
 
@@ -113,7 +113,7 @@ Nothing here needs configuring; it is listed so an embedder knows what users see
 
 - **Stop** (the square button, or **Esc** inside the widget) aborts the stream and calls `POST /agents/{conversationId}/cancel`. That stops a running turn only on the node running it ([HITL](hitl.md)), so the widget reads the conversation again shortly after: when the turn ran on, a line in the conversation says so and shows the reply in full.
 - When the stream drops mid-reply, the widget says it is reconnecting and re-reads the conversation for about half a minute; a turn that finished on the server meanwhile is shown in place of the partial reply.
-- Code blocks name their language, and a block marked `mermaid` is drawn as a diagram by Mermaid (`securityLevel: "strict"`). Mermaid, like KaTeX and highlight.js, is a separate chunk under `/scripts/js/`, loaded only when a reply needs it: the widget's first load is unchanged. The paused-turn and rating cards load the same way, the first time they are shown. All of them are same-origin scripts, so `script-src 'self'` covers them.
+- Code blocks name their language, and a block marked `mermaid` is drawn as a diagram by Mermaid (`securityLevel: "strict"`). A diagram that would load something from elsewhere (a picture node, a participant icon, a style with a web address) is not drawn: its source stays, with a line saying why. Mermaid, like KaTeX and highlight.js, is a separate chunk under `/scripts/js/`, loaded only when a reply needs it: the widget's first load is unchanged. The paused-turn and rating cards load the same way, the first time they are shown. All of them are same-origin scripts, so `script-src 'self'` covers them.
 
 ## 6. The launcher (`/chat/embed.js`)
 

@@ -160,10 +160,10 @@ services:
     #
     # Override with a newer release from
     # https://github.com/open-webui/open-webui/releases:
-    #   OPEN_WEBUI_VERSION=v0.6.5 docker compose -f docker-compose.openwebui.yml up
-    # For the strongest guarantee, pin by digest instead of tag:
-    #   OPEN_WEBUI_VERSION=v0.6.5@sha256:<digest>
-    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.6.5}
+    #   OPEN_WEBUI_VERSION=<tag>@sha256:<digest> docker compose -f docker-compose.openwebui.yml up
+    # A newer version upgrades the database in the openwebui-demo-data volume, and an older
+    # one cannot read it afterwards: back the volume up first if you keep chats in it.
+    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076}
     # Loopback-only: this demo sets WEBUI_AUTH=false below, so the UI must not be
     # reachable off-box. Open it at http://localhost:${OPEN_WEBUI_PORT:-3000}.
     ports:

@@ -96,6 +96,24 @@
       "artifactsClose": "关闭共享成果",
       "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。"
     },
+    "olderWork": {
+      "add": "添加到我的",
+      "addFailed": "未能全部保存到此浏览器。没有丢失任何内容；请释放空间后重试。",
+      "added": "已添加到您保存的项目",
+      "both": "{{templates}}和{{teams}}",
+      "changed": "未做任何更改：此浏览器中保存的项目与之前不同。请查看新的数量后重新选择。",
+      "gone": "未做任何更改：这些项目已被添加或删除，例如在另一个标签页中。",
+      "label": "此浏览器中以前保存的项目",
+      "question_one": "在按用户分别保存之前，此浏览器中保存了{{items}}。它们是您的吗？",
+      "question_other": "在按用户分别保存之前，此浏览器中保存了{{items}}。它们是您的吗？",
+      "remove": "删除",
+      "removeConfirm": "将从此浏览器中永久删除{{items}}。如果它们属于使用此浏览器的其他人，对方也将失去它们。",
+      "removeTitle": "删除这些已保存的项目？",
+      "teams_one": "{{count}} 个置顶团队",
+      "teams_other": "{{count}} 个置顶团队",
+      "templates_one": "{{count}} 个模板",
+      "templates_other": "{{count}} 个模板"
+    },
     "thread": {
       "fileTypeNotAllowed": "不支持此文件类型",
       "attachmentLimit": "每条消息最多 {{max}} 个附件",

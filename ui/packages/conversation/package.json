@@ -18,6 +18,7 @@
     "./paused-card": "./src/components/PausedCard.tsx",
     "./rating-card": "./src/components/RatingCard.tsx",
     "./reading-note": "./src/components/DocumentReadingNote.tsx",
+    "./export-markdown": "./src/markdown/export-markdown.ts",
     "./markdown.css": "./src/styles/markdown.css"
   },
   "scripts": {
@@ -29,9 +30,11 @@
   "dependencies": {
     "@eddi/core": "*",
     "@eddi/ui": "*",
+    "dompurify": "^3.5.1",
     "i18next": "^26.4.7",
     "katex": "^0.19.1",
     "lucide-react": "^1.77.0",
+    "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm": "^3.1.0",
     "mermaid": "~12.2.0",
     "micromark-extension-gfm": "^3.0.0",

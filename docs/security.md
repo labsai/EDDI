@@ -730,7 +730,7 @@ Keycloak decodes Base64 before any login too. Code running in the EDDI process c
 | --- | --- | --- |
 | `labsai/eddi` | OpenJDK 25.0.5.1 (UBI 10 `openjdk-25-runtime:1.24-21`, confirmed with `java -version`), fixed | `-XX:-UseBASE64Intrinsics` on `JDK_JAVA_OPTIONS` |
 | Demo image | Temurin 25.0.5.1+2, fixed | The same flag on the `java` ENTRYPOINT |
-| Keycloak 26.8.2, pinned by digest (compose `auth` overlay, Helm, kustomize `auth` overlay) | OpenJDK 21.0.13.1 (confirmed with `java -version`), fixed | `JAVA_OPTS_APPEND=-XX:-UseBASE64Intrinsics` |
+| Keycloak 26.8.4, pinned by digest (compose `auth` overlay, Helm, kustomize `auth` overlay) | OpenJDK 21.0.13.1 (confirmed with `java -version`), fixed | `JAVA_OPTS_APPEND=-XX:-UseBASE64Intrinsics` |
 
 Images built before these pins (every EDDI image up to and including 6.7.0, Keycloak 26.8.0, and any `26.8.2` pulled before 2026-11-19, when that tag was rebuilt) carry a vulnerable JDK.
 
@@ -1647,23 +1647,64 @@ Advisories in a BOM-managed dependency that were analysed and found unreachable,
 version follows the Quarkus BOM. Record the reasoning here so it is not redone, and revisit
 it when the code path it depends on changes.
 
-- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** ("remote code execution via
-  unvalidated discriminator-driven class loading in POJO decoding", fixed in driver
-  [5.16.0](https://github.com/mongodb/mongo-java-driver/releases/tag/r5.16.0); the Quarkus
-  4.0.2.1 BOM pins 5.14.0; assessed 2026-12-16). The flaw is in
-  `org.bson.codecs.pojo.DiscriminatorLookup`, which loads and initialises the class a document's
-  `_t` names. It is only consulted for a POJO class model with discriminators enabled
-  (`@BsonDiscriminator`, `enableDiscriminator(true)` or a convention that enables it). Not
-  reachable in EDDI: the driver's default codec registry holds no `PojoCodecProvider`, EDDI's own
-  client (`PersistenceModule`) adds only value, document, iterable, map and Jackson codecs, `src/main`
-  has no `@BsonDiscriminator`, and the MongoDB Atlas RAG store (`langchain4j-mongodb-atlas`)
-  registers its two POJOs without discriminators — a probe against the 5.14.0 jars decoding a
-  `_t` that names a class with a static initialiser never ran it. The quarkus-mongodb-client
-  extension's own client is never injected. **Trivy will still flag `org.mongodb:bson` 5.14.0
-  once the advisory is in its database** (it was not on the assessment date). Then either take
-  a Quarkus release whose BOM moves the driver to 5.16.0 or later, or pin every `org.mongodb`
-  artifact, `bson-record-codec` included, to one 5.x version in `pom.xml`. Re-assess if EDDI
-  ever adds a `PojoCodecProvider` or a `@BsonDiscriminator`.
+- **MongoDB Java driver, JAVA-6267 / CVE-2026-141347** (class loading driven by a document's
+  discriminator in POJO decoding): assessed on 2026-12-16 as not reachable, and since then no
+  longer open, because `pom.xml` pins the whole driver to 5.16.0, which has the fix. Keep the
+  pin until the Quarkus BOM manages 5.16.0 or later. The assessment rested on EDDI registering
+  no `PojoCodecProvider` and using no `@BsonDiscriminator`.
+
+### Install Folder Permissions
+
+The install folder (`EDDI_DIR` / `-EddiDir`, by default `~/.eddi`) holds the `eddi` command and
+the compose files, and it is on your `PATH`. Whoever can write there can run programs as you, so
+both installers check it before they read or run anything from it:
+
+- **Windows** — only you, SYSTEM and Administrators may open the folder. A missing folder is
+  created that way. An existing install that is open to other accounts (every folder created
+  directly on a drive, such as `C:\eddi`, inherits change rights for all users) is repaired, with a
+  list of the files to look through. Your home folder is private already and stays as it is.
+- **Linux and macOS** — the folder must be yours and only you may write to it. It stays readable,
+  because the containers read the mounted files as other users.
+
+On Linux and macOS the installer also looks at the folders above it, along the path you gave and at
+the place its links lead to. It warns, and carries on, when one of them belongs to another account
+or can be changed by every account (a sticky folder such as `/tmp` is fine), because whoever
+controls it could put another folder in place of yours. It does not report a folder above that only
+a group can change; if yours has such a folder and you do not trust the group, use a folder in your
+home.
+
+The installer stops, with nothing changed, where repairing could be wrong: the folder or a file in
+it belongs to another account, the folder is a link, it is open to others and holds links or files
+that are not from EDDI, or a folder above it can be renamed by other accounts. The message names the
+command to run or another folder to use.
+
+`eddi update` does not do this check. **Repair an install made with an earlier installer** with the
+current installer's repair mode. It changes permissions only: no setting, no download, and EDDI may
+be stopped or running.
+
+```powershell
+.\install.ps1 -RepairPermissions -EddiDir C:\eddi
+```
+
+```bash
+EDDI_DIR=/opt/eddi bash install.sh --repair-permissions
+```
+
+Without `-EddiDir` / `EDDI_DIR` it repairs `~/.eddi`. It ends with an error when the folder is not
+fully protected afterwards. Do not run the whole installer again just for this: on a stopped install
+it asks for (or, unattended, takes from its options and defaults) the database, sign-in and
+monitoring again instead of keeping the earlier choices.
+
+By hand, on Windows (`whoami /user` prints your SID). The first command removes rules that name other
+accounts, which `/grant:r` alone would keep:
+
+```powershell
+icacls C:\eddi /reset
+icacls C:\eddi /inheritance:r /grant:r "*<your SID>:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls C:\eddi\* /reset /T
+```
+
+On Linux and macOS: `chmod -R go-w <folder>`.
 
 ### Installer Downloads
 
@@ -1674,7 +1715,9 @@ theme, and the monitoring configuration from `raw.githubusercontent.com` at a gi
 the ref is a release tag the installers check every downloaded file against it and refuse
 one whose hash differs. A ref without the asset (`main`, a branch, a release published
 before it existed) still installs, with a warning that only TLS vouches for the files; an
-unlisted file is warned about, not refused. The installers do not verify themselves —
+unlisted file is warned about, not refused. Files of the same name lying beside the installer
+are not used, and the installer says so; `--local` / `-Local`, or `EDDI_LOCAL_FILES=true` for
+an offline install, takes them instead, unchecked. The installers do not verify themselves —
 fetch `install.sh` from a release tag rather than `main` for a pinned install; the release
 job lists `install.sh` in the `SHA256SUMS` too, so `shasum -a 256 install.sh` can be compared
 with it. `eddi update` runs the same verification: the bash CLI carries its own copy of the
@@ -1730,8 +1773,13 @@ newest stable release instead of `main`, and stops before creating anything when
 lookup fails (`--eddi-branch=main` installs `main` on purpose); on the VM it downloads `install.sh` to a file and, for a release tag, compares
 it with that release's `SHA256SUMS` before running it as root. A mismatch stops it, and a
 release whose `SHA256SUMS` cannot be downloaded or does not list `install.sh` stops it too
-(fail closed; reboot the VM to retry a failed download). For an old release that never
-listed `install.sh`, opt in explicitly when provisioning:
+(fail closed; reboot the VM to retry a failed download). The VM also installs a pinned
+`cosign` and checks that the list carries the signature of the EDDI release workflow at that
+tag (releases from 6.6.0 on are signed; an older one is used with a warning). A VM that starts from a
+branch or an older release gets `cosign` too, so that a later `eddi update` can check signatures; if
+it cannot be installed there, the log warns and the next boot tries again. For an old release that never
+listed `install.sh`, opt in explicitly when provisioning (this never skips the signature of a release
+from 6.6.0 on):
 `EDDI_ALLOW_UNVERIFIED_INSTALLER=true ./gcp/provision-vm.sh create …` — the VM then logs a
 warning and runs the installer with TLS as the only check, as it always does for a ref that
 is not a release. It also validates

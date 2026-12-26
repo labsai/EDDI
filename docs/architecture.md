@@ -1071,7 +1071,7 @@ The escape hatch (`EDDI_SECURITY_ALLOW_UNAUTHENTICATED=true`) exists for air-gap
 | **Trivy** | Every code PR (filesystem scan) + Docker image build (image scan) | CVEs in OS packages and Java dependencies; both scans block on fixable CRITICAL/HIGH |
 | **Gitleaks** (`Secret Scanning`) | Every PR | Committed credentials |
 | **Dependency Review** | Every PR | License compliance and known vulnerabilities in new dependencies |
-| **Vulnerable Jackson 3 Ban** (`ban-vulnerable-jackson3`) | Every build (Maven Enforcer) | Fails the build if any `tools.jackson.*` artifact below 3.1.7 resolves (e.g. the 3.0.0 elasticsearch-java declares, WS-2026-0003). Quarkus 4 itself uses Jackson 3, managed by its BOM; the rule is the backstop for an override |
+| **Vulnerable Jackson 3 Ban** (`ban-vulnerable-jackson3`) | Every build (Maven Enforcer) | Fails the build if any `tools.jackson.*` artifact below 3.1.10 resolves (e.g. the 3.0.0 elasticsearch-java declares, WS-2026-0003). Quarkus 4 itself uses Jackson 3, managed by its BOM; the rule is the backstop for an override |
 
 ### Security Headers
 

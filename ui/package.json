@@ -17,7 +17,7 @@
   "overrides": {
     "minimatch": "^11.0.10",
     "monaco-editor": {
-      "dompurify": "^3.5.1"
+      "dompurify": "^3.5.2"
     },
     "typed-rest-client": {
       "qs": "^6.16.0"

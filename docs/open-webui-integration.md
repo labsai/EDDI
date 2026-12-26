@@ -105,7 +105,7 @@ services:
     image: mongo:7
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
     ports: ["3000:8080"]
     environment:
       OPENAI_API_BASE_URL: http://eddi:7070/v1

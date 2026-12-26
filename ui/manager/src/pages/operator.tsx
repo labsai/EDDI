@@ -114,7 +114,7 @@ export function OperatorPage() {
   const queryClient = useQueryClient();
   const status = useOperatorStatus(config);
   const gate = useVerifyOperatorGate(config);
-  // `platform.operator` is editor-writable: chat, history and the conversation
+  // The saved id is not taken on trust: chat, history and the conversation
   // restore stay off until the agent it names carries the operator marker and a
   // verified approval gate (see operator-trust.ts). Shares the gate query above.
   // Checked for a paused operator too: the paused view can redeploy, replace or
