@@ -12,7 +12,6 @@ import javax.xml.stream.XMLStreamReader;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -115,14 +114,16 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                         byId.put(relationship.id(), relationship.target());
                     }
                 }
-                Set<String> ordered = new LinkedHashSet<>();
+                List<String> ordered = new ArrayList<>();
+                // One part, however its name is spelled: it is read once.
+                Set<String> listed = OpenXmlPackage.names(List.of());
                 for (String relationshipId : readSlideOrder(archive.part(presentation))) {
                     String part = byId.get(relationshipId);
-                    if (part != null && (!readOnly || archive.has(part))) {
+                    if (part != null && (!readOnly || archive.has(part)) && listed.add(part)) {
                         ordered.add(part);
                     }
                 }
-                return List.copyOf(ordered);
+                return ordered;
             } catch (XMLStreamException e) {
                 throw new UnreadableDocumentException("This presentation's slide index could not be read.", e);
             }

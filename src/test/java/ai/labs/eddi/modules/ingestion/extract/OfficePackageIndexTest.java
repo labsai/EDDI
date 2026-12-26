@@ -274,6 +274,29 @@ class OfficePackageIndexTest {
         }
 
         @Test
+        @DisplayName("a slide listed under several spellings of its name is read once")
+        void slideListedInSeveralSpellings() {
+            String text = extractor.extract(OfficeFixtures.zip(parts("ppt/slides/slide1.xml", text("Once"), "ppt/presentation.xml",
+                    presentation("a", "b", "c"), "ppt/_rels/presentation.xml.rels", relationships("a|" + TRANSITIONAL + "slide|slides/slide1.xml",
+                            "b|" + TRANSITIONAL + "slide|Slides/slide1.xml", "c|" + TRANSITIONAL + "slide|slides/SLIDE1.xml"))),
+                    LIMITS);
+
+            assertEquals("## Slide 1\n\nOnce", text.strip());
+        }
+
+        @Test
+        @DisplayName("a folder name that grows in lower case is a name like any other")
+        void folderNameThatGrowsInLowerCase() {
+            String folder = "\u0130".repeat(40);
+            String text = extractor
+                    .extract(OfficeFixtures.zip(parts("_rels/.rels", relationships("a|" + TRANSITIONAL + "officeDocument|" + folder + "/p.xml"),
+                            folder + "/p.xml", presentation("a"), folder + "/_rels/p.xml.rels", relationships("a|" + TRANSITIONAL + "slide|one.xml"),
+                            folder + "/one.xml", text("Here"))), LIMITS);
+
+            assertEquals("## Slide 1\n\nHere", text.strip());
+        }
+
+        @Test
         @DisplayName("the presentation itself may have another name")
         void mainPartByRelationship() {
             String text = extractor.extract(OfficeFixtures.zip(parts("_rels/.rels", relationships("a|" + TRANSITIONAL + "officeDocument|deck/p.xml"),

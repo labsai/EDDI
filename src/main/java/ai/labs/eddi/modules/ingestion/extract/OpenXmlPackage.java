@@ -175,7 +175,7 @@ final class OpenXmlPackage {
     /** The relationships in {@code relationshipsPart}, in the order it has them. */
     List<Relationship> relationships(String relationshipsPart) throws XMLStreamException {
         // The targets are relative to the part the relationships are of.
-        String base = relationshipsPart.substring(0, relationshipsPart.toLowerCase(Locale.ROOT).lastIndexOf("_rels/"));
+        String base = relationshipsPart.substring(0, relationshipsPart.lastIndexOf("_rels/"));
         List<Relationship> result = new ArrayList<>();
         try (Part reader = readerFor(part(relationshipsPart))) {
             XMLStreamReader xml = reader.reader();
