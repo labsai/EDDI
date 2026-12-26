@@ -33,7 +33,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * open keep their conversation.
  * <p>
  * Advisory and never fatal: it runs off the startup thread, and any failure
- * ends in a DEBUG line.
+ * ends in a DEBUG line. It reads the integrations and connectors known when it
+ * runs: a legacy connector comes from a deployed agent, and agents are still
+ * being deployed at startup, so the line says that such connectors may be
+ * missing from it.
  *
  * @since 6.8.0
  */
@@ -96,7 +99,8 @@ public class SlackWorkspaceStartupCheck {
                 + "integration named its users slack:<user>: open threads keep their conversation, but new conversations do not read "
                 + "memories stored under that id. An administrator copies a person's memories with POST "
                 + "/usermemorystore/memories/slack/teamless-copy?slackUserId=<U…>&teamId=<T…> (docs/slack-integration.md"
-                + "#slack-user-identity).", teamless.size(), String.join(", ", named), more);
+                + "#slack-user-identity). Legacy connectors of agents that were still being deployed when this was read are not in "
+                + "the list; they are held to the same rule.", teamless.size(), String.join(", ", named), more);
         return teamless;
     }
 }

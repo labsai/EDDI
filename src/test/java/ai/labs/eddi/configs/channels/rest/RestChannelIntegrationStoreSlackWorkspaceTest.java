@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -312,6 +313,36 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             assertTrue(refused.getMessage().contains("Ask the agent's owner"), refused.getMessage());
             assertFalse(refused.getMessage().contains(AGENT_ID), "the message does not name the agent");
             verify(channelStore, never()).create(any());
+        }
+
+        @Test
+        @DisplayName("an integration that serves the workspace of a legacy connector's token needs edit access to that agent too")
+        void sameWorkspaceAsALegacyConnector() throws Exception {
+            Map<String, String> literalConnector = Map.of("channelId", "CLEGACY01", "botToken", "xoxb-legacy", "signingSecret",
+                    "${vault:legacy-signing}");
+            doAnswer(inv -> {
+                Predicate<Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(literalConnector) ? Set.of(AGENT_ID) : Set.of();
+            }).when(router).agentsWithLegacySlackConnector(any());
+            var verifier = mock(SlackWorkspaceVerifier.class);
+            when(verifier.workspaceOf(any())).thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+            when(verifier.workspaceOf("xoxb-legacy"))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TLEGACY01"));
+            when(verifier.workspaceOf("xoxb-own-app"))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.VERIFIED, "TLEGACY01"));
+            store.slackWorkspaceVerifier = verifier;
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+
+            // Its own app and its own references, but the same workspace: the same people.
+            assertThrows(BadRequestException.class,
+                    () -> store.createChannel(signedWith(slack("sales", "CSALES01", null, "xoxb-own-app"), "${vault:sales-signing}")));
+            assertThrows(BadRequestException.class,
+                    () -> store.createChannel(signedWith(slack("sales", "CSALES01", "TLEGACY01", "xoxb-own-app"), "${vault:sales-signing}")));
+            verify(channelStore, never()).create(any());
+
+            when(accessGuard.hasAccess(AGENT_ID, AccessLevel.EDIT)).thenReturn(true);
+            assertDoesNotThrow(
+                    () -> store.createChannel(signedWith(slack("sales", "CSALES01", null, "xoxb-own-app"), "${vault:sales-signing}")));
         }
 
         @Test

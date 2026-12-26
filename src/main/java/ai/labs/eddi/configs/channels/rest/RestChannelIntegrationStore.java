@@ -76,11 +76,13 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -2311,6 +2313,31 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
+     * Whether the integration being saved serves the workspace a legacy connector's
+     * users are named in — the workspace of that connector's bot token.
+     *
+     * @param mine
+     *            the saved integration's own workspace, asked of Slack once
+     */
+    private boolean servesTheWorkspaceOf(Map<String, String> legacyConnector, ChannelIntegrationConfiguration config,
+                                         SlackWorkspaceVerifier.Workspace[] mine) {
+        if (mine[0] == null) {
+            mine[0] = effectiveSlackWorkspace(config);
+        }
+        requireSlackAnswered(mine[0]);
+        if (mine[0].team() == null || legacyConnector == null) {
+            return false;
+        }
+        var connector = new ChannelIntegrationConfiguration();
+        Map<String, String> token = new HashMap<>();
+        token.put("botToken", legacyConnector.get("botToken"));
+        connector.setPlatformConfig(token);
+        SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(connector);
+        requireSlackAnswered(theirs);
+        return mine[0].team().equals(theirs.team());
+    }
+
+    /**
      * The workspace rule cannot be judged without Slack's answer: the save is
      * refused for now rather than stored unjudged.
      */
@@ -2385,14 +2412,24 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         Set<SecretReference> tokenReferences = newSlackReferences(config, stored, "botToken");
         Set<SecretReference> signingReferences = newSlackReferences(config, stored, "signingSecret");
-        if (tokenReferences.isEmpty() && signingReferences.isEmpty()) {
+        // The workspace too, as between two integrations: a legacy connector declares
+        // none, so its users are named in the workspace of its bot token, and an
+        // integration that serves that workspace names the same people. Judged when
+        // the integration is new or its workspace settings changed, like a reference.
+        boolean workspaceIsNew = stored == null || stored.getPlatformConfig() == null
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
+                        blankToNull(stored.getPlatformConfig().get("botToken")));
+        if (tokenReferences.isEmpty() && signingReferences.isEmpty() && !workspaceIsNew) {
             return;
         }
+        SlackWorkspaceVerifier.Workspace[] mine = new SlackWorkspaceVerifier.Workspace[1];
         Set<String> agentIds;
         try {
             agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
                     connector -> !Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
-                            || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret"))));
+                            || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
+                            || (workspaceIsNew && servesTheWorkspaceOf(connector, config, mine)));
         } catch (IllegalStateException e) {
             LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
             throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "
@@ -2401,8 +2438,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (agentIds.stream().anyMatch(agentId -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT))) {
             channelTypes.recordRejected("slack", "workspace_not_yours");
             throw new BadRequestException("The legacy channel connector of a deployed agent you may not edit already uses this "
-                    + "platformConfig.botToken or platformConfig.signingSecret reference. Ask the agent's owner to share it with you for "
-                    + "editing, or an administrator to save the integration.");
+                    + "platformConfig.botToken or platformConfig.signingSecret reference, or serves the same Slack workspace. Ask the "
+                    + "agent's owner to share it with you for editing, or an administrator to save the integration.");
         }
     }
 

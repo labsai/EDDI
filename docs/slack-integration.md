@@ -578,8 +578,11 @@ A save is refused (400) when it declares a `teamId`, or uses a `botToken` or
 `signingSecret` vault reference, that another Slack integration already declares or
 uses, unless the saver may edit that other integration. The same holds for a
 `botToken` or `signingSecret` reference that the legacy `channels` connector of a
-deployed agent uses: it needs edit access to that agent, except in an integration
-that is already stored with the reference. Every spelling of a reference counts as
+deployed agent uses, and for an integration that serves the workspace of such a
+connector's bot token (a legacy connector declares no workspace, so its users are
+named in its token's): it needs edit access to that agent, except in an
+integration that is already stored with the reference and whose `teamId` and
+`botToken` did not change. Every spelling of a reference counts as
 the same one (`${vault:x}`, `${eddivault:x}`, `${vault:default/x}`). A team running several
 channel integrations of one Slack app edits all of them and is not affected; an
 administrator never is. The workspace compared is the effective one on both
@@ -601,7 +604,9 @@ still succeeds, so it can be completed later, but the answer says what is missin
 **Upgrading from 6.7.** Up to 6.7 an integration without `teamId` named its users
 `slack:<user_id>`, one namespace shared by every such integration. Those ids are
 no longer produced. At startup a `[SLACK]` warning lists the integrations
-concerned. For their users:
+concerned. Legacy `channels` connectors come from deployed agents, which are
+still being deployed while the list is made; the line says that they may be
+missing from it, and they are held to the same rule. For their users:
 
 - *Ongoing threads in a channel* keep their conversation: the thread's mapping is
   found under the old id and re-keyed, as for raw ids below. Direct messages are
