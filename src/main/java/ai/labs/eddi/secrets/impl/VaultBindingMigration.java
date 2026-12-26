@@ -15,21 +15,38 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * Runs the vault's binding migration once per start and tells the operator what
- * it found.
+ * Runs the vault's binding migration — once per start, and once more when the
+ * settle period ends — and tells the operator what it found.
  * <p>
  * The work is {@link VaultSecretProvider#migrateBindings}; this class only
  * decides when (after the vault is available, off the startup thread, so a
- * large vault does not slow the boot) and writes the report. An operator who
- * upgrades should not have to find a secret whose grant is no longer believed
- * by an agent failing: the secrets that need a decision are named here, in one
- * line each, with the call that settles them.
+ * large vault does not slow the boot) and writes the report.
+ *
+ * <h3>The last pass</h3> Rows from before the two bindings stop being accepted
+ * only after a pass that ran when the period was over has finished (see
+ * {@link VaultGrantGuard}). So when a pass reports that one is owed, this class
+ * waits for the end of the period and runs it; a pass that could not finish is
+ * repeated a few times, further apart each time, and then left to the next
+ * start. A read that meets such a row while the pass is owed asks for it too
+ * ({@link #requestLastPass}), which covers a node whose wait was lost. This is
+ * a one-off per deployment, so it is a waiting virtual thread and not a stored
+ * schedule; a cluster's nodes take turns through
+ * {@link VaultSecretProvider#claimLastPass}, and since every write of the pass
+ * is guarded on what it read, a turn taken twice changes nothing.
+ * <p>
+ * An operator who upgrades should not have to find a secret whose grant is no
+ * longer believed by an agent failing: the secrets that need a decision are
+ * named here, in one line each, with the call that settles them.
  */
 @ApplicationScoped
 public class VaultBindingMigration {
@@ -39,7 +56,34 @@ public class VaultBindingMigration {
     /** More than this many names are not worth a log line each. */
     private static final int MAX_NAMED = 50;
 
+    /** The waits between repeats of a pass that was due and did not finish. */
+    static final List<Duration> RETRY_AFTER = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(15), Duration.ofHours(1),
+            Duration.ofHours(1));
+
+    /** How long to stand back when another node holds the pass. */
+    static final Duration CLAIMED_ELSEWHERE = Duration.ofMinutes(2);
+
     private final VaultSecretProvider vault;
+    private final AtomicBoolean running = new AtomicBoolean();
+
+    /** Before this, a read's request for the pass is not followed. */
+    private volatile Instant noRequestBefore = Instant.MIN;
+
+    /** Starts the work off the calling thread; replaced in tests. */
+    Consumer<Runnable> launcher = work -> Thread.ofVirtual().name("vault-binding-migration").start(work);
+
+    /** Waits; replaced in tests. */
+    Consumer<Duration> sleeper = wait -> {
+        try {
+            Thread.sleep(wait);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted", e);
+        }
+    };
+
+    /** Runs work under the binding the startup job had. */
+    private volatile OrgPropagation.Captured binding;
 
     @Inject
     public VaultBindingMigration(VaultSecretProvider vault) {
@@ -54,24 +98,99 @@ public class VaultBindingMigration {
         OrgJobs.run("startup:VaultBindingMigration.onStartup", () -> {
             if (vault.isAvailable()) {
                 // The pass is deployment-wide, and it runs under the binding this startup
-                // job was given: the thread it moves to carries that binding with it.
-                Thread.ofVirtual().name("vault-binding-migration").start(OrgPropagation.wrap(this::runAndReport));
+                // job was given: the thread it moves to carries that binding with it,
+                // also when a read asks for the pass later.
+                binding = OrgPropagation.capture();
+                vault.onLastPassOwed(this::requestLastPass);
+                start();
             }
         });
     }
 
-    /** Runs the pass and logs its result; never throws. */
-    void runAndReport() {
+    /**
+     * Asks for the last pass because a row was accepted only on account of it being
+     * owed. Returns at once; does nothing while a pass runs or waits, or for an
+     * hour after the repeats were given up.
+     */
+    void requestLastPass() {
+        if (!running.get() && !vault.bindingClock().isBefore(noRequestBefore)) {
+            start();
+        }
+    }
+
+    private void start() {
+        if (running.compareAndSet(false, true)) {
+            OrgPropagation.Captured captured = binding;
+            Runnable work = () -> {
+                try {
+                    runUntilSettled();
+                } finally {
+                    running.set(false);
+                }
+            };
+            try {
+                launcher.accept(captured == null ? work : () -> captured.run(work));
+            } catch (RuntimeException e) {
+                running.set(false);
+                LOGGER.warnf("[VAULT] The binding migration could not be started: %s", sanitize(e.getMessage()));
+            }
+        }
+    }
+
+    /**
+     * Runs the pass, and again when a last pass is owed: at the end of the period,
+     * and after that with growing waits until it finished or the waits are used up.
+     * Never throws.
+     */
+    void runUntilSettled() {
+        int repeats = 0;
+        BindingMigration result = runAndReport();
+        while (result == null || result.nextPassDue() != null) {
+            Instant now = vault.bindingClock();
+            Duration wait;
+            if (result != null && result.nextPassDue().isAfter(now)) {
+                wait = Duration.between(now, result.nextPassDue());
+            } else if (repeats < RETRY_AFTER.size()) {
+                wait = RETRY_AFTER.get(repeats++);
+            } else {
+                noRequestBefore = now.plus(Duration.ofHours(1));
+                LOGGER.warn("[VAULT] The binding migration still has rows it could not finish. Nothing changes for them: they are "
+                        + "accepted as before, and the pass runs again at the next start or when one of them is read.");
+                return;
+            }
+            try {
+                sleeper.accept(wait);
+                if (!vault.claimLastPass()) {
+                    // Another node is at it. Look again when it is likely done; the pass
+                    // then finds nothing left to do and nothing owed.
+                    sleeper.accept(CLAIMED_ELSEWHERE);
+                }
+            } catch (RuntimeException e) {
+                return; // Shutting down.
+            }
+            result = runAndReport();
+        }
+    }
+
+    /**
+     * Runs the pass and logs its result; never throws.
+     *
+     * @return what the pass did, or null when it did not finish
+     */
+    BindingMigration runAndReport() {
         try {
-            for (String line : report(vault.migrateBindings(), vault.unboundDataRetired())) {
+            BindingMigration result = vault.migrateBindings();
+            for (String line : report(result, vault.unboundDataRetired())) {
                 if (line.startsWith("[SECURITY]")) {
                     LOGGER.error(line);
                 } else {
                     LOGGER.info(line);
                 }
             }
+            return result;
         } catch (SecretProviderException | RuntimeException e) {
-            LOGGER.warnf("[VAULT] The binding migration did not finish and runs again at the next start: %s", sanitize(e.getMessage()));
+            LOGGER.warnf("[VAULT] The binding migration did not finish and is repeated: %s", sanitize(e.getMessage()));
+            return null;
         }
     }
 
@@ -80,7 +199,10 @@ public class VaultBindingMigration {
         List<String> lines = new ArrayList<>();
         if (result.grantsTagged() > 0) {
             lines.add("[VAULT] Tagged the grant lists of " + result.grantsTagged() + " secret(s) written before grant lists were tagged"
-                    + (result.grantWindowEnds() != null ? "; rows without a tag are accepted until " + result.grantWindowEnds() + "." : "."));
+                    + (result.grantWindowEnds() != null
+                            ? "; rows without a tag are accepted until a last pass, due at " + result.grantWindowEnds()
+                                    + ", has tagged what is left."
+                            : "."));
         }
         if (!result.grantsRefused().isEmpty()) {
             StringBuilder names = new StringBuilder();
@@ -111,9 +233,10 @@ public class VaultBindingMigration {
                                     + "start looks again. A row that cannot be opened at all stays in this count until it is stored "
                                     + "again (a secret) or its account is reconnected (an OAuth grant)."));
         } else if (result.unboundRetiresAt() != null && !unboundRetired) {
-            lines.add("[VAULT] Every sealed value is bound to its row. From " + result.unboundRetiresAt() + " a value sealed without that "
-                    + "binding is no longer opened. Set eddi.vault.accept-unbound-legacy-data=false to make this independent of the "
-                    + "database, or =true to keep opening such values.");
+            lines.add("[VAULT] Every sealed value is bound to its row. A last pass is due at " + result.unboundRetiresAt()
+                    + "; once it has found none either, a value sealed without that binding is no longer opened. Set "
+                    + "eddi.vault.accept-unbound-legacy-data=false to make this independent of the database, or =true to keep "
+                    + "opening such values.");
         }
         return lines;
     }

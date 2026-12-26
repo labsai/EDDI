@@ -89,15 +89,6 @@ final class VaultStateMarker {
         return read();
     }
 
-    /**
-     * Removes the record if it is still {@code read}; a newer one is left alone.
-     */
-    void clear(Read read) {
-        if (read.raw() != null) {
-            persistence.deleteMetaValueIfEquals(metaKey, read.raw());
-        }
-    }
-
     private String encode(Instant since) {
         long millis = since.toEpochMilli();
         return VERSION + "|" + millis + "|" + signature(millis);

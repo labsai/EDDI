@@ -195,6 +195,12 @@ public class VaultSecretProvider implements ISecretProvider {
     private final VaultGrantGuard grantGuard;
     private final VaultUnboundRetirement unboundRetirement;
 
+    /** Which node runs the last pass; a courtesy, never what makes it correct. */
+    private final VaultStateMarker lastPassClaim;
+
+    /** How long a claim on the last pass keeps other nodes waiting. */
+    private static final Duration LAST_PASS_CLAIM = Duration.ofMinutes(10);
+
     /**
      * Every open that needed the unbound fallback — what tells an operator it is
      * safe to retire.
@@ -224,6 +230,7 @@ public class VaultSecretProvider implements ISecretProvider {
                 () -> clock.get(), meterRegistry);
         this.unboundRetirement = new VaultUnboundRetirement(persistence, tagKey, () -> acceptUnboundLegacyData, () -> bindingSettlePeriod,
                 () -> clock.get());
+        this.lastPassClaim = new VaultStateMarker(persistence, tagKey, "vault-binding-last-pass-claim");
     }
 
     /**
@@ -826,8 +833,9 @@ public class VaultSecretProvider implements ISecretProvider {
      *            secrets that are not handed out because a grant list has no valid
      *            tag and the upgrade window is closed
      * @param grantWindowEnds
-     *            when the upgrade window closes; null when it is closed, or not
-     *            used
+     *            when the upgrade period ends and the last pass over the grant
+     *            lists is due; null once refusals have started, or when no window
+     *            is used
      * @param unboundResealed
      *            values re-sealed bound to their row by this pass
      * @param unboundLeft
@@ -835,19 +843,32 @@ public class VaultSecretProvider implements ISecretProvider {
      *            (not re-sealed, or the operator's setting refuses to open them),
      *            or not inspected because the store or a value failed
      * @param unboundRetiresAt
-     *            from when unbound values are no longer opened; null when the
-     *            operator's setting decides, or values are still left
+     *            when the last pass over sealed values is due, after which unbound
+     *            values are no longer opened; null when the operator's setting
+     *            decides, values are still left, or that pass has run
+     * @param nextPassDue
+     *            when this pass should run again because a last pass is owed (in
+     *            the past when it was due and could not finish); null when none is
      */
     public record BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
-            int unboundLeft, Instant unboundRetiresAt) {
+            int unboundLeft, Instant unboundRetiresAt, Instant nextPassDue) {
+
+        /** A pass after which no last pass is owed. */
+        public BindingMigration(int grantsTagged, List<SecretReference> grantsRefused, Instant grantWindowEnds, int unboundResealed,
+                int unboundLeft, Instant unboundRetiresAt) {
+            this(grantsTagged, grantsRefused, grantWindowEnds, unboundResealed, unboundLeft, unboundRetiresAt, null);
+        }
     }
 
     /**
      * One pass over everything the vault seals, bringing rows from before the two
      * bindings onto them: grant lists get their tags, and values sealed without row
      * binding are re-sealed with it — named secrets and, through
-     * {@link SealedDataRotationParticipant#rebindAll}, sealed runtime data. Run
-     * once per start, off the startup thread, by {@link VaultBindingMigration}.
+     * {@link SealedDataRotationParticipant#rebindAll}, sealed runtime data. Run by
+     * {@link VaultBindingMigration}, off the startup thread: once per start, and
+     * once more when the settle period ends. That last pass is what starts the
+     * refusals (see {@link VaultGrantGuard} and {@link VaultUnboundRetirement}); a
+     * pass that could not finish records nothing and is repeated.
      * <p>
      * Idempotent and safe on several nodes at once: every write is guarded on what
      * was read. Nothing here can make a value unreadable — a row that cannot be
@@ -856,6 +877,7 @@ public class VaultSecretProvider implements ISecretProvider {
     public BindingMigration migrateBindings() throws SecretProviderException {
         ensureAvailable();
         try {
+            Instant started = clock.get();
             VaultGrantGuard.Sweep grants = grantGuard.sweep();
             int resealed = 0;
             int left = 0;
@@ -872,9 +894,15 @@ public class VaultSecretProvider implements ISecretProvider {
                 resealed += participantCounts[0];
                 left += participantCounts[1];
             }
-            Instant retiresAt = left == 0 ? unboundRetirement.recordClean().orElse(null) : null;
+            Instant retiresAt = left == 0
+                    ? unboundRetirement.recordClean(started).filter(clean -> !clean.retired()).map(VaultUnboundRetirement.Clean::lastPassDue)
+                            .orElse(null)
+                    : null;
+            Instant unboundDue = unboundRetirement.lastPassDue().orElse(null);
+            Instant grantsDue = grants.lastPassOwed() ? grants.windowEnds() : null;
+            Instant nextPassDue = grantsDue == null || unboundDue != null && unboundDue.isBefore(grantsDue) ? unboundDue : grantsDue;
             return new BindingMigration(grants.tagged(), grants.refused().stream().map(VaultGrantGuard.Unverified::reference).toList(),
-                    grants.windowEnds(), resealed, left, retiresAt);
+                    grants.windowEnds(), resealed, left, retiresAt, nextPassDue);
         } catch (PersistenceException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("The vault's binding migration did not finish; it runs again at the next start", e);
@@ -885,6 +913,46 @@ public class VaultSecretProvider implements ISecretProvider {
      * Whether the operator's setting or the vault's own record now refuses unbound
      * values.
      */
+    /**
+     * Who to tell that a last pass is owed: called from a read that accepted a row
+     * only because that pass has not finished, so it must return at once.
+     */
+    public void onLastPassOwed(Runnable request) {
+        grantGuard.onLastPassOwed(request);
+        unboundRetirement.onLastPassOwed(request);
+    }
+
+    /**
+     * Asks for the last pass on behalf of this node, so that the nodes of a cluster
+     * do not all walk every row at the same moment. Every write of the pass is
+     * guarded on what was read, so two nodes that both believe they hold the claim
+     * do no harm.
+     *
+     * @return false when another node claimed it within the last ten minutes
+     */
+    public boolean claimLastPass() {
+        try {
+            Instant now = clock.get();
+            VaultStateMarker.Read held = lastPassClaim.read();
+            if (held.present() && now.isBefore(held.since().plus(LAST_PASS_CLAIM)) && !now.isBefore(held.since())) {
+                return false;
+            }
+            if (held.absent()) {
+                VaultStateMarker.Read written = lastPassClaim.writeIfAbsent(now);
+                return !written.present() || written.since().toEpochMilli() == now.toEpochMilli();
+            }
+            lastPassClaim.overwrite(now);
+            return true;
+        } catch (RuntimeException e) {
+            return true; // Cannot tell: run it, the pass is safe to repeat.
+        }
+    }
+
+    /** The time the two migrations go by. */
+    public Instant bindingClock() {
+        return clock.get();
+    }
+
     public boolean unboundDataRetired() {
         return unboundRetirement.explicitSetting().map(accepts -> !accepts).orElseGet(unboundRetirement::retiredByRecord);
     }

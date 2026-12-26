@@ -26,6 +26,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,9 +39,9 @@ import static org.mockito.Mockito.when;
 
 /**
  * Values sealed before ciphertexts were bound to their rows are re-sealed by
- * the pass at startup, and stop being opened once a pass has found none left —
- * unless the operator's setting says otherwise. Real AES-GCM over the in-memory
- * store.
+ * the pass at startup, and stop being opened once the pass at the end of the
+ * settle period has found none left either — unless the operator's setting says
+ * otherwise. Real AES-GCM over the in-memory store.
  */
 class VaultUnboundRetirementTest {
 
@@ -61,6 +62,8 @@ class VaultUnboundRetirementTest {
     private static final class Grants implements SealedDataRotationParticipant {
         SealedValue held;
         boolean writeLosesItsGuard;
+        Runnable duringThePass = () -> {
+        };
 
         @Override
         public String sealedDataDescription() {
@@ -74,6 +77,7 @@ class VaultUnboundRetirementTest {
 
         @Override
         public int rebindAll(String tenantId, Resealer rebinder) {
+            duringThePass.run();
             if (held == null || !TENANT.equals(tenantId)) {
                 return 0;
             }
@@ -166,13 +170,19 @@ class VaultUnboundRetirementTest {
     }
 
     @Test
-    @DisplayName("a pass that finds nothing left records it; after the settle period an unbound value is refused")
-    void retiresAfterACleanPass() throws Exception {
+    @DisplayName("a clean pass starts the period; refusal starts only when the pass at its end has found nothing either")
+    void retiresAfterTheLastPass() throws Exception {
         var result = vault.migrateBindings();
         assertEquals(START.plus(SETTLE), result.unboundRetiresAt());
+        assertEquals(START.plus(SETTLE), result.nextPassDue(), "the pass is asked to run again when the period ends");
         assertFalse(vault.unboundDataRetired());
 
         afterTheSettlePeriod();
+        assertFalse(vault.unboundDataRetired(), "the end of the period alone refuses nothing");
+
+        var last = vault.migrateBindings();
+        assertNull(last.nextPassDue());
+        assertNull(last.unboundRetiresAt());
         assertTrue(vault.unboundDataRetired());
         SecretReference late = seedUnboundSecret("appeared-later", "moved-here");
 
@@ -180,21 +190,78 @@ class VaultUnboundRetirementTest {
         assertTrue(opensWithoutBinding("appeared-later"), "a refused value is not re-sealed either");
         assertThrows(SecretProviderException.class, () -> vault.unseal(TENANT, unboundValue("token"), CONTEXT));
         assertEquals("bound-value", vault.resolve(new SecretReference(TENANT, "bound")));
+        assertTrue(node().unboundDataRetired(), "another node goes by the same records");
     }
 
     @Test
-    @DisplayName("an unbound value that shows up inside the settle period is accepted, and the record is withdrawn")
-    void anOlderNodeStillWriting() throws Exception {
+    @DisplayName("a value an older node wrote late in the period, and nobody read, is re-sealed by the last pass and not refused")
+    void anOlderNodeWritingLate() throws Exception {
         vault.migrateBindings();
-        now = START.plus(Duration.ofHours(1));
-        SecretReference fromOldNode = seedUnboundSecret("from-old-node", "v");
+        now = START.plus(SETTLE).minusSeconds(60);
+        SecretReference cold = seedUnboundSecret("cold", "written-late");
+        grants.held = unboundValue("refresh-token");
+        AtomicInteger asked = new AtomicInteger();
+        vault.onLastPassOwed(asked::incrementAndGet);
 
-        assertEquals("v", vault.resolve(fromOldNode));
-
-        assertNull(persistence.meta.get(VaultUnboundRetirement.META_KEY));
         afterTheSettlePeriod();
-        assertFalse(vault.unboundDataRetired(), "the vault looks again before it stops accepting");
-        assertEquals("v2", vault.resolve(seedUnboundSecret("another", "v2")));
+        // Read before the last pass got to it: still opens, and asks for the pass.
+        assertEquals("refresh-token", vault.unseal(TENANT, grants.held, CONTEXT));
+        assertTrue(asked.get() > 0);
+
+        var last = vault.migrateBindings();
+
+        assertEquals(2, last.unboundResealed());
+        assertFalse(opensWithoutBinding("cold"));
+        assertTrue(vault.unboundDataRetired());
+        assertEquals("written-late", vault.resolve(cold));
+        assertEquals("refresh-token", vault.unseal(TENANT, grants.held, CONTEXT));
+    }
+
+    @Test
+    @DisplayName("an unbound value read inside the period is accepted, and the read writes no vault metadata")
+    void aReadInsideThePeriodChangesNoRecord() throws Exception {
+        vault.migrateBindings();
+        String record = persistence.meta.get(VaultUnboundRetirement.META_KEY);
+        now = START.plus(Duration.ofHours(1));
+
+        assertEquals("v", vault.resolve(seedUnboundSecret("from-old-node", "v")));
+        assertEquals("token", vault.unseal(TENANT, unboundValue("token"), CONTEXT));
+
+        assertEquals(record, persistence.meta.get(VaultUnboundRetirement.META_KEY), "an allowed read does not depend on a metadata write");
+        assertNull(persistence.meta.get(VaultUnboundRetirement.FINAL_META_KEY));
+    }
+
+    @Test
+    @DisplayName("a last pass that leaves something, or began before the period ended, records nothing and is owed again")
+    void anUnfinishedLastPassIsRepeated() throws Exception {
+        vault.migrateBindings();
+        afterTheSettlePeriod();
+        grants.held = unboundValue("refresh-token");
+        grants.writeLosesItsGuard = true;
+
+        var unfinished = vault.migrateBindings();
+
+        assertEquals(1, unfinished.unboundLeft());
+        assertEquals(START.plus(SETTLE), unfinished.nextPassDue(), "due and not done: the runner repeats it");
+        assertFalse(vault.unboundDataRetired());
+        assertEquals("refresh-token", vault.unseal(TENANT, grants.held, CONTEXT));
+
+        grants.writeLosesItsGuard = false;
+        assertNull(vault.migrateBindings().nextPassDue());
+        assertTrue(vault.unboundDataRetired());
+    }
+
+    @Test
+    @DisplayName("a pass that began before the period ended is not the last pass, even if it ends after it")
+    void aPassAcrossTheDeadlineIsNotTheLastPass() throws Exception {
+        vault.migrateBindings();
+        now = START.plus(SETTLE).minusSeconds(1);
+        grants.duringThePass = this::afterTheSettlePeriod;
+
+        var across = vault.migrateBindings();
+
+        assertNotNull(across.nextPassDue());
+        assertFalse(vault.unboundDataRetired());
     }
 
     @Test
@@ -254,6 +321,8 @@ class VaultUnboundRetirementTest {
     void explicitTrueWins() throws Exception {
         vault.migrateBindings();
         afterTheSettlePeriod();
+        vault.migrateBindings();
+        assertTrue(vault.unboundDataRetired());
         vault.acceptUnboundLegacyData = Optional.of(true);
 
         assertEquals("v", vault.resolve(seedUnboundSecret("unbound", "v")));
@@ -265,6 +334,7 @@ class VaultUnboundRetirementTest {
     void restoredCopyIsRecoverable() throws Exception {
         vault.migrateBindings();
         afterTheSettlePeriod();
+        vault.migrateBindings();
         SecretReference restored = seedUnboundSecret("restored", "from-backup");
         grants.held = unboundValue("restored-token");
         assertThrows(SecretProviderException.class, () -> vault.resolve(restored));
@@ -291,10 +361,15 @@ class VaultUnboundRetirementTest {
 
         persistence.meta.put(VaultUnboundRetirement.META_KEY, record);
         afterTheSettlePeriod();
+        // Nor is an unsigned record of the last pass.
+        persistence.meta.put(VaultUnboundRetirement.FINAL_META_KEY, "v1|" + now.toEpochMilli() + "|forged");
+        assertFalse(vault.unboundDataRetired());
+        persistence.meta.remove(VaultUnboundRetirement.FINAL_META_KEY);
+        vault.migrateBindings();
         assertTrue(vault.unboundDataRetired());
 
         persistence.meta.remove(VaultUnboundRetirement.META_KEY);
-        assertFalse(vault.unboundDataRetired());
+        assertFalse(node().unboundDataRetired());
         vault.acceptUnboundLegacyData = Optional.of(false);
         assertTrue(vault.unboundDataRetired());
     }

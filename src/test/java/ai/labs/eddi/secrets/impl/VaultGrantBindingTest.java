@@ -78,7 +78,17 @@ class VaultGrantBindingTest {
         return provider;
     }
 
+    /**
+     * Refusals have started, with nothing having looked at the rows in between:
+     * twice the period has passed. (The usual way there, the last pass at the end
+     * of the period, tags what it finds; see {@link TheLastPass}.)
+     */
     private void afterTheWindow() {
+        now = START.plus(SETTLE).plus(SETTLE).plusSeconds(1);
+    }
+
+    /** The period is over; the last pass has not run. */
+    private void afterThePeriod() {
         now = START.plus(SETTLE).plusSeconds(1);
     }
 
@@ -434,6 +444,141 @@ class VaultGrantBindingTest {
     }
 
     @Nested
+    @DisplayName("the end of the period")
+    class TheLastPass {
+
+        @Test
+        @DisplayName("a grant an old node edited late, on a secret nobody read, is tagged by the last pass instead of being refused")
+        void coldEditIsTaggedByTheLastPass() throws Exception {
+            vault.migrateBindings();
+            now = START.plus(SETTLE).minusSeconds(60);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, List.of("api.example.com", "eu.example.com"));
+            afterThePeriod();
+
+            var last = vault.migrateBindings();
+
+            assertEquals(1, last.grantsTagged());
+            assertEquals(List.of(), last.grantsRefused());
+            assertNull(last.nextPassDue(), "nothing is owed any more");
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(List.of("api.example.com", "eu.example.com"), vault.getMetadata(KEY).allowedHosts());
+        }
+
+        @Test
+        @DisplayName("nothing is refused between the end of the period and the last pass, and such a read asks for the pass")
+        void nothingIsRefusedBeforeTheLastPass() throws Exception {
+            int[] asked = new int[1];
+            vault.onLastPassOwed(() -> asked[0]++);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-b"));
+            afterThePeriod();
+
+            assertFalse(vault.isGrantUnverified(KEY), "the listing agrees with the read");
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            assertTrue(asked[0] > 0);
+            assertNull(vault.migrateBindings().grantWindowEnds(), "that pass was the last one");
+        }
+
+        @Test
+        @DisplayName("once the last pass is recorded every node refuses a list without a valid tag, at once")
+        void afterTheLastPassEveryNodeRefuses() throws Exception {
+            VaultSecretProvider second = node();
+            second.resolve(KEY);
+            afterThePeriod();
+            // The second node has decided "still accepted" once already.
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-b"));
+            assertEquals("s3cret", second.resolve(KEY));
+
+            vault.migrateBindings();
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertRefused(second);
+            assertRefused(vault);
+            assertTrue(second.isGrantUnverified(KEY));
+        }
+
+        @Test
+        @DisplayName("a start after the deadline runs the last pass, when the record is not there yet")
+        void aLateStartRunsTheLastPass() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            now = START.plus(SETTLE).plus(Duration.ofHours(5));
+
+            var result = node().migrateBindings();
+
+            assertEquals(1, result.grantsTagged());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+            assertNull(result.grantWindowEnds(), "nothing is owed for the grant lists any more");
+        }
+
+        @Test
+        @DisplayName("a pass that began before the period ended, or left a row untagged, is not the last pass and is owed again")
+        void anUnfinishedPassRecordsNothing() throws Exception {
+            now = START.plus(SETTLE).minusSeconds(1);
+            assertEquals(START.plus(SETTLE), vault.migrateBindings().nextPassDue());
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+
+            afterThePeriod();
+            persistence.stripTags(TENANT, KEY.keyName());
+            // Something that writes no tags changes the list under the pass.
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-x"));
+
+            var unfinished = vault.migrateBindings();
+
+            assertEquals(0, unfinished.grantsTagged());
+            assertEquals(START.plus(SETTLE), unfinished.nextPassDue(), "due and not done: it is repeated");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+
+            assertNull(vault.migrateBindings().grantWindowEnds());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+        }
+
+        @Test
+        @DisplayName("under enforce nothing waits for a last pass")
+        void enforceDoesNotWait() {
+            persistence.stripTags(TENANT, KEY.keyName());
+            afterThePeriod();
+            vault.grantBinding = "enforce";
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("taking the record of the last pass away, or damaging it, never brings acceptance back after twice the period")
+        void theRecordOfTheLastPassCannotBeUsedToReopen() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            String recorded = persistence.meta.get(VaultGrantGuard.FINAL_META_KEY);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+            assertRefused(node());
+
+            // Damaged: counts as recorded.
+            persistence.meta.put(VaultGrantGuard.FINAL_META_KEY, "v1|0|forged");
+            assertRefused(node());
+
+            // Removed after twice the period: the pass is not owed any more.
+            persistence.meta.remove(VaultGrantGuard.FINAL_META_KEY);
+            afterTheWindow();
+            VaultSecretProvider later = node();
+            assertRefused(later);
+            assertEquals(1, later.migrateBindings().grantsRefused().size(), "and the pass lists it instead of tagging it");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+            assertNotNull(recorded);
+        }
+
+        @Test
+        @DisplayName("without the last pass, twice the period is where acceptance ends")
+        void theLastPassIsOwedForOneMorePeriodOnly() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            now = START.plus(SETTLE).plus(SETTLE).minusSeconds(1);
+            assertFalse(vault.isGrantUnverified(KEY));
+
+            afterTheWindow();
+
+            assertRefused(vault);
+        }
+    }
+
+    @Nested
     @DisplayName("a cluster with nodes of the previous version")
     class MixedCluster {
 
@@ -465,7 +610,7 @@ class VaultGrantBindingTest {
             now = START.plus(Duration.ofHours(23));
             VaultSecretProvider second = node();
             persistence.stripTags(TENANT, KEY.keyName());
-            now = START.plus(Duration.ofHours(25));
+            now = START.plus(Duration.ofHours(49));
 
             assertRefused(second);
         }

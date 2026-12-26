@@ -48,9 +48,19 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * longer than a rolling upgrade — a list without a valid tag is accepted as it
  * stands, given its tag and logged. That is no weaker than before the upgrade,
  * when no list was checked at all, and it is what lets nodes of the previous
- * version keep editing grants while the cluster is mixed. When the window has
- * passed, a list without a valid tag is refused: the secret is not handed out
- * until an administrator has looked at the grant and confirmed it.
+ * version keep editing grants while the cluster is mixed.
+ *
+ * <h3>The last pass</h3> A grant an older node edited late in the window, on a
+ * secret nobody read before the period ended, would be met for the first time
+ * after it. So the end of the period does not start the refusals by itself: one
+ * more pass over every row ({@link #sweep}) runs then, tags what is left, and
+ * records that it finished (a second signed record). Refusal starts with that
+ * record: from then on a list without a valid tag is refused, and the secret is
+ * not handed out until an administrator has looked at the grant and confirmed
+ * it. The pass is owed for one more period at most. A deployment that reaches
+ * twice the period without the record (it was down, or the record was taken
+ * away) refuses as well, so that removing the record, or putting an earlier
+ * copy of the metadata back, never buys more than that one extra period.
  *
  * <h3>Order of writes</h3> The record is written before the first tag is. So
  * "rows carry a tag but there is no record" cannot come from an upgrade: the
@@ -83,6 +93,9 @@ final class VaultGrantGuard {
 
     /** A record with this instant means the window is closed. */
     private static final Instant CLOSED = Instant.EPOCH;
+
+    /** The vault metadata key of the "the last pass finished" record. */
+    static final String FINAL_META_KEY = "vault-grant-binding-final";
 
     /** How often a refusal may re-read the record, in case the store changed. */
     private static final Duration REFRESH_INTERVAL = Duration.ofMinutes(1);
@@ -124,8 +137,17 @@ final class VaultGrantGuard {
         }
     }
 
-    /** What one pass over every row found. */
-    record Sweep(int rows, int tagged, List<Unverified> refused, Instant windowEnds) {
+    /**
+     * What one pass over every row found.
+     *
+     * @param windowEnds
+     *            when the period ends and the last pass is due; null once refusals
+     *            have started, or when no window is used
+     * @param lastPassOwed
+     *            whether the last pass has still to run (or to be repeated): the
+     *            period is running, or it ended and this pass could not finish
+     */
+    record Sweep(int rows, int tagged, List<Unverified> refused, Instant windowEnds, boolean lastPassOwed) {
     }
 
     /**
@@ -146,11 +168,19 @@ final class VaultGrantGuard {
     private final Supplier<Duration> settlePeriod;
     private final Supplier<Instant> clock;
     private final VaultStateMarker marker;
+    private final VaultStateMarker finalMarker;
     private final Counter taggedCounter;
     private final Counter refusedCounter;
 
     private volatile Window window;
     private volatile Instant lastRefresh = Instant.MIN;
+
+    /** The window whose last pass this node has seen recorded; never unset. */
+    private volatile Instant finishedFor;
+
+    /** Told when a row was accepted while the last pass is still owed. */
+    private volatile Runnable lastPassRequest = () -> {
+    };
 
     /** Rows already reported, as {@code tenant/key}, so each is logged once. */
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
@@ -163,8 +193,15 @@ final class VaultGrantGuard {
         this.settlePeriod = settlePeriod;
         this.clock = clock;
         this.marker = new VaultStateMarker(persistence, key, META_KEY);
+        this.finalMarker = new VaultStateMarker(persistence, key, FINAL_META_KEY);
         this.taggedCounter = meterRegistry.counter("eddi.vault.grant.binding.tagged.count");
         this.refusedCounter = meterRegistry.counter("eddi.vault.grant.binding.refused.count");
+    }
+
+    /** Who to tell that the last pass is owed; it must return at once. */
+    void onLastPassOwed(Runnable request) {
+        this.lastPassRequest = request == null ? () -> {
+        } : request;
     }
 
     // ─── Tags for writers ───
@@ -299,10 +336,10 @@ final class VaultGrantGuard {
         if (checker == null) {
             return uncheckable(current, row);
         }
-        if (open(current, checker.window())) {
+        if (check(checker.key(), Field.AGENTS, row) == State.VALID && check(checker.key(), Field.HOSTS, row) == State.VALID) {
             return false;
         }
-        return check(checker.key(), Field.AGENTS, row) != State.VALID || check(checker.key(), Field.HOSTS, row) != State.VALID;
+        return !open(current, checker.window());
     }
 
     /**
@@ -315,9 +352,13 @@ final class VaultGrantGuard {
         int tagged = 0;
         List<Unverified> refused = new ArrayList<>();
         if (current == Mode.OFF) {
-            return new Sweep(0, 0, refused, null);
+            return new Sweep(0, 0, refused, null, false);
         }
         Checker checker = checker();
+        // Decided before the first row: a pass counts as the last one only when
+        // every row it read was read after the period had ended.
+        boolean lastPass = checker != null && phase(current, checker.window()) == Phase.LAST_PASS_OWED;
+        boolean complete = true;
         for (String tenant : tenants()) {
             for (EncryptedSecret row : persistence.listSecretsByTenant(tenant)) {
                 rows++;
@@ -341,13 +382,41 @@ final class VaultGrantGuard {
                     // Counted only when the tags are really on the row: a list that
                     // changed under the pass was not tagged, and the next read sees it.
                     tagged++;
+                } else {
+                    complete = false;
                 }
             }
         }
-        Instant windowEnds = checker != null && current == Mode.AUTO && checker.window().since().isAfter(CLOSED)
-                ? checker.window().since().plus(settlePeriod.get())
-                : null;
-        return new Sweep(rows, tagged, refused, windowEnds);
+        if (lastPass && complete) {
+            recordLastPass(checker.window());
+        }
+        Phase now = checker == null ? Phase.CLOSED : phase(current, checker.window());
+        Instant windowEnds = now == Phase.CLOSED ? null : checker.window().since().plus(settlePeriod.get());
+        return new Sweep(rows, tagged, refused, windowEnds, now != Phase.CLOSED);
+    }
+
+    /**
+     * Records that the last pass of {@code known} finished. Never throws: a record
+     * that could not be written leaves the pass owed, and it is repeated.
+     */
+    private void recordLastPass(Window known) {
+        try {
+            VaultStateMarker.Read read = finalMarker.read();
+            if (read.unreadable()) {
+                return; // Counts as recorded already; see finished().
+            }
+            Instant at = clock.get();
+            if (read.absent()) {
+                finalMarker.writeIfAbsent(at);
+            } else if (read.since().isBefore(known.since())) {
+                finalMarker.overwrite(at); // Left over from an earlier window.
+            }
+            LOGGER.info("[VAULT] The last pass over the grant lists finished. From now on a secret whose allowed agents or allowed "
+                    + "hosts carry no valid tag is not handed out until an administrator confirms its grant.");
+        } catch (RuntimeException e) {
+            LOGGER.warnf("[VAULT] The last pass over the grant lists finished, but that could not be recorded; it is repeated: %s",
+                    sanitize(e.getMessage()));
+        }
     }
 
     /** What a confirmation of several rows did. */
@@ -502,9 +571,64 @@ final class VaultGrantGuard {
 
     // ─── State ───
 
+    private enum Phase {
+        /** Inside the period: a list without a valid tag is accepted and tagged. */
+        OPEN,
+        /** The period ended and the last pass is not recorded: still accepted. */
+        LAST_PASS_OWED,
+        /** A list without a valid tag is refused. */
+        CLOSED
+    }
+
+    /** Whether a list without a valid tag is accepted (and tagged) right now. */
     private boolean open(Mode current, Window known) {
-        return current == Mode.AUTO && known.supported() && known.since().isAfter(CLOSED)
-                && clock.get().isBefore(known.since().plus(settlePeriod.get()));
+        Phase phase = phase(current, known);
+        if (phase == Phase.LAST_PASS_OWED) {
+            lastPassRequest.run();
+        }
+        return phase != Phase.CLOSED;
+    }
+
+    private Phase phase(Mode current, Window known) {
+        if (current != Mode.AUTO || !known.supported() || !known.since().isAfter(CLOSED)) {
+            return Phase.CLOSED;
+        }
+        Instant now = clock.get();
+        Instant periodEnds = known.since().plus(settlePeriod.get());
+        if (now.isBefore(periodEnds)) {
+            return Phase.OPEN;
+        }
+        // The pass is owed for one more period and no longer: both instants come
+        // from the signed record, so nothing written to the store moves them.
+        if (!now.isBefore(periodEnds.plus(settlePeriod.get())) || finished(known)) {
+            return Phase.CLOSED;
+        }
+        return Phase.LAST_PASS_OWED;
+    }
+
+    /**
+     * Whether the last pass of {@code known} is recorded. Read from the store each
+     * time until it is: another node may have recorded it a moment ago, and a node
+     * that went on tagging after that would keep the window open on its own. A
+     * record that cannot be read, or does not verify, counts as recorded, so that
+     * damaging it cannot keep lists accepted.
+     */
+    private boolean finished(Window known) {
+        if (known.since().equals(finishedFor)) {
+            return true;
+        }
+        boolean recorded;
+        try {
+            VaultStateMarker.Read read = finalMarker.read();
+            recorded = read.unreadable() || read.present() && !read.since().isBefore(known.since());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("[VAULT] The record of the last pass over the grant lists cannot be read: %s", sanitize(e.getMessage()));
+            return true;
+        }
+        if (recorded) {
+            finishedFor = known.since();
+        }
+        return recorded;
     }
 
     /** When the state was last found unusable; asked again after a minute. */
@@ -603,8 +727,8 @@ final class VaultGrantGuard {
         }
         if (written.since().isAfter(CLOSED) && mode.get() == Mode.AUTO) {
             LOGGER.infof("[VAULT] Grant lists are now tagged. Until %s a secret whose lists have no valid tag yet (written before this "
-                    + "version, or edited by a node still running it) is accepted and tagged; after that it is refused until an "
-                    + "administrator confirms it.", written.since().plus(settlePeriod.get()));
+                    + "version, or edited by a node still running it) is accepted and tagged. A last pass then tags what is left, and "
+                    + "after it such a secret is refused until an administrator confirms it.", written.since().plus(settlePeriod.get()));
         }
         return new Window(written.since());
     }

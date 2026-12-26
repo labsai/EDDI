@@ -5,7 +5,7 @@
 ### What an operator has to do after upgrading
 
 Nothing, in the normal case. Read the startup log once: it says what the vault migrated
-and when the two upgrade windows close.
+and when the last pass of the two upgrade windows is due.
 
 - **Rolling upgrades that take longer than a day:** set `eddi.vault.binding-settle-period`
   to something longer *before* the first node of the new version starts.
@@ -56,16 +56,17 @@ writes a signed record of when it did. For `eddi.vault.binding-settle-period` (2
 list without a valid tag is accepted, tagged (a guarded write: the list must still mean
 what was read) and logged. That is no weaker than before the upgrade and is what lets
 nodes of the previous version keep editing grants in a mixed cluster. A pass at every
-start (`VaultBindingMigration`, off the startup thread) tags what nobody reads.
+start (`VaultBindingMigration`, off the startup thread) tags what nobody reads. The end
+of the period refuses nothing by itself; see 12.
 
 **3. Values sealed without row binding retire themselves.**
 `eddi.vault.accept-unbound-legacy-data` used to default to `true` for good, and sealed
 runtime data (OAuth grants) was re-sealed only by a DEK rotation. The property is now
 unset by default. The same startup pass re-seals named secrets nobody has read and, via
 the new `SealedDataRotationParticipant.rebindAll`, OAuth grants on the generation they
-are on. A pass that finds nothing left records it, and after the settle period unbound
-values are refused. An explicit `true` or `false` wins. Inside the settle period an
-unbound value that still appears is accepted and the record withdrawn.
+are on. A pass that finds nothing left records it; unbound values that still appear
+inside the settle period are accepted, and they are refused once the last pass at the end
+of the period has found none either (see 12). An explicit `true` or `false` wins.
 
 **4. An MCP session answers only the account that opened it** (`McpSessionOwnership`,
 a Vert.x filter below authentication). Another account naming the `Mcp-Session-Id`
@@ -95,11 +96,17 @@ principal when one exists, so the refusal's own advice works.
 | Grant edit, guarded grant edit, host edit, value rotation | still verifies | `NewRow.everyWriteKeepsTheTag` |
 | DEK rotation, KEK rotation | tags untouched, still verifies | `NewRow.rotationsKeepTheTags` |
 | Row from before the tags, inside the window | resolves, is tagged on read or by the startup pass | `OldRow` |
-| Row from before the tags, never touched, after the window | refused, listed, one call repairs | `OldRow.afterTheWindowItNeedsConfirmation` |
+| Row from before the tags, never touched, deployment off until twice the period | refused, listed, one call repairs | `OldRow.afterTheWindowItNeedsConfirmation` |
+| Old-version node edits late in the window, nobody reads the secret | tagged by the last pass, not refused | `TheLastPass.coldEditIsTaggedByTheLastPass` |
+| Period over, last pass not finished | still accepted (and the read asks for the pass); the listing agrees | `TheLastPass.nothingIsRefusedBeforeTheLastPass` |
+| Last pass recorded | every node refuses a list without a valid tag at once | `TheLastPass.afterTheLastPassEveryNodeRefuses` |
+| Node starts after the deadline, pass not recorded | that start runs it | `TheLastPass.aLateStartRunsTheLastPass` |
+| Last pass began early, or a row could not be tagged | nothing recorded, owed again, repeated | `TheLastPass.anUnfinishedPassRecordsNothing`, `VaultBindingMigrationTest` |
+| Record of the last pass removed or damaged | damaged counts as recorded; removed reopens until twice the period at most | `TheLastPass.theRecordOfTheLastPassCannotBeUsedToReopen`, `theLastPassIsOwedForOneMorePeriodOnly` |
 | List changed or tag removed after the window | refused | `ChangedOutsideEddi` |
 | Tag and list taken from another row | refused | `NewRow.tagsAreBoundToTheRow` |
 | Old-version node edits or creates inside the window | accepted and tagged | `MixedCluster` |
-| Old-version node edits after the window | refused until confirmed; the edit is kept | `MixedCluster.oldNodeAfterTheWindow` |
+| Old-version node edits after the last pass | refused until confirmed; the edit is kept | `MixedCluster.oldNodeAfterTheWindow` |
 | Second new node starts later | shares the first node's window | `MixedCluster.theWindowIsTheDeploymentsNotTheNodes` |
 | Record removed, tagged rows exist | no new window, refused | `Record.removedRecordDoesNotReopen` |
 | Record and tag key removed | no new window either: the rows still carry tags | `Record.removedRecordAndKeyDoNotReopen` |
@@ -115,8 +122,10 @@ principal when one exists, so the refusal's own advice works.
 | Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action | `ReplacedKey` |
 | Store without metadata | nothing recorded, nothing refused | `NoMetadata` |
 | Unbound named secret nobody reads; unbound OAuth token | re-sealed by the startup pass | `VaultUnboundRetirementTest.passResealsEverything`, `ConnectionGrantResealerTest` |
-| Clean pass, after the settle period | unbound refused | `retiresAfterACleanPass` |
-| Unbound value appears inside the settle period | accepted, record withdrawn | `anOlderNodeStillWriting` |
+| Clean pass, period over, last pass clean | unbound refused, on every node | `retiresAfterTheLastPass` |
+| Unbound value written late in the period, nobody reads it | re-sealed by the last pass, not refused | `anOlderNodeWritingLate` |
+| Unbound value read inside the period | accepted; the read writes no vault metadata | `aReadInsideThePeriodChangesNoRecord` |
+| Last pass leaves a value, or began before the period ended | nothing recorded, owed again | `anUnfinishedLastPassIsRepeated`, `aPassAcrossTheDeadlineIsNotTheLastPass` |
 | Something could not be re-sealed | nothing recorded, everything keeps opening | `notCleanMeansNotRetired` |
 | Copy restored from before the binding, after retirement | refused; `=true` + restart brings it back | `restoredCopyIsRecoverable` |
 
@@ -148,11 +157,50 @@ check also covers a path-named session when the header is present, and forgets a
 session only after the endpoint has ended it. The signed-in e2e stack uses a shared key
 the new `/v1` check accepts.
 
+**12. The end of the settle period is a pass, not a timer.** A grant edit or a sealed
+value that a node of the previous version wrote late in the period, on a row nobody read
+before the deadline, used to be met for the first time after it and refused. Now the end
+of the period starts one more pass over everything (`VaultBindingMigration` waits for
+the deadline in a virtual thread, takes a ten-minute claim so a cluster's nodes do not
+all walk the rows at once, and repeats an unfinished pass after 1, 5, 15, 60 and 60
+minutes; a start after the deadline runs it too, and a read that meets such a row asks
+for it). Refusal starts when that pass has finished and recorded so
+(`vault-grant-binding-final`, `vault-unbound-data-retired-final`, both signed). A pass
+counts as the last one only if it began after the period had ended and left no row
+untagged or unbound. `enforce` and an explicit `accept-unbound-legacy-data` are
+unchanged: they never wait.
+For grant lists the pass is owed for one more period at most. Without that bound,
+taking the record of the last pass away (or putting an earlier copy of the vault
+metadata back) would have made the pass look owed for ever, and a changed list would
+then have been tagged long after the upgrade. Both instants come from the signed
+"since" record, so nothing written to the database moves them. For unbound values no
+such bound is added: an absent record already means "accept" there by design, and
+`=false` is the setting that does not depend on the database. Reading an unbound value
+no longer withdraws the record, so an allowed read does not depend on a metadata write.
+
+**13. More review follow-ups.** The MCP session check also matches the endpoint below
+`quarkus.http.root-path`. The background re-seal of an OAuth grant writes only if the
+row still holds the access-token IV it read, besides the version: a grant that was
+disconnected and linked again starts at the same version (`updateSealedTokens`, MongoDB
+and PostgreSQL). Sharing and ownership transfer check the caller's authority over the
+resource before the directory is asked who an address belongs to, so the refusal that
+names the candidate accounts reaches only somebody who may share it; the wording for
+two accounts holding the same verified address no longer speaks of a sign-in name.
+Confirming one grant drops cached values before the grant is read back, and also when
+a repeated call finds it verified already. The legacy SSE transport's first-use rule is
+documented. The Secrets page uses the shared `Button`.
+
 ### Design decisions
 
-- **Time, not membership, ends the window.** The cluster knows its live members, but a
-  node of the previous version does not advertise a version, and a single node has no
-  cluster. A period is simple to state and to change.
+- **Time, not membership, ends the window, and a pass, not the clock, starts the
+  refusals.** The cluster knows its live members, but a node of the previous version
+  does not advertise a version, and a single node has no cluster. A period is simple to
+  state and to change; the pass at its end is what makes "finish the rollout within
+  the period" sufficient for rows nobody reads.
+- **The last pass is a waiting thread, not a stored schedule.** It runs once per
+  deployment; a system schedule would add a stored, listed, reserved-name schedule for
+  that. Correctness does not depend on one node running it: every write is guarded on
+  what was read.
 - **Fail closed after the window, with one call to repair.** No path makes a secret
   unreadable for good: a refused secret is confirmed with one click or call, and an
   unbound value is brought back with one setting and a restart.
@@ -194,5 +242,5 @@ The new MongoDB and PostgreSQL statements run against real databases in
 transport with two accounts; like every `*IT` it runs in CI and was not run locally.
 
 ```decision-log
-| 2026-12-25 | A secret's grant lists are believed only with a keyed tag; rows from before are tagged during a 24 h settle period, after which a list without a valid tag is refused until an administrator confirms it | The ciphertext was bound to its row, the grant lists were not | AAD over the grant (needs the DEK and a re-seal on every grant edit; a mixed cluster would make secrets unreadable); one tag over both lists (broken by two concurrent legitimate edits); flipping `accept-unbound-legacy-data` to false (breaks upgrades) |
+| 2026-12-25 | A secret's grant lists are believed only with a keyed tag; rows from before are tagged during a 24 h settle period and by a last pass at its end, after which a list without a valid tag is refused until an administrator confirms it | The ciphertext was bound to its row, the grant lists were not | AAD over the grant (needs the DEK and a re-seal on every grant edit; a mixed cluster would make secrets unreadable); one tag over both lists (broken by two concurrent legitimate edits); flipping `accept-unbound-legacy-data` to false (breaks upgrades) |
 ```

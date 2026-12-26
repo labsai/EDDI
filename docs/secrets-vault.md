@@ -593,18 +593,31 @@ leave the tags valid.
   longer if a rolling upgrade takes longer) a list that has no valid tag yet is
   accepted, tagged and logged — that covers every existing secret and every grant
   edit a node of the previous version still makes while the cluster is mixed. Every
-  start also tags what is left, so secrets nobody uses are tagged too. After the
-  period a list without a valid tag is refused. If you roll back to the previous
-  version, edit grants there, and upgrade again after the period, those secrets need
-  confirming.
+  start also tags what is left, so secrets nobody uses are tagged too.
+  The end of the period does not refuse anything by itself. When it ends, **one last
+  pass** runs over every secret (on one node of a cluster; a node that starts after
+  the deadline runs it at its start) and tags what an older node still edited late in
+  the period, including secrets nobody has read since. When that pass has finished it
+  records so, and from that record on a list without a valid tag is refused. A pass
+  that could not finish (the database was unreachable, a list changed under it) records
+  nothing and is repeated; until it has finished, such a list keeps being accepted.
+  The pass is owed for one more period at most: a deployment that reaches twice the
+  period without it (it was switched off the whole time) refuses from then on, and
+  the secrets concerned need confirming.
+  If you roll back to the previous version, edit grants there, and upgrade again
+  after the last pass, those secrets need confirming.
 - **`eddi.vault.grant-binding`**: `auto` (default, as described), `enforce` (checked,
   and no upgrade window is ever opened), `off` (tags are written, nothing is checked).
   The record of when the window opened lives in the same database as the secrets.
   Removing it while any secret carries a tag does not open a new window, with or
   without the tag key (that is refused and logged), but somebody who can write the
   database could remove the record *and* every tag, which looks like a deployment
-  that has not been upgraded. `enforce`
-  closes that: set it once the upgrade has settled.
+  that has not been upgraded. The record of the last pass lives there too: taking it
+  away, or putting an earlier copy of the vault metadata back, makes the pass look
+  owed again, but only until twice the period has passed since the window opened,
+  because that instant comes from the signed record and cannot be moved. `enforce`
+  closes both: it never waits for a window or a pass. Set it once the upgrade has
+  settled.
 - **What a tag does not show.** That a list is the newest one. An older list put back
   together with its own older tag still verifies.
 
@@ -672,12 +685,17 @@ each value is on: named secrets nobody has read yet, and every OAuth grant still
 holding an unbound token. A `POST /{tenantId}/rotate-dek` does the same.
 
 *The fallback retires itself.* A start that finds nothing unbound left records that in
-the vault's metadata (signed, so it cannot be moved in time), and after
-`eddi.vault.binding-settle-period` (24 hours by default) an unbound value is no longer
-opened: it fails like any other ciphertext that does not authenticate. The startup log
-says when that will be. Inside the settle period an unbound value that still shows up
-is accepted and the record is withdrawn, because a node of an older version is
-evidently still writing; the next start looks again.
+the vault's metadata (signed, so it cannot be moved in time). For
+`eddi.vault.binding-settle-period` (24 hours by default) from then, an unbound value
+that still shows up is accepted, because a node of an older version may still be
+writing. When the period ends, **one last pass** runs (the same one as for the grant
+tags) and re-seals what such a node wrote late, including values nobody has read
+since. Once that pass has found nothing unbound left it records so, and from that
+record on an unbound value is no longer opened: it fails like any other ciphertext
+that does not authenticate. A last pass that could not finish, or still found a value
+it could not re-seal, records nothing and is repeated a few times and at every start;
+until it has finished, unbound values keep opening. The startup log says when the
+last pass is due. Reading an unbound value never changes these records.
 
 `eddi.vault.accept-unbound-legacy-data` is **unset** by default, which means "follow
 that record". An explicit value wins:

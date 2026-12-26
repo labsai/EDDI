@@ -9,13 +9,19 @@ import ai.labs.eddi.secrets.model.SecretReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * What the startup pass tells the operator: nothing when there is nothing to
@@ -81,5 +87,91 @@ class VaultBindingMigrationTest {
 
         String refused = VaultBindingMigration.report(new BindingMigration(0, List.of(), null, 0, 2, null), true).getFirst();
         assertTrue(refused.contains("eddi.vault.accept-unbound-legacy-data=true"), refused);
+    }
+
+    // ─── When the pass runs again ───
+
+    private static BindingMigration owedAt(Instant due) {
+        return new BindingMigration(0, List.of(), due, 0, 0, null, due);
+    }
+
+    private static final BindingMigration SETTLED = new BindingMigration(0, List.of(), null, 0, 0, null);
+
+    /** A runner over a mocked vault whose waits are recorded, not slept. */
+    private static VaultBindingMigration runner(VaultSecretProvider vault, List<Duration> waits) {
+        VaultBindingMigration migration = new VaultBindingMigration(vault);
+        migration.sleeper = waits::add;
+        migration.launcher = Runnable::run;
+        return migration;
+    }
+
+    @Test
+    @DisplayName("a pass that reports a last pass owed is followed by one at the end of the period, and then it is over")
+    void theLastPassRunsWhenThePeriodEnds() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        Instant start = LATER.minus(Duration.ofHours(24));
+        when(vault.bindingClock()).thenReturn(start);
+        when(vault.claimLastPass()).thenReturn(true);
+        when(vault.migrateBindings()).thenReturn(owedAt(LATER), SETTLED);
+        List<Duration> waits = new ArrayList<>();
+
+        runner(vault, waits).runUntilSettled();
+
+        assertEquals(List.of(Duration.ofHours(24)), waits);
+        verify(vault, times(2)).migrateBindings();
+    }
+
+    @Test
+    @DisplayName("a last pass that was due and did not finish, or failed, is repeated further and further apart, then left alone")
+    void anUnfinishedLastPassIsRepeatedAndThenLeft() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(true);
+        when(vault.migrateBindings()).thenReturn(owedAt(LATER)).thenThrow(new IllegalStateException("store unreachable"))
+                .thenReturn(owedAt(LATER));
+        List<Duration> waits = new ArrayList<>();
+        VaultBindingMigration migration = runner(vault, waits);
+
+        migration.runUntilSettled();
+
+        assertEquals(VaultBindingMigration.RETRY_AFTER, waits);
+        verify(vault, times(1 + VaultBindingMigration.RETRY_AFTER.size())).migrateBindings();
+        // A read that asks for the pass right after that does not start it again.
+        migration.requestLastPass();
+        verify(vault, times(1 + VaultBindingMigration.RETRY_AFTER.size())).migrateBindings();
+    }
+
+    @Test
+    @DisplayName("while another node holds the pass this one stands back, then looks whether anything is left")
+    void standsBackForAnotherNode() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.claimLastPass()).thenReturn(false);
+        when(vault.migrateBindings()).thenReturn(owedAt(LATER), SETTLED);
+        List<Duration> waits = new ArrayList<>();
+
+        runner(vault, waits).runUntilSettled();
+
+        assertEquals(List.of(VaultBindingMigration.RETRY_AFTER.getFirst(), VaultBindingMigration.CLAIMED_ELSEWHERE), waits);
+    }
+
+    @Test
+    @DisplayName("a read that met a row accepted only because the last pass is owed starts it, once")
+    void aReadAsksForTheLastPass() throws Exception {
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.bindingClock()).thenReturn(LATER.plusSeconds(5));
+        when(vault.migrateBindings()).thenReturn(SETTLED);
+        List<Runnable> started = new ArrayList<>();
+        VaultBindingMigration migration = new VaultBindingMigration(vault);
+        migration.launcher = started::add;
+
+        migration.requestLastPass();
+        migration.requestLastPass();
+
+        assertEquals(1, started.size(), "a second request while one runs is ignored");
+        started.getFirst().run();
+        verify(vault, times(1)).migrateBindings();
+        migration.requestLastPass();
+        assertEquals(2, started.size(), "and after it ended a new one may start");
     }
 }
