@@ -26,7 +26,7 @@
   erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
   was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
   it ended is remembered until its temporary conversations are deleted, also when its server stops first (new field
-  `conversationCleanup` on a run).
+  `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
   and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
   Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.

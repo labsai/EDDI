@@ -82,7 +82,8 @@ public interface IAgentTestRunStore {
 
     /**
      * Deletes all but the {@code keep} newest runs of {@code agentId}. An older run
-     * whose test conversations still have to be deleted stays until they are.
+     * whose test conversations still have to be deleted stays until they are, and
+     * so does one whose record cannot be read.
      *
      * @return how many were deleted
      */
