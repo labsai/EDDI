@@ -1681,6 +1681,10 @@ public class A2AToolProviderManager {
         try {
             return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent, peer.access(), null),
                     sent[0]);
+        } catch (A2ACredentialRefusedException e) {
+            // Written for the model, as the plain call's refusal is; the log has the
+            // detail.
+            return new FileCallResult(e.getMessage(), sent[0]);
         } catch (Exception e) {
             LOGGER.errorf("A2A tool execution with files failed for %s: %s", peer.endpoint().url(), e.getClass().getSimpleName());
             return new FileCallResult("Error calling A2A agent: the request could not be completed. See the server log for details.",
