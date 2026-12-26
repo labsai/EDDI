@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.configs.properties.mongo;
 
+import ai.labs.eddi.engine.org.OrgTestLayout;
+import ai.labs.eddi.engine.org.OrgId;
+import ai.labs.eddi.engine.org.OrgContext;
+import org.bson.types.ObjectId;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant.Operation;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
@@ -24,6 +28,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.verify;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -90,6 +95,22 @@ class LegacyPropertiesGdprParticipantTest {
     }
 
     @Test
+    @DisplayName("a reference to another document is exported as text and takes nothing beside it away")
+    void exportsObjectIds() {
+        String id = "0123456789abcdef01234567";
+        holds(backup);
+        holds(properties, new Document("userId", "user-1").append("reference", new ObjectId(id))
+                .append("profile", new Document("name", "Ada").append("reference", new ObjectId(id)))
+                .append("visited", List.of(new ObjectId(id), new Document("place", new ObjectId(id)))));
+
+        var section = (List<Map<String, Object>>) participant("mongodb").export("user-1");
+
+        assertEquals(Map.of("reference", id, "profile", Map.of("name", "Ada", "reference", id), "visited", List.of(id, Map.of("place", id))),
+                section.getFirst().get("properties"));
+        assertNull(section.getFirst().get("withheldCredentials"));
+    }
+
+    @Test
     @DisplayName("a person without version 5 data gets no section")
     void nothingHeld() {
         holds(properties);
@@ -107,6 +128,33 @@ class LegacyPropertiesGdprParticipantTest {
 
         assertEquals(1, notices.size());
         assertTrue(notices.getFirst().startsWith("4 document(s)"), notices.getFirst());
+    }
+
+    @Test
+    @DisplayName("once organisations are told apart, a request reaches the caller's organisation only")
+    void otherOrganisations() throws Exception {
+        Bson ofUserInOrg = Filters.and(Filters.eq("orgId", "acme"), OF_USER);
+        when(properties.deleteMany(any())).thenReturn(DeleteResult.acknowledged(0));
+        when(backup.deleteMany(any())).thenReturn(DeleteResult.acknowledged(0));
+        when(backup.countDocuments(Filters.eq("orgId", null))).thenReturn(2L);
+        holds(properties);
+        holds(backup, new Document("userId", "user-1").append("orgId", "acme").append("city", "Vienna"));
+
+        OrgTestLayout.inMultiMode(() -> OrgContext.callAs(new OrgId("acme"), () -> {
+            var participant = participant("mongodb");
+            participant.erase("user-1");
+            var section = (List<Map<String, Object>>) participant.export("user-1");
+            assertEquals(Map.of("city", "Vienna"), section.getFirst().get("properties"));
+            List<String> notices = participant.notices("user-1", Operation.ERASURE);
+            assertEquals(1, notices.size());
+            assertTrue(notices.getFirst().startsWith("2 document(s)") && notices.getFirst().contains("no organisation"), notices.getFirst());
+            return null;
+        }));
+
+        verify(properties).deleteMany(ofUserInOrg);
+        verify(backup).deleteMany(ofUserInOrg);
+        verify(properties).find(ofUserInOrg);
+        verify(backup).find(ofUserInOrg);
     }
 
     @Test

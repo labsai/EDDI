@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.properties.mongo;
 
+import ai.labs.eddi.engine.org.OrgLayout;
+import ai.labs.eddi.engine.org.OrgCollections;
 import ai.labs.eddi.datastore.DatastoreType;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
@@ -32,6 +34,11 @@ import java.util.Map;
  * leaves out credentials, judged by the checks the migration uses, and names
  * the fields it left out. Nothing to do on PostgreSQL, which never held EDDI 5
  * data.
+ * <p>
+ * EDDI 5 knew no organisations, so nothing here carries one. Every request is
+ * limited to the caller's organisation all the same: once a deployment tells
+ * organisations apart, a document that is not assigned to one is neither
+ * exported nor erased by anybody's request, and {@link #notices} says so.
  */
 @ApplicationScoped
 public class LegacyPropertiesGdprParticipant implements IGdprParticipant {
@@ -62,7 +69,7 @@ public class LegacyPropertiesGdprParticipant implements IGdprParticipant {
         long erased = 0;
         if (!postgres) {
             for (String name : COLLECTIONS) {
-                erased += collection(name).deleteMany(Filters.eq(USER_ID, userId)).getDeletedCount();
+                erased += collection(name).deleteMany(OrgCollections.filter(Filters.eq(USER_ID, userId))).getDeletedCount();
             }
         }
         return erased;
@@ -75,17 +82,17 @@ public class LegacyPropertiesGdprParticipant implements IGdprParticipant {
         }
         List<Map<String, Object>> documents = new ArrayList<>();
         for (String name : COLLECTIONS) {
-            for (Document document : collection(name).find(Filters.eq(USER_ID, userId))) {
+            for (Document document : collection(name).find(OrgCollections.filter(Filters.eq(USER_ID, userId)))) {
                 List<String> withheld = new ArrayList<>();
                 Map<String, Object> values = new LinkedHashMap<>();
                 document.forEach((key, value) -> {
-                    if (!"_id".equals(key) && !USER_ID.equals(key)) {
+                    if (!"_id".equals(key) && !USER_ID.equals(key) && !OrgCollections.ORG_ID_FIELD.equals(key)) {
                         putUnlessCredential(values, key, key, value, withheld);
                     }
                 });
                 Map<String, Object> entry = new LinkedHashMap<>();
                 entry.put("collection", name);
-                entry.put("properties", values);
+                entry.put("properties", withTextIds(values));
                 if (!withheld.isEmpty()) {
                     entry.put("withheldCredentials", withheld);
                 }
@@ -98,22 +105,39 @@ public class LegacyPropertiesGdprParticipant implements IGdprParticipant {
     /**
      * Copies {@code value} without the credentials in it. An object is copied field
      * by field, so a token stored beside a name costs only the token; what is left
-     * is judged once more as a whole.
+     * is judged once more as a whole. An {@link ObjectId} stays one until then: its
+     * text alone looks like a key.
      */
     private void putUnlessCredential(Map<String, Object> target, String path, String key, Object value, List<String> withheld) {
         Object copy = value;
-        if (value instanceof ObjectId id) {
-            copy = id.toHexString();
-        } else if (value instanceof Map<?, ?> map && !SecretScrubber.isCredentialFieldName(key)) {
+        if (value instanceof Map<?, ?> map && !SecretScrubber.isCredentialFieldName(key)) {
             Map<String, Object> fields = new LinkedHashMap<>();
             map.forEach((k, v) -> putUnlessCredential(fields, path + "." + k, String.valueOf(k), v, withheld));
             copy = fields;
         }
-        if (value != null && migration.holdsCredential(key, value instanceof ObjectId ? value : copy)) {
+        if (value != null && migration.holdsCredential(key, copy)) {
             withheld.add(path);
             return;
         }
         target.put(key, copy);
+    }
+
+    /** {@code value} with every {@link ObjectId} in it as text. */
+    private static Object withTextIds(Object value) {
+        if (value instanceof ObjectId id) {
+            return id.toHexString();
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, entry) -> copy.put(key, withTextIds(entry)));
+            return copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>();
+            list.forEach(entry -> copy.add(withTextIds(entry)));
+            return copy;
+        }
+        return value;
     }
 
     @Override
@@ -123,8 +147,17 @@ public class LegacyPropertiesGdprParticipant implements IGdprParticipant {
         }
         List<String> notices = new ArrayList<>();
         for (String name : COLLECTIONS) {
+            if (OrgLayout.predicatesActive()) {
+                // org-scoped: only documents that belong to no organisation
+                long unassigned = collection(name).countDocuments(Filters.eq(OrgCollections.ORG_ID_FIELD, null));
+                if (unassigned > 0) {
+                    notices.add(unassigned + " document(s) of version 5 in the collection '" + name + "' belong to no organisation, so nobody's "
+                            + "request can reach them. An administrator has to assign them to the organisation they came from, or drop the "
+                            + "collection once the upgrade from version 5 is verified.");
+                }
+            }
             // Matches a document without the field as well as one where it is null.
-            long ownerless = collection(name).countDocuments(Filters.eq(USER_ID, null));
+            long ownerless = collection(name).countDocuments(OrgCollections.filter(Filters.eq(USER_ID, null)));
             if (ownerless > 0) {
                 notices.add(ownerless + " document(s) of version 5 in the collection '" + name + "' name no user, so nobody's request can reach "
                         + "them. Check them by hand, and drop the collection once the upgrade from version 5 is verified.");
