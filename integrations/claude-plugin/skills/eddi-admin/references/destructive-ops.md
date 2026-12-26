@@ -27,8 +27,10 @@ conversation, transcript, memory entry or document is not a yes.
 
 ## GDPR results are often partial — say so
 
-- `delete_user_data`: only `status` `completed` means every step succeeded and nothing is
-  left. `partially_completed` means some of the person's data still exists; the request
+- `delete_user_data`: `status` `completed` means every step succeeded and no removal is
+  owed. Name every `reviewItems` entry even then: it is data that was kept, and a person
+  has to look at it before the request is reported as fulfilled.
+  `partially_completed` means some of the person's data still exists; the request
   must not be reported to them as fulfilled. Name the `failedSteps` (repeat the erasure
   once their cause is fixed) and the `outstanding` items (their removal is on record and
   made later by itself; each item says what it waits for).
