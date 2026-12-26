@@ -103,7 +103,7 @@ class WorkflowStepCredentialTest {
 
             ResourceDiff row = workflowRow(source, 0);
             assertEquals(DiffAction.SKIP, row.action(), row.sourceContent());
-            executor.executeUpgrade(source, TARGET_AGENT, null, null);
+            assertEquals(List.of(), executor.executeUpgrade(source, TARGET_AGENT, null, null).failures());
         }
         verify(workflowStore, never()).update(anyString(), anyInt(), any());
     }

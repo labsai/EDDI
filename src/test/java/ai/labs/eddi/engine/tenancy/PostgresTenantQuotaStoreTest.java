@@ -376,9 +376,9 @@ class PostgresTenantQuotaStoreTest {
             assertEquals(Map.of("earlier", "agent-a"), earlier);
             InOrder order = inOrder(connection, lock, read, insert);
             order.verify(connection).setAutoCommit(false);
-            order.verify(lock).executeQuery();
-            order.verify(read).executeQuery();
-            order.verify(insert).executeUpdate();
+            try (ResultSet locked = order.verify(lock).executeQuery(); ResultSet earlierPlaces = order.verify(read).executeQuery()) {
+                order.verify(insert).executeUpdate();
+            }
             order.verify(connection).commit();
         }
 
