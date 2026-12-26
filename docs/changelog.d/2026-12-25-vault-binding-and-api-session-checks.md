@@ -1,6 +1,6 @@
 ## 🔒 fix(vault, mcp, openai, spaces): grant lists are tagged, unbound sealed data retires itself, MCP sessions belong to their opener, the /v1 key must be a real one (2026-12-25)
 
-**Repo:** EDDI (`fix/vault-binding-and-api-session-checks`)
+**Repo:** EDDI (`fix/vault-and-session-binding`)
 
 ### What an operator has to do after upgrading
 
