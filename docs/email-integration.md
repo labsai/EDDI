@@ -544,7 +544,8 @@ The context key **`mail`** holds what the mail says about itself — every field
 vision-capable model and the `readAttachment` tool can read them. Context key `emailIntegration` names the integration.
 
 The body comes from the `text/plain` part; HTML is used only when there is none, converted with the strict hidden-content
-pass (no `display:none`, white-on-white, zero-size or off-screen text reaches the agent).
+pass (no `display:none`, white-on-white, zero-size, clipped-away or off-screen text reaches the agent). The content of
+`video`, `audio` and `object` stays, because many mail clients show it in their place.
 
 ## Identity
 

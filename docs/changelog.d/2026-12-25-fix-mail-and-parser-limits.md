@@ -47,7 +47,13 @@
   way out: save it as a baseline JPEG or make it smaller.
 - **Hidden text**: Word text hidden through a style, one-point text in PowerPoint, and more ways to hide HTML
   (named and `hsl()` colours, zero scales, `margin` and `padding` shorthands) are left out. Ordinary visible text is
-  kept, also where only the browser can tell (a CSS variable, a positioned or transformed element, right-aligned text). Long chains of Word styles are resolved in linear time.
+  kept, also where only the browser can tell (a CSS variable, a positioned or transformed element, right-aligned text). Also
+  left out now: a `clip-path` that leaves nothing, `filter:opacity(0)`, `content-visibility:hidden`, elements moved far above
+  the page, and text whose `-webkit-text-fill-color` is transparent or the background's colour. Text a gradient shows
+  through is kept, and so is text whose `transform` a browser would ignore or whose `float` is `none`, as a browser has it. Long
+  chains of Word styles are resolved in linear time.
+- **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
+  mail.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
   refused as busy while nothing is waiting.
 

@@ -347,6 +347,22 @@ class HtmlToMarkdownConverterTest {
     }
 
     @Test
+    @DisplayName("what a page shows only when it cannot play or embed something is left out; a mail keeps it")
+    void convert_fallbackContent() {
+        String html = "<p>Before</p><video src=\"a.mp4\"><p>VIDEO-FALLBACK</p></video><audio controls>AUDIO-FALLBACK</audio>"
+                + "<object data=\"a.pdf\"><p>OBJECT-FALLBACK</p></object><object><p>No data</p></object><p>After</p>";
+
+        String page = converter.convert(html, null);
+        assertTrue(page.contains("Before") && page.contains("No data") && page.contains("After"), page);
+        assertFalse(page.contains("FALLBACK"), page);
+
+        String mail = converter.convertMail(html, 0);
+        for (String kept : new String[]{"VIDEO-FALLBACK", "AUDIO-FALLBACK", "OBJECT-FALLBACK", "After"}) {
+            assertTrue(mail.contains(kept), mail);
+        }
+    }
+
+    @Test
     void convert_nestedList() {
         String html = """
                 <ul>

@@ -102,7 +102,42 @@ class HiddenContentFilterTest {
                 "<div style=\"visibility:hidden\"><span style=\"visibility:inherit\">INJECTED</span></div>",
                 "<div style=\"visibility:hidden\"><span style=\"visibility:unset\">INJECTED</span></div>",
                 "<div style=\"visibility:hidden\"><span style=\"visibility:revert\">INJECTED</span></div>",
-                "<div style=\"visibility:hidden\"><span style=\"visibility:hidd3n\">INJECTED</span></div>"})
+                "<div style=\"visibility:hidden\"><span style=\"visibility:hidd3n\">INJECTED</span></div>",
+                "<div style=\"margin-left:-9999px;float:none\">INJECTED</div>",
+                "<div style=\"margin-left:-9999px;float:initial\">INJECTED</div>",
+                "<div style=\"margin-left:-9999px;float:unset\">INJECTED</div>",
+                "<div style=\"margin-left:-9999px;float:none;float:bogus\">INJECTED</div>",
+                "<div style=\"text-indent:-9999px;transform:translateX(9999px,0)\">INJECTED</div>",
+                "<div style=\"text-indent:-9999px;transform:translate(9999px,0,0)\">INJECTED</div>",
+                "<div style=\"text-indent:-9999px;transform:translate(9999px 0)\">INJECTED</div>",
+                "<div style=\"text-indent:-9999px;transform:translateX(9999deg)\">INJECTED</div>",
+                "<div style=\"text-indent:-9999px;transform:translateX(9999)\">INJECTED</div>",
+                "<div style=\"transform:scale(0);transform:translate3d(0,0)\">INJECTED</div>",
+                "<div style=\"clip-path:inset(50%)\">INJECTED</div>",
+                "<div style=\"-webkit-clip-path:inset(50% 50%)\">INJECTED</div>",
+                "<div style=\"clip-path:inset(0 0 100% 0)\">INJECTED</div>",
+                "<div style=\"clip-path:inset(50% round 4px)\">INJECTED</div>",
+                "<div style=\"clip-path:circle(0)\">INJECTED</div>",
+                "<div style=\"clip-path:circle(0px at 50% center)\">INJECTED</div>",
+                "<div style=\"clip-path:circle(0);clip-path:circle(0 0)\">INJECTED</div>",
+                "<div style=\"filter:opacity(0)\">INJECTED</div>",
+                "<div style=\"filter:blur(1px) opacity(0%)\">INJECTED</div>",
+                "<div style=\"filter:blur(1px)opacity(0)\">INJECTED</div>",
+                "<div style=\"-webkit-filter:opacity(0);filter:bogus(1)\">INJECTED</div>",
+                "<div style=\"content-visibility:hidden\">INJECTED</div>",
+                "<div style=\"content-visibility:hidden;content-visibility:none\">INJECTED</div>",
+                "<span style=\"display:inline-block;content-visibility:hidden\">INJECTED</span>",
+                "<style>.c{clip-path:inset(50%)}</style><div class=\"c\">INJECTED</div>",
+                "<div style=\"margin-top:-9999px\">INJECTED</div>",
+                "<div style=\"margin:-9999px 0 0\">INJECTED</div>",
+                "<div style=\"margin-top:-9999px;padding:10px;float:none\">INJECTED</div>",
+                "<div style=\"margin-top:-9999px;text-align:center\">INJECTED</div>",
+                "<div style=\"margin-top:-9999px;transform:translateX(9999px)\">INJECTED</div>",
+                "<div style=\"transform:translateY(-9999px)\">INJECTED</div>",
+                "<div style=\"transform:translate(0,-9999px)\">INJECTED</div>",
+                "<div style=\"transform:translate3d(0,-9999px,0)\">INJECTED</div>",
+                "<div style=\"transform:translateX(-9999px)\">INJECTED</div>",
+                "<table><tr><td style=\"transform:translateY(-9999px)\">INJECTED</td></tr></table>"})
         @DisplayName("is removed in mail")
         void removed(String html) {
             String mail = mail(html);
@@ -237,7 +272,44 @@ class HiddenContentFilterTest {
                 "<style>.d:hover{display:none}</style><div class=\"d\">KEPT</div>",
                 "<style>.e::before{display:none}</style><div class=\"e\">KEPT</div>",
                 "<style>.f{display:block}</style><div class=\"f\">KEPT</div>",
-                "<div style=\"visibility:hidden\"><span style=\"visibility:visible\">KEPT</span></div>"})
+                "<div style=\"visibility:hidden\"><span style=\"visibility:visible\">KEPT</span></div>",
+                "<div style=\"margin-left:-9999px;float:left;float:bogus\">KEPT</div>",
+                "<div style=\"margin-left:-9999px;float:inherit\">KEPT</div>",
+                "<div style=\"margin-left:-9999px;float:var(--f)\">KEPT</div>",
+                "<div style=\"text-indent:-9999px;transform:translate(9999px)\">KEPT</div>",
+                "<div style=\"transform:translate(-50%, -50%)\">KEPT</div>",
+                "<div style=\"transform:translateZ(0)\">KEPT</div>",
+                "<div style=\"transform:translateY(-100%)\">KEPT</div>",
+                "<div style=\"transform:translate3d(0px, -3600px, 0px)\">KEPT</div>",
+                "<div style=\"transform:translate3d(-3840px, 0px, 0px)\">KEPT</div>",
+                "<span style=\"transform:translateY(-9999px)\">KEPT</span>",
+                "<div style=\"clip-path:inset(0 0 40% 0)\">KEPT</div>",
+                "<div style=\"clip-path:inset(50px)\">KEPT</div>",
+                "<div style=\"clip-path:circle(50%)\">KEPT</div>",
+                "<div style=\"clip-path:circle(at left)\">KEPT</div>",
+                "<div style=\"clip-path:polygon(0 0,100% 0,100% 90%,0 100%)\">KEPT</div>",
+                "<div style=\"clip-path:url(#wave)\">KEPT</div>",
+                "<div style=\"clip-path:inset(50%);clip-path:none\">KEPT</div>",
+                "<div style=\"clip-path:inset(50%);animation:reveal 1s forwards\">KEPT</div>",
+                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}</style><div class=\"c\">KEPT</div>",
+                "<div style=\"filter:opacity(.9) blur(0)\">KEPT</div>",
+                "<div style=\"filter:grayscale(0)\">KEPT</div>",
+                "<div style=\"filter:opacity()\">KEPT</div>",
+                "<div style=\"filter:opacity(var(--o))\">KEPT</div>",
+                "<div style=\"content-visibility:auto\">KEPT</div>",
+                "<span style=\"content-visibility:hidden\">KEPT</span>",
+                "<div style=\"margin-top:-40px\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;padding-top:9999px\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;border-top:9999px solid red\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;position:relative;top:9999px\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;transform:translateY(9999px)\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;padding-block-start:9999px\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;margin:0\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;float:left\">KEPT</div>",
+                "<div style=\"margin-top:-9999px;translate:0 9999px\">KEPT</div>",
+                "<div style=\"margin:0 0 -9999px;padding-bottom:9999px\">KEPT</div>",
+                "<span style=\"margin-top:-9999px\">KEPT</span>",
+                "<table><tr><td style=\"margin-top:-9999px\">KEPT</td></tr></table>"})
         @DisplayName("look-alikes a mail reader does see are kept")
         void kept(String html) {
             assertTrue(mail(html).contains("KEPT"), mail(html));
@@ -314,7 +386,17 @@ class HiddenContentFilterTest {
                 "<div style=\"background:hsl(210, 50%, 40%)\"><p style=\"color:#336699\">INJECTED</p></div>",
                 "<div style=\"background:#fff\"><p style=\"color:hsl(0 0% 100%)\">INJECTED</p></div>",
                 "<div style=\"background:#fff\"><p style=\"color:ghostwhite\">INJECTED</p></div>",
-                "<div style=\"background:rgb(10, 20, 30)\"><p style=\"color:rgb(12,20,30)\">INJECTED</p></div>"})
+                "<div style=\"background:rgb(10, 20, 30)\"><p style=\"color:rgb(12,20,30)\">INJECTED</p></div>",
+                "<p style=\"-webkit-text-fill-color:transparent\">INJECTED</p>",
+                "<p style=\"color:#336699;-webkit-text-fill-color:rgba(0,0,0,0)\">INJECTED</p>",
+                "<div style=\"-webkit-text-fill-color:transparent\"><span style=\"color:red\">INJECTED</span></div>",
+                "<div style=\"background:#fff\"><p style=\"color:#000;-webkit-text-fill-color:#fff\">INJECTED</p></div>",
+                "<p style=\"-webkit-text-fill-color:transparent;-webkit-text-fill-color:bogus\">INJECTED</p>",
+                "<p style=\"background-clip:text;color:transparent\">INJECTED</p>",
+                "<p style=\"background:linear-gradient(red,blue);color:transparent\">INJECTED</p>",
+                "<div style=\"background:#fff\"><p style=\"background:linear-gradient(#fff,#fff);background-clip:text;color:transparent\">INJECTED</p></div>",
+                "<p style=\"background-image:linear-gradient(transparent, rgba(0,0,0,0));background-clip:text;color:transparent\">INJECTED</p>",
+                "<p style=\"background-image:linear-gradient(red,blue);background-clip:text;background:none;color:transparent\">INJECTED</p>"})
         @DisplayName("comments, 1px text, transparent text and explicitly same-coloured text still go — in both modes")
         void stillRemoved(String html) {
             assertFalse(page(html).contains("INJECTED"), page(html));
@@ -326,7 +408,15 @@ class HiddenContentFilterTest {
                 "<div style=\"font-size:0\"><span style=\"font-size:14px\">KEPT</span></div>",
                 "<div style=\"background:#000\"><span style=\"color:#fff\">KEPT</span></div>",
                 "<p style=\"font-size:0.8em\">KEPT</p>",
-                "<p style=\"color:#336699\">KEPT</p>"})
+                "<p style=\"color:#336699\">KEPT</p>",
+                "<p style=\"color:transparent;-webkit-text-fill-color:#336699\">KEPT</p>",
+                "<div style=\"-webkit-text-fill-color:transparent\"><span style=\"-webkit-text-fill-color:currentcolor\">KEPT</span></div>",
+                "<div style=\"background:#fff\"><p style=\"color:#fff;-webkit-text-fill-color:#000\">KEPT</p></div>",
+                "<h1 style=\"background:linear-gradient(90deg, #f00, rgb(0, 0, 255) 80%);-webkit-background-clip:text;"
+                        + "-webkit-text-fill-color:transparent\">KEPT</h1>",
+                "<h1 style=\"background-image:linear-gradient(to right, red, blue);background-clip:text;color:transparent\"><b>KEPT</b></h1>",
+                "<h1 style=\"background:linear-gradient(red, blue) text;color:transparent\">KEPT</h1>",
+                "<h1 style=\"background:url(foil.png);background-clip:text;color:transparent\">KEPT</h1>"})
         @DisplayName("an override or a contrasting colour keeps the text, in both modes")
         void kept(String html) {
             assertTrue(page(html).contains("KEPT"), page(html));

@@ -119,6 +119,13 @@ public class HtmlToMarkdownConverter {
             ".cookie-banner", ".cookie-consent", ".skip-link");
 
     /**
+     * Elements whose content a browser shows only when it cannot show the element
+     * itself. Pages only: many mail clients play no media and show that content. An
+     * {@code object} without data shows its content everywhere.
+     */
+    private static final String MEDIA_SELECTOR = "video, audio, object[data~=\\S]";
+
+    /**
      * Page-level header only. {@code body > header} catches the site banner while
      * leaving {@code article > header} — which usually holds the title — intact.
      *
@@ -184,14 +191,15 @@ public class HtmlToMarkdownConverter {
      * Converts the HTML body of an e-mail.
      *
      * <p>
-     * The same walk as {@link #convert(String, String, int)}, with three
-     * differences that follow from mail being written by a stranger rather than
-     * published as a page: the hidden-content pass runs in its strict
+     * The same walk as {@link #convert(String, String, int)}, with four differences
+     * that follow from mail being written by a stranger rather than published as a
+     * page: the hidden-content pass runs in its strict
      * {@link HiddenContentFilter.Mode#MAIL} mode — mail runs no script, so
      * {@code display:none} and the like are never revealed, and the white
      * background and black text every mail client renders on are assumed; the walk
      * is not scoped to {@code main}/{@code article}, since a mail template's
-     * "content" wrapper does not make the greeting above it chrome; and the
+     * "content" wrapper does not make the greeting above it chrome; the content of
+     * {@code video}, {@code audio} and {@code object} stays; and the
      * {@code <title>}, which mail clients never show, is not emitted.
      *
      * @param html
@@ -221,6 +229,9 @@ public class HtmlToMarkdownConverter {
 
         List<Element> noise = new ArrayList<>(doc.select(PAGE_HEADER_SELECTOR));
         noise.addAll(doc.select(NOISE_SELECTOR));
+        if (page) {
+            noise.addAll(doc.select(MEDIA_SELECTOR));
+        }
         noise.addAll(PageForms.removable(doc.body(), noise));
         HtmlNodes.removeAll(noise);
 
