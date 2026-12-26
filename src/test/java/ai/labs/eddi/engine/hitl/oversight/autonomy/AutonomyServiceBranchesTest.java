@@ -744,6 +744,29 @@ class AutonomyServiceBranchesTest {
         }
 
         @Test
+        @DisplayName("a suspension covers every version although an earlier one is made permanent while it is written")
+        void suspendedWhileAnEarlierOneIsMadePermanent() {
+            for (boolean agentReadable : new boolean[]{true, false}) {
+                String category = agentReadable ? "tool:a" : "tool:b";
+                var applied = new AutonomyState.Recommendation("r1", AutonomyState.Recommendation.Kind.REVERT, Recommendation.Status.APPLIED, NOW, 3,
+                        null, PATTERN, true, Map.of(), List.of(), false, "carol", NOW.plusSeconds(1), 4, null, null, null);
+                var earlier = new AutonomyState.Suspension(true, PATTERN, NOW.minusSeconds(60), AutonomyState.Suspension.Trigger.MANUAL, null,
+                        null, "bob", null, null, null, 4);
+                stateStore.save(AutonomyState.initial(AGENT, category).withSuspension(earlier).withRecommendation(applied), 0);
+                if (!agentReadable) {
+                    when(configLookup.agent(eq(AGENT), any())).thenReturn(null);
+                }
+
+                AutonomyState again = service.suspend(AGENT, category, PATTERN, AutonomyState.Suspension.Trigger.MANUAL, null, null, "bob", "again")
+                        .orElseThrow();
+
+                assertNull(again.suspension().permanentFromVersion(), "agent readable: " + agentReadable);
+                assertTrue(again.suspension().covers(4));
+                assertTrue(stateStore.read(AGENT, category).orElseThrow().suspendedInEveryVersion());
+            }
+        }
+
+        @Test
         @DisplayName("a suspension that only protects older versions can still be lifted by hand")
         void liftAfterRevert() throws Exception {
             AutonomyState suspended = service.suspendManually(AGENT, CATEGORY, "looked wrong", "bob");

@@ -502,10 +502,17 @@ public class AutonomyService {
                 return s;
             }
             newlySuspended[0] = true;
-            AutonomyState next = s
-                    .withSuspension(new Suspension(true, pattern, now, trigger, triggerRef, reasonCode, actor, null, null, note, null))
+            // First the recommendation: beside an applied one, AutonomyState takes a
+            // suspension without a version for the one that was made permanent.
+            AutonomyState next = s;
+            if (revertRecommendation != null) {
+                next = s.withRecommendation(revertRecommendation);
+            } else if (s.recommendation() != null && s.recommendation().kind() == Recommendation.Kind.REVERT
+                    && s.recommendation().status() == Recommendation.Status.APPLIED) {
+                next = s.withRecommendation(s.recommendation().withStatus(Recommendation.Status.STALE));
+            }
+            return next.withSuspension(new Suspension(true, pattern, now, trigger, triggerRef, reasonCode, actor, null, null, note, null))
                     .withEvidenceResetAt(now).withLastDemotionAt(now);
-            return revertRecommendation != null ? next.withRecommendation(revertRecommendation) : next;
         });
         if (saved.isPresent() && newlySuspended[0]) {
             overlay.invalidate(agentId);
