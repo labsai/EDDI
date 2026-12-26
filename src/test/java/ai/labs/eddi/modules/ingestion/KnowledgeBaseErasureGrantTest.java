@@ -388,7 +388,11 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("a run that started links what it owes at its end, though the token's salt cannot be read any more")
     void startedRunLinksWhatItOwes() throws Exception {
         AtomicBoolean up = realTokens();
-        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        // The clean-up's first step, before it records anything: the database is gone from here on.
+        when(ragStore.getCurrentResourceId(KB)).thenAnswer(inv -> {
+            up.set(false);
+            throw new IResourceStore.ResourceNotFoundException("gone");
+        });
         storeFails();
         IngestionSource source = crawl();
         source.getWeb().setStartUrl("http://127.0.0.1:1/");
@@ -396,9 +400,9 @@ class KnowledgeBaseErasureGrantTest {
         var finished = new CountDownLatch(1);
 
         service.runAsync(KB, personal(source), source, report -> finished.countDown());
-        up.set(false);
         assertTrue(finished.await(30, TimeUnit.SECONDS));
 
+        assertFalse(up.get(), "the clean-up ran without the database");
         assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
     }
 
