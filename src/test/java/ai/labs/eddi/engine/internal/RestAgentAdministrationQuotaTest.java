@@ -55,6 +55,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -367,17 +368,20 @@ class RestAgentAdministrationQuotaTest {
         }
 
         @Test
-        @DisplayName("the failure says that the agent runs, that it is not recorded, and what to do")
+        @DisplayName("a waited deploy answers READY and says that the agent is not recorded and what to do")
         void failureSaysWhatToDo() throws Exception {
-            Queue<Callable<?>> pending = holdDeployments();
+            runDeploymentsInline();
             IAgent agent = liveAgent(agent(0));
             when(agent.getAgentVersion()).thenReturn(1);
-            deploy(0);
-            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(agent));
+            when(agentFactory.getAgent(Deployment.Environment.production, agent(0), 1)).thenReturn(null, agent);
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(), List.of(agent));
             doThrow(new IllegalStateException("database down")).when(deploymentStore).setDeploymentInfo(any(), any(), any(), any());
 
-            String message = assertThrows(IllegalStateException.class, () -> pending.remove().call()).getMessage();
+            Map<?, ?> body = (Map<?, ?>) admin.deployAgent(Deployment.Environment.production, agent(0), 1, true, true).getEntity();
 
+            assertEquals("READY", body.get("status"));
+            String message = String.valueOf(body.get("error"));
+            assertFalse(message.contains("database down"), message);
             assertTrue(message.contains("runs on this server"), message);
             assertTrue(message.contains("could not be recorded"), message);
             assertTrue(message.contains("deploy the agent again, or undeploy it"), message);
@@ -576,8 +580,7 @@ class RestAgentAdministrationQuotaTest {
         private void runDeploymentsInline() {
             when(runtime.submitCallable(any(Callable.class), any())).thenAnswer(call -> {
                 try {
-                    call.<Callable<?>>getArgument(0).call();
-                    return CompletableFuture.completedFuture(null);
+                    return CompletableFuture.completedFuture(call.<Callable<?>>getArgument(0).call());
                 } catch (Exception e) {
                     return CompletableFuture.failedFuture(e);
                 }

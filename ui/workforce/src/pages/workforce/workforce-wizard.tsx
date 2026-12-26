@@ -12,7 +12,7 @@ import { useSetupAgent } from "@eddi/app-kit/hooks/use-agent-setup";
 import { useCan } from "@eddi/app-kit/hooks/use-auth";
 import { useDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { resolveSetupVersion } from "@eddi/app-kit/lib/api/agent-setup";
-import { deployFailureMessage, describeUndeployed } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, describeUndeployed, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { useCreateGroup, useAvailableStyles } from "@eddi/app-kit/hooks/use-groups";
 import { useTemplates } from "@/hooks/use-templates";
 import {
@@ -448,6 +448,7 @@ function WorkforceWizard() {
         if (outcome.kind === "deployed") {
           pendingDeployRef.current.delete(target.agentId);
           updateProgress(member.id, { status: "done" });
+          showDeployWarning(outcome);
         } else {
           updateProgress(member.id, {
             status: "error",

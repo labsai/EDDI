@@ -613,6 +613,18 @@ class AgentCascadeServiceTest {
         }
 
         @Test
+        @DisplayName("an agent that runs but could not be recorded is redeployed, and the message is kept")
+        void unrecordedDeploy() throws Exception {
+            cascadedAgent();
+            when(agentAdmin.deployAgent(any(), eq(AGENT_ID), eq(2), anyBoolean(), anyBoolean())).thenReturn(deployed("READY", "not recorded"));
+
+            var result = service.cascade(AGENT_ID, 1, List.of(map(LLM_V1, LLM_V2)), true, Deployment.Environment.production, false);
+
+            assertTrue(result.deployment().redeployed());
+            assertEquals("not recorded", result.toMap().get("deployError"));
+        }
+
+        @Test
         @DisplayName("a refused deploy (quota, vault grants) is reported, not thrown — the documents are already written")
         void refusedDeploy() throws Exception {
             cascadedAgent();

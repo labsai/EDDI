@@ -469,7 +469,7 @@ public class AgentCascadeService {
                     failure = reported;
                 }
             }
-            boolean redeployed = deployResponse.getStatus() == 200 && error == null && Deployment.Status.READY.name().equals(String.valueOf(status));
+            boolean redeployed = deployResponse.getStatus() == 200 && Deployment.Status.READY.name().equals(String.valueOf(status));
             // The previous version stays deployed: deploy never retires a version, and
             // undeploying would also disable the agent's schedules.
             return new AgentCascadeResult.Deployment(environment.name(), redeployed, status == null ? null : String.valueOf(status),

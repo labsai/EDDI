@@ -204,6 +204,9 @@ public class McpAdminTools {
                             }
                             return jsonSerialization.serialize(result);
                         }
+                        if (body.get("error") != null) {
+                            result.put("deployError", body.get("error"));
+                        }
                     }
                 } catch (Exception parseError) {
                     result.put("deployed", false);
@@ -479,6 +482,9 @@ public class McpAdminTools {
                     Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
                     result.put("redeployed", response.getStatus() == 200);
                     result.put("environment", env.name());
+                    if (response.getEntity() instanceof Map<?, ?> body && body.get("error") != null) {
+                        result.put("deployError", body.get("error"));
+                    }
                 } catch (Exception deployError) {
                     result.put("redeployed", false);
                     LOGGER.warn("MCP update_agent: redeployment failed for Agent " + agentId, deployError);

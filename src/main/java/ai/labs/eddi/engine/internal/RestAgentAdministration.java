@@ -204,13 +204,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         agentSlot.reserve();
 
         try {
-            Future<Void> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot);
+            Future<String> deployFuture = deploy(environment, agentId, version, autoDeploy, agentSlot);
 
             boolean shouldWait = waitForCompletion != null && waitForCompletion;
             if (shouldWait) {
                 String deployError = null;
                 try {
-                    deployFuture.get(30, TimeUnit.SECONDS);
+                    deployError = deployFuture.get(30, TimeUnit.SECONDS);
                 } catch (TimeoutException e) {
                     log.warn("Deployment wait timed out for Agent " + sanitize(agentId) + " v" + version);
                     deployError = "Deployment timed out";
@@ -587,9 +587,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         return agentIds;
     }
 
-    private Future<Void> deploy(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
-                                final AgentSlot agentSlot) {
-        Callable<Void> deployAgentCallable = () -> {
+    /**
+     * @return what the person deploying has to know although the agent runs on this
+     *         server, or null
+     */
+    private Future<String> deploy(final Deployment.Environment environment, final String agentId, final Integer version, final Boolean autoDeploy,
+                                  final AgentSlot agentSlot) {
+        Callable<String> deployAgentCallable = () -> {
             try {
                 Status outcome = checkDeploymentStatus(environment, agentId, version);
                 boolean deployedNow = EnumSet.of(NOT_FOUND, ERROR).contains(outcome);
@@ -655,6 +659,10 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 }
                 // IN_PROGRESS: another caller's deployment owns the outcome and fires it.
 
+            } catch (DeploymentNotRecordedException e) {
+                log.error(e.getMessage(), e);
+                deploymentListener.onDeploymentEvent(new DeploymentEvent(agentId, version, environment, ERROR));
+                return e.getMessage();
             } catch (Exception e) {
                 handleDeploymentException(e, agentId, version, environment);
             } finally {
@@ -680,7 +688,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             // publishes the IN_PROGRESS placeholder a waiter can observe, so registering
             // afterwards would leave exactly the window this closes.
             deploymentListener.registerAgentDeployment(agentId, version);
-            Future<Void> future = runtime.submitCallable(deployAgentCallable, ThreadContext.getResources());
+            Future<String> future = runtime.submitCallable(deployAgentCallable, ThreadContext.getResources());
             submitted = true;
             return future;
         } finally {
@@ -703,9 +711,21 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 throw e;
             }
             agentSlot.keepWhile(() -> servesHere(environment, agentId, version) && !countedByItsRecord(environment, agentId, version));
-            throw new IllegalStateException(String.format("Agent %s v%d runs on this server in %s, but its deployment could not be recorded: it is "
-                    + "not deployed on other servers or after a restart. Once the database answers again, deploy the agent again, or undeploy "
-                    + "it.", sanitize(agentId), version, environment), e);
+            throw new DeploymentNotRecordedException(
+                    String.format("Agent %s v%d runs on this server in %s, but its deployment could not be recorded: it is "
+                            + "not deployed on other servers or after a restart. Once the database answers again, deploy the agent again, or undeploy "
+                            + "it.", sanitize(agentId), version, environment),
+                    e);
+        }
+    }
+
+    /**
+     * The agent serves on this node, and its message is meant for the person
+     * deploying.
+     */
+    private static final class DeploymentNotRecordedException extends RuntimeException {
+        DeploymentNotRecordedException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

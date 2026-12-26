@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useChatDrawerStore } from "./use-chat-drawer";
 import { useChatStore, useStartConversation } from "@eddi/app-kit/hooks/use-chat";
 import { runDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
-import { deployFailureMessage, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { chatKeys } from "@eddi/app-kit/lib/query-keys";
 
 /**
@@ -93,6 +93,7 @@ export function useSaveAndDeploy() {
           refresh();
           return;
         }
+        showDeployWarning(outcome);
 
         // Invalidate immediately after deployment is confirmed so caches
         // are fresh even if the conversation start below fails.

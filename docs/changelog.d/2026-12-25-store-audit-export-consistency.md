@@ -14,6 +14,7 @@
   The refusal says how many agents are allowed and in use, and what to do. An agent that already serves when its
   deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
   so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
+  The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`) and the Manager say it, too.
   Three exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;

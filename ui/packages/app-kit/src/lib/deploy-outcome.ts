@@ -25,6 +25,16 @@ export function deployFailureMessage(
 }
 
 /**
+ * Show what the backend said beside READY: the agent runs, but for example its
+ * deployment could not be recorded. Returns whether there was anything to show.
+ */
+export function showDeployWarning(outcome: DeployWithGrantsOutcome): boolean {
+  if (outcome.kind !== "deployed" || !outcome.result.error) return false;
+  toast.warning(outcome.result.error, { duration: 15000 });
+  return true;
+}
+
+/**
  * Re-open the grant dialog for a refused deployment and deploy again — what a
  * "Fix" button next to a VAULT_GRANT_MISSING failure does. Reports its own
  * outcome the same way.
@@ -73,6 +83,7 @@ export function reportDeployOutcome(
   onSettled?: () => void,
 ): void {
   if (outcome.kind === "deployed") {
+    if (showDeployWarning(outcome)) return;
     toast.success(successMessage ?? t("agents.deploySuccess", "Agent deployed successfully"));
     return;
   }
