@@ -13,6 +13,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
@@ -43,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -168,7 +170,7 @@ class KnowledgeBaseErasureGrantTest {
     }
 
     @Test
-    @DisplayName("nothing is ingested into the knowledge base while its erased content is still owed a removal, and again once it is made")
+    @DisplayName("nothing is ingested into the knowledge base while its erased content is still owed a removal")
     void nothingIsIngestedWhileTheRemovalIsOwed() {
         var guard = new VectorSpaceGuard(stateStore, mock(GlobalVariableResolver.class));
         RagConfiguration reused = personal();
@@ -177,18 +179,45 @@ class KnowledgeBaseErasureGrantTest {
         grantRefuses();
         service.eraseContent(KB, personal());
 
-        // The document is kept after an erasure, so somebody may give it new content:
-        // the owed removal deletes by the knowledge base's tag and would take it too.
+        // For a writer accepted before the erasure: a new one is refused earlier,
+        // because the knowledge base has no owner any more.
         var refused = assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireCompatibleBeforeEmbedding(KB, reused));
-        assertTrue(refused.getMessage().contains("administrator") && refused.getMessage().contains("allowedAgents"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
         assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireNoRemovalOwed(KB));
         guard.requireNoRemovalOwed("0000000000000000000000ff");
         // Asked again before a write: the removal may have become owed meanwhile.
         assertThrows(VectorSpaceGuard.RemovalOwedException.class, () -> guard.requireCompatibleForWrite(KB, reused));
 
+    }
+
+    @Test
+    @DisplayName("what is owed is linked to the person by a token until it is removed, and a record without the link still works")
+    void owedRemovalIsLinkedToThePerson() {
+        var pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(inv -> "token-of-" + inv.getArgument(0).hashCode());
+        service.usePseudonymizer(pseudonymizer);
+        grantRefuses();
+        service.eraseContent(KB, personal());
+        assertEquals(List.of(), service.knowledgeBasesOwedTo("alice"), "recorded without a link");
+        assertEquals(List.of(KB), service.knowledgeBasesOwedARemoval());
+
+        service.linkOwedRemovalsTo(KB, "alice");
+        service.retryAllPendingCleanups();
+        assertEquals(List.of(KB), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(List.of(), service.knowledgeBasesOwedTo("bob"));
+        verify(pseudonymizer, atLeastOnce()).stableTokenFor("alice");
+        assertEquals(List.of(), stateStore.knowledgeBasesOwedToErasure("alice"), "the record does not hold the user id");
+
         grantAllows();
         service.retryAllPendingCleanups();
-        guard.requireNoRemovalOwed(KB);
+        assertEquals(List.of(), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    @Test
+    @DisplayName("without the token nothing is linked and nothing is said to be owed to nobody: both fail")
+    void linkingNeedsTheToken() {
+        assertThrows(IllegalStateException.class, () -> service.linkOwedRemovalsTo(KB, "alice"));
+        assertThrows(IllegalStateException.class, () -> service.knowledgeBasesOwedTo("alice"));
     }
 
     @Test

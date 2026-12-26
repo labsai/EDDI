@@ -314,6 +314,20 @@ class EmbeddingFactoriesTargetPolicyTest {
         }
 
         @Test
+        @DisplayName("several ports of one host are judged by one lookup, whose answer is the one returned")
+        void severalPortsOneLookup() throws Exception {
+            var lookups = new AtomicInteger();
+            UrlValidationUtils.HostResolver rotating = host -> new InetAddress[]{
+                    InetAddress.getByAddress(host, new byte[]{93, (byte) 184, (byte) 216, (byte) lookups.incrementAndGet()})};
+            var factory = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, rotating));
+
+            var addresses = factory.resolveCheckedMongoHost("db.example.com", List.of(27017, 27018));
+
+            assertEquals(1, lookups.get());
+            assertEquals(List.of("93.184.216.1"), addresses.stream().map(InetAddress::getHostAddress).toList());
+        }
+
+        @Test
         @DisplayName("the driver announces a server's port before it asks for the host's address")
         void driverAnnouncesThePortFirst() throws Exception {
             var factory = new EmbeddingStoreFactory(gvr, sr, new OutboundTargetPolicy(true, null, INTERNAL, Set.of("db.internal:27018")));

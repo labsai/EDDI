@@ -1916,8 +1916,9 @@ your tool schemas do not cover it, not as a routine first step:
   conversation, and the sweep never revives one; ending or cancelling it
   withdraws the next turn, recovered or not. Docs "long-jobs".
 - Slack without platformConfig.teamId needs a valid bot token (docs
-  "slack-integration"); a knowledge-base delete can warn VECTORS_LEFT_BEHIND,
-  and an ingestion answer 409 REMOVAL_OWED until that is settled (docs "rag").
+  "slack-integration"); a knowledge-base delete can warn VECTORS_LEFT_BEHIND
+  (docs "rag"). An erased personal knowledge base refuses every save, upload
+  and run for good (403, or REMOVAL_OWED): create a new one.
 - Channel integrations: channelType "slack", "webhook", "email", "teams" or "discord" (docs "discord"). A webhook
   integration lets an external system (GitHub, Stripe, monitoring) start agent
   or group turns by POSTing signed events — CloudEvents 1.0 or plain JSON — to

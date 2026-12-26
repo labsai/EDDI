@@ -659,6 +659,20 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 .toList();
     }
 
+    /** Cleanup key to the token of the erasure that owes it. */
+    private final Map<String, String> erasureTokens = new HashMap<>();
+
+    @Override
+    public synchronized void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken) {
+        pendingCleanups(ragConfigId).forEach(cleanup -> erasureTokens.put(cleanup.cleanupKey(), erasureToken));
+    }
+
+    @Override
+    public synchronized List<String> knowledgeBasesOwedToErasure(String erasureToken) {
+        return pendingCleanups.values().stream().filter(cleanup -> erasureToken.equals(erasureTokens.get(cleanup.cleanupKey())))
+                .map(PendingCleanup::ragConfigId).distinct().toList();
+    }
+
     /**
      * As both backends sort: never attempted first, then least recently attempted.
      */
@@ -714,6 +728,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         PendingCleanup existing = pendingCleanups.get(cleanupKey);
         if (existing != null && Objects.equals(existing.recordId(), recordId)) {
             pendingCleanups.remove(cleanupKey);
+            erasureTokens.remove(cleanupKey);
         }
     }
 

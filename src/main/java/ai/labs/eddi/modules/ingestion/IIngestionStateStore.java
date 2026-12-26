@@ -932,6 +932,25 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     List<String> knowledgeBasesOwedWholeRemoval();
 
+    /**
+     * Links every cleanup on record for {@code ragConfigId} to the erasure of one
+     * person, so that a repeated erasure still finds what it owes once the
+     * knowledge base names nobody. The link lives on the record: it is gone when
+     * the record is cleared, and recording the cleanup again under its key keeps
+     * it.
+     *
+     * @param erasureToken
+     *            the person's keyed one-way token, never their id
+     */
+    void linkPendingCleanupsToErasure(String ragConfigId, String erasureToken);
+
+    /**
+     * The ids of the knowledge bases with a cleanup linked to {@code erasureToken}
+     * ({@link #linkPendingCleanupsToErasure}), each once and in no particular
+     * order. A cleanup recorded without a link is not found here.
+     */
+    List<String> knowledgeBasesOwedToErasure(String erasureToken);
+
     /** The owed cleanup recorded under this key, if there is one. */
     Optional<PendingCleanup> pendingCleanup(String cleanupKey);
 

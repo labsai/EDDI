@@ -23,6 +23,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -68,6 +69,21 @@ class PersonalKnowledgeBaseEndpointsTest {
                 () -> rest.deleteDocument(KB, 1, "notes.txt"),
                 () -> rest.ingestDocument(KB, 1, null, "notes.txt", false, "text"))) {
             assertThrows(ForbiddenException.class, call);
+        }
+        verifyNoInteractions(documents, sources, inspector);
+    }
+
+    @Test
+    @DisplayName("an erased knowledge base takes no document and runs no source, and the answer says to create a new one")
+    void erasedTakesNothing() {
+        when(configs.readRag(eq(KB), anyInt())).thenAnswer(invocation -> PersonalKnowledgeBases.ownedBy(null));
+
+        for (Executable call : List.<Executable>of(
+                () -> rest.ingestDocument(KB, 1, null, "notes.txt", false, "text"),
+                () -> rest.runSource(KB, SOURCE, 1),
+                () -> rest.previewSource(KB, SOURCE, 1))) {
+            var refused = assertThrows(ForbiddenException.class, call);
+            assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
         }
         verifyNoInteractions(documents, sources, inspector);
     }

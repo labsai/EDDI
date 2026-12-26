@@ -2463,15 +2463,18 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         Set<String> agentIds;
         try {
             agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
-                    connector -> !Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
-                            || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
-                            || (workspaceIsNew && servesTheWorkspaceOf(connector, config, mine)));
+                    // Edit access first: an agent the caller may edit is not compared, so its
+                    // connector's token is not sent to Slack and cannot fail the save.
+                    (agentId, connector) -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)
+                            && (!Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
+                                    || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
+                                    || (workspaceIsNew && servesTheWorkspaceOf(connector, config, mine))));
         } catch (IllegalStateException e) {
             LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
             throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "
                     + "platformConfig.botToken or platformConfig.signingSecret reference. Please retry.");
         }
-        if (agentIds.stream().anyMatch(agentId -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT))) {
+        if (!agentIds.isEmpty()) {
             channelTypes.recordRejected("slack", "workspace_not_yours");
             throw new BadRequestException("The legacy channel connector of a deployed agent you may not edit already uses this "
                     + "platformConfig.botToken or platformConfig.signingSecret reference, or serves the same Slack workspace. Ask the "

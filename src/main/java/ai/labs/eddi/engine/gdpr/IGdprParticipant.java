@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -54,6 +55,26 @@ public interface IGdprParticipant {
     }
 
     /**
+     * Thrown by {@link #eraseReporting} when the step failed for part of the data:
+     * the step is reported as failed like after any other exception, and what the
+     * rest of it left {@link Erased#outstanding() outstanding} is reported too.
+     */
+    class PartlyErasedException extends IllegalStateException {
+
+        private final transient List<String> outstanding;
+
+        public PartlyErasedException(String message, Collection<String> outstanding, Throwable cause) {
+            super(message, cause);
+            this.outstanding = List.copyOf(outstanding);
+        }
+
+        /** As {@link Erased#outstanding()}. */
+        public List<String> outstanding() {
+            return outstanding == null ? List.of() : outstanding;
+        }
+    }
+
+    /**
      * {@link #erase}, and what of this very erasure is still owed. A non-empty
      * {@link Erased#outstanding()} makes the erasure incomplete
      * ({@link GdprDeletionResult#complete()}) without failing the step, so the rest
@@ -61,7 +82,8 @@ public interface IGdprParticipant {
      * can leave something owed overrides it.
      *
      * @throws Exception
-     *             as {@link #erase}
+     *             as {@link #erase}; a {@link PartlyErasedException} when something
+     *             is outstanding as well
      */
     default Erased eraseReporting(String userId) throws Exception {
         return new Erased(erase(userId), List.of());

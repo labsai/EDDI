@@ -852,6 +852,11 @@ class ChannelTargetRouterRefreshTest {
             assertEquals("locked-target", result.target().getName());
             assertEquals("xoxb-leg", result.legacyBotToken());
             assertEquals("sign-leg", result.legacySigningSecret());
+
+            // What the adoption of an older thread mapping goes by, in a channel only a
+            // legacy connector serves.
+            assertTrue(router.isChannelOwned("slack", CHANNEL_ID));
+            assertEquals("legacy:" + CHANNEL_ID, router.signerKeyOf(router.threadRoute("slack", CHANNEL_ID, target)));
         }
 
         @Test
@@ -1279,7 +1284,7 @@ class ChannelTargetRouterRefreshTest {
             when(agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production)).thenThrow(new RuntimeException("down"));
 
             assertThrows(IllegalStateException.class, () -> router.isServedByLegacyConnector("slack", "C0ANY"));
-            assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector(settings -> true));
+            assertThrows(IllegalStateException.class, () -> router.agentsWithLegacySlackConnector((agentId, settings) -> true));
         }
 
         @Test
@@ -1288,8 +1293,9 @@ class ChannelTargetRouterRefreshTest {
             setupLegacyAgent("aabbccddeeff112233445501", "C0ONE", "${vault:bot}", "${vault:sign}", null);
 
             assertEquals(Set.of("aabbccddeeff112233445501"),
-                    router.agentsWithLegacySlackConnector(settings -> "${vault:sign}".equals(settings.get("signingSecret"))));
-            assertEquals(Set.of(), router.agentsWithLegacySlackConnector(settings -> "other".equals(settings.get("signingSecret"))));
+                    router.agentsWithLegacySlackConnector((agentId, settings) -> "aabbccddeeff112233445501".equals(agentId)
+                            && "${vault:sign}".equals(settings.get("signingSecret"))));
+            assertEquals(Set.of(), router.agentsWithLegacySlackConnector((agentId, settings) -> "other".equals(settings.get("signingSecret"))));
         }
     }
 }

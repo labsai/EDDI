@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.org.OrgPropagation;
@@ -1893,6 +1894,46 @@ public class RagSourceIngestionService {
         return stateStore.knowledgeBasesOwedWholeRemoval().stream().sorted().toList();
     }
 
+    /**
+     * Derives the token an owed removal is linked to an erased person by. Set by
+     * the container; without it nothing can be linked or looked up, and both fail.
+     */
+    private GdprPseudonymizer pseudonymizer;
+
+    @Inject
+    void usePseudonymizer(GdprPseudonymizer gdprPseudonymizer) {
+        this.pseudonymizer = gdprPseudonymizer;
+    }
+
+    private String erasureTokenOf(String userId) {
+        if (pseudonymizer == null) {
+            throw new IllegalStateException("No GDPR pseudonymizer: owed removals cannot be linked to an erasure");
+        }
+        return pseudonymizer.stableTokenFor(userId);
+    }
+
+    /**
+     * Links what {@code ragConfigId} still owes to {@code userId}, whose personal
+     * knowledge base it was, by a keyed token. Called before the knowledge base
+     * stops naming them, so a (repeated) erasure can still say what is left. The
+     * link goes with the owed removal.
+     *
+     * @throws RuntimeException
+     *             when it could not be stored; the caller must not finish then
+     */
+    public void linkOwedRemovalsTo(String ragConfigId, String userId) {
+        stateStore.linkPendingCleanupsToErasure(ragConfigId, erasureTokenOf(userId));
+    }
+
+    /**
+     * The knowledge bases that were {@code userId}'s and still owe a removal
+     * ({@link #linkOwedRemovalsTo}). Ids only. A removal recorded before the link
+     * existed is not among them; {@link #knowledgeBasesOwedARemoval} has it.
+     */
+    public List<String> knowledgeBasesOwedTo(String userId) {
+        return stateStore.knowledgeBasesOwedToErasure(erasureTokenOf(userId)).stream().sorted().toList();
+    }
+
     /** See {@link PendingCleanup#WHOLE_KNOWLEDGE_BASE}. */
     static final String WHOLE_KNOWLEDGE_BASE = PendingCleanup.WHOLE_KNOWLEDGE_BASE;
 
@@ -1957,12 +1998,12 @@ public class RagSourceIngestionService {
     /**
      * Settles a removal owed for a knowledge base as a whole: every vector that
      * carries its tag, at the destination the record is pinned to, once the grant
-     * allows it. While the record is there nothing is ingested into that knowledge
-     * base again ({@code VectorSpaceGuard#requireNoRemovalOwed}); once it is
-     * cleared, the same knowledge base may be filled again. So the removal runs
-     * under a claim of its own, one per knowledge base, and only while the record
-     * is still there when read under that claim: a retry that listed it before
-     * another one settled it removes nothing.
+     * allows it. Only personal knowledge bases have such a record, and only once
+     * they are deleted for good or erased: nobody owns one then, so nobody may give
+     * it new settings or content ({@code KnowledgeBaseOwnerGuard#requireOwner}),
+     * and a late removal has nothing newer to meet. The removal still runs under a
+     * claim of its own, one per knowledge base, and only while the record is there
+     * when read under that claim.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();

@@ -2245,6 +2245,21 @@ class GdprComplianceServiceTest {
         }
 
         @Test
+        @DisplayName("a participant that fails for one part and owes another is reported for both")
+        void partlyErasedIsFailedAndOutstanding() throws Exception {
+            var knowledgeBases = participant("personalKnowledgeBases", 1, null);
+            doThrow(new IGdprParticipant.PartlyErasedException("kb-2 failed", List.of("vectors of knowledge base kb-1"), null))
+                    .when(knowledgeBases).eraseReporting("alice");
+            register(knowledgeBases);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertFalse(result.complete());
+            assertEquals(List.of("personalKnowledgeBases: vectors of knowledge base kb-1"), result.outstanding());
+            assertTrue(result.failedSteps().contains("personalKnowledgeBases"), result.failedSteps().toString());
+        }
+
+        @Test
         @DisplayName("a failing participant makes the erasure incomplete instead of being skipped quietly")
         void failingParticipantIsReported() throws Exception {
             var broken = participant("workspaceNotifications", 0, null);

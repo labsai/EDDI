@@ -2266,10 +2266,16 @@ public class SlackEventHandler {
         for (String olderUserId : olderUserIds(user.slackUserId())) {
             UserConversation older = userConversationStore.readUserConversation(intent, olderUserId);
             if (older != null && older.getConversationId() != null && mayAdoptOlderMapping(older, intent, route)) {
+                EndedConversation ended = endedConversation(older.getConversationId());
                 String conversationId = rekeyLegacyMapping(older, eddiUserId);
                 if (addressed && isSilentObserver(older)) {
                     // The mark moved with the mapping; the bot takes part from here on.
                     confirmParticipation(intent, eddiUserId);
+                }
+                if (ended != null) {
+                    // As under the current id: a conversation that ended or is gone takes no
+                    // further turn, so the message gets a fresh one.
+                    return replaceEndedThreadConversation(agentId, user, intent, conversationId, ended.endReason(), route, addressed);
                 }
                 return ThreadConversation.existing(conversationId);
             }
@@ -2413,12 +2419,17 @@ public class SlackEventHandler {
     /**
      * Whether a mapping stored under an older form of the user's id — the raw id,
      * or the id without a workspace — shows that the bot takes part in the thread.
-     * Asked for a channel that has an owner only (its caller walks that owner's
-     * targets), which is also where such a mapping may be adopted.
+     * Only a mapping {@link #mayAdoptOlderMapping} would hand to the turn counts:
+     * another app's would let a reply through that then starts a conversation in a
+     * thread this app never joined.
+     *
+     * @param route
+     *            the route the reply takes once its thread is locked
      */
-    private boolean olderMappingParticipates(String intent, String slackUserId) throws IResourceStore.ResourceStoreException {
+    private boolean olderMappingParticipates(String intent, String slackUserId, ResolvedTarget route) throws IResourceStore.ResourceStoreException {
         for (String olderUserId : olderUserIds(slackUserId)) {
-            if (countsAsLegacyParticipation(userConversationStore.readUserConversation(intent, olderUserId))) {
+            UserConversation older = userConversationStore.readUserConversation(intent, olderUserId);
+            if (countsAsLegacyParticipation(older) && mayAdoptOlderMapping(older, intent, route)) {
                 return true;
             }
         }
@@ -3022,7 +3033,7 @@ public class SlackEventHandler {
                     // creates it before its turn runs, so it proves nothing until
                     // Slack accepted an answer or somebody mentioned the bot.
                     if (countsAsParticipation(userConversationStore.readUserConversation(intent, eddiUserId))
-                            || olderMappingParticipates(intent, slackUserId)) {
+                            || olderMappingParticipates(intent, slackUserId, channelTargetRouter.threadRoute("slack", channelId, target))) {
                         channelTargetRouter.lockThreadTarget("slack", channelId, parentTs, target);
                         return Participation.WITHOUT_LOCK;
                     }

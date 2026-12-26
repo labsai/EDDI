@@ -59,6 +59,28 @@ public final class KnowledgeBaseAudience {
         return config != null && userId != null && !userId.isBlank() && beingErased(userId).equals(config.getOwner());
     }
 
+    /**
+     * The person an {@link #OWNER} knowledge base belongs to, also while their
+     * erasure is under way; {@code null} when it names nobody.
+     */
+    public static String personOf(RagConfiguration config) {
+        if (!isOwnerOnly(config) || config.getOwner() == null || config.getOwner().isBlank()) {
+            return null;
+        }
+        String owner = config.getOwner();
+        return owner.startsWith(BEING_ERASED_PREFIX) ? owner.substring(BEING_ERASED_PREFIX.length()) : owner;
+    }
+
+    /**
+     * Whether nobody can own this {@link #OWNER} knowledge base any more: its owner
+     * was erased (or is being erased), or it was copied without a signed-in user.
+     * It is never used again.
+     */
+    public static boolean isOrphaned(RagConfiguration config) {
+        return isOwnerOnly(config)
+                && (config.getOwner() == null || config.getOwner().isBlank() || config.getOwner().startsWith(BEING_ERASED_PREFIX));
+    }
+
     /** Whether a source reads the knowledge base owner's own account. */
     public static boolean readsPersonalAccount(IngestionSource source) {
         return source != null && IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.typeOrDefault())

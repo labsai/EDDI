@@ -1372,6 +1372,12 @@ public class RestRagStore implements IRestRagStore {
                     leftBehind.add(leftInStore(id, newest));
                 }
             } else if (sourceIngestionService.eraseContent(id, newest) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
+                String person = KnowledgeBaseAudience.personOf(newest);
+                if (person != null) {
+                    // The knowledge base is about to go; an erasure of its owner must still
+                    // find what is owed.
+                    sourceIngestionService.linkOwedRemovalsTo(id, person);
+                }
                 leftBehind.add(owedUntilGranted(id, newest));
             }
         } catch (RuntimeException e) {

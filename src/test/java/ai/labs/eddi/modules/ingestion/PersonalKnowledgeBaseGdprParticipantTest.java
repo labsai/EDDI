@@ -92,6 +92,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void refusedGrantFinishesAndIsListed() throws Exception {
         when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(ALICES));
 
         var erased = participant.eraseReporting("alice");
 
@@ -100,11 +101,51 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         assertTrue(erased.outstanding().get(0).contains(ALICES) && erased.outstanding().get(0).contains("allowedAgents"),
                 erased.outstanding().get(0));
         assertFalse(erased.outstanding().get(0).contains("alice"), "no person in it");
-        verify(store).blankForErasure(ALICES);
+        var order = inOrder(sources, store);
+        order.verify(sources).linkOwedRemovalsTo(ALICES, "alice");
+        order.verify(store).blankForErasure(ALICES);
         List<String> review = participant.reviewItems("alice");
         assertEquals(1, review.size());
         assertTrue(review.get(0).contains(ALICES) && review.get(0).contains("allowedAgents"), review.get(0));
         assertFalse(review.get(0).contains("alice"), "no person in a review item");
+    }
+
+    @Test
+    @DisplayName("a repeated erasure, which finds no knowledge base any more, names the vectors until they are gone")
+    void repeatedErasureNamesWhatIsOwed() throws Exception {
+        when(store.readNewestIncludingDeleted(ALICES)).thenReturn(PersonalKnowledgeBases.ownedBy(null));
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(ALICES));
+
+        var repeated = participant.eraseReporting("alice");
+
+        assertEquals(0, repeated.removed());
+        assertEquals(1, repeated.outstanding().size());
+        assertTrue(repeated.outstanding().get(0).contains(ALICES), repeated.outstanding().get(0));
+
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of());
+        assertEquals(new IGdprParticipant.Erased(0, List.of()), participant.eraseReporting("alice"));
+    }
+
+    @Test
+    @DisplayName("while what is owed cannot be linked to the person, the knowledge base keeps them and the erasure is to be repeated")
+    void unlinkedDebtKeepsTheOwner() throws Exception {
+        when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
+        doThrow(new IllegalStateException("database down")).when(sources).linkOwedRemovalsTo(ALICES, "alice");
+
+        assertThrows(IllegalStateException.class, () -> participant.eraseReporting("alice"));
+        verify(store, never()).blankForErasure(anyString());
+    }
+
+    @Test
+    @DisplayName("a failed knowledge base does not hide what an earlier erasure still owes")
+    void failureKeepsWhatIsOutstanding() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(sources).eraseContent(anyString(), any());
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(List.of(BOBS));
+
+        var failed = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice"));
+
+        assertEquals(1, failed.outstanding().size());
+        assertTrue(failed.outstanding().get(0).contains(BOBS), failed.outstanding().get(0));
     }
 
     @Test
