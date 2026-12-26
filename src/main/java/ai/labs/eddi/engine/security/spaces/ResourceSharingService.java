@@ -296,8 +296,7 @@ public class ResourceSharingService {
     public ShareResult share(String resourceId, String subject, AccessLevel level, boolean cascade, boolean dryRun) {
         // Re-sharing changes who can reach the resource, which is an owner's decision
         // — EDIT deliberately does not carry it. See AccessLevel.
-        requireShareable(resourceId);
-        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
+        requireMayShare(resourceId);
 
         String grantedBy = accessGuard.currentPrincipal();
         List<ShareTarget> updated = new ArrayList<>();
@@ -408,6 +407,33 @@ public class ResourceSharingService {
     }
 
     /**
+     * Refuses a caller who may not change who can reach {@code resourceId}. What
+     * {@link #share} checks first, on its own, for a caller that has work to do
+     * before it: turning what was typed into a subject can name other accounts, and
+     * that is said only to somebody who may share this resource.
+     *
+     * @throws NotFoundException
+     *             when the id is not a shareable resource
+     * @throws ForbiddenException
+     *             when the caller may not manage its sharing
+     */
+    public void requireMayShare(String resourceId) {
+        requireShareable(resourceId);
+        accessGuard.requireMayManageSharing(resourceId, RESOURCE_TYPE);
+    }
+
+    /**
+     * Refuses a caller who may not transfer the ownership of {@code resourceId}; as
+     * {@link #requireMayShare}, for {@link #transferOwnership}.
+     */
+    public void requireMayTransferOwnership(String resourceId) {
+        if (!accessGuard.isAdmin()) {
+            throw new ForbiddenException("Only an administrator may transfer ownership");
+        }
+        requireShareable(resourceId);
+    }
+
+    /**
      * Transfers ownership. Administrators only — the point of this operation is to
      * recover a resource whose owner has left, which by definition cannot require
      * that owner's cooperation.
@@ -421,10 +447,7 @@ public class ResourceSharingService {
      * writes nothing.
      */
     public ShareResult transferOwnership(String resourceId, String newOwnerId, String newSpaceId, boolean cascade, boolean dryRun) {
-        if (!accessGuard.isAdmin()) {
-            throw new ForbiddenException("Only an administrator may transfer ownership");
-        }
-        requireShareable(resourceId);
+        requireMayTransferOwnership(resourceId);
         // Validated here rather than only at the REST edge, because this is a public
         // bean any in-process caller can reach. A blank owner combined with cascade
         // would make the agent and its entire config graph unowned — which under the

@@ -461,13 +461,20 @@ public class UserDirectory {
         if (verified.isEmpty() || named.keySet().equals(verified.keySet())) {
             throw ambiguous(address, List.copyOf(everyone.values()));
         }
+        List<String> onlyNamed = named.keySet().stream().filter(principal -> !verified.containsKey(principal)).toList();
+        if (onlyNamed.isEmpty()) {
+            // Several accounts hold it as their verified address, and nobody merely
+            // uses it as a name: there is no "the other one" to speak of.
+            throw new BadRequestException("'" + address + "' is the verified email address of more than one account, so nothing was "
+                    + "shared. Say which one you mean: "
+                    + String.join(" or ", verified.keySet().stream().limit(5).map(principal -> "user:" + principal).toList()) + ".");
+        }
         // Different people on the two sides. Guessing would hand the share to
         // whoever picked the address as a name.
         List<String> choices = new ArrayList<>();
         verified.keySet().stream().limit(3).forEach(principal -> choices.add("user:" + principal + " (verified email address)"));
-        named.keySet().stream().filter(principal -> !verified.containsKey(principal)).limit(3)
-                .forEach(principal -> choices.add("user:" + principal + " (uses it as a sign-in name)"));
-        throw new BadRequestException("'" + address + "' is the verified email address of one person and the sign-in name of another, so "
+        onlyNamed.stream().limit(3).forEach(principal -> choices.add("user:" + principal + " (uses it as a sign-in name)"));
+        throw new BadRequestException("'" + address + "' is a verified email address and also the sign-in name of a different account, so "
                 + "nothing was shared. Say which one you mean: " + String.join(" or ", choices) + ".");
     }
 

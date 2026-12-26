@@ -305,6 +305,21 @@ class UserDirectoryTest {
         }
 
         @Test
+        @DisplayName("an address two accounts hold as their verified email is refused without calling either a sign-in name")
+        void addressVerifiedForTwoAccountsIsRefusedNeutrally() {
+            when(store.find(anyString())).thenReturn(Optional.empty());
+            when(store.findByUsername("team@example.com")).thenReturn(List.of());
+            when(store.findByVerifiedEmail("team@example.com")).thenReturn(
+                    List.of(user("a1", "anna", "team@example.com", true, "Anna"), user("b2", "ben", "team@example.com", true, "Ben")));
+
+            var refusal = assertThrows(BadRequestException.class, () -> directory.resolveSubject("team@example.com", ALICE, false));
+
+            assertTrue(refusal.getMessage().contains("user:a1") && refusal.getMessage().contains("user:b2"), refusal.getMessage());
+            assertTrue(refusal.getMessage().contains("more than one account"), refusal.getMessage());
+            assertFalse(refusal.getMessage().contains("sign-in name"), refusal.getMessage());
+        }
+
+        @Test
         @DisplayName("an address that is one person's principal and another's verified email is refused as well")
         void addressClaimedAsPrincipalIsRefused() {
             when(store.find("carol@example.com")).thenReturn(Optional.of(user("carol@example.com", "x", null, false, "Not Carol")));

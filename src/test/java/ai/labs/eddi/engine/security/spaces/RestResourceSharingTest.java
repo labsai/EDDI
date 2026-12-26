@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.security.spaces.notifications.WorkspaceNotifications;
 import ai.labs.eddi.engine.security.spaces.rest.RestResourceSharing;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,10 +29,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -305,6 +309,53 @@ class RestResourceSharingTest {
             sut.transferOwnership(RESOURCE_ID, "  bob@example.com  ", null, true);
 
             verify(service).transferOwnership(eq(RESOURCE_ID), eq("bob@example.com"), any(), anyBoolean(), anyBoolean());
+        }
+    }
+
+    @Nested
+    @DisplayName("authority before the directory")
+    class AuthorityFirst {
+
+        private UserDirectory asked;
+
+        @BeforeEach
+        void aDirectoryThatWouldAnswer() {
+            asked = mock(UserDirectory.class);
+            sut = new RestResourceSharing(service, asked, guard);
+        }
+
+        @Test
+        @DisplayName("a caller who may not share the resource is refused before the directory is asked who an address belongs to")
+        void shareChecksAuthorityBeforeResolving() {
+            doThrow(new ForbiddenException("not yours")).when(service).requireMayShare(RESOURCE_ID);
+
+            assertThrows(ForbiddenException.class, () -> sut.share(RESOURCE_ID, "carol@example.com", "USE", true, false));
+
+            verifyNoInteractions(asked);
+        }
+
+        @Test
+        @DisplayName("a caller who may not transfer ownership is refused before the directory is asked either")
+        void transferChecksAuthorityBeforeResolving() {
+            doThrow(new ForbiddenException("administrators only")).when(service).requireMayTransferOwnership(RESOURCE_ID);
+
+            assertThrows(ForbiddenException.class, () -> sut.transferOwnership(RESOURCE_ID, "carol@example.com", null, true, false));
+
+            verifyNoInteractions(asked);
+        }
+
+        @Test
+        @DisplayName("somebody who may share still gets the directory's answer, refusal and its choices included")
+        void anAuthorisedCallerStillGetsTheHelpfulRefusal() {
+            when(asked.resolveSubject(eq("carol@example.com"), any(), anyBoolean()))
+                    .thenThrow(new BadRequestException("Say which one you mean: user:carol or user:9c1d."));
+
+            var refusal = assertThrows(BadRequestException.class, () -> sut.share(RESOURCE_ID, "carol@example.com", "USE", true, false));
+
+            assertTrue(refusal.getMessage().contains("user:carol"));
+            var order = inOrder(service, asked);
+            order.verify(service).requireMayShare(RESOURCE_ID);
+            order.verify(asked).resolveSubject(eq("carol@example.com"), any(), anyBoolean());
         }
     }
 
