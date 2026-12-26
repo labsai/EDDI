@@ -415,16 +415,43 @@ names every `{...}` expression found inside a string literal of the body.
 #### Exception: arguments the model supplies as an LLM tool
 
 When the call is executed **as an LLM tool**, a value the *model* supplies can
-no longer change the structure of the JSON body (`escapeToolArguments`, default
-`true`; applies to the JSON `contentType`s `application/json`, `text/json` and
-any `+json` suffix, with or without parameters such as `; charset=utf-8`):
+no longer change the structure of the request body (`escapeToolArguments`,
+default `true`). What is done depends on the `contentType` (or a literal
+`Content-Type` header, which wins on the wire):
+
+| Body | What happens to an argument |
+| --- | --- |
+| JSON: `application/json`, `text/json`, any `+json` | JSON-escaped and checked, as described below |
+| Form: `application/x-www-form-urlencoded` | Percent-encoded. `Tom & Jerry` or `50% off` reaches the receiver as exactly that text. Do not ask the model to encode values itself; they would be encoded twice |
+| XML: `application/xml`, `text/xml`, any `+xml` | Written with XML entities, so text and quoted attribute values arrive unchanged. A control character XML cannot carry is refused |
+| `multipart/*` | Sent as it is. Refused when it contains the part delimiter or completes one with the text beside it, or a line break or quote in a value that a part's header lines print (any line break, or dashes that start a line, when the content type names no `boundary` or a templated one). With `filename="{file.name}"` only `name` is held to the header rule; `{file.content}` below it may have both. A header read that is not a plain path (`{file.get('name')}`) holds the whole argument to it; deploying the agent logs a warning. Where the parts of an `{#if}`, `{#when}` or loop end differently, the stricter place counts. References are handled after this check: a `${vars:…}` in the text is still replaced by the variable's value, and a call is refused when a value brings in a credential reference the template does not have |
+| Anything else (`text/plain`, `application/x-ndjson`, …) | Sent as it is; deploying the agent logs a warning naming the argument |
+
+A body that is a single `{variable}` is the model's own document and is not
+touched. In an XML body, an argument used as an element or attribute name, in
+an unquoted position, inside CDATA or inside a comment is not covered: put it
+in an element's text or a quoted attribute. CDATA does not decode entities, so
+`Tom & Jerry` would arrive there as `Tom &amp; Jerry`; deploying the agent logs a
+warning. In a form or XML body a template
+that compares, cuts or base64-encodes an argument (`{#if q == 'a b'}`) sees the
+encoded text; `{json:serialize(q)}`, also of a field, a loop variable or a
+`{#let}`, is the JSON of the original value, encoded as a whole. Set `escapeToolArguments: false` on a call that needs the
+raw text.
+Deploying the agent logs a warning naming each such expression, and each argument
+that stands where a form body expects a field name (`a=b&{extra}`), because it no
+longer adds fields of its own.
+
+For a JSON body in detail:
 
 - **Inside a string literal** the value is JSON-escaped, however the template
   reads it: `"{name}"`, `"{user.name}"`, `"{data:name}"`, an alias such as
   `{#let v=name}{v}`, `{#each tags}"{it}"…{/each}` or `{#for t in tags}`, a
   `forEach` item of an array argument, a map key, or the text of a whole map or
   list (`"{meta}"` prints the map as its own JSON, escaped). `x","role":"admin`
-  stays the content of that one string.
+  stays the content of that one string. When the string itself holds a JSON
+  document the template wrote (`"payload": "{\"q\":\"{name}\"}"`), that inner
+  document is compared too: a value with a quote, backslash or line break, which
+  would break or extend it, is refused. Send such text in a field of its own.
 - **A plain `{name}` outside a string** (`"count": {count}`,
   `"filter": {filter}`) is written as the argument's JSON. With an
   `argumentSchema` it is the value exactly as the schema check validated it —
@@ -735,7 +762,7 @@ You can use _**`{memory.current.httpCalls.<responseObjectName>}`**_ to access yo
 | httpCall.description                                                        | (`String`) what the call does, in natural language — shown to an LLM when the call is offered as a tool.                                                                                                                       |
 | httpCall.parameters                                                         | (`Map<String, String>`) parameter name → description, for an LLM calling the call as a tool.                                                                                                                                    |
 | httpCall.argumentSchema                                                     | (`Object`, unset by default) JSON Schema of the tool arguments: one object whose `properties` are the tool parameters. When set, the tool's parameters are **typed** from it and a call that violates it is refused **before the approval gate** — see [Argument schema](#argument-schema-for-llm-tools). Unset keeps string parameters and no validation; tool arguments are still escaped in a JSON body unless `escapeToolArguments` is `false`. Generated by the OpenAPI tool builder. |
-| httpCall.escapeToolArguments                                                | (`Boolean`, default `true`) values the model supplies as tool arguments cannot change the structure of a JSON body, and a header carrying a control character is refused (see [Exception: arguments the model supplies as an LLM tool](#exception-arguments-the-model-supplies-as-an-llm-tool)); `false` restores raw substitution. |
+| httpCall.escapeToolArguments                                                | (`Boolean`, default `true`) values the model supplies as tool arguments cannot change the structure of a JSON, form or XML body, and a header carrying a control character is refused (see [Exception: arguments the model supplies as an LLM tool](#exception-arguments-the-model-supplies-as-an-llm-tool)); `false` restores raw substitution. |
 | httpCall.unknownFields                                                      | (`String`, default `reject` when a schema is set) what happens to an argument field the schema does not declare: `reject` refuses the call, `drop` removes the field before the request is built, `allow` passes it through. An explicit `additionalProperties: true` keeps the field under every mode; an explicit `false` is refused under `reject` and `allow`, and under `drop` the field is removed (so it is never sent). Any other value is refused at save time. |
 | httpCall.actions                                                            | (`List<String>`) the behavior-rule actions that trigger this call (`"*"` matches any action).                                                                                                                                   |
 | httpCall.timeoutInMillis                                                    | (`Integer`) request timeout for this call; unset falls back to `eddi.httpcalls.default-timeout-millis` (30 s).                                                                                                                  |

@@ -466,6 +466,7 @@ characters.
 | A2A `apiKey` | ✅ Resolved per call (same discovery rule) |
 | Mail login — the system mailer (`eddi.mail.smtp.connection`) and an [email channel](email-integration.md)'s mailbox | ✅ A `BASIC` connection logs in with username and password; an OAuth connection supplies a bare access token for XOAUTH2. `CALLER_SUPPLIED`, and `PER_USER` for a mailbox, are refused (`UNSUPPORTED_PLACEMENT`). A `MAILBOX` connection logs in **only** an email channel's mailbox, with that mailbox's own grant |
 | Anything else with a `MAILBOX` connection — httpcall headers, MCP, A2A, discovery, ingestion, the system mailer | ❌ Refused (`UNSUPPORTED_PLACEMENT`) before any token is fetched |
+| httpcall header, but the reference comes out of a **stored value** — a vault secret whose value is itself `${connection:…}` | ❌ Refused. Write the reference in the header itself, or put it in a `${vars:…}` variable. The chat user is asked to enter their own key; the log and the task error name the header and the reason |
 | httpcall path / query / body | ❌ Refused at build time |
 | LLM, embedding, vector-store parameters | ❌ Refused — see [Limitations](#limitations) |
 
@@ -842,8 +843,15 @@ author saved counts as soon as a configuration it runs names any connection,
 because a language-model step finds its tools across all of the agent's
 workflows. A turn that runs with the caller's credentials withheld — a member turn
 of a group nobody vouched for, an agent called by such an agent — uses no linked
-account either. `SERVICE` connections are not affected, and nothing is checked
-with `authorization.enabled=false`.
+account either. That is decided where the turn is started, also when nobody is
+signed in at that moment (a self-continuation, an approval somebody else decided,
+a group discussion somebody else resumed), and it stays with the work: the resume
+of such a turn after an approval, the continuations and check-backs it schedules,
+its replay from the dead letters, and a group discussion it starts or continues
+run without linked accounts too, even if the calling agent has been approved
+since. A turn the person starts afterwards is judged on its own. `SERVICE`
+connections are not affected, and nothing is checked with
+`authorization.enabled=false`.
 
 **Your own account in your own agent needs no approval.** A `PER_USER` call still
 goes through when the person whose account it uses is the person who saved this

@@ -13,6 +13,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
+import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
@@ -25,9 +26,14 @@ import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
+import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
+import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.model.embedding.EmbeddingModel;
+import dev.langchain4j.model.output.Response;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.filter.Filter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -37,6 +43,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +53,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,6 +61,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -355,6 +364,93 @@ class KnowledgeBaseErasureGrantTest {
         assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
     }
 
+    @Test
+    @DisplayName("what a single document's ingestion could not take back after the erasure is owed to the person, and the retry removes only that")
+    void lateDocumentIsOwedToThePerson() throws Exception {
+        tokens();
+        RagConfiguration heldByTheIngestion = personal();
+        heldByTheIngestion.setStoreType("in-memory");
+        var owner = new AtomicReference<>("alice");
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(ragStore.getCurrentResourceId(KB)).thenReturn(current);
+        when(ragStore.read(KB, 1)).thenAnswer(inv -> {
+            RagConfiguration now = personal();
+            now.setStoreType("in-memory");
+            now.setOwner(owner.get());
+            return now;
+        });
+        EmbeddingModel model = mock(EmbeddingModel.class);
+        when(model.embedAll(any())).thenAnswer(inv -> {
+            // Erased while the provider answers, and the answer to it is "complete".
+            assertEquals(Erasure.COMPLETE, service.eraseContent(KB, heldByTheIngestion));
+            owner.set(null);
+            return Response.from(List.of(Embedding.from(new float[]{0.1f})));
+        });
+        var models = mock(EmbeddingModelFactory.class);
+        when(models.getOrCreate(any(), any(), any())).thenReturn(model);
+        EmbeddingStore<TextSegment> vectors = mock(EmbeddingStore.class);
+        when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(vectors);
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(vectors);
+        doThrow(new IllegalStateException("connection refused")).when(vectors).removeAll(any(Filter.class));
+        var ingestion = new RagIngestionService(models, stores, new CacheFactory());
+        inject(ingestion, "ragStore", ragStore);
+        inject(ingestion, "owedRemovals", service);
+
+        String ingestionId = ingestion.ingest(KB, "Some text.", "notes.txt", heldByTheIngestion);
+        for (int i = 0; i < 400 && !ingestion.getStatus(KB, ingestionId).startsWith("failed"); i++) {
+            Thread.sleep(25);
+        }
+
+        verify(vectors).addAll(anyList(), anyList());
+        assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+        PendingCleanup owed = stateStore.pendingCleanups(KB).get(0);
+        assertEquals(ingestionId, owed.ingestionId());
+        assertFalse((owed.knowledgeBase() + owed.erasureToken()).contains("alice"), "the record names nobody");
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB).size(), "still failing: still owed");
+
+        doNothing().when(vectors).removeAll(any(Filter.class));
+        clearInvocations(stores, vectors);
+        service.retryAllPendingCleanups();
+
+        verify(vectors).removeAll(RagIngestionService.chunksOf(KB, ingestionId));
+        verify(stores, never()).removeKnowledgeBaseVectors(anyString(), any(), any());
+        assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    /** Sets an injected {@code Instance} field of a service in another package. */
+    private static void inject(RagIngestionService target, String field, Object bean) throws Exception {
+        Instance<Object> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(bean);
+        Field injected = RagIngestionService.class.getDeclaredField(field);
+        injected.setAccessible(true);
+        injected.set(target, instance);
+    }
+
+    @Test
+    @DisplayName("what one ingestion owes does not close the knowledge base, and leaves what is owed by hand alone")
+    void oneIngestionsRecordIsItsOwn() {
+        tokens();
+        grantAllows();
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(mock(EmbeddingStore.class));
+        assertTrue(service.oweIngestionRemoval(KB, personal(), Map.of("host", "db.example"), "ingestion-1"));
+        var guard = new VectorSpaceGuard(stateStore, mock(GlobalVariableResolver.class));
+        guard.requireNoRemovalOwed(KB);
+        assertEquals(List.of(), service.knowledgeBasesOwedARemoval());
+
+        when(stores.credentialBinding(any())).thenReturn(Map.of("host", "elsewhere.example"));
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB).size(), "held while the parameters lead to another store");
+
+        when(stores.credentialBinding(any())).thenReturn(Map.of("host", "db.example"));
+        service.oweRemovalByHand(KB, personal());
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB).size());
+        assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
+    }
+
     /** Backed by a metadata store that can be switched off, like the database. */
     @SuppressWarnings("unchecked")
     private AtomicBoolean realTokens() {
@@ -388,7 +484,12 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("a run that started links what it owes at its end, though the token's salt cannot be read any more")
     void startedRunLinksWhatItOwes() throws Exception {
         AtomicBoolean up = realTokens();
-        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        // The clean-up's first step, before it records anything: the database is gone
+        // from here on.
+        when(ragStore.getCurrentResourceId(KB)).thenAnswer(inv -> {
+            up.set(false);
+            throw new IResourceStore.ResourceNotFoundException("gone");
+        });
         storeFails();
         IngestionSource source = crawl();
         source.getWeb().setStartUrl("http://127.0.0.1:1/");
@@ -396,9 +497,9 @@ class KnowledgeBaseErasureGrantTest {
         var finished = new CountDownLatch(1);
 
         service.runAsync(KB, personal(source), source, report -> finished.countDown());
-        up.set(false);
         assertTrue(finished.await(30, TimeUnit.SECONDS));
 
+        assertFalse(up.get(), "the clean-up ran without the database");
         assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
     }
 

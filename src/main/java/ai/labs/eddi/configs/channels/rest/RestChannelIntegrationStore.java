@@ -560,11 +560,22 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     public static final String WARNING_SLACK_WORKSPACE_UNCONFIRMED = "slack-workspace-unconfirmed";
 
     /**
+     * The sentence of {@link #WARNING_SLACK_WORKSPACE_UNCONFIRMED}. One text for
+     * every reason: whether a named secret exists, can be read, or is a token Slack
+     * refused is for administrators, not for everybody who may save.
+     */
+    static final String SLACK_WORKSPACE_UNCONFIRMED = "Saved, but the workspace of this Slack integration could not be determined, so it "
+            + "may not receive messages yet: it declares no workspace (platformConfig.teamId), and none was confirmed for its "
+            + "platformConfig.botToken. Enter the workspace id as teamId, or ask an administrator to check the bot token; messages are "
+            + "accepted once Slack confirms the workspace for that token.";
+
+    /**
      * A saved Slack integration that declares no workspace takes the workspace of
-     * its users from its bot token. When Slack does not confirm one for that token
-     * the integration is stored — it may be completed later, and an import must not
-     * fail on it — but it will receive no events, so the answer says so now: the
-     * code in the warnings header, the sentence in the body.
+     * its users from its bot token. When none is confirmed for that token the
+     * integration is stored — it may be completed later, and an import must not
+     * fail on it — but it may receive no events, so the answer says so now: the
+     * code in the warnings header, the sentence in the body, both the same whatever
+     * the reason is.
      */
     private Response withSlackWorkspaceWarning(ChannelIntegrationConfiguration configuration, Response response) {
         if (response == null || response.getStatus() >= 300 || slackWorkspaceVerifier == null || configuration.getPlatformConfig() == null
@@ -572,23 +583,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 || blankToNull(configuration.getPlatformConfig().get("teamId")) != null) {
             return response;
         }
-        SlackWorkspaceVerifier.Workspace workspace;
         try {
-            workspace = effectiveSlackWorkspace(configuration);
+            if (effectiveSlackWorkspace(configuration).outcome() == SlackWorkspaceVerifier.Outcome.VERIFIED) {
+                return response;
+            }
         } catch (RuntimeException e) {
-            return response;
+            LOG.debugf("Slack workspace lookup failed: %s", sanitize(e.getMessage()));
         }
-        if (workspace.outcome() != SlackWorkspaceVerifier.Outcome.REFUSED) {
-            return response;
-        }
-        String warning = "Saved, but this Slack integration cannot receive messages yet: it declares no workspace "
-                + "(platformConfig.teamId), so the workspace is taken from platformConfig.botToken, and Slack does not accept that "
-                + "token (it is missing, not in the vault yet, revoked, or not a bot token). Store a valid bot token (xoxb-…) for it; "
-                + "nothing else has to change.";
-        LOG.warnf("Slack integration '%s': %s", sanitize(configuration.getName()), warning);
+        LOG.warnf("Slack integration '%s': %s", sanitize(configuration.getName()), SLACK_WORKSPACE_UNCONFIRMED);
         Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, WARNING_SLACK_WORKSPACE_UNCONFIRMED);
         if (!response.hasEntity()) {
-            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(warning)));
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(SLACK_WORKSPACE_UNCONFIRMED)));
         }
         return answered.build();
     }

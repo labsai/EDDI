@@ -1089,6 +1089,25 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             return cleanupKey != null && cleanupKey.startsWith(BY_HAND);
         }
 
+        /**
+         * Key prefix of what one directly ingested document left in a knowledge base:
+         * the chunks that carry the ingestion id between this prefix and the next
+         * slash. It names no source.
+         */
+        public static final String ONE_INGESTION = "ingestion/";
+
+        /**
+         * The ingestion whose chunks this record owes; {@code null} for any other
+         * record.
+         */
+        public String ingestionId() {
+            if (cleanupKey == null || !cleanupKey.startsWith(ONE_INGESTION)) {
+                return null;
+            }
+            int end = cleanupKey.indexOf('/', ONE_INGESTION.length());
+            return end < 0 ? null : cleanupKey.substring(ONE_INGESTION.length(), end);
+        }
+
         /** A record without an erasure token. */
         public PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source, Instant recordedAt,
                 String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved, String recordId, String stateGeneration) {

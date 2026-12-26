@@ -70,18 +70,20 @@ the cascade actually finished:
 > The erasure need not be repeated for the removal to happen; repeat it to see
 > whether anything is left, and report it as fulfilled when `outstanding` is empty.
 > Every removal owed for a personal knowledge base is recorded with a keyed token of
-> its owner, never their id, whoever records it and when: also one that an ingestion
-> run records after the erasure, for a write it could not take back. So that the
-> token is at hand then, a run of a personal knowledge base does not start while it
-> cannot be derived. A record without the token (written by an earlier version, or
-> while the database did not answer) is in `reviewItems` only.
+> its owner, never their id, whoever records it and when: also one that a source's
+> run, or the ingestion of a single document (`POST /ragstore/rags/{id}/ingest`),
+> records after the erasure, for a write it could not take back. So that the token
+> is at hand then, neither writes to a personal knowledge base while it cannot be
+> derived. A record without the token (written by an earlier version, or while the
+> database did not answer) is in `reviewItems` only.
 >
-> **What no answer can show.** An ingestion run that is still working when the
-> erasure ends takes back what it wrote when it stops, or puts the removal on record.
-> If the server is killed before that, or the database accepts neither, the last
-> documents of that run can stay in the vector store with nothing on record; for the
-> second case the server log has an `ERROR` naming the knowledge base. After such a
-> failure during an erasure, check the store for entries tagged with that id.
+> **What no answer can show.** A source's run or a single document's ingestion that is
+> still working when the erasure ends takes back what it wrote when it stops, or puts
+> the removal on record. If the server is killed before that, or the database accepts
+> neither, the last documents of that run, or that single document, can stay in the
+> vector store with nothing on record; for the second case the server log has an
+> `ERROR` naming the knowledge base. After such a failure during an erasure, check the
+> store for entries tagged with that id.
 >
 > **During a rolling upgrade**, and after a rollback: a server of the version before
 > `outstanding` does not look at these records. While removals are on record, send

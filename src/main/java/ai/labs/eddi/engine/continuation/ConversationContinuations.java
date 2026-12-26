@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
@@ -575,6 +576,28 @@ public class ConversationContinuations {
         IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
         List<String> result = actions != null ? actions.getResult() : null;
         return result != null && result.contains(IConversation.CONTINUE_CONVERSATION);
+    }
+
+    /**
+     * Whether continuation {@code number} runs with credentials withheld, because
+     * the step that asked for it did
+     * ({@link CallerTokenChainPolicy#recordWithheld}). Read from that step rather
+     * than from the schedule: every writer of the schedule, a recovery included,
+     * would have to repeat it. A number whose continuation never ran is asked for
+     * again: the newest step decides (index 0). Withheld as well when no step of
+     * the loaded conversation asked for it (a lagging read), since then nothing
+     * says how it ran.
+     */
+    public static boolean decidedWithheld(IConversationMemory memory, int number) {
+        var steps = memory.getAllSteps();
+        for (int i = 0; steps != null && i < steps.size(); i++) {
+            IConversationStep step = steps.get(i);
+            IData<Object> next = step.getData(STEP_NEXT);
+            if (next != null && next.getResult() instanceof Number asked && asked.intValue() == number) {
+                return CallerTokenChainPolicy.ranWithheld(step);
+            }
+        }
+        return true;
     }
 
     /**

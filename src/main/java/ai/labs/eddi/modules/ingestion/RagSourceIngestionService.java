@@ -2055,12 +2055,8 @@ public class RagSourceIngestionService {
      * state the database is in when it ends.
      */
     private void requireOwnerLink(RagConfiguration knowledgeBase, IngestionSource source) {
-        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
-        if (person == null) {
-            return;
-        }
         try {
-            erasureTokenOf(person);
+            requireOwnerLink(knowledgeBase);
         } catch (RuntimeException e) {
             LOGGER.warnf("Source '%s' is not run: the token that links what it ingests to the knowledge base's owner could not be "
                     + "derived (%s)", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
@@ -2068,6 +2064,41 @@ public class RagSourceIngestionService {
                     + "to link this personal knowledge base's content to its owner for a later erasure. This passes once the "
                     + "database answers; run the source again. A scheduled source runs at its next time.");
         }
+    }
+
+    /**
+     * The same before a single document is written into a personal knowledge base.
+     *
+     * @throws RuntimeException
+     *             when the token could not be derived
+     */
+    public void requireOwnerLink(RagConfiguration knowledgeBase) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        if (person != null) {
+            erasureTokenOf(person);
+        }
+    }
+
+    /**
+     * Records that the chunks one direct ingestion wrote are owed a removal, in the
+     * store it wrote to, linked to the owner in the configuration it ran with. A
+     * retry removes them as it does everything else that is owed.
+     *
+     * @param storeBinding
+     *            the store parameters the ingestion wrote with
+     * @return whether it is on record
+     */
+    public boolean oweIngestionRemoval(String ragConfigId, RagConfiguration knowledgeBase, Map<String, String> storeBinding,
+                                       String ingestionId) {
+        String destination;
+        try {
+            destination = pipeline.destinationOf(ragConfigId, knowledgeBase, storeBinding);
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "Could not tell which store an ingestion into knowledge base %s wrote to", LogSanitizer.sanitize(ragConfigId));
+            return false;
+        }
+        return recordWholeRemoval(PendingCleanup.ONE_INGESTION + ingestionId + "/", ragConfigId, knowledgeBase, destination,
+                linkOf(ragConfigId, knowledgeBase));
     }
 
     /**
@@ -2135,8 +2166,9 @@ public class RagSourceIngestionService {
     }
 
     /**
-     * Records that every vector of the knowledge base is owed a removal, pinned to
-     * the {@code destination} the refused attempt addressed. The record names no
+     * Records that every vector of the knowledge base — or, with
+     * {@link PendingCleanup#ONE_INGESTION}, those of one ingestion — is owed a
+     * removal, pinned to the {@code destination} the attempt addressed. It names no
      * source and nobody's id: the store's type, parameters, name and layout
      * ({@link #deletionTarget}) and the destination digest, which is all the
      * removal needs once the knowledge base itself is gone.
@@ -2199,6 +2231,10 @@ public class RagSourceIngestionService {
      * nothing newer to meet. The removal still runs under a claim of its own, one
      * per knowledge base, and only while the record is there when read under that
      * claim.
+     * <p>
+     * What one direct ingestion left ({@link PendingCleanup#ingestionId}) is
+     * settled the same way, by its own id as well as the tag: its knowledge base
+     * may still be in use.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();
@@ -2271,15 +2307,23 @@ public class RagSourceIngestionService {
         if (!lease.held()) {
             return recorded;
         }
-        pipeline.removeAllVectors(ragConfigId, target, pinned);
+        String ingestionId = recorded.ingestionId();
+        if (ingestionId != null) {
+            pipeline.removeIngestion(ragConfigId, target, pinned, ingestionId);
+        } else {
+            pipeline.removeAllVectors(ragConfigId, target, pinned);
+        }
         if (!lease.confirm()) {
             LOGGER.warnf("The claim on the owed removal of what knowledge base %s holds was lost while it ran; it stays owed",
                     LogSanitizer.sanitize(ragConfigId));
             return recorded;
         }
-        LOGGER.infof("The vectors of knowledge base %s, owed since its deletion, were removed", LogSanitizer.sanitize(ragConfigId));
+        LOGGER.infof("The vectors knowledge base %s still owed a removal were removed (%s)", LogSanitizer.sanitize(ragConfigId),
+                ingestionId != null ? "one ingestion's" : "all of them");
         clearPendingCleanup(recorded);
-        clearOwedByHandAt(ragConfigId, pinned.destination());
+        if (ingestionId == null) {
+            clearOwedByHandAt(ragConfigId, pinned.destination());
+        }
         return null;
     }
 
@@ -2993,7 +3037,7 @@ public class RagSourceIngestionService {
             noteAttempt(recorded);
             return;
         }
-        if (isWholeKnowledgeBase(recorded)) {
+        if (isWholeKnowledgeBase(recorded) || recorded.ingestionId() != null) {
             settleWholeKnowledgeBase(recorded);
             return;
         }

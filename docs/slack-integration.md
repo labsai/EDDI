@@ -597,9 +597,12 @@ channels and DMs alike, and for a legacy `channels` connector too. It therefore
 needs a **valid bot token**: while Slack does not confirm a workspace for the
 token, every event of that integration is rejected with HTTP 403 and a WARN that
 says to set a valid `platformConfig.botToken`. A save of such an integration
-still succeeds, so it can be completed later, but the answer says what is missing:
-`X-Eddi-Warnings: slack-workspace-unconfirmed` and the sentence in the body's
-`warnings`. Declaring `teamId` remains possible and changes nothing about the ids.
+still succeeds, so it can be completed later, but the answer says that the
+workspace could not be determined: `X-Eddi-Warnings: slack-workspace-unconfirmed`
+and a sentence in the body's `warnings`. It is the same whether the secret is
+missing or not readable, Slack refused the token, or Slack did not answer; an
+administrator can check the secret in the vault. Declaring `teamId` remains
+possible and changes nothing about the ids.
 
 **Upgrading from 6.7.** Up to 6.7 an integration without `teamId` named its users
 `slack:<user_id>`, one namespace shared by every such integration. Those ids are

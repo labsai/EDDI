@@ -335,6 +335,14 @@ public class GroupConversation {
      * document library. Resume-consumed (schema 10).
      */
     private boolean a2aPeer;
+    /**
+     * Whether the discussion was started, or continued, from work that runs with
+     * the person's credentials withheld ({@code CallerTokenChainPolicy}): its
+     * member turns then do too, also after a resume by somebody else. Without a
+     * schema version of its own: a node that does not know it drops it, and the
+     * discussion is then judged by its group alone, as before.
+     */
+    private boolean credentialsWithheld;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -1973,6 +1981,15 @@ public class GroupConversation {
     /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
     public void setA2aPeer(boolean a2aPeer) {
         this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    public boolean isCredentialsWithheld() {
+        return credentialsWithheld;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setCredentialsWithheld(boolean credentialsWithheld) {
+        this.credentialsWithheld = this.credentialsWithheld || credentialsWithheld;
     }
 
     public int getRound() {

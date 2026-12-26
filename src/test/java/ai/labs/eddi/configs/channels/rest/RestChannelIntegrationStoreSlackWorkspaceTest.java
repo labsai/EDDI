@@ -237,6 +237,29 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     }
 
     @Test
+    @DisplayName("a missing secret, a token Slack refuses, no answer from Slack and a failed lookup read the same")
+    void unconfirmedWorkspaceReadsTheSameWhateverTheReason() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        Map<String, String> answers = new HashMap<>();
+        answers.put("xoxb-unanswered", null);
+        var verifier = slackSays(answers);
+        when(verifier.workspaceOf("xoxb-failing")).thenThrow(new IllegalStateException("lookup failed"));
+
+        var missing = sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:no-such-secret}"));
+
+        assertEquals(201, missing.getStatus());
+        assertEquals(RestChannelIntegrationStore.WARNING_SLACK_WORKSPACE_UNCONFIRMED,
+                missing.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+        for (String token : List.of("xoxb-refused", "xoxb-unanswered", "xoxb-failing")) {
+            var other = sut.createChannel(slack("fresh", "CFRESH01", null, token));
+            assertEquals(missing.getStatus(), other.getStatus(), token);
+            assertEquals(missing.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER),
+                    other.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER), token);
+            assertEquals(missing.getEntity(), other.getEntity(), token);
+        }
+    }
+
+    @Test
     @DisplayName("declaring another integration's workspace without edit access to it: 400, nothing stored")
     void foreignWorkspaceRefused() throws Exception {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);

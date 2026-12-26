@@ -1296,6 +1296,22 @@ public interface IngestionStateStoreContract {
         assertTrue(store().knowledgeBasesOwedWithoutLink().isEmpty());
     }
 
+    @Test
+    @DisplayName("what one direct ingestion left is kept without a source, found by the owner's token, and listed when it has none")
+    default void whatOneIngestionLeftIsKept() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        String key = PendingCleanup.ONE_INGESTION + "ingestion-1/kb-1@d";
+        store().recordPendingCleanup(new PendingCleanup(key, "kb-1", "{}", null, at, "d", 0, null, false, "r1", null, null));
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedWithoutLink());
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedToErasure("token-1"));
+        PendingCleanup kept = store().pendingCleanups("kb-1").get(0);
+        assertEquals("ingestion-1", kept.ingestionId());
+        assertNull(kept.source());
+        assertTrue(store().knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).isEmpty());
+    }
+
     private static PendingCleanup identified(String key, String recordId, String generation) {
         return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
                 false, recordId, generation);

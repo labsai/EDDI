@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import dev.langchain4j.data.embedding.Embedding;
@@ -18,21 +19,33 @@ import dev.langchain4j.model.output.Response;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.filter.Filter;
 import jakarta.enterprise.inject.Instance;
+import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -123,6 +136,101 @@ class PersonalIngestionInFlightTest {
         whileEmbedding(() -> when(ragStore.read(KB, 1)).thenReturn(elsewhere));
         assertTrue(ingest().startsWith("failed"));
         takenOutAfterTheWrite();
+    }
+
+    private RagSourceIngestionService owed() {
+        var owed = mock(RagSourceIngestionService.class);
+        service.owedRemovals = mock(Instance.class);
+        when(service.owedRemovals.isResolvable()).thenReturn(true);
+        when(service.owedRemovals.get()).thenReturn(owed);
+        return owed;
+    }
+
+    /** What the service logs as an ERROR while {@code work} runs. */
+    private static List<String> errorsDuring(Callable<String> work) throws Exception {
+        List<String> errors = new CopyOnWriteArrayList<>();
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.SEVERE.intValue()) {
+                    errors.add(record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger logger = Logger.getLogger(RagIngestionService.class.getName());
+        Level previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            assertTrue(work.call().startsWith("failed"));
+            return errors;
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
+    @DisplayName("what cannot be taken out is put on record with the configuration the ingestion ran with, also when the write or the check failed")
+    void failedRemovalIsOnRecord() throws Exception {
+        var owed = owed();
+        when(owed.oweIngestionRemoval(anyString(), any(), any(), anyString())).thenReturn(true);
+        doThrow(new IllegalStateException("connection refused")).when(vectors).removeAll(any(Filter.class));
+        when(ragStore.read(KB, 1)).thenReturn(new RagConfiguration());
+
+        assertTrue(ingest().startsWith("failed"));
+        verify(owed, times(1)).oweIngestionRemoval(eq(KB), argThat(ran -> "alice".equals(ran.getOwner())), any(), anyString());
+
+        // The configuration cannot be read at all.
+        doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB);
+        assertTrue(ingest().startsWith("failed"));
+        verify(owed, times(2)).oweIngestionRemoval(eq(KB), any(), any(), anyString());
+
+        // Refused by the check that runs right after the write.
+        service.vectorSpaceGuard = mock(VectorSpaceGuard.class);
+        doNothing().doThrow(new IllegalStateException("removal owed")).when(service.vectorSpaceGuard).requireCompatibleForWrite(any(), any(), any());
+        assertTrue(ingest().startsWith("failed"));
+        verify(owed, times(3)).oweIngestionRemoval(eq(KB), any(), any(), anyString());
+        service.vectorSpaceGuard = null;
+
+        // The write failed part way.
+        doThrow(new IllegalStateException("connection lost")).when(vectors).addAll(anyList(), anyList());
+        assertTrue(ingest().startsWith("failed"));
+        verify(owed, times(4)).oweIngestionRemoval(eq(KB), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("and when it cannot be recorded either, the log names the knowledge base")
+    void unrecordedRemovalIsLogged() throws Exception {
+        owed();
+        doThrow(new IllegalStateException("connection refused")).when(vectors).removeAll(any(Filter.class));
+        when(ragStore.read(KB, 1)).thenReturn(new RagConfiguration());
+
+        List<String> errors = errorsDuring(this::ingest);
+
+        assertTrue(errors.stream().anyMatch(line -> line.contains(KB) && line.contains("Nor could the removal be recorded")), errors.toString());
+    }
+
+    @Test
+    @DisplayName("nothing is embedded or written while the owner's token cannot be derived")
+    void noWriteWithoutTheOwnersToken() throws Exception {
+        var owed = owed();
+        doThrow(new IllegalStateException("no salt")).when(owed).requireOwnerLink(any());
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+
+        String status = ingest();
+
+        assertTrue(status.startsWith("failed") && status.contains("Nothing was ingested") && !status.contains("alice"), status);
+        verify(model, never()).embedAll(any());
+        verify(vectors, never()).addAll(anyList(), anyList());
     }
 
     @Test
