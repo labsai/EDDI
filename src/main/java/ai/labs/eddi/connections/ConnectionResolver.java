@@ -121,6 +121,21 @@ public class ConnectionResolver {
     CallerTokenChainPolicy personalAccountPolicy;
 
     /**
+     * The person whose own account a PER_USER call of this turn uses, when that is
+     * known for certain: the turn's bound user, authenticated as that user. Null
+     * otherwise, and for a CALLER_SUPPLIED credential, which belongs to whoever
+     * sent the request (on a resumed turn, the approver) and not to the turn's
+     * user.
+     */
+    private String ownAccountOf(Binding binding) {
+        if (binding != Binding.PER_USER || resolutionPrincipalContext == null) {
+            return null;
+        }
+        ResolutionPrincipal principal = resolutionPrincipalContext.current();
+        return principal != null && principal.isVerified() ? principal.userId() : null;
+    }
+
+    /**
      * Refuses to act with a person's own account — a {@link Binding#PER_USER}
      * connection, which holds each user's own grant, or a
      * {@link Binding#CALLER_SUPPLIED} one — for an agent nobody vouched for.
@@ -140,21 +155,6 @@ public class ConnectionResolver {
      * its owner's account through {@link #resolveForIngestion}, which is no agent's
      * call and does not come through here.
      */
-    /**
-     * The person whose own account a PER_USER call of this turn uses, when that is
-     * known for certain: the turn's bound user, authenticated as that user. Null
-     * otherwise, and for a CALLER_SUPPLIED credential, which belongs to whoever
-     * sent the request (on a resumed turn, the approver) and not to the turn's
-     * user.
-     */
-    private String ownAccountOf(Binding binding) {
-        if (binding != Binding.PER_USER || resolutionPrincipalContext == null) {
-            return null;
-        }
-        ResolutionPrincipal principal = resolutionPrincipalContext.current();
-        return principal != null && principal.isVerified() ? principal.userId() : null;
-    }
-
     private void requireMaySpendPersonalAccount(ConnectionConfiguration connection) {
         Binding binding = connection.getBinding();
         if (binding != Binding.PER_USER && binding != Binding.CALLER_SUPPLIED) {
