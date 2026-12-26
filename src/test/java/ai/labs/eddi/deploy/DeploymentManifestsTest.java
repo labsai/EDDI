@@ -3286,6 +3286,21 @@ class DeploymentManifestsTest {
                             + " so an unescaped special character makes EDDI and the NATS server disagree");
         }
 
+        @Test
+        @DisplayName("the external PostgreSQL credentials are escaped for the properties file EDDI loads")
+        void externalPostgresCredentialsAreEscapedForTheirPropertiesFile() throws IOException {
+            String secret = read(HELM_TEMPLATES.resolve("secret.yaml"));
+            assertTrue(
+                    secret.contains("quarkus.datasource.username={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcUsername")
+                            && secret.contains(
+                                    "quarkus.datasource.password={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcPassword"),
+                    "secret.yaml must write eddi.datastore.externalJdbcUsername/externalJdbcPassword through eddi.propertyValue,"
+                            + " and still require both: raw, a backslash or ${ in either reaches EDDI changed");
+            // Escaping the vault key would change the effective key of existing installs.
+            assertTrue(secret.contains("eddi.vault.master-key={{ required "),
+                    "secret.yaml must keep writing eddi.vault.master-key as it is");
+        }
+
         /**
          * The escaping is only right if what EDDI finally reads equals the raw value,
          * and that is decided by two readers the chart does not control:
@@ -3707,7 +3722,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.3.2";
+        private static final String EXPECTED_CHART_VERSION = "3.3.3";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and

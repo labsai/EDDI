@@ -73,7 +73,17 @@ type: application
 # 3.3.2: the in-cluster Keycloak moves from 26.8.2 to 26.8.4 (CVE-2026-127227). A
 # values file that sets keycloak.image.tag must also set or clear
 # keycloak.image.digest, because the digest wins.
-version: 3.3.2
+#
+# 3.3.3: eddi.datastore.externalJdbcUsername and externalJdbcPassword are escaped
+# for the properties file EDDI reads (eddi.propertyValue), as the in-chart logins
+# are since 3.0.0. A value written pre-escaped for the old raw file (a backslash
+# as "\\", or "$${") is escaped again, and EDDI's database logins fail from the
+# chart upgrade on. Write the plain value before upgrading. "${NAME}" in them is
+# plain text now, not an expression EDDI expands. A value without a backslash,
+# "${", a line break or a leading blank renders as before. Images up to 6.7.1 still
+# change a value holding "$$" or "\$", or a backslash together with "${" (see the
+# helper's comment in _helpers.tpl).
+version: 3.3.3
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:

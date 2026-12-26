@@ -17,3 +17,28 @@
 - Refused, not rewritten: no spelling of `..` is read as a plain name by every server.
 - One round of decoding: the value `%2E%2E` is sent as `%252E%252E` and is the text `%2E%2E` for the server.
 - An empty value is unchanged (`/agents/{id}` gives `/agents/`). Only literal dots next to an empty value (`.{a}`) count, because the segment that is sent is a dot segment.
+
+## Helm chart 3.3.3: the login of an external PostgreSQL is escaped (2026-12-26)
+
+**Repo:** EDDI. **Branch:** `fix/request-path-and-helm-credentials`.
+
+### What to do after upgrading
+
+| If you run | Do this |
+|---|---|
+| The chart with `eddi.datastore.externalJdbcUrl`, and `externalJdbcUsername` or `externalJdbcPassword` is written pre-escaped (a backslash as `\\`, or `$${`) | Write the plain value, as PostgreSQL has it, before the upgrade. Otherwise EDDI's database logins fail |
+| The same, and one of the two is an expression such as `${NAME}` that EDDI expanded | Write the value itself, or use `eddi.existingSecret`. The chart now treats the text as the login |
+| Any other values file | Nothing. A value without a backslash, `${`, a line break or a leading blank renders as before |
+
+### What changed
+
+- `eddi.datastore.externalJdbcUsername` and `externalJdbcPassword` go through `eddi.propertyValue`, the helper that the in-chart PostgreSQL and NATS logins already use. A backslash or `${` in them now reaches EDDI as written. Both stay required.
+- Images up to 6.7.1 still change a value that holds `$$` or `\$`, or a backslash together with `${`; the helper's comment has the details.
+- `eddi.vaultMasterKey` is rendered as before, because escaping it would change the effective key of existing installs. `values.yaml` now says to percent-encode special characters in `externalConnectionString`.
+- The chart lint in CI renders an external login with special characters.
+
+**Files:** [`secret.yaml`](../../helm/eddi/templates/secret.yaml), [`Chart.yaml`](../../helm/eddi/Chart.yaml), [`values.yaml`](../../helm/eddi/values.yaml), [`ci.yml`](../../.github/workflows/ci.yml).
+
+### Design decisions
+
+- A patch version: the chart keeps a major for a values file that no longer renders, and every values file still renders.

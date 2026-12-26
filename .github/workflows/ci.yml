@@ -907,6 +907,20 @@ jobs:
             --set eddi.datastore.externalJdbcUsername=eddi \
             --set eddi.datastore.externalJdbcPassword=ci-placeholder-pg "${optin[@]}" > /dev/null
 
+          echo "--- the external PostgreSQL login is escaped for the properties file EDDI loads"
+          # shellcheck disable=SC2016
+          rendered=$(printf '%s\n' 'eddi:' '  datastore:' '    externalJdbcUsername: '"'"'ab\cd'"'" \
+            '    externalJdbcPassword: '"'"'ab\cd${x}$$y'"'" \
+            | helm template eddi helm/eddi --set "eddi.vaultMasterKey=$key" "${optin[@]}" \
+              --set eddi.datastoreType=postgres --set mongodb.enabled=false --set postgres.enabled=false \
+              --set eddi.datastore.externalJdbcUrl=jdbc:postgresql://db.example.com:5432/eddi \
+              -f - --show-only templates/secret.yaml)
+          grep -qF 'quarkus.datasource.username=ab\\cd' <<<"$rendered" \
+            || { echo "::error::externalJdbcUsername is not escaped"; exit 1; }
+          # shellcheck disable=SC2016
+          grep -qF 'quarkus.datasource.password=ab\\\\cd\\${x}\\$\\$y' <<<"$rendered" \
+            || { echo "::error::externalJdbcPassword is not escaped"; exit 1; }
+
           # Null-valued renders. A values file with a bare `externalJdbcUrl:` —
           # what an operator gets by copying values.yaml and clearing the
           # placeholder — is YAML null, not "". Every guard above tests these

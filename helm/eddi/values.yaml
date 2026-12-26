@@ -129,10 +129,13 @@ eddi:
   # the mounted <release>-secrets FILE, never into the ConfigMap — a ConfigMap
   # is readable by anything with `get configmaps` in the namespace.
   datastore:
+    # Percent-encode special characters in the connection string's user name and
+    # password ("/" as %2F, "@" as %40, a backslash as %5C, "$" as %24).
     externalConnectionString: ""   # mongodb://user:pass@host:27017/eddi?...
     externalJdbcUrl: ""            # jdbc:postgresql://host:5432/eddi
     # Both REQUIRED when externalJdbcUrl is set. Do NOT put credentials in the
     # JDBC URL: that value is an address and is rendered into the ConfigMap.
+    # Write them plain, as PostgreSQL has them: the chart does the escaping.
     externalJdbcUsername: ""
     externalJdbcPassword: ""
 
