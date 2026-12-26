@@ -477,14 +477,15 @@ public class KnowledgeBaseApprovals {
             }
             AgentChain chain = chainOf(agentId, version);
             String closed = closedToCaller(chain, false);
-            String problem = closed != null ? closed : chain.obstacle() == null ? null : problemOf(chain.obstacle());
             for (String ragId : chain.personalKnowledgeBases()) {
                 RagConfiguration knowledgeBase = ragStore.readNewestIncludingDeleted(ragId);
                 if (knowledgeBase == null || knowledgeBase.getOwner() == null
                         || closed == null && store.isApproved(ragId, knowledgeBase.getOwner(), agentId, chain.digest().total())) {
                     continue;
                 }
-                notices.add(noticeFor(ragId, knowledgeBase, agentId, version, problem));
+                notices.add(closed == null
+                        ? noticeFor(ragId, knowledgeBase, agentId, version, chain.obstacle() == null ? null : problemOf(chain.obstacle()))
+                        : closedNoticeFor(ragId, knowledgeBase, version, closed));
             }
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
             LOGGER.debugf("Could not tell which personal knowledge bases agent %s v%s uses: %s", sanitize(agentId), version,
@@ -495,7 +496,7 @@ public class KnowledgeBaseApprovals {
 
     private DeploymentPreflight.Notice noticeFor(String ragId, RagConfiguration knowledgeBase, String agentId, int version, String problem) {
         boolean mine = ownerGuard.isOwner(knowledgeBase);
-        String name = (mine || accessGuard.hasAccess(ragId, AccessLevel.VIEW)) && knowledgeBase.getName() != null ? knowledgeBase.getName() : ragId;
+        String name = nameFor(ragId, knowledgeBase, mine);
         String message;
         if (mine) {
             message = "Your personal knowledge base '" + name + "' is not searched by version " + version + " of this agent until you approve it, "
@@ -512,6 +513,27 @@ public class KnowledgeBaseApprovals {
         }
         return new DeploymentPreflight.Notice(NEEDS_APPROVAL, false, message,
                 new DeploymentPreflight.PersonalKnowledgeBase(ragId, name, mine, problem == null));
+    }
+
+    /**
+     * When it cannot be told the caller whether there is an approval: nothing here
+     * says that there is one, or that there is none.
+     */
+    private DeploymentPreflight.Notice closedNoticeFor(String ragId, RagConfiguration knowledgeBase, int version, String closed) {
+        boolean mine = ownerGuard.isOwner(knowledgeBase);
+        String name = nameFor(ragId, knowledgeBase, mine);
+        String message = mine
+                ? "Your personal knowledge base '" + name + "' is searched by version " + version + " of this agent only with your approval, and "
+                        + "whether that still counts cannot be shown to you. " + closed
+                : "This agent uses the personal knowledge base '" + name + "', which belongs to somebody else. It is searched only when its owner "
+                        + "chats, and only with its owner's approval of version " + version + " of this agent. Whether there is one cannot be shown "
+                        + "to you, because the agent uses variables of a space you are not a member of. Everything else in the agent works.";
+        return new DeploymentPreflight.Notice(NEEDS_APPROVAL, false, message,
+                new DeploymentPreflight.PersonalKnowledgeBase(ragId, name, mine, false));
+    }
+
+    private String nameFor(String ragId, RagConfiguration knowledgeBase, boolean mine) {
+        return (mine || accessGuard.hasAccess(ragId, AccessLevel.VIEW)) && knowledgeBase.getName() != null ? knowledgeBase.getName() : ragId;
     }
 
     /** The request that approves a version, for a message. */

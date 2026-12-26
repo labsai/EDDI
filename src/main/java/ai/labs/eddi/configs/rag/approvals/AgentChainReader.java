@@ -1033,7 +1033,8 @@ public class AgentChainReader {
         for (ModelDestinations.Target target : targets) {
             String provider = NamedValue.shown(target.provider());
             found.add(new Destination("MODEL", target.model() == null ? provider : provider + " / " + NamedValue.shown(target.model()),
-                    hostOf(target.address()), target.settings().stream().map(NamedValue::shown).toList(), target.ignored()));
+                    hostOf(target.address()), target.settings().stream().map(NamedValue::shown).toList(),
+                    target.ignored().stream().map(NamedValue::shown).toList()));
         }
     }
 

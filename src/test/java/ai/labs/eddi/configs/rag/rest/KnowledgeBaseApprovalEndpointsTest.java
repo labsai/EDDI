@@ -497,6 +497,12 @@ class KnowledgeBaseApprovalEndpointsTest {
 
         assertNull(before.seen());
         assertEquals(List.of(), before.destinations());
+        assertTrue(notice.contains("only with your approval") && !notice.contains("is not searched"), notice);
+
+        signIn("bob", false);
+        when(access.hasAccess(eq(KB), any())).thenReturn(false);
+        String others = approvals.notices(AGENT, 1).getFirst().message();
+        assertTrue(others.contains("only with its owner's approval") && !others.contains("you cannot approve"), others);
         assertTrue(before.problem().contains("not a member of (" + tenant + ")") && before.problem().contains("Take it back"), before.problem());
     }
 
