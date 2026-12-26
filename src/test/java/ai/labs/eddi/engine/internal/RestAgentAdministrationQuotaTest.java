@@ -61,7 +61,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
@@ -123,6 +122,7 @@ class RestAgentAdministrationQuotaTest {
         DeploymentInfo info = new DeploymentInfo();
         info.setAgentId(agentId);
         info.setAgentVersion(version);
+        info.setEnvironment(Deployment.Environment.production);
         info.setDeploymentStatus(DeploymentInfo.DeploymentStatus.deployed);
         return info;
     }
@@ -348,75 +348,115 @@ class RestAgentAdministrationQuotaTest {
         }
 
         @Test
-        @DisplayName("an agent that serves although its deployment could not be recorded keeps its place until it is")
+        @DisplayName("an agent that serves although its deployment could not be recorded keeps its place, and nothing records it later")
         void servingUnrecordedKeepsItsPlace() throws Exception {
             AtomicBoolean recording = servesUnrecorded();
-            assertEquals(Set.of(), recorded);
+            // Somebody may have undeployed it on another node since: the record is theirs.
+            recording.set(true);
 
             for (int minute = 0; minute < 30; minute++) {
                 now.set(now.get().plus(Duration.ofMinutes(1)));
                 quotas.renewHeldAgentSlots();
-                admin.unrecordedDeployments.retryAll();
+                admin.unrecordedDeployments.look();
             }
-            assertEquals(List.of(agent(0)), List.copyOf(places()), "still kept");
-            verify(agentFactory, never()).undeployAgent(any(), any(), any());
 
-            recording.set(true);
-            admin.unrecordedDeployments.retryAll();
-            assertEquals(Set.of(agent(0)), recorded);
-            assertTrue(places().isEmpty(), "counted by its record now");
+            assertEquals(List.of(agent(0)), List.copyOf(places()), "still kept");
+            assertEquals(Set.of(), recorded);
+            verify(deploymentStore, times(1)).setDeploymentInfo(any(), any(), any(), any());
+            verify(agentFactory, never()).undeployAgent(any(), any(), any());
         }
 
         @Test
-        @DisplayName("an agent that no longer serves is not recorded afterwards, and its place is free")
-        void undeployedMeanwhileIsNotRecorded() throws Exception {
-            AtomicBoolean recording = servesUnrecorded();
-            serving.set(false);
-            recording.set(true);
+        @DisplayName("the failure says that the agent runs, that it is not recorded, and what to do")
+        void failureSaysWhatToDo() throws Exception {
+            Queue<Callable<?>> pending = holdDeployments();
+            IAgent agent = liveAgent(agent(0));
+            when(agent.getAgentVersion()).thenReturn(1);
+            deploy(0);
+            when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(agent));
+            doThrow(new IllegalStateException("database down")).when(deploymentStore).setDeploymentInfo(any(), any(), any(), any());
 
-            admin.unrecordedDeployments.retryAll();
+            String message = assertThrows(IllegalStateException.class, () -> pending.remove().call()).getMessage();
+
+            assertTrue(message.contains("runs on this server"), message);
+            assertTrue(message.contains("could not be recorded"), message);
+            assertTrue(message.contains("deploy the agent again, or undeploy it"), message);
+        }
+
+        @Test
+        @DisplayName("the place is given back once, when the agent is recorded, here or on another node")
+        void recordedElsewhere() throws Exception {
+            servesUnrecorded();
+            recorded.add(agent(0));
+
+            admin.unrecordedDeployments.look();
+            admin.unrecordedDeployments.look();
+
+            assertTrue(places().isEmpty(), "counted by its record now");
+            verify(quotaStore, times(1)).releaseAgentSlot(any(), any());
+        }
+
+        @Test
+        @DisplayName("the place is kept while the records cannot be read")
+        void unreadableRecordsKeepThePlace() throws Exception {
+            servesUnrecorded();
+            when(deploymentStore.readDeploymentInfos(any())).thenThrow(new IResourceStore.ResourceStoreException("database down"));
+
+            admin.unrecordedDeployments.look();
+
+            assertEquals(List.of(agent(0)), List.copyOf(places()));
+        }
+
+        @Test
+        @DisplayName("the place is given back when the agent no longer serves on this node")
+        void noLongerServing() throws Exception {
+            servesUnrecorded();
+            serving.set(false);
+
+            admin.unrecordedDeployments.look();
 
             assertEquals(Set.of(), recorded);
             assertTrue(places().isEmpty());
         }
 
         @Test
-        @DisplayName("an undeploy frees the place, and the record is not tried again")
+        @DisplayName("an undeploy gives the place back at once")
         void undeployEndsIt() throws Exception {
-            AtomicBoolean recording = servesUnrecorded();
-            recording.set(true);
+            servesUnrecorded();
+            doAnswer(call -> {
+                serving.set(false);
+                return null;
+            }).when(agentFactory).undeployAgent(any(), any(), any());
 
             admin.undeployAgent(Deployment.Environment.production, agent(0), 1, true, false);
-            assertTrue(places().isEmpty());
-            admin.unrecordedDeployments.retryAll();
 
+            assertTrue(places().isEmpty());
             assertEquals(Set.of(), recorded);
         }
 
         @Test
-        @DisplayName("a second deploy that is recorded frees the place")
+        @DisplayName("an undeploy that fails leaves the place with the agent that still serves")
+        void failedUndeployKeepsIt() throws Exception {
+            servesUnrecorded();
+            doThrow(new IllegalStateException("database down")).when(deploymentStore)
+                    .setDeploymentInfo(any(), any(), any(), eq(DeploymentInfo.DeploymentStatus.undeployed));
+
+            admin.undeployAgent(Deployment.Environment.production, agent(0), 1, true, false);
+
+            assertEquals(List.of(agent(0)), List.copyOf(places()));
+        }
+
+        @Test
+        @DisplayName("deploying it again records it, and the next look gives the place back")
         void deployedAgain() throws Exception {
             AtomicBoolean recording = servesUnrecorded();
             recording.set(true);
 
             deploy(0);
+            admin.unrecordedDeployments.look();
 
             assertEquals(Set.of(agent(0)), recorded);
             assertTrue(places().isEmpty());
-        }
-
-        @Test
-        @DisplayName("the record is tried a limited number of times, and the place is kept after that")
-        void attemptsAreLimited() throws Exception {
-            servesUnrecorded();
-            clearInvocations(deploymentStore);
-
-            for (int i = 0; i < UnrecordedDeployments.MAX_ATTEMPTS + 5; i++) {
-                admin.unrecordedDeployments.retryAll();
-            }
-
-            verify(deploymentStore, times(UnrecordedDeployments.MAX_ATTEMPTS)).setDeploymentInfo(any(), any(), any(), any());
-            assertEquals(List.of(agent(0)), List.copyOf(places()));
         }
 
         @Test

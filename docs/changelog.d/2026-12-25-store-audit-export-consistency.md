@@ -12,12 +12,13 @@
   the agent's configuration. The user of the conversation and an approver without that right get the rest.
 - **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
   The refusal says how many agents are allowed and in use, and what to do. An agent that already serves when its
-  deployment cannot be recorded keeps its place, and the record is tried again every minute, at most 60 times.
+  deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
+  so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
   Three exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
   and an agent that serves without a record is no longer counted by the other nodes once the database took no writes
-  for more than 10 minutes.
+  for more than 10 minutes, or once an earlier, recorded version of it is undeployed.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
   the deployment was already signing. It counts as tampering. The Manager explains it.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data

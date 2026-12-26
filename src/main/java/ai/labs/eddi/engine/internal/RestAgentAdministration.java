@@ -60,6 +60,7 @@ import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.time.Instant;
 import org.jboss.logging.Logger;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
@@ -135,7 +136,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
     @Inject
     Instance<HealthChangeMarkers> healthMarkers;
 
-    /** Keeps trying to record an agent that serves although its record failed. */
+    /** Keeps the place of an agent that serves although its record failed. */
     @Inject
     UnrecordedDeployments unrecordedDeployments = new UnrecordedDeployments();
 
@@ -398,8 +399,6 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         private final String tenantId;
         /** Not held when no limit applies or the agent is counted already. */
         private AgentSlotReservation reservation = AgentSlotReservation.NOT_NEEDED;
-        /** The agent serves, and nothing but this place counts it on every node. */
-        private boolean keptUntilRecorded;
 
         private AgentSlot(Deployment.Environment environment, String agentId, String tenantId) {
             this.environment = environment;
@@ -510,19 +509,23 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             }
         }
 
-        synchronized void keepUntilRecorded(boolean keep) {
-            keptUntilRecorded = keep;
+        /**
+         * Hands the place over to {@link UnrecordedDeployments}: {@link #release} no
+         * longer gives it back.
+         */
+        synchronized void keepWhile(BooleanSupplier needed) {
+            if (reservation.isHeld()) {
+                AgentSlotReservation kept = reservation;
+                reservation = AgentSlotReservation.NOT_NEEDED;
+                unrecordedDeployments.keep(agentId, needed, () -> tenantQuotaService.releaseAgentSlot(tenantId, kept));
+            }
         }
 
         /**
-         * Gives the place back once the deployment is recorded or has failed; does
-         * nothing while it is {@linkplain #keepUntilRecorded kept}. Repeating it does
-         * nothing, and it never throws.
+         * Gives the place back once the deployment is recorded or has failed. Repeating
+         * it does nothing, and it never throws.
          */
         synchronized void release() {
-            if (keptUntilRecorded) {
-                return;
-            }
             tenantQuotaService.releaseAgentSlot(tenantId, reservation);
             reservation = AgentSlotReservation.NOT_NEEDED;
         }
@@ -656,7 +659,8 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 handleDeploymentException(e, agentId, version, environment);
             } finally {
                 // Recorded by now, or failed: either way the reservation has done its work.
-                // Kept only for an agent that serves without a record (recordDeployed).
+                // The place of an agent that serves without a record was handed over in
+                // recordDeployed.
                 agentSlot.release();
             }
 
@@ -688,34 +692,36 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
 
     /**
      * Records the deployment. When that fails although the agent serves on this
-     * node, the deployment still ends as failed, but the agent keeps its place in
-     * the agent limit and the record is tried again: see
-     * {@link UnrecordedDeployments}.
+     * node, the deployment still ends as failed, but the agent stays in service and
+     * keeps its place in the agent limit: see {@link UnrecordedDeployments}.
      */
     private void recordDeployed(Deployment.Environment environment, String agentId, Integer version, AgentSlot agentSlot) {
-        String key = UnrecordedDeployments.key(environment, agentId, version);
-        Runnable write = () -> deploymentStore.setDeploymentInfo(environment.toString(), agentId, version,
-                DeploymentInfo.DeploymentStatus.deployed);
         try {
-            write.run();
+            deploymentStore.setDeploymentInfo(environment.toString(), agentId, version, DeploymentInfo.DeploymentStatus.deployed);
         } catch (RuntimeException e) {
-            if (servesHere(environment, agentId, version)) {
-                agentSlot.keepUntilRecorded(true);
-                boolean added = unrecordedDeployments.add(key, new UnrecordedDeployments.Deployment(
-                        () -> servesHere(environment, agentId, version),
-                        write,
-                        () -> enableSchedulesForAgent(environment, agentId),
-                        () -> {
-                            agentSlot.keepUntilRecorded(false);
-                            agentSlot.release();
-                        }), e);
-                if (!added) {
-                    agentSlot.keepUntilRecorded(false);
-                }
+            if (!servesHere(environment, agentId, version)) {
+                throw e;
             }
-            throw e;
+            agentSlot.keepWhile(() -> servesHere(environment, agentId, version) && !countedByItsRecord(environment, agentId, version));
+            throw new IllegalStateException(String.format("Agent %s v%d runs on this server in %s, but its deployment could not be recorded: it is "
+                    + "not deployed on other servers or after a restart. Once the database answers again, deploy the agent again, or undeploy "
+                    + "it.", sanitize(agentId), version, environment), e);
         }
-        unrecordedDeployments.settled(key);
+    }
+
+    /**
+     * Whether the agent count finds this version in the deployment records. A
+     * record that cannot be read does not count.
+     */
+    private boolean countedByItsRecord(Deployment.Environment environment, String agentId, Integer version) {
+        try {
+            return deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed).stream()
+                    .anyMatch(info -> environment == info.getEnvironment() && agentId.equals(info.getAgentId())
+                            && version.equals(info.getAgentVersion()));
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            log.debugf("Could not read the deployment record of Agent %s v%d: %s", sanitize(agentId), version, sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     /**
@@ -1207,6 +1213,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                     disableSchedulesForAgent(environment, agentId);
                 }
                 discardRetiredSigningKeys(agentId);
+                unrecordedDeployments.lookAt(agentId);
             } catch (Exception e) {
                 log.error(e.getLocalizedMessage(), e);
                 throw new InternalServerErrorException(e.getLocalizedMessage(), e);
@@ -1215,8 +1222,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
             return null;
         };
 
-        String key = UnrecordedDeployments.key(environment, agentId, version);
-        runtime.submitCallable(() -> unrecordedDeployments.undeploy(key, undeployAgentCallable), ThreadContext.getResources());
+        runtime.submitCallable(undeployAgentCallable, ThreadContext.getResources());
     }
 
     /**
