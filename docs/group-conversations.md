@@ -466,19 +466,23 @@ discussion, is their own again.
 
 **Conversations continued by id.** `converse_with_agent` can continue an earlier conversation. In a shared
 discussion it does so only when every turn stored in that conversation was handed over from this discussion or
-from one it was started from. A conversation the starter began themselves, or one handed over from here that
-they later wrote into directly, holds turns they held in private, and the model would answer from that history
-into the discussion. The message then goes to a new conversation with the same agent, and the answer says so
-and names the new conversation, so the work goes on. The check is made again when the conversation's own turn
-comes up, so a message the starter sends into it in the meantime is seen as well. That also holds when that
-message left the conversation waiting for an approval or ended: the agent is not shown the state of a turn it has
+from one it was started from **and** ran while other people already took part. A conversation the starter began
+themselves, one handed over from here that they later wrote into directly, and one handed over while they were
+still the only human (it loaded their personal memories) hold what is theirs alone, and the model would answer
+from that history into the discussion. The message then goes to a new conversation with the same agent, and the
+answer says so and names the new conversation, so the work goes on. So the first request to an agent after a
+second person joined starts afresh; repeat what it needs to know. The check is made again when the
+conversation's own turn starts, so a message the starter sends into it, or a person who joins, in the meantime
+is seen as well; this covers a conversation the call has only just started, and the first message to a new
+sub-agent. That also holds when a message of the starter's left the conversation waiting for an approval or ended: the agent is not shown the state of a turn it has
 no part in, and files it named go to the new conversation. If it cannot be checked at that moment whose turn it
 was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
 `conversationId`.
 
 **Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
 read once when a turn starts and again whenever a tool acts on personal data or a `PER_USER` credential is about
-to be released, so a person who joins while a turn runs is caught there.
+to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already
+writing at that moment is still delivered.
 
 ## Facilitator with bounded moves (I12)
 

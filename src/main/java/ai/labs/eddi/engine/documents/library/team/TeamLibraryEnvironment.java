@@ -240,6 +240,17 @@ public class TeamLibraryEnvironment {
     }
 
     /**
+     * As {@link #isShared(String)}, for a caller that may have no environment to
+     * ask: a discussion then counts as shared.
+     */
+    public static boolean isShared(Instance<TeamLibraryEnvironment> environment, String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return false;
+        }
+        return environment == null || !environment.isResolvable() || environment.get().isShared(discussionId);
+    }
+
+    /**
      * Whether {@code memberConversationId} is a member's conversation in a standing
      * team's run that is going on now. Such a conversation has no library user,
      * whoever its stored user is and however they were verified: it may only be

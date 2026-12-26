@@ -488,7 +488,13 @@ public class Conversation implements IConversation {
             // What it is told ends up in front of the other people. The store applies
             // that restriction in its query, so the recall window counts the group's
             // entries alone: a personal entry never takes the place of a group one.
-            boolean shared = propertiesHandler.isSharedDiscussion(DiscussionAudience.idOf(context));
+            String discussionId = DiscussionAudience.idOf(context);
+            boolean shared = propertiesHandler.isSharedDiscussion(discussionId);
+            if (discussionId != null && !shared) {
+                // Recorded with the load itself: the roster is read again before the first
+                // task runs, and somebody may have joined by then.
+                DiscussionAudience.markShared(memory, false);
+            }
             List<UserMemoryEntry> visible;
             if (shared) {
                 visible = store.getGroupEntries(userId, agentId, groupIds, recallOrder, maxEntries, tainted, memory.isPeerVerificationRequired());

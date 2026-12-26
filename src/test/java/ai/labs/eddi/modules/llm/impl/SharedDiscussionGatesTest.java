@@ -259,6 +259,26 @@ class SharedDiscussionGatesTest {
     }
 
     @Test
+    @DisplayName("a turn that began as shared stays on the group's memories when the other person leaves meanwhile")
+    void memoryToolKeepsWhatTheTurnRecorded() throws Exception {
+        var store = mock(IUserMemoryStore.class);
+        when(store.getGroupEntries(anyString(), anyString(), any(), any(), anyInt(), anyBoolean(), anyBoolean())).thenReturn(List.of());
+        var provider = new ContextualToolsProvider(store, null, null);
+        provider.withTeamEnvironment(discussionWith("alice", List.of("alice")));
+        var memory = turn("groupConversationId");
+        memory.getCurrentStep().storeData(new Data<>("context:groupId", new Context(Context.ContextType.string, "group-1")));
+        memory.setUserMemoryConfig(memoryConfig());
+        DiscussionAudience.markShared(memory, true);
+        List<Object> tools = new ArrayList<>();
+        provider.addUserMemoryToolIfEnabled(tools, memory);
+
+        ((UserMemoryTool) tools.getFirst()).recallMemories();
+
+        verify(store, never()).getVisibleEntries(anyString(), anyString(), any(), any(), anyInt());
+        verify(store).getGroupEntries(anyString(), anyString(), any(), any(), anyInt(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
     @DisplayName("with only the starter the memory tool is unchanged")
     void memoryToolUnchangedWithoutOtherHumans() throws Exception {
         var store = mock(IUserMemoryStore.class);

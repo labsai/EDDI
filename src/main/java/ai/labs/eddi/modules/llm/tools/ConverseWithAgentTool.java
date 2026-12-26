@@ -197,14 +197,25 @@ public class ConverseWithAgentTool {
 
     /**
      * What the answer starts with when other people take part in the discussion
-     * this turn answers into and the conversation named holds a turn that was not
-     * handed over from it. It says only that the call uses a new conversation: at
-     * that point nothing has been sent yet, and the text after it reports the
-     * outcome (the answer with the new conversation's id, or why it failed).
+     * this turn answers into and the conversation named holds a turn that is not
+     * for them ({@link DiscussionAudience#everyTurnSharedWith}). It says only that
+     * the call uses a new conversation: at that point nothing has been sent yet,
+     * and the text after it reports the outcome (the answer with the new
+     * conversation's id, or why it failed).
      */
     static final String PRIVATE_CONVERSATION_NOTE = "ℹ️ Conversation '%s' is not continued from here: other people take part in this "
-            + "discussion, and that conversation holds turns from outside it, which its user may have held in private. This call uses a "
-            + "new conversation with the agent instead; what follows says how it went.\n";
+            + "discussion, and that conversation holds turns that are not for them: from outside the discussion, or from before they took "
+            + "part. This call uses a new conversation with the agent instead; what follows says how it went.\n";
+
+    /**
+     * The same for a conversation this call started itself: a person joined between
+     * its start and the message.
+     */
+    static final String JOINED_WHILE_STARTING_NOTE = "ℹ️ Another person joined this discussion while the conversation with the agent was "
+            + "being started. This call uses a further new conversation instead; what follows says how it went.\n";
+
+    private static final String NOT_DELIVERED_ROSTER_CHANGED = "⚠️ The message was not delivered: who takes part in this discussion changed "
+            + "while the conversation with the agent was being started. Try again shortly, without a conversationId.";
 
     private BooleanSupplier sharedDiscussion = () -> false;
     private Supplier<Set<String>> discussionChain = () -> Set.of();
@@ -212,12 +223,13 @@ public class ConverseWithAgentTool {
     /**
      * In a discussion other people take part in, a conversation is continued by id
      * only when <em>every</em> turn stored in it was handed over from that
-     * discussion or one further up the chain it was started from. What counts is
-     * who the history that would be reused was written for: a conversation the user
-     * started themselves, and one handed over from here that they later wrote into
-     * directly, hold turns they held in private, and the model would answer from
-     * them into the discussion. The message then goes to a new conversation, and
-     * the answer says so.
+     * discussion or one further up the chain it was started from, and ran while
+     * other people took part. What counts is who the history that would be reused
+     * was written for: a conversation the user started themselves, one handed over
+     * from here that they later wrote into directly, and one that began while they
+     * were the only human in the discussion hold what is theirs alone, and the
+     * model would answer from it into the discussion. The message then goes to a
+     * new conversation, and the answer says so.
      *
      * @param sharedDiscussion
      *            asked at each continuation: whether somebody other than the user
@@ -438,17 +450,22 @@ public class ConverseWithAgentTool {
         List<String> granted = new ArrayList<>();
         String result = converseAndShare(agentId, message, conversationId, attachments, filesNote, false, granted);
         if (result == CONTINUE_IN_NEW_CONVERSATION) {
-            // The conversation named took a turn from outside the discussion between
-            // this call's check and its own turn: nothing ran there. The same call
-            // again, without the conversation.
-            filesNote = new StringBuilder(PRIVATE_CONVERSATION_NOTE.formatted(conversationId));
+            // Between this call's check and its own turn the conversation took a turn from
+            // outside the discussion, or somebody joined it: nothing ran there. The same
+            // call again, without the conversation.
+            boolean named = conversationId != null && !conversationId.isBlank();
+            filesNote = new StringBuilder(named ? PRIVATE_CONVERSATION_NOTE.formatted(conversationId) : JOINED_WHILE_STARTING_NOTE);
             if (!granted.isEmpty()) {
                 // A grant cannot be taken back and stays counted. The second attempt may
                 // grant the same files once more even with the turn's allowance used up;
                 // the calling agent is told where else they are readable.
-                filesNote.append(FILES_STAY_READABLE_NOTE.formatted(conversationId));
+                filesNote.append(
+                        FILES_STAY_READABLE_NOTE.formatted(named ? "conversation '" + conversationId + "'" : "the conversation started first"));
             }
             result = converseAndShare(agentId, message, null, attachments, filesNote, true, granted);
+            if (result == CONTINUE_IN_NEW_CONVERSATION) {
+                result = NOT_DELIVERED_ROSTER_CHANGED;
+            }
         }
         return filesNote.isEmpty() ? result : filesNote + result;
     }
@@ -457,13 +474,14 @@ public class ConverseWithAgentTool {
      * Only about the grants already made: written before the second attempt, whose
      * own sharing result says what the new conversation received.
      */
-    static final String FILES_STAY_READABLE_NOTE = "ℹ️ Files shared for this call were already made readable in conversation '%s' "
+    static final String FILES_STAY_READABLE_NOTE = "ℹ️ Files shared for this call were already made readable in %s "
             + "(the same user's conversation with the agent) and stay readable there.\n";
 
     /**
      * What {@link #converseAndShare} answers, by identity, when the conversation it
-     * was to continue turned out to hold a turn from outside the discussion once
-     * its own turn came up: nothing ran, and the call is made again without it.
+     * was to continue, or had just started, turned out to hold a turn that is not
+     * for the people in the discussion once its own turn came up: nothing ran, and
+     * the call is made again without it.
      */
     private static final String CONTINUE_IN_NEW_CONVERSATION = new String("continue in a new conversation");
 
@@ -741,11 +759,13 @@ public class ConverseWithAgentTool {
             // downstream turn processing may add context entries of its own.
             inputData.setContext(new HashMap<>(delegationContext));
             DelegationBudget.addCeiling(inputData.getContext(), messageAllowance);
-            // A continuation from a discussion other people read: the check above read
-            // the conversation before this turn was queued. The turn carries the
-            // condition and is checked again on the history it actually runs on.
-            if (continuation && sharedDiscussion.getAsBoolean()) {
-                inputData.setHistoryAudience(discussionChain.get());
+            // From a discussion, every message turn carries the condition, whether or not
+            // other people take part now and for a conversation started just above too: the
+            // turn is checked again when it starts, on the history it runs on and with the
+            // people who take part by then.
+            Set<String> discussions = discussionChain.get();
+            if (!discussions.isEmpty()) {
+                inputData.setHistoryAudience(discussions);
             }
 
             // Settled against this conversation from here on only if it was started here
@@ -856,7 +876,7 @@ public class ConverseWithAgentTool {
             // about a pause or an ended conversation below: when that state comes from a
             // turn outside the discussion, it is not this caller's to be told about.
             if (skipped.get()) {
-                OutsideTurn outside = turnFromOutside(continuation, convId, agentId);
+                OutsideTurn outside = turnFromOutside(convId, agentId);
                 if (outside == OutsideTurn.YES) {
                     return CONTINUE_IN_NEW_CONVERSATION;
                 }
@@ -912,7 +932,7 @@ public class ConverseWithAgentTool {
                     conversationId, agentId);
             // Paused by a turn from outside the discussion: that approval is not this
             // caller's to be told about, and the message goes to a new conversation.
-            OutsideTurn outside = turnFromOutside(continuation, conversationId, agentId);
+            OutsideTurn outside = turnFromOutside(conversationId, agentId);
             if (outside == OutsideTurn.YES) {
                 return CONTINUE_IN_NEW_CONVERSATION;
             }
@@ -968,12 +988,12 @@ public class ConverseWithAgentTool {
             return "⚠️ Timeout waiting for agent '%s' to respond (%ds limit).".formatted(agentId,
                     config.getDelegationTimeoutSeconds());
         } catch (IConversationService.ConversationHistoryAudienceException e) {
-            // The conversation holds a turn from outside the discussion: nothing ran.
+            // The conversation holds a turn that is not for the discussion: nothing ran.
             return CONTINUE_IN_NEW_CONVERSATION;
         } catch (Exception e) {
             // Ended by a turn from outside the discussion: the same, a new conversation.
             if (e instanceof IConversationService.ConversationEndedException) {
-                OutsideTurn outside = turnFromOutside(continuation, conversationId, agentId);
+                OutsideTurn outside = turnFromOutside(conversationId, agentId);
                 if (outside == OutsideTurn.YES) {
                     return CONTINUE_IN_NEW_CONVERSATION;
                 }
@@ -1014,8 +1034,8 @@ public class ConverseWithAgentTool {
      * start context: the start context reaches step 0 only.
      *
      * @return {@code false} when nothing was granted because the conversation to
-     *         continue holds a turn from outside the discussion: the call goes to a
-     *         new conversation
+     *         use holds a turn that is not for the people in the discussion: the
+     *         call goes to a new conversation
      */
     private boolean shareFiles(String agentId, String targetConversationId, boolean continuation, List<String> attachments,
                                Map<String, Context> turnContext, StringBuilder filesNote, boolean retried, List<String> granted) {
@@ -1032,13 +1052,14 @@ public class ConverseWithAgentTool {
         // to take the turn now: a grant into a busy, paused or ended conversation
         // would be readable there without the turn that carries the file.
         ShareResult result;
+        boolean othersTakePart = sharedDiscussion.getAsBoolean();
+        ConversationMemorySnapshot target = continuation || othersTakePart ? targetSnapshot(targetConversationId) : null;
+        // Read just now, so asked once more before anything is granted: a turn that is
+        // not for the people in the discussion means no grant there at all.
+        if (target != null && othersTakePart && !DiscussionAudience.everyTurnSharedWith(target, discussionChain.get())) {
+            return false;
+        }
         if (continuation) {
-            ConversationMemorySnapshot target = targetSnapshot(targetConversationId);
-            // Read just now, so asked once more before anything is granted: a turn from
-            // outside the discussion since the first check means no grant there at all.
-            if (target != null && sharedDiscussion.getAsBoolean() && !DiscussionAudience.everyTurnHandedOverFrom(target, discussionChain.get())) {
-                return false;
-            }
             if (target == null || !agentId.equals(target.getAgentId())) {
                 result = shareBinding.refuseAll(attachments, Refusal.TARGET);
             } else if (target.getConversationState() != null && NOT_RECEIVING.contains(target.getConversationState())) {
@@ -1112,14 +1133,15 @@ public class ConverseWithAgentTool {
             + "use a new conversation.";
 
     /**
-     * Whether a conversation this call was to continue from a discussion other
-     * people take part in now holds a turn that was not handed over from it. Asked
-     * when the conversation did not take the message, before its state is reported.
-     * Decided on one read; {@link OutsideTurn#UNKNOWN} when that read fails or does
-     * not show the bound user's conversation with this agent.
+     * Whether a conversation this call used from a discussion other people take
+     * part in holds a turn that is not for them. Asked when the conversation did
+     * not take the message, before its state is reported. Decided on one read;
+     * {@link OutsideTurn#UNKNOWN} when that read fails or does not show the bound
+     * user's conversation with this agent.
      */
-    private OutsideTurn turnFromOutside(boolean continuation, String conversationId, String agentId) {
-        if (!continuation || !sharedDiscussion.getAsBoolean()) {
+    private OutsideTurn turnFromOutside(String conversationId, String agentId) {
+        // A scoped consultation answers into no discussion and ends what it started.
+        if (conversationId == null || (scope != null && scope.newConversationsOnly()) || !sharedDiscussion.getAsBoolean()) {
             return OutsideTurn.NO;
         }
         ConversationMemorySnapshot current = targetSnapshot(conversationId);
@@ -1129,7 +1151,7 @@ public class ConverseWithAgentTool {
                     + "could not be checked", sanitize(conversationId));
             return OutsideTurn.UNKNOWN;
         }
-        return DiscussionAudience.everyTurnHandedOverFrom(current, discussionChain.get()) ? OutsideTurn.NO : OutsideTurn.YES;
+        return DiscussionAudience.everyTurnSharedWith(current, discussionChain.get()) ? OutsideTurn.NO : OutsideTurn.YES;
     }
 
     /**
@@ -1301,9 +1323,9 @@ public class ConverseWithAgentTool {
                 return OwnershipCheck.refused("⚠️ Conversation '%s' is not a conversation with agent '%s' and cannot be continued."
                         .formatted(conversationId, agentId));
             }
-            if (sharedDiscussion.getAsBoolean() && !DiscussionAudience.everyTurnHandedOverFrom(snapshot, discussionChain.get())) {
-                LOGGER.infof("[CONVERSE] Conversation '%s' is not continued: it holds a turn that was not handed over from the discussion "
-                        + "this turn answers into, which other people read; a new conversation is started", sanitize(conversationId));
+            if (sharedDiscussion.getAsBoolean() && !DiscussionAudience.everyTurnSharedWith(snapshot, discussionChain.get())) {
+                LOGGER.infof("[CONVERSE] Conversation '%s' is not continued: it holds a turn that is not for the other people in the "
+                        + "discussion this turn answers into; a new conversation is started", sanitize(conversationId));
                 return OwnershipCheck.fresh();
             }
             return new OwnershipCheck(null, ConversationMemoryUtilities.totalCost(snapshot));

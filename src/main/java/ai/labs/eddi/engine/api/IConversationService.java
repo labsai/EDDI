@@ -994,7 +994,7 @@ public interface IConversationService {
      */
     class ConversationHistoryAudienceException extends IllegalStateException {
         public ConversationHistoryAudienceException(String conversationId) {
-            super("conversation " + conversationId + " holds a turn that was not handed over from the discussion this turn answers into");
+            super("conversation " + conversationId + " holds a turn that the people in the discussion this turn answers into may not read");
         }
     }
 

@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
@@ -818,6 +819,10 @@ public class CreateSubAgentTool {
                         Map<String, Context> messageContext = new HashMap<>(ceilingContext);
                         DelegationBudget.addCeiling(messageContext, messageAllowance);
                         inputData.setContext(messageContext);
+                        // Somebody may join the discussion between the start and this message:
+                        // the turn is then not run on what the start loaded for its user alone.
+                        String discussionId = DiscussionAudience.idOf(messageContext);
+                        inputData.setHistoryAudience(discussionId == null ? null : Set.of(discussionId));
                     }
 
                     CompletableFuture<SimpleConversationMemorySnapshot> responseFuture = new CompletableFuture<>();
@@ -908,7 +913,10 @@ public class CreateSubAgentTool {
                     }
                     LOGGER.warnf("[SUB-AGENT] Initial message failed for agent '%s': %s",
                             agentId, e.getMessage());
-                    response = "[Initial message failed: " + e.getMessage() + "]";
+                    response = e instanceof IConversationService.ConversationHistoryAudienceException
+                            ? "[Initial message not delivered: another person joined this discussion while the sub-agent was being started. "
+                                    + "Send it with converse_with_agent, without a conversationId]"
+                            : "[Initial message failed: " + e.getMessage() + "]";
                 }
             }
 

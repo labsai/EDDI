@@ -313,7 +313,7 @@ class ConverseWithAgentToolDepthPropagationTest {
 
     /**
      * A stored conversation of the user: one step per given discussion,
-     * {@code null} for a turn sent directly.
+     * {@code null} for a turn sent directly. Handed-over ones ran as shared.
      */
     private static ConversationMemorySnapshot ownConversation(String... handedOverFromPerStep) {
         var snapshot = new ConversationMemorySnapshot();
@@ -325,6 +325,8 @@ class ConverseWithAgentToolDepthPropagationTest {
             if (handedOverFrom != null) {
                 workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("context:" + DiscussionAudience.CONTEXT_KEY,
                         new Context(Context.ContextType.string, handedOverFrom), null, null, null, false));
+                workflow.getLifecycleTasks()
+                        .add(new ConversationMemorySnapshot.ResultSnapshot("discussion:sharedWithOtherHumans", true, null, null, null, false));
             }
             step.getWorkflows().add(workflow);
             snapshot.getConversationSteps().add(step);
@@ -412,7 +414,7 @@ class ConverseWithAgentToolDepthPropagationTest {
     }
 
     @Test
-    @DisplayName("a continuation from a shared discussion carries the audience its history must have; any other turn carries none")
+    @DisplayName("a continuation from a shared discussion carries the audience its history must have")
     void continuationCarriesTheHistoryAudience() throws Exception {
         when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
 
@@ -422,14 +424,62 @@ class ConverseWithAgentToolDepthPropagationTest {
     }
 
     @Test
-    @DisplayName("a new conversation, and a continuation outside a shared discussion, carry no such condition")
-    void noHistoryAudienceOtherwise() throws Exception {
+    @DisplayName("so do a new conversation and one continued while nobody else takes part yet: a person may join before the turn starts")
+    void everyTurnFromADiscussionCarriesTheHistoryAudience() throws Exception {
         toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).withHandOverContext(handedOverFrom("gc-1"))
+                .continueOnlyHandedOverWhen(() -> false, () -> Set.of("gc-1")).converseWithAgent("agent-b", "more", "conv-existing");
+
+        var inputs = saidInputs(2);
+        assertEquals(Set.of("gc-1", "gc-parent"), inputs.getFirst().getHistoryAudience());
+        assertEquals(Set.of("gc-1"), inputs.getLast().getHistoryAudience());
+    }
+
+    @Test
+    @DisplayName("a turn outside any discussion carries no such condition")
+    void noHistoryAudienceOutsideADiscussion() throws Exception {
         new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "more", "conv-existing");
 
-        for (InputData input : saidInputs(2)) {
-            assertNull(input.getHistoryAudience());
+        assertNull(capturedInputData().getHistoryAudience());
+    }
+
+    @Test
+    @DisplayName("a conversation handed over from here whose turns ran before other people took part is not continued")
+    void conversationFromBeforeTheyJoinedIsNotContinued() throws Exception {
+        var notRecorded = ownConversation("gc-1", "gc-1");
+        notRecorded.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().removeLast();
+        var recordedOtherwise = ownConversation("gc-1");
+        var data = recordedOtherwise.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks();
+        data.removeLast();
+        data.add(new ConversationMemorySnapshot.ResultSnapshot("discussion:sharedWithOtherHumans", false, null, null, null, false));
+        when(conversationService.getConversationMemorySnapshot("conv-1")).thenReturn(notRecorded);
+        when(conversationService.getConversationMemorySnapshot("conv-2")).thenReturn(recordedOtherwise);
+
+        for (String earlier : List.of("conv-1", "conv-2")) {
+            String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", earlier);
+
+            assertTrue(answer.contains("'" + earlier + "' is not continued from here"), answer);
+            assertTrue(answer.contains("conversationId: conv-b"), answer);
         }
+        verify(conversationService, never()).say(any(), anyString(), eq("conv-1"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        verify(conversationService, never()).say(any(), anyString(), eq("conv-2"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("somebody joins between the start of a new conversation and its message: a further new conversation; when that happens again, not delivered")
+    void joiningWhileTheConversationIsStarted() throws Exception {
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenReturn(new ConversationResult("conv-early", null),
+                new ConversationResult("conv-b", null), new ConversationResult("conv-early", null));
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-early")).when(conversationService).say(any(), anyString(),
+                eq("conv-early"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
+        assertTrue(answer.contains("joined this discussion"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), answer);
+
+        String again = toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
+        assertTrue(again.contains("was not delivered"), again);
+        assertFalse(again.contains("continue in a new conversation"), "never the internal marker: " + again);
     }
 
     @Test
@@ -445,7 +495,6 @@ class ConverseWithAgentToolDepthPropagationTest {
         assertTrue(answer.contains("'conv-ours' is not continued from here"), answer);
         assertTrue(answer.contains("conversationId: conv-b"), "not an error: " + answer);
         verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), any());
-        assertNull(saidInputs(2).getLast().getHistoryAudience(), "the new conversation has no history to check");
     }
 
     @Test

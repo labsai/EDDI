@@ -498,6 +498,8 @@ class ConverseWithAgentToolAttachmentsTest {
             if (handedOverFrom != null) {
                 workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("context:" + DiscussionAudience.CONTEXT_KEY,
                         new Context(Context.ContextType.string, handedOverFrom), null, null, null, false));
+                workflow.getLifecycleTasks()
+                        .add(new ConversationMemorySnapshot.ResultSnapshot("discussion:sharedWithOtherHumans", true, null, null, null, false));
             }
             step.getWorkflows().add(workflow);
             snapshot.getConversationSteps().add(step);
@@ -509,11 +511,13 @@ class ConverseWithAgentToolAttachmentsTest {
      * One file per turn, in a discussion other people read, with a conversation
      * started on an earlier turn.
      */
-    private ConverseWithAgentAndFilesTool toolInASharedDiscussionWithOneShareLeft() {
+    private ConverseWithAgentAndFilesTool toolInASharedDiscussionWithOneShareLeft() throws Exception {
         return toolInASharedDiscussion(1);
     }
 
-    private ConverseWithAgentAndFilesTool toolInASharedDiscussion(int sharesPerTurn) {
+    private ConverseWithAgentAndFilesTool toolInASharedDiscussion(int sharesPerTurn) throws Exception {
+        // The conversation such a call starts ran as shared from its first step.
+        lenient().doReturn(startedEarlier("gc-1")).when(conversationService).getConversationMemorySnapshot(STARTED);
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.DELEGATIONS_STARTED.key(), List.of(OTHER_OF_SAME_USER)));
         memory.startNextStep();
         var policy = new SharePolicy(5, sharesPerTurn, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
@@ -624,5 +628,19 @@ class ConverseWithAgentToolAttachmentsTest {
         assertFalse(result.contains("shared with the new conversation"), result);
         assertFalse(result.contains("📎 Shared with the agent"), result);
         assertEquals(1, store.grantCount(NOTES));
+    }
+
+    @Test
+    @DisplayName("a turn from before other people took part is found right before the grant: no grant there")
+    void noGrantIntoAConversationWithATurnFromBeforeTheyJoined() throws Exception {
+        var ranForTheStarter = startedEarlier("gc-1");
+        ranForTheStarter.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().removeLast();
+        doReturn(startedEarlier("gc-1"), ranForTheStarter).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertFalse(store.isGranted(NOTES, OTHER_OF_SAME_USER));
+        assertTrue(store.isGranted(NOTES, STARTED), result);
     }
 }

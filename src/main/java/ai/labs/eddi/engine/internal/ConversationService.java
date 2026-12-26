@@ -142,6 +142,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.*;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -865,6 +866,21 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         boolean ceilingRefreshFailed() {
             return ceilingRefreshFailed.get();
+        }
+
+        private volatile Predicate<IConversationMemory> historyRefusal = memory -> false;
+
+        /** What {@link #refusesHistory} asks. */
+        void refuseHistoryWhen(Predicate<IConversationMemory> historyRefusal) {
+            this.historyRefusal = historyRefusal;
+        }
+
+        /**
+         * Whether the turn may not run on the history of {@code memory}
+         * ({@code InputData#getHistoryAudience}). Asked when it is about to start.
+         */
+        boolean refusesHistory(IConversationMemory memory) {
+            return historyRefusal.test(memory);
         }
 
         /** Gives the capacity permit back, exactly once. */
@@ -2582,13 +2598,13 @@ public class ConversationService implements IConversationService, UserErasurePar
             ConversationStepRunner.TurnBuilder turnBuilder = memory -> {
                 // A delegation from a discussion other people read continues this
                 // conversation only if every turn stored in it was handed over from that
-                // discussion. Checked on the memory the turn will run on: on the first
+                // discussion and ran as a shared one. Checked on the memory the turn will run
+                // on: on the first
                 // build the refusal reaches the caller synchronously; when another turn
                 // committed while this one queued, the turn is rebuilt over the current
                 // document under the conversation's turn order and checked again there,
                 // so a turn its user sent in between is seen before anything runs.
-                if (inputData != null && inputData.getHistoryAudience() != null && !DiscussionAudience
-                        .everyTurnHandedOverFrom(convertConversationMemory(memory), inputData.getHistoryAudience())) {
+                if (historyNotForAudience(memory, inputData)) {
                     throw new ConversationHistoryAudienceException(conversationId);
                 }
                 // A permanent key already stored in the conversation this turn would run on:
@@ -2727,6 +2743,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                 return withResolutionPrincipal(memory, executeConversation);
             };
 
+            // ... and asked once more when the turn is about to start: a person can join
+            // the
+            // discussion while the turn waits, with nothing committed that rebuilds it.
+            processingTurn.refuseHistoryWhen(memory -> historyNotForAudience(memory, inputData));
+
             Callable<Void> processUserInput = processConversationStep(environment, conversationMemory, conversationId, loggingContext,
                     turnBuilder, !rerunOnly, notifySkipped, processingTurn, inputData, rerunOnly, agent);
 
@@ -2766,6 +2787,21 @@ public class ConversationService implements IConversationService, UserErasurePar
             releaseTurn(admittedTurn);
             throw e;
         }
+    }
+
+    /**
+     * Whether a turn bound to an audience ({@link InputData#getHistoryAudience})
+     * may not run on the history of {@code memory}: other people take part in the
+     * discussion it answers into, and a stored turn is not one they may read. The
+     * roster is read only when there is such a turn.
+     */
+    private boolean historyNotForAudience(IConversationMemory memory, InputData inputData) {
+        if (inputData == null || inputData.getHistoryAudience() == null
+                || DiscussionAudience.everyTurnSharedWith(convertConversationMemory(memory), inputData.getHistoryAudience())) {
+            return false;
+        }
+        String discussionId = DiscussionAudience.idOf(inputData.getContext());
+        return discussionId == null || TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId);
     }
 
     /**
@@ -4027,12 +4063,7 @@ public class ConversationService implements IConversationService, UserErasurePar
 
             @Override
             public boolean isSharedDiscussion(String discussionId) {
-                if (discussionId == null || discussionId.isBlank()) {
-                    return false;
-                }
-                // Without the environment nobody can read the roster: shared.
-                return teamLibraryEnvironment == null || !teamLibraryEnvironment.isResolvable()
-                        || teamLibraryEnvironment.get().isShared(discussionId);
+                return TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId);
             }
 
             @Override

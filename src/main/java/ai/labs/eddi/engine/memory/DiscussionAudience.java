@@ -121,28 +121,41 @@ public final class DiscussionAudience {
     }
 
     /**
-     * Whether every turn stored in a conversation was handed over from one of
-     * {@code discussions}: each of its steps carries {@value #CONTEXT_KEY} naming
-     * one of them. A step without it is a turn somebody sent into the conversation
-     * directly (its user, or the conversation continuing by itself), written for
-     * that user alone. {@code false} for a conversation with no stored step, and
-     * for no discussions.
+     * Whether every turn stored in a conversation may be read by the participants
+     * of {@code discussions} when other people are among them. Each of its steps
+     * must
+     * <ul>
+     * <li>carry {@value #CONTEXT_KEY} naming one of them. A step without it is a
+     * turn somebody sent into the conversation directly (its user, or the
+     * conversation continuing by itself), written for that user alone;</li>
+     * <li>have run as a shared one from start to end: recorded shared
+     * ({@link #KEY_SHARED}) and never recorded otherwise
+     * ({@link #KEY_RAN_FOR_STARTER}). A turn that ran while the starter was the
+     * only human had the starter's own memories and accounts. A step that recorded
+     * nothing counts as such a turn.</li>
+     * </ul>
+     * {@code false} for a conversation with no stored step, and for no discussions.
      */
-    public static boolean everyTurnHandedOverFrom(ConversationMemorySnapshot snapshot, Set<String> discussions) {
+    public static boolean everyTurnSharedWith(ConversationMemorySnapshot snapshot, Set<String> discussions) {
         if (snapshot == null || discussions == null || discussions.isEmpty() || snapshot.getConversationSteps() == null
                 || snapshot.getConversationSteps().isEmpty()) {
             return false;
         }
         for (var step : snapshot.getConversationSteps()) {
-            String handedOverFrom = step == null ? null : handedOverFrom(step);
-            if (handedOverFrom == null || !discussions.contains(handedOverFrom)) {
+            if (step == null) {
+                return false;
+            }
+            String handedOverFrom = text(stored(step, HANDED_FROM));
+            if (handedOverFrom == null || !discussions.contains(handedOverFrom) || !Boolean.TRUE.equals(stored(step, KEY_SHARED))
+                    || stored(step, KEY_RAN_FOR_STARTER) != null) {
                 return false;
             }
         }
         return true;
     }
 
-    private static String handedOverFrom(ConversationMemorySnapshot.ConversationStepSnapshot step) {
+    /** The value a stored step holds under {@code key}, or {@code null}. */
+    private static Object stored(ConversationMemorySnapshot.ConversationStepSnapshot step, String key) {
         if (step.getWorkflows() == null) {
             return null;
         }
@@ -151,10 +164,9 @@ public final class DiscussionAudience {
                 continue;
             }
             for (var result : workflow.getLifecycleTasks()) {
-                if (result != null && HANDED_FROM.equals(result.getKey())) {
-                    // A Context, or the map it is read back as from the store.
-                    Object value = result.getResult() instanceof Map<?, ?> map ? map.get("value") : result.getResult();
-                    return text(value);
+                if (result != null && key.equals(result.getKey())) {
+                    // A context value may be read back from the store as a map.
+                    return result.getResult() instanceof Map<?, ?> map ? map.get("value") : result.getResult();
                 }
             }
         }
@@ -171,6 +183,14 @@ public final class DiscussionAudience {
      */
     public static final String KEY_SHARED = "discussion:sharedWithOtherHumans";
 
+    /**
+     * Step-data key saying that some part of the turn ran while nobody but the
+     * starter read the discussion. {@link #KEY_SHARED} is the latest answer and can
+     * turn to shared within one step (a person joins while the turn is started, or
+     * while it waits for an approval); this one is never taken back.
+     */
+    static final String KEY_RAN_FOR_STARTER = "discussion:ranForStarterAlone";
+
     /** Records the turn's answer on its current step. */
     public static void markShared(IConversationMemory memory, boolean shared) {
         if (memory == null || memory.getCurrentStep() == null) {
@@ -179,6 +199,11 @@ public final class DiscussionAudience {
         Data<Boolean> data = new Data<>(KEY_SHARED, shared);
         data.setPublic(false);
         memory.getCurrentStep().storeData(data);
+        if (!shared) {
+            Data<Boolean> ranForStarter = new Data<>(KEY_RAN_FOR_STARTER, true);
+            ranForStarter.setPublic(false);
+            memory.getCurrentStep().storeData(ranForStarter);
+        }
     }
 
     /**

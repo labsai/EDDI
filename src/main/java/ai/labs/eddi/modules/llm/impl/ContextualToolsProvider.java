@@ -315,7 +315,7 @@ class ContextualToolsProvider implements ToolSourceProvider {
                 key -> ContestedMemoryMarker.lift(memory.getConversationProperties(), Set.of(key)), memory.isPeerVerificationRequired(),
                 // Captured here, on the turn's thread: the tool may run on another one.
                 TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()))
-                .onlyGroupMemoriesWhen(() -> TeamLibraryEnvironment.sharedNow(teamEnvironment, memory));
+                .onlyGroupMemoriesWhen(() -> shared || TeamLibraryEnvironment.sharedNow(teamEnvironment, memory));
         tools.add(tool);
         // Conversation id, not user id: sanitize() strips control characters, it does
         // not make an identifier non-personal, and this line fires on every turn that

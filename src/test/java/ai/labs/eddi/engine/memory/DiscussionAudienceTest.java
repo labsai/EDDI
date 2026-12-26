@@ -16,10 +16,12 @@ import org.junit.jupiter.api.Test;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -131,5 +133,29 @@ class DiscussionAudienceTest {
         started.setOriginGroupConversationId("gc-parent");
         assertEquals(GroupConversation.ORIGIN_DISCUSSION_SCHEMA_VERSION, started.requiredSchemaVersion());
         assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, started.requiredSchemaVersion());
+    }
+
+    private static boolean sharedWith(ConversationMemory memory, String... discussions) {
+        return DiscussionAudience.everyTurnSharedWith(ConversationMemoryUtilities.convertConversationMemory(memory), Set.of(discussions));
+    }
+
+    @Test
+    @DisplayName("a turn counts for a discussion when it was handed over from it and recorded shared, never otherwise")
+    void everyTurnSharedWith() {
+        var memory = turn("originGroupConversationId", "gc-1");
+        assertFalse(sharedWith(memory, "gc-1"), "nothing recorded");
+
+        DiscussionAudience.markShared(memory, true);
+        assertTrue(sharedWith(memory, "gc-1", "gc-parent"));
+        assertFalse(sharedWith(memory, "gc-other"));
+        assertFalse(sharedWith(memory));
+
+        DiscussionAudience.markShared(memory, false);
+        DiscussionAudience.markShared(memory, true);
+        assertFalse(sharedWith(memory, "gc-1"), "part of it ran for the starter alone");
+
+        var direct = turn(null, null);
+        DiscussionAudience.markShared(direct, true);
+        assertFalse(sharedWith(direct, "gc-1"), "not handed over");
     }
 }

@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.model.Context;
@@ -321,5 +322,60 @@ class ConversationSharedDiscussionTest {
 
         assertTrue(memory.getConversationProperties().containsKey("agreed_date"));
         assertFalse(memory.getConversationProperties().containsKey("own_fact"));
+    }
+
+    private boolean readableByTheDiscussion() {
+        return DiscussionAudience.everyTurnSharedWith(ConversationMemoryUtilities.convertConversationMemory(memory), Set.of(DISCUSSION));
+    }
+
+    private static Map<String, Context> handOver() {
+        Map<String, Context> context = new LinkedHashMap<>();
+        DiscussionAudience.mark(context, DISCUSSION);
+        return context;
+    }
+
+    @Test
+    @DisplayName("a handed-over conversation shared from its start may be continued there; one started with only the starter may not")
+    void onlySharedTurnsCountAsShared() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().init(handOver());
+        assertTrue(readableByTheDiscussion());
+
+        memory = new ConversationMemory("aabbccddeeff112233445566", "agent-1", 1, "alice");
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(handOver());
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().say("more", handOver());
+        assertFalse(readableByTheDiscussion(), "its first turn loaded the starter's own memories");
+    }
+
+    @Test
+    @DisplayName("somebody joins between loading the memories and the first task: the turn does not count as shared")
+    void joiningRightAfterTheMemoriesAreLoaded() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false, true);
+
+        conversation().init(handOver());
+
+        assertTrue(memory.getConversationProperties().containsKey("private_note"));
+        assertEquals(Boolean.TRUE, DiscussionAudience.markedShared(memory), "what the turn is offered follows the latest reading");
+        assertFalse(readableByTheDiscussion());
+    }
+
+    @Test
+    @DisplayName("somebody joins while a turn waits for a decision: resumed as shared, it still does not count as shared from its start")
+    void resumedTurnKeepsWhatItRecordedAtItsStart() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(handOver());
+        memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        memory.setHitlPausedWorkflowId("wf-1");
+        memory.setHitlPausedAbsoluteTaskIndex(0);
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+
+        conversation().resume(decision);
+
+        assertEquals(Boolean.TRUE, DiscussionAudience.markedShared(memory));
+        assertFalse(readableByTheDiscussion());
     }
 }

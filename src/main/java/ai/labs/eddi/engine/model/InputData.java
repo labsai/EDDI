@@ -185,13 +185,13 @@ public class InputData {
     }
 
     /**
-     * Set only by a delegation that continues a conversation from a group
-     * discussion other people take part in: the discussions every turn stored in
-     * the conversation must have been handed over from ({@code DiscussionAudience})
-     * for this turn to run. Checked where the turn loads the history it will run
-     * on, under the conversation's turn order, so a turn its user sends into the
-     * conversation in between is seen. Never read from or written to a request
-     * body.
+     * Set only by a delegation from a group discussion: while other people take
+     * part in it, this turn runs only if every turn stored in the conversation was
+     * handed over from one of these discussions and ran as a shared one
+     * ({@code DiscussionAudience}). Checked on the history the turn will run on,
+     * under the conversation's turn order and again when it is about to start, so a
+     * turn its user sends in between and a person who joins in between are both
+     * seen. Never read from or written to a request body.
      */
     @JsonIgnore
     private Set<String> historyAudience;

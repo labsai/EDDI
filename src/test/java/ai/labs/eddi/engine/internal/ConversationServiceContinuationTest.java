@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.internal;
 
 import java.util.Set;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import jakarta.enterprise.inject.Instance;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
@@ -612,6 +614,8 @@ class ConversationServiceContinuationTest {
                     snapshot.getConversationSteps().get(i).getWorkflows().getFirst().getLifecycleTasks()
                             .add(new ResultSnapshot("context:originGroupConversationId",
                                     new Context(Context.ContextType.string, discussionPerStep[i]), null, new Date(), null, true));
+                    snapshot.getConversationSteps().get(i).getWorkflows().getFirst().getLifecycleTasks()
+                            .add(new ResultSnapshot("discussion:sharedWithOtherHumans", true, null, new Date(), null, false));
                 }
             }
             return snapshot;
@@ -658,6 +662,64 @@ class ConversationServiceContinuationTest {
             withPrivateTurn.setRevision(2L);
             doReturn(withPrivateTurn).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             doReturn(2L).when(conversationMemoryStore).getRevision(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            verify(conversation, never()).say(anyString(), any());
+            verify(handler, timeout(2000)).onSkipped(any());
+            verify(handler, never()).onComplete(any());
+        }
+
+        /** Every turn handed over from the discussion, while nobody else read it. */
+        private static ConversationMemorySnapshot ranForTheStarter() {
+            var snapshot = handedOver("gc-1");
+            snapshot.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().removeLast();
+            return snapshot;
+        }
+
+        /** A turn that names the discussion it answers into, and who reads it. */
+        private InputData fromDiscussion(TeamLibraryEnvironment roster) {
+            @SuppressWarnings("unchecked")
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(roster);
+            conversationService.teamLibraryEnvironment = instance;
+            var input = forAudience("gc-1");
+            input.getContext().put("originGroupConversationId", new Context(Context.ContextType.string, "gc-1"));
+            return input;
+        }
+
+        @Test
+        @DisplayName("a turn that ran before other people took part refuses the history as well")
+        void refusedOnATurnThatDidNotRunAsShared() throws Exception {
+            doReturn(ranForTheStarter()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.isShared("gc-1")).thenReturn(true);
+
+            assertThrows(IConversationService.ConversationHistoryAudienceException.class, () -> say(fromDiscussion(roster)));
+
+            verify(conversationCoordinator, never()).submitInOrder(eq(CONVERSATION_ID), any());
+        }
+
+        @Test
+        @DisplayName("while the starter is the only human any history runs")
+        void runsWithOnlyTheStarter() throws Exception {
+            doReturn(ranForTheStarter()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+            say(fromDiscussion(mock(TeamLibraryEnvironment.class)));
+            runQueuedTurns(1);
+
+            verify(conversation, times(1)).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a person joins while the turn is queued, with nothing committed in between: seen when the turn starts")
+        void refusedWhenSomebodyJoinsWhileQueued() throws Exception {
+            doReturn(ranForTheStarter()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            var roster = mock(TeamLibraryEnvironment.class);
+            ConversationResponseHandler handler = mock(ConversationResponseHandler.class);
+            conversationService.say(CONVERSATION_ID, false, true, List.of(), fromDiscussion(roster), false, handler);
+
+            when(roster.isShared("gc-1")).thenReturn(true);
             runQueuedTurns(1);
 
             verify(conversation, never()).say(anyString(), any());
