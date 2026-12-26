@@ -212,8 +212,14 @@ class EmailChannelPiecesTest {
             assertFalse(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.BUDGET, now.plusSeconds(60)));
             assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.THROTTLED, now));
 
-            verify(mailer, times(2)).send(any(), anyList());
-            assertEquals(2, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.FAILED, now));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(3)).send(sent.capture(), anyList());
+            String text = new String(sent.getAllValues().get(2).mime(), StandardCharsets.UTF_8);
+            assertTrue(text.contains("could not process a mail"), text);
+            assertFalse(text.contains("stopped taking mail"), text);
+            assertEquals(3, ledger.all().stream().filter(r -> r.kind() == Kind.NOTICE && r.state() == State.SENT).count());
             assertTrue(ledger.all().stream().allMatch(r -> "ops@contoso.com".equals(r.recipient())), "outside the sender's domain: not mailed");
         }
 

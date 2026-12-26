@@ -67,6 +67,7 @@ import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.integrations.email.reply.DeliveryReportProof;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender.ReportOutcome;
 import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
+import ai.labs.eddi.modules.rag.ConnectionFailure;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.MeterRegistry;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -199,8 +200,16 @@ public class EmailInboundProcessor {
     /** Claims before a mail whose turn keeps failing to start is refused. */
     static final int MAX_ATTEMPTS = 5;
 
-    /** How often processing a mail ended in an unexpected error. */
-    private record Failures(int attempts, Instant nextAttempt) {
+    /** The longest pause before a mail that failed unexpectedly is tried again. */
+    static final Duration MAX_RETRY = Duration.ofHours(1);
+
+    /** How often processing a mail failed unexpectedly, since when. */
+    private record Failures(int attempts, Instant first, Instant nextAttempt) {
+        static Failures next(Failures before, Instant now) {
+            int attempts = before == null ? 1 : before.attempts() + 1;
+            Duration pause = RETRY_SHORT.multipliedBy(attempts);
+            return new Failures(attempts, before == null ? now : before.first(), now.plus(pause.compareTo(MAX_RETRY) < 0 ? pause : MAX_RETRY));
+        }
     }
 
     /**
@@ -208,6 +217,20 @@ public class EmailInboundProcessor {
      * after a restart, starts to count again.
      */
     private final Cache<String, Failures> failures = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofDays(1)).build();
+
+    /**
+     * When this node last started a turn, by integration: proof that its settings
+     * and stores work.
+     */
+    private final Cache<String, Instant> lastTurn = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofDays(30)).build();
+
+    /**
+     * How long a failing mail is kept while no other mail of the integration starts
+     * a turn either: a setting may be broken.
+     */
+    static final Duration MAX_SETTING_FAILURE = Duration.ofDays(3);
+
+    private static final String REASON_AUTH_TEMPORARY = "auth_temporary";
 
     /** How long a temporary authentication result may defer a mail. */
     static final Duration MAX_TEMPORARY_DEFERRAL = Duration.ofDays(1);
@@ -301,9 +324,9 @@ public class EmailInboundProcessor {
 
     /**
      * Processes one message. An unexpected error concerns that mail only: it is
-     * tried again, {@value #MAX_ATTEMPTS} times in all, and then refused as
-     * {@code failed:<exception>}, so the mailbox goes on. Throws only when the
-     * ledger, which has to record that, cannot be used either.
+     * tried again, and after {@value #MAX_ATTEMPTS} times refused as
+     * {@code failed:<exception>} ({@link #givenUp}), so the mailbox goes on. Throws
+     * for an outage, which concerns every mail and counts against none.
      */
     public Disposition process(IntegrationContext ctx, MailboxMessage message, Instant now) {
         String place = message.ledgerRowId() != null ? message.ledgerRowId() : message.sourceRef();
@@ -319,24 +342,66 @@ public class EmailInboundProcessor {
             if (key == null) {
                 throw e;
             }
-            return failed(ctx, message, key, before == null ? 1 : before.attempts() + 1, e, now);
+            return failed(ctx, message, key, Failures.next(before, now), e, now);
         }
     }
 
+    /**
+     * Whether a mail that failed this often is given up: when another mail started
+     * a turn meanwhile, so that the settings work, or after
+     * {@link #MAX_SETTING_FAILURE}. The owners are told either way.
+     */
+    private boolean givenUp(IntegrationContext ctx, Failures failed, Instant now) {
+        if (failed.attempts() < MAX_ATTEMPTS) {
+            return false;
+        }
+        ownerNotifier.notifyOnce(ctx.integrationId(), ctx.integration().getName(), ctx.settings(), Reason.FAILED, now);
+        Instant turn = lastTurn.getIfPresent(ctx.integrationId());
+        return turn != null && turn.isAfter(failed.first()) || failed.first().plus(MAX_SETTING_FAILURE).isBefore(now);
+    }
+
+    /** The verdict on the sender, or null when the header cannot be read. */
+    private MailAuthentication verdictFromHeaders(byte[] raw, MailLimits limits, MailboxMessage message) {
+        try {
+            return authenticator.authenticate(raw, parser.parseHeaders(raw, limits), message.internalDate(), null);
+        } catch (MailParseException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether a mail is unauthenticated only because DNS did not answer, and may
+     * still wait for it. A released mail gets its grace from the moment it was
+     * released, not from its arrival days earlier: a DNS hiccup on its run must not
+     * cost the decision.
+     */
+    private static boolean waitsForDns(LedgerEntry row, MailAuthentication verdict, Instant now) {
+        return verdict.temporary() && !verdict.isAuthenticated() && temporaryGraceStart(row).plus(MAX_TEMPORARY_DEFERRAL).isAfter(now);
+    }
+
     /** What an unexpected error means for the mail it happened to. */
-    private Disposition failed(IntegrationContext ctx, MailboxMessage message, String key, int attempt, RuntimeException cause, Instant now) {
+    private Disposition failed(IntegrationContext ctx, MailboxMessage message, String key, Failures failed, RuntimeException cause, Instant now) {
         String envelopeId = MessageIds.parseFirst(message.envelopeMessageId()).orElse(null);
         LedgerEntry row = ownRow(ctx.integrationId(), message, envelopeId).orElse(null);
         if (row != null && dispositionOf(row, now) == Disposition.SETTLED) {
             return Disposition.SETTLED;
         }
-        LOGGER.errorf(cause, "Email integration %s: processing a mail failed unexpectedly (attempt %d)", sanitize(ctx.integrationId()), attempt);
         String reason = "failed:" + cause.getClass().getSimpleName();
-        if (attempt >= MAX_ATTEMPTS) {
+        if (row != null && row.state() == State.CLAIMED) {
+            // It failed after the claim and before the turn: nothing has left EDDI yet.
+            ledger.transition(row.id(), State.CLAIMED, State.RECEIVED, null, null, reason, false, now);
+        }
+        if (ConnectionFailure.isOne(cause)) {
+            // An outage is nothing about this mail: the poll ends and backs off.
+            throw cause;
+        }
+        LOGGER.errorf(cause, "Email integration %s: processing a mail failed unexpectedly (attempt %d)", sanitize(ctx.integrationId()),
+                failed.attempts());
+        failures.put(key, failed);
+        if (givenUp(ctx, failed, now)) {
             failures.invalidate(key);
             return refuseUnread(ctx, row, null, envelopeId, message, reason, EmailMetrics.FAILED, now);
         }
-        failures.put(key, new Failures(attempt, now.plus(RETRY_SHORT.multipliedBy(attempt))));
         count(ctx, EmailMetrics.FAILED);
         return Disposition.DEFERRED;
     }
@@ -386,10 +451,20 @@ public class EmailInboundProcessor {
 
         String rawHash = sha256Hex(raw);
 
-        // 3. Parse. A refusal is recorded like every other unread mail.
-        InboundMail parsed;
         MailLimits limits = MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters)
                 .withMaxPlainCharacters(maxPlainCharacters);
+        MailAuthentication verdict = null;
+        if (row != null && REASON_AUTH_TEMPORARY.equals(row.lastError()) && rawHash.equalsIgnoreCase(row.contentHash())) {
+            // Read before, and waiting for DNS only: the header is enough to ask again, and
+            // the body is converted once there is an answer.
+            verdict = verdictFromHeaders(raw, limits, message);
+            if (verdict != null && waitsForDns(row, verdict, now)) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), REASON_AUTH_TEMPORARY, EmailMetrics.DEFERRED, now);
+            }
+        }
+
+        // 3. Parse. A refusal is recorded like every other unread mail.
+        InboundMail parsed;
         try {
             parsed = parser.parse(raw, limits, settings.stripQuotedHistory());
         } catch (MailParseException e) {
@@ -402,7 +477,7 @@ public class EmailInboundProcessor {
 
         // 4. Who sent it — or rather, whether the From can be believed. No effect
         // besides DNS queries.
-        MailAuthentication authentication = authenticator.authenticate(raw, parsed, message.internalDate(), null);
+        MailAuthentication authentication = verdict != null ? verdict : authenticator.authenticate(raw, parsed, message.internalDate(), null);
 
         // 5. The ledger row, before anything else happens to the mail. A Message-ID is
         // not a secret: it travels in every forward and reply. Only a mail proven to
@@ -505,11 +580,8 @@ public class EmailInboundProcessor {
         // report is about a reply, never about a digest (a NOTICE row), so deferring
         // it cannot make a digest resend itself.
         Optional<String> loop = EmailLoopGuard.check(asReceived, id, ownSenders(settings), ctx.otherIntegrationAddresses(), ledger);
-        // A released mail gets its grace from the moment it was released, not from its
-        // arrival days earlier: a DNS hiccup on its run must not cost the decision.
-        if (authentication.temporary() && !authenticated && temporaryGraceStart(row).plus(MAX_TEMPORARY_DEFERRAL).isAfter(now)
-                && (loop.isEmpty() || reportNamesSentReply(id, asReceived))) {
-            return defer(ctx, row, now.plus(RETRY_SHORT), "auth_temporary", EmailMetrics.DEFERRED, now);
+        if (waitsForDns(row, authentication, now) && (loop.isEmpty() || reportNamesSentReply(id, asReceived))) {
+            return defer(ctx, row, now.plus(RETRY_SHORT), REASON_AUTH_TEMPORARY, EmailMetrics.DEFERRED, now);
         }
 
         // 6. Delivery reports for replies this integration sent, then loops, lists,
@@ -1091,6 +1163,7 @@ public class EmailInboundProcessor {
                 ledger.transition(row.id(), State.TURN_SUBMITTED, State.DONE, discussion.getId(), null, groupNote, false, now);
                 noteWithheldRole(id, row, withheldRole, now);
                 count(ctx, EmailMetrics.PROCESSED);
+                lastTurn.put(id, now);
                 LOGGER.infof("Email integration %s: mail %s started group discussion %s", sanitize(id), row.id(), sanitize(discussion.getId()));
                 return Disposition.SETTLED;
             }
@@ -1144,6 +1217,7 @@ public class EmailInboundProcessor {
             submit(ctx, row, conversationId, costBefore, inputData);
             noteWithheldRole(id, row, withheldRole, now);
             count(ctx, EmailMetrics.PROCESSED);
+            lastTurn.put(id, now);
             LOGGER.infof("Email integration %s: mail %s submitted to conversation %s", sanitize(id), row.id(), sanitize(conversationId));
             return Disposition.SETTLED;
         } catch (QuotaExceededException e) {
@@ -1185,12 +1259,21 @@ public class EmailInboundProcessor {
             return Disposition.SETTLED;
         } catch (Exception e) {
             LOGGER.warnf(e, "Email integration %s: mail %s could not start its turn (attempt %d)", sanitize(id), row.id(), attempt);
-            if (attempt >= MAX_ATTEMPTS) {
-                finish(row, State.REFUSED, "failed:" + e.getClass().getSimpleName(), now);
-                count(ctx, EmailMetrics.FAILED);
-                return Disposition.SETTLED;
+            String reason = "failed:" + e.getClass().getSimpleName();
+            Instant next = now.plus(RETRY_SHORT);
+            if (!ConnectionFailure.isOne(e)) {
+                String key = "start\n" + row.id();
+                Failures failed = Failures.next(failures.getIfPresent(key), now);
+                failures.put(key, failed);
+                if (givenUp(ctx, failed, now)) {
+                    failures.invalidate(key);
+                    finish(row, State.REFUSED, reason, now);
+                    count(ctx, EmailMetrics.FAILED);
+                    return Disposition.SETTLED;
+                }
+                next = failed.nextAttempt();
             }
-            release(row, now.plus(RETRY_SHORT.multipliedBy(attempt)), "failed:" + e.getClass().getSimpleName(), now);
+            release(row, next, reason, now);
             count(ctx, EmailMetrics.FAILED);
             return Disposition.DEFERRED;
         }
@@ -2899,7 +2982,12 @@ public class EmailInboundProcessor {
     }
 
     private Disposition refuse(IntegrationContext ctx, LedgerEntry row, String reason, String outcome, Instant now) {
-        finish(row, State.REFUSED, reason, now);
+        if (!finish(row, State.REFUSED, reason, now)
+                && ledger.findById(row.id()).filter(current -> dispositionOf(current, now) != Disposition.SETTLED).isPresent()) {
+            // Another poll holds it: nothing was refused.
+            count(ctx, EmailMetrics.DEFERRED);
+            return Disposition.DEFERRED;
+        }
         count(ctx, outcome);
         audit(ctx, row, reason, row.recipient(), "refused");
         LOGGER.infof("Email integration %s: mail %s refused (%s)", sanitize(ctx.integrationId()), row.id(), reason);
@@ -2988,10 +3076,9 @@ public class EmailInboundProcessor {
         return namedId != null && ledger.findByClaimedMessageId(integrationId, namedId, MAX_UNPROVEN_COPIES).size() >= MAX_UNPROVEN_COPIES;
     }
 
-    private void finish(LedgerEntry row, State terminal, String reason, Instant now) {
-        if (!ledger.transition(row.id(), State.RECEIVED, terminal, null, null, reason, false, now)) {
-            ledger.transition(row.id(), State.TURN_SUBMITTED, terminal, null, null, reason, false, now);
-        }
+    private boolean finish(LedgerEntry row, State terminal, String reason, Instant now) {
+        return ledger.transition(row.id(), State.RECEIVED, terminal, null, null, reason, false, now)
+                || ledger.transition(row.id(), State.TURN_SUBMITTED, terminal, null, null, reason, false, now);
     }
 
     /**

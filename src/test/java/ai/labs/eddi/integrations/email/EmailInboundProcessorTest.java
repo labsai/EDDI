@@ -66,6 +66,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -81,6 +82,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -88,9 +90,14 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -102,11 +109,13 @@ class EmailInboundProcessorTest {
 
     InMemoryEmailMessageLedger ledger;
     InMemoryEmailMailboxStateStore stateStore;
+    MimeMessageParser parser;
     SenderAuthenticator authenticator;
     IConversationService conversations;
     IGroupConversationService groups;
     FakeUserConversations userConversations;
     IAttachmentStore attachmentStore;
+    Instance<IAttachmentStore> attachments;
     EmailOwnerNotifier ownerNotifier;
     Instance<AuditLedgerService> audits;
     GdprPseudonymizer pseudonymizer;
@@ -147,16 +156,21 @@ class EmailInboundProcessorTest {
         when(attachmentStore.store(any(), anyString(), any(), anyString(), any(), anyString()))
                 .thenAnswer(invocation -> new IAttachmentStore.Attachment(
                         "ref-" + stored.incrementAndGet(), invocation.getArgument(2), invocation.getArgument(1), 1, invocation.getArgument(3)));
-        Instance<IAttachmentStore> attachments = mock(Instance.class);
+        attachments = mock(Instance.class);
         when(attachments.isResolvable()).thenReturn(true);
         when(attachments.get()).thenReturn(attachmentStore);
         ownerNotifier = mock(EmailOwnerNotifier.class);
         audits = mock(Instance.class);
         pseudonymizer = mock(GdprPseudonymizer.class);
         meters = new SimpleMeterRegistry();
-        processor = new EmailInboundProcessor(ledger, stateStore, new MimeMessageParser(new HtmlToMarkdownConverter()), authenticator, conversations,
-                groups, userConversations, new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), attachments,
-                ownerNotifier, mock(EmailReplySender.class), audits, pseudonymizer, meters, Duration.ofMinutes(30),
+        parser = spy(new MimeMessageParser(new HtmlToMarkdownConverter()));
+        processor = newProcessor();
+    }
+
+    private EmailInboundProcessor newProcessor() {
+        return new EmailInboundProcessor(ledger, stateStore, parser, authenticator, conversations, groups, userConversations,
+                new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build()), attachments, ownerNotifier,
+                mock(EmailReplySender.class), audits, pseudonymizer, meters, Duration.ofMinutes(30),
                 Duration.ofDays(30));
     }
 
@@ -228,12 +242,101 @@ class EmailInboundProcessorTest {
                 verify(authenticator, times(attempt)).authenticate(any(), any(), any(), any());
                 now = now.plus(Duration.ofHours(1));
             }
+            verify(ownerNotifier, never()).notifyOnce(anyString(), any(), any(), any(), any());
+            startTurn(now);
             assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            verify(ownerNotifier).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.FAILED), any());
 
             LedgerEntry refused = ledger.findByClaimedMessageId(INTEGRATION, bad.messageId(), 10).getFirst();
             assertEquals(State.REFUSED, refused.state());
             assertEquals("failed:IllegalStateException", refused.lastError());
             assertEquals(Disposition.SETTLED, process(bad, 1, now.plusSeconds(60)));
+        }
+
+        /** Another mail that is processed all the way. */
+        private void startTurn(Instant now) {
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenAnswer(invocation -> verdict);
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 99, now));
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenThrow(new IllegalStateException("x"));
+        }
+
+        @Test
+        @DisplayName("a mail is not refused while no other one gets through: a setting may be broken; the owners are told")
+        void notRefusedWhileNothingWorks() {
+            Instant now = Instant.now();
+            startTurn(now.minusSeconds(60));
+            for (int attempt = 1; attempt <= 3 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            }
+            verify(ownerNotifier, atLeastOnce()).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.FAILED), any());
+            startTurn(now);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+        }
+
+        @Test
+        @DisplayName("an outage does not count against the mail, however long it lasts")
+        void outageDoesNotCount() {
+            Instant now = Instant.now();
+            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                startTurn(now);
+                reset(authenticator);
+                when(authenticator.authenticate(any(), any(), any(), any()))
+                        .thenThrow(new IllegalStateException("store", new SQLTransientConnectionException("away")));
+                Instant poll = now;
+                assertThrows(IllegalStateException.class, () -> process(bad, 1, poll), "the poll ends and backs off");
+                now = now.plusSeconds(1);
+            }
+            verify(ownerNotifier, never()).notifyOnce(anyString(), any(), any(), any(), any());
+            reset(authenticator);
+            when(authenticator.authenticate(any(), any(), any(), any())).thenAnswer(invocation -> verdict);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.TURN_SUBMITTED, row(bad).state());
+        }
+
+        @Test
+        @DisplayName("a turn that cannot be started for an outage is tried again as well; one that fails otherwise is refused, and the owners told")
+        void turnStart() throws Exception {
+            Instant now = Instant.now();
+            when(conversations.startConversation(any(), anyString(), anyString(), any()))
+                    .thenThrow(new IllegalStateException("store", new SQLTransientConnectionException("away")));
+            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            }
+            reset(conversations);
+            when(conversations.startConversation(any(), anyString(), anyString(), any())).thenThrow(new IllegalStateException("x"));
+            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now), "no other mail got through either");
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+                verify(ownerNotifier, times(Math.max(0, attempt - EmailInboundProcessor.MAX_ATTEMPTS + 1))).notifyOnce(eq(INTEGRATION), any(), any(),
+                        eq(EmailOwnerNotifier.Reason.FAILED), any());
+            }
+            now = now.plus(EmailInboundProcessor.MAX_SETTING_FAILURE);
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.REFUSED, row(bad).state());
+        }
+
+        @Test
+        @DisplayName("a mail that failed after its claim is given back, and really refused in the end")
+        void afterTheClaim() throws Exception {
+            ledger = spy(ledger);
+            processor = newProcessor();
+            var broken = new IllegalStateException("x");
+            doThrow(broken).when(ledger).transition(any(), eq(State.CLAIMED), eq(State.TURN_SUBMITTED), any(), any(), any(), anyBoolean(), any());
+            Instant now = Instant.now();
+            for (int attempt = 1; attempt <= EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
+                assertEquals(State.RECEIVED, row(bad).state());
+                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            }
+            doCallRealMethod().when(ledger).transition(any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+            assertEquals(Disposition.SETTLED, process(EmailTestMail.mail(), 2, now));
+            doThrow(broken).when(ledger).transition(any(), eq(State.CLAIMED), eq(State.TURN_SUBMITTED), any(), any(), any(), anyBoolean(), any());
+            assertEquals(Disposition.SETTLED, process(bad, 1, now));
+            assertEquals(State.REFUSED, row(bad).state());
         }
 
         @Test
@@ -383,7 +486,7 @@ class EmailInboundProcessorTest {
 
         @Test
         @DisplayName("a temporary failure keeps its arrival time and costs no download while it waits; once proven the mail owns the id")
-        void temporaryThenProven() {
+        void temporaryThenProven() throws Exception {
             Instant arrived = Instant.now();
             EmailTestMail.Polled polled = genuine.polled(1);
             assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived));
@@ -392,7 +495,11 @@ class EmailInboundProcessorTest {
             assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived.plusSeconds(60)));
             assertEquals(1, polled.fetches.get());
 
-            assertEquals(Disposition.SETTLED, process(pass, polled, arrived.plus(Duration.ofMinutes(6))));
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived.plus(Duration.ofMinutes(6))));
+            verify(parser, times(1)).parse(any(), any(), anyBoolean());
+            assertEquals(Disposition.SETTLED, process(pass, polled, arrived.plus(Duration.ofMinutes(12))));
+            verify(parser, times(2)).parse(any(), any(), anyBoolean());
+            verify(authenticator, times(3)).authenticate(any(), any(), any(), any());
 
             LedgerEntry ran = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
             assertEquals(waiting.id(), ran.id());
