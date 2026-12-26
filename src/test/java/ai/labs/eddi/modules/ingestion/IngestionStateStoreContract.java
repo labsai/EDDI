@@ -1280,6 +1280,22 @@ public interface IngestionStateStoreContract {
         assertTrue(store().knowledgeBasesOwedToErasure("token-1").isEmpty());
     }
 
+    @Test
+    @DisplayName("a source's cleanup recorded without its owner's token is listed as such; one with a token, or of a whole knowledge base, is not")
+    default void cleanupsWithoutALinkAreListed() {
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-a@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup("kb-1:src-b@d", "kb-1", "{}", "{}", at));
+        store().recordPendingCleanup(new PendingCleanup("kb-2:src-a@d", "kb-2", "{}", "{}", at, "d", 0, null, false, "r1", null, "token-1"));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.WHOLE_KNOWLEDGE_BASE + "kb-3@d", "kb-3", "{}", null, at));
+        store().recordPendingCleanup(new PendingCleanup(PendingCleanup.BY_HAND + "kb-4@d", "kb-4", "{}", null, at));
+
+        assertEquals(List.of("kb-1"), store().knowledgeBasesOwedWithoutLink());
+
+        store().linkPendingCleanupsToErasure("kb-1", "token-2");
+        assertTrue(store().knowledgeBasesOwedWithoutLink().isEmpty());
+    }
+
     private static PendingCleanup identified(String key, String recordId, String generation) {
         return new PendingCleanup(key, "kb-1", "{\"kb\":1}", "{\"src\":1}", Instant.parse("2026-01-01T00:00:00Z"), "sha256:abc", 0, null,
                 false, recordId, generation);

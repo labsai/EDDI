@@ -673,6 +673,13 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized List<String> knowledgeBasesOwedWithoutLink() {
+        return pendingCleanups.values().stream()
+                .filter(cleanup -> cleanup.erasureToken() == null && !cleanup.isWholeKnowledgeBase() && !cleanup.isByHand())
+                .map(PendingCleanup::ragConfigId).distinct().toList();
+    }
+
+    @Override
     public synchronized List<String> knowledgeBasesOwedToErasure(String erasureToken) {
         return pendingCleanups.values().stream().filter(cleanup -> erasureToken.equals(cleanup.erasureToken()))
                 .map(PendingCleanup::ragConfigId).distinct().toList();

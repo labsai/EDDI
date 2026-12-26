@@ -37,6 +37,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -74,17 +75,39 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     }
 
     @Test
-    @DisplayName("removes the content, blanks the configuration, and removes again; other people's stay")
+    @DisplayName("holds the knowledge base before anything is removed or recorded, then removes and blanks; other people's stay")
     void erases() throws Exception {
         assertEquals(new IGdprParticipant.Erased(1, List.of()), participant.eraseReporting("alice"));
         var order = inOrder(store, sources);
-        order.verify(sources).eraseContent(ALICES, alices);
         order.verify(store).holdForErasure(ALICES, "alice");
         order.verify(sources).eraseContent(ALICES, alices);
         order.verify(store).blankForErasure(ALICES);
         assertEquals("Erased personal knowledge base", listed.getName());
         verify(store, never()).blankForErasure(BOBS);
         verify(sources, never()).eraseContent(eq(BOBS), any());
+        verify(sources, times(1)).eraseContent(eq(ALICES), any());
+    }
+
+    @Test
+    @DisplayName("a knowledge base that could not be held loses nothing and has no removal on record")
+    void nothingIsRemovedWithoutTheHold() throws Exception {
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(store).holdForErasure(ALICES, "alice");
+
+        assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice"));
+
+        verify(sources, never()).eraseContent(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a removal on record without a link to its owner is up for review, with what an administrator has to do")
+    void unlinkedRemovalIsListedForReview() throws Exception {
+        when(sources.knowledgeBasesOwedUnlinked()).thenReturn(List.of(BOBS));
+
+        List<String> review = participant.reviewItems("alice");
+
+        assertEquals(1, review.size());
+        assertTrue(review.get(0).contains(BOBS) && review.get(0).contains("allowedAgents") && review.get(0).contains("restore"),
+                review.get(0));
     }
 
     @Test
@@ -206,7 +229,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     }
 
     @Test
-    @DisplayName("the second removal sweeps what is stored once nobody owns it, not what was stored before")
+    @DisplayName("the removal sweeps what is stored once nobody owns it, not what was stored before")
     void sweepsWhatIsStoredAfterTheHold() throws Exception {
         RagConfiguration later = PersonalKnowledgeBases.ownedBy("alice");
         when(store.readNewestIncludingDeleted(ALICES)).thenReturn(alices, later);

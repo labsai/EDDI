@@ -954,6 +954,13 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     List<String> knowledgeBasesOwedToErasure(String erasureToken);
 
+    /**
+     * The ids of the knowledge bases with a cleanup of one source that carries no
+     * {@link PendingCleanup#erasureToken()}, each once and in no particular order.
+     * Those of a knowledge base as a whole are {@link #knowledgeBasesOwed}'s.
+     */
+    List<String> knowledgeBasesOwedWithoutLink();
+
     /** The owed cleanup recorded under this key, if there is one. */
     Optional<PendingCleanup> pendingCleanup(String cleanupKey);
 
@@ -1046,12 +1053,17 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            {@link #purgeSourceGeneration} for what {@code null} matches
      * @param erasureToken
      *            the keyed one-way token of the person whose personal knowledge
-     *            base this is, never their id; {@code null} for any other knowledge
-     *            base and for a record written before it was kept
+     *            base this is, never their id; {@link #NOBODYS} for a knowledge
+     *            base that is no person's. {@code null} says the link is missing:
+     *            the token could not be derived, nobody owns the knowledge base any
+     *            more, or the record was written before the link was kept
      */
     record PendingCleanup(String cleanupKey, String ragConfigId, String knowledgeBase, String source,
             Instant recordedAt, String destination, int attempts, Instant lastAttemptAt, boolean vectorsRemoved,
             String recordId, String stateGeneration, String erasureToken) {
+
+        /** {@link #erasureToken} of a knowledge base that is not personal. */
+        public static final String NOBODYS = "none";
 
         /**
          * Key prefix of a removal owed for a knowledge base as a whole — everything

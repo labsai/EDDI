@@ -219,7 +219,8 @@ public class RagSourceIngestionService {
      *         this source
      * @throws SourceCleanupPendingException
      *             when a removal is still owed for an earlier source of this id but
-     *             the other kind, at the location the run would write to
+     *             the other kind, at the location the run would write to, or what
+     *             the run may come to owe could not be linked to the owner now
      */
     public Optional<String> runAsync(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         return runAsync(ragConfigId, knowledgeBase, source, report -> {
@@ -243,6 +244,7 @@ public class RagSourceIngestionService {
                                      IngestionRun.Trigger trigger, Consumer<IngestionReport> onFinished) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         requireNoConflictingRemoval(ragConfigId, knowledgeBase, source);
+        requireOwnerLink(knowledgeBase, source);
         // Reserved here, not inside the worker: two requests arriving together both
         // used to be answered "started", and whichever worker lost the claim crawled
         // nothing while its caller believed a run had begun.
@@ -388,9 +390,13 @@ public class RagSourceIngestionService {
         try {
             current = keepingItsSources(ragConfigId).orElse(null);
         } catch (RuntimeException e) {
+            // On record, so that a retry decides once it can be read: it drops the record
+            // when the source is still there.
+            boolean owed = recordPendingCleanup(ragConfigId, ranWith, source, false, null);
             LOGGER.warnf(e, "Could not re-read knowledge base %s after a run of source '%s'; if the source was "
-                    + "removed while it ran, what it wrote in the meantime stays",
-                    LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(source.getName()));
+                    + "removed while it ran, what it wrote in the meantime %s",
+                    LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(source.getName()),
+                    owed ? "is removed by a retry" : "stays");
             return;
         }
         IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
@@ -553,7 +559,9 @@ public class RagSourceIngestionService {
      * <p>
      * A delete that fails is recorded: as the removal of the whole source where
      * nothing that is still wanted shares the key and the place, and otherwise as
-     * this run's chunks, which the source's next run removes.
+     * this run's chunks, which the source's next run removes. So is one that was
+     * not tried because the content could not be forgotten first, in the former
+     * case only: that retry forgets it before it deletes ({@link #removeOwed}).
      *
      * @param replacedBy
      *            the current configuration when it has a source of that id, of
@@ -575,16 +583,19 @@ public class RagSourceIngestionService {
             // listed the state is purged after the delete instead, below — but its content
             // is forgotten first all the same: a purge that then fails would leave late
             // rows with valid hashes over chunks that are gone.
-            if (!forgetContent(ragConfigId, source, runId)) {
+            boolean forgotten = forgetContent(ragConfigId, source, runId);
+            // With no run listed too: a purge erases the run rows and keeps the chunks.
+            boolean shared = replacedBy != null
+                    && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith),
+                            KnowledgeBaseStorage.locationKey(ragConfigId, replacedBy));
+            if (!forgotten && shared) {
                 return;
             }
-            IngestionPipeline.ForgetOutcome outcome = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
+            IngestionPipeline.ForgetOutcome outcome = forgotten
+                    ? pipeline.forgetRun(ragConfigId, ranWith, source, runId)
+                    : IngestionPipeline.ForgetOutcome.FAILED;
             boolean removed = outcome == IngestionPipeline.ForgetOutcome.REMOVED;
             if (outcome == IngestionPipeline.ForgetOutcome.FAILED) {
-                // With no run listed too: a purge erases the run rows and keeps the chunks.
-                boolean shared = replacedBy != null
-                        && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith),
-                                KnowledgeBaseStorage.locationKey(ragConfigId, replacedBy));
                 if (shared) {
                     oweRunRemoval(ragConfigId, source, runId);
                     return;
@@ -1815,6 +1826,11 @@ public class RagSourceIngestionService {
      * {@link Erasure#VECTORS_OWED_UNTIL_GRANTED} so that the deletion or erasure
      * this is part of can finish and say what is left. A store that is merely
      * unreachable still throws.
+     *
+     * <p>
+     * Only for a knowledge base that can no longer be written to: deleted, or held
+     * with {@link IRagStore#holdForErasure}. A recorded removal takes everything
+     * under the knowledge base's tag whenever it is made.
      */
     public Erasure eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
         // What earlier removals still owe is part of what has to be gone.
@@ -2011,24 +2027,46 @@ public class RagSourceIngestionService {
     }
 
     /**
-     * The token of the person whose personal knowledge base this is, or
-     * {@code null}. Every removal is recorded with it, from the configuration it is
-     * about: a run still going when its knowledge base was erased holds that
-     * configuration, so what it records afterwards is found as well.
+     * The {@link PendingCleanup#erasureToken} a removal is recorded with, from the
+     * configuration it is about: a run still going when its knowledge base was
+     * erased holds that configuration, so what it records afterwards is found as
+     * well.
      */
     private String linkOf(String ragConfigId, RagConfiguration knowledgeBase) {
         String person = KnowledgeBaseAudience.personOf(knowledgeBase);
         if (person == null) {
-            return null;
+            return KnowledgeBaseAudience.isOwnerOnly(knowledgeBase) ? null : PendingCleanup.NOBODYS;
         }
         try {
             return erasureTokenOf(person);
         } catch (RuntimeException e) {
             // The debt matters more than its link: without a record nothing would ever
             // make the removal.
-            LOGGER.errorf(e, "An owed removal of knowledge base %s is recorded without the link to its owner; an erasure of the owner "
-                    + "will not name it", LogSanitizer.sanitize(ragConfigId));
+            LOGGER.errorf(e, "An owed removal of knowledge base %s is recorded without the link to its owner; once the "
+                    + "knowledge base is gone an erasure lists it for review only", LogSanitizer.sanitize(ragConfigId));
             return null;
+        }
+    }
+
+    /**
+     * Derives the owner's token before a run of a personal knowledge base starts.
+     * The pseudonymizer keeps the salt it needs from then on for as long as this
+     * server runs, so what the run comes to owe can be linked to the owner whatever
+     * state the database is in when it ends.
+     */
+    private void requireOwnerLink(RagConfiguration knowledgeBase, IngestionSource source) {
+        String person = KnowledgeBaseAudience.personOf(knowledgeBase);
+        if (person == null) {
+            return;
+        }
+        try {
+            erasureTokenOf(person);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Source '%s' is not run: the token that links what it ingests to the knowledge base's owner could not be "
+                    + "derived (%s)", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(e.getMessage()));
+            throw new SourceCleanupPendingException("Source '" + source.getName() + "' cannot run yet: EDDI could not read what it needs "
+                    + "to link this personal knowledge base's content to its owner for a later erasure. This passes once the "
+                    + "database answers; run the source again. A scheduled source runs at its next time.");
         }
     }
 
@@ -2045,6 +2083,23 @@ public class RagSourceIngestionService {
         stateStore.linkPendingCleanupsToErasure(ragConfigId, erasureTokenOf(userId));
     }
 
+    /**
+     * The knowledge bases that name nobody any more and still owe the removal of
+     * what one of their sources ingested, on a record that does not say whose they
+     * were. One that still has a configuration naming its owner is left out: that
+     * person's erasure removes everything it holds. Ids only.
+     */
+    public List<String> knowledgeBasesOwedUnlinked() throws IResourceStore.ResourceStoreException {
+        List<String> unlinked = new ArrayList<>();
+        for (String id : stateStore.knowledgeBasesOwedWithoutLink()) {
+            RagConfiguration newest = ragStore.readNewestIncludingDeleted(id);
+            if (newest == null || KnowledgeBaseAudience.isOrphaned(newest)) {
+                unlinked.add(id);
+            }
+        }
+        return unlinked.stream().sorted().toList();
+    }
+
     /** What an owed removal waits for. */
     public enum WaitsFor {
         /** The vault grant of the store's secret; then EDDI makes it by itself. */
@@ -2058,7 +2113,8 @@ public class RagSourceIngestionService {
     /**
      * The knowledge bases that were {@code userId}'s and still owe a removal, by
      * id, with what each waits for. A removal recorded without the link to its
-     * owner is not among them; {@link #knowledgeBasesOwedARemoval} has it.
+     * owner is not among them; {@link #knowledgeBasesOwedARemoval} or
+     * {@link #knowledgeBasesOwedUnlinked} has it.
      */
     public Map<String, Set<WaitsFor>> knowledgeBasesOwedTo(String userId) {
         Map<String, Set<WaitsFor>> owed = new TreeMap<>();
@@ -2137,11 +2193,12 @@ public class RagSourceIngestionService {
      * Settles a removal owed for a knowledge base as a whole: every vector that
      * carries its tag, at the destination the record is pinned to, once the grant
      * allows it. Only personal knowledge bases have such a record, and only once
-     * they are deleted for good or erased: nobody owns one then, so nobody may give
-     * it new settings or content ({@code KnowledgeBaseOwnerGuard#requireOwner}),
-     * and a late removal has nothing newer to meet. The removal still runs under a
-     * claim of its own, one per knowledge base, and only while the record is there
-     * when read under that claim.
+     * they are deleted or held for an erasure ({@link #eraseContent}): nobody may
+     * give one new settings or content from then on
+     * ({@code KnowledgeBaseOwnerGuard#requireOwner}), and a late removal has
+     * nothing newer to meet. The removal still runs under a claim of its own, one
+     * per knowledge base, and only while the record is there when read under that
+     * claim.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();
