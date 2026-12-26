@@ -32,6 +32,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -234,6 +235,44 @@ class TeamLibraryEnvironmentTest {
         assertFalse(env.isShared(GC), "the starter decides");
         config.setPhases(List.of(vote(TiePolicy.NO_DECISION, new HumanTieBreakConfig("erin", null, null))));
         assertFalse(env.isShared(GC), "nobody is asked under another tie policy");
+    }
+
+    /** A resumed discussion runs the phases it stored, not the group's. */
+    @Test
+    void whoeverDecidesATieInThePhasesTheDiscussionStored_countsAfterTheGroupWasEdited() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        assertFalse(env.isShared(GC));
+
+        discussion.setRuntimePhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("erin", null, null))));
+        assertEquals(List.of("erin"), env.group(GC).orElseThrow().humanMemberIds());
+        assertTrue(env.isShared(GC));
+
+        discussion.setRuntimePhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("alice", null, null))));
+        assertFalse(env.isShared(GC), "the starter decides");
+    }
+
+    @Test
+    void whoeverDecidesATieInThePhasesOfTheRunningDiscussion_counts() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        var running = new GroupConversation();
+        running.setId(GC);
+        registry.register(running);
+        assertFalse(env.isShared(GC));
+
+        running.setRuntimePhases(List.of(vote(TiePolicy.HUMAN_DECIDES, new HumanTieBreakConfig("erin", null, null))));
+        assertTrue(env.isShared(GC));
+    }
+
+    @Test
+    void whoeverTheDiscussionIsWaitingFor_countsAfterTheGroupWasEdited() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+
+        discussion.setPendingHumanInput(new GroupConversation.PendingHumanInput("erin", "Erin", 0, 0, 0, "FACILITATION", "Which one?",
+                "SKIP_TURN", Instant.now()));
+
+        assertTrue(env.isShared(GC), "they were asked, and may still answer");
     }
 
     @Test

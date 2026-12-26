@@ -364,8 +364,8 @@ public class TeamLibraryEnvironment {
      */
     private boolean addHumansOf(Set<String> humans, String groupConversationId, GroupConversation discussion) {
         boolean unreadable = false;
+        AgentGroupConfiguration config = null;
         try {
-            AgentGroupConfiguration config = null;
             if (groups != null && groups.isResolvable() && discussion.getGroupId() != null) {
                 IAgentGroupStore store = groups.get();
                 var current = store.getCurrentResourceId(discussion.getGroupId());
@@ -381,11 +381,14 @@ public class TeamLibraryEnvironment {
             unreadable = true;
         }
         addJoined(humans, discussion);
+        addAskedByTheDiscussion(humans, discussion, config);
+        final AgentGroupConfiguration stored = config;
         // The running discussion knows of a member who joined since it was stored, and
         // of one it was started with who was taken out of the configuration since.
         if (liveDiscussions != null && liveDiscussions.isResolvable()) {
             liveDiscussions.get().get(groupConversationId).ifPresent(running -> {
                 addJoined(humans, running);
+                addAskedByTheDiscussion(humans, running, running.getGoverningConfig() != null ? running.getGoverningConfig() : stored);
                 if (running.getGoverningConfig() != null) {
                     addConfigured(humans, running.getGoverningConfig());
                 }
@@ -401,6 +404,19 @@ public class TeamLibraryEnvironment {
     private static void addConfigured(Set<String> humans, AgentGroupConfiguration config) {
         addHumans(humans, config.getMembers());
         humans.addAll(GroupGapsValidation.peopleWhoMayBeAsked(config));
+    }
+
+    /**
+     * The people the discussion itself may still ask, whatever its group says by
+     * now: whoever decides a tie in the phases it stored to run on, and whoever it
+     * is waiting for.
+     */
+    private static void addAskedByTheDiscussion(Set<String> humans, GroupConversation discussion, AgentGroupConfiguration config) {
+        humans.addAll(GroupGapsValidation.tieDeciders(discussion.getRuntimePhases(), config));
+        var pending = discussion.getPendingHumanInput();
+        if (pending != null && pending.memberId() != null && !pending.memberId().isBlank()) {
+            humans.add(pending.memberId());
+        }
     }
 
     private static void addJoined(Set<String> humans, GroupConversation discussion) {

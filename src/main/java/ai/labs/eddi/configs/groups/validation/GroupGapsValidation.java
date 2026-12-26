@@ -176,17 +176,34 @@ public final class GroupGapsValidation {
                 && facilitator.escalateTo() != null && !facilitator.escalateTo().isBlank()) {
             people.add(facilitator.escalateTo());
         }
-        if (config.getPhases() != null) {
-            for (DiscussionPhase phase : config.getPhases()) {
-                if (phase != null && phase.type() == PhaseType.VOTE && phase.voteConfig() != null
-                        && phase.voteConfig().tiePolicy() == TiePolicy.HUMAN_DECIDES) {
-                    String decider = resolveDecider(phase.voteConfig().humanTieBreak(), config);
-                    if (decider != null) {
-                        people.add(decider);
-                    }
+        people.addAll(tieDeciders(config.getPhases(), config));
+        return people;
+    }
+
+    /**
+     * Whoever decides a tie of a {@code HUMAN_DECIDES} vote among {@code phases}: a
+     * configuration's own, or those a discussion stored to run on
+     * ({@code GroupConversation#getRuntimePhases}), which an edit of the group does
+     * not change.
+     *
+     * @param config
+     *            the configuration a vote without a named decider is resolved with;
+     *            may be {@code null}
+     */
+    public static Set<String> tieDeciders(List<DiscussionPhase> phases, AgentGroupConfiguration config) {
+        var deciders = new LinkedHashSet<String>();
+        if (phases == null) {
+            return deciders;
+        }
+        for (DiscussionPhase phase : phases) {
+            if (phase != null && phase.type() == PhaseType.VOTE && phase.voteConfig() != null
+                    && phase.voteConfig().tiePolicy() == TiePolicy.HUMAN_DECIDES) {
+                String decider = resolveDecider(phase.voteConfig().humanTieBreak(), config);
+                if (decider != null) {
+                    deciders.add(decider);
                 }
             }
         }
-        return people;
+        return deciders;
     }
 }
