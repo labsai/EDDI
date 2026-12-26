@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.apicalls.impl;
 
 import java.util.ArrayDeque;
+import java.util.BitSet;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
@@ -13,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 
@@ -99,15 +99,11 @@ final class EncodedBodyTemplate {
         private static final int AFTER_CARRIAGE_RETURN = 2;
         /** Only whitespace so far in this line. */
         private static final int BLANK = 4;
-        /**
-         * Times the number of dashes the line starts with; {@link #NO_DELIMITER}: other
-         * text.
-         */
-        private static final int DASH = 8;
-        private static final int NO_DELIMITER = 2;
-        private static final int COUNT = 24;
+        /** Nothing printed in this line so far. */
+        private static final int LINE_START = 8;
+        private static final int COUNT = 16;
         static final int ALL = (1 << COUNT) - 1;
-        static final int START = 1 << BLANK;
+        static final int START = 1 << (BLANK | LINE_START);
 
         private static int each(int states, IntUnaryOperator change) {
             int changed = 0;
@@ -117,13 +113,26 @@ final class EncodedBodyTemplate {
             return changed;
         }
 
-        static boolean anyInHeader(int states) {
+        private static boolean any(int states, int property) {
             for (int left = states; left != 0; left &= left - 1) {
-                if ((Integer.numberOfTrailingZeros(left) & HEADER) != 0) {
+                if ((Integer.numberOfTrailingZeros(left) & property) != 0) {
                     return true;
                 }
             }
             return false;
+        }
+
+        static boolean anyInHeader(int states) {
+            return any(states, HEADER);
+        }
+
+        static boolean anyAtLineStart(int states) {
+            return any(states, LINE_START);
+        }
+
+        /** Where a delimiter starts. */
+        static int inHeader(int states) {
+            return each(states, state -> state | HEADER);
         }
 
         /**
@@ -139,17 +148,10 @@ final class EncodedBodyTemplate {
             boolean blank = (state & BLANK) != 0;
             if (c == '\r' || c == '\n') {
                 boolean second = c == '\n' && (state & AFTER_CARRIAGE_RETURN) != 0;
-                int kept = second ? state & ~AFTER_CARRIAGE_RETURN : (blank ? 0 : header) | BLANK;
+                int kept = second ? state & ~AFTER_CARRIAGE_RETURN : (blank ? 0 : header) | BLANK | LINE_START;
                 return kept | (c == '\r' ? AFTER_CARRIAGE_RETURN : 0);
             }
-            int dashes = state / DASH;
-            if (dashes != NO_DELIMITER) {
-                dashes = c == '-' ? dashes + 1 : NO_DELIMITER;
-                if (c == '-' && dashes == NO_DELIMITER) {
-                    header = HEADER;
-                }
-            }
-            return header | (blank && Character.isWhitespace(c) ? BLANK : 0) | dashes * DASH;
+            return header | (blank && Character.isWhitespace(c) ? BLANK : 0);
         }
 
         /**
@@ -160,18 +162,17 @@ final class EncodedBodyTemplate {
             return each(states, state -> state & ~(BLANK | AFTER_CARRIAGE_RETURN));
         }
 
-        /**
-         * After a printed value. When the text that follows continues a delimiter, the
-         * value may also be empty, and that text start the line.
-         */
-        static int afterOutput(int states, IntPredicate delimiterFollows) {
-            return each(states, state -> state % DASH | NO_DELIMITER * DASH)
-                    | each(states, state -> delimiterFollows.test(state / DASH) ? state : state % DASH | NO_DELIMITER * DASH);
+        /** After a printed value, which may be empty. */
+        static int afterOutput(int states) {
+            return states | each(states, state -> state & ~LINE_START);
         }
     }
 
     /** Loop bodies read again before every loop is taken to start anywhere. */
     private static final int MAX_REREADS = 1000;
+
+    /** Starts the delimiter line of any part. */
+    static final String UNKNOWN_DELIMITER = "--";
 
     private final Set<String> names;
     private final StringBuilder rewritten;
@@ -185,8 +186,17 @@ final class EncodedBodyTemplate {
     private final Deque<Scope> scopes = new ArrayDeque<>();
 
     /**
-     * The delimiter line of a part, or just its dashes when the boundary is
-     * unknown.
+     * Noncharacters, which no text to send holds: {@link #template} has
+     * {@link #MARK} before each delimiter it writes, and {@link #BEGIN} and
+     * {@link #END} around each output that reads no argument.
+     */
+    private static final char MARK = '\uFDD0';
+    private static final char BEGIN = '\uFDD1';
+    private static final char END = '\uFDD2';
+
+    /**
+     * What a part's delimiter line starts with, just its dashes when the boundary
+     * is unknown; null for a body without parts.
      */
     private final String delimiter;
     private final String body;
@@ -194,13 +204,14 @@ final class EncodedBodyTemplate {
     private int rereads;
 
     /**
-     * @param boundary
-     *            the boundary the content type names, or null
+     * @param delimiter
+     *            {@code --} and the boundary the content type names, {@code --}
+     *            when it is not known, null for a body without parts
      */
-    EncodedBodyTemplate(String body, Set<String> names, String boundary) {
+    EncodedBodyTemplate(String body, Set<String> names, String delimiter) {
         this.body = body;
         this.names = names;
-        this.delimiter = boundary == null ? "--" : "--" + boundary;
+        this.delimiter = delimiter;
         this.rewritten = new StringBuilder(body.length() + 32);
         read();
     }
@@ -280,22 +291,86 @@ final class EncodedBodyTemplate {
         return LineStates.anyInHeader(states);
     }
 
-    private void literal(char c) {
-        states = LineStates.after(states, c);
+    /**
+     * Reads the literal character at {@code at}. A delimiter written here starts a
+     * part's header lines. A known one counts anywhere in a line, because a value
+     * before it may end with a line break or be empty; without the boundary, two
+     * dashes that can start a line are taken for one.
+     */
+    private void literal(int at, boolean tagsAreRead) {
+        if (delimiter != null && body.charAt(at) == '-' && startsDelimiter(at, tagsAreRead)) {
+            rewritten.append(MARK);
+            states = LineStates.inHeader(states);
+        }
+        rewritten.append(body.charAt(at));
+        states = LineStates.after(states, body.charAt(at));
+    }
+
+    private boolean startsDelimiter(int at, boolean tagsAreRead) {
+        boolean known = delimiter.length() > UNKNOWN_DELIMITER.length();
+        if (known && body.startsWith(delimiter, at)) {
+            return true;
+        }
+        if (!body.startsWith(UNKNOWN_DELIMITER, at) || !LineStates.anyAtLineStart(states)) {
+            return false;
+        }
+        // The boundary can be data of the agent: --{properties.boundary}
+        int tag = at + UNKNOWN_DELIMITER.length();
+        if (!known) {
+            return true;
+        }
+        if (!tagsAreRead || tag + 1 >= body.length() || body.charAt(tag) != '{'
+                || !ToolArgumentBodyEscaper.isIdentifierStart(body.charAt(tag + 1))) {
+            return false;
+        }
+        int end = ToolArgumentBodyEscaper.tagEnd(body, tag + 1);
+        return end > 0 && reads(body.substring(tag + 1, end)).isEmpty();
     }
 
     /**
-     * Whether the literal text at {@code from} goes on with a delimiter
-     * {@code dashes} of which were read.
+     * The rendered {@link #template} as it is sent, or null when it has a delimiter
+     * that the template did not write: one a value completes with the text or the
+     * value beside it.
      */
-    private boolean delimiterFollows(int from, int dashes) {
-        if (dashes >= LineStates.NO_DELIMITER) {
-            return false;
+    String withoutMarks(String rendered) {
+        if (delimiter == null || rendered == null) {
+            return rendered;
         }
-        int tag = body.indexOf('{', from);
-        int length = Math.min(delimiter.length() - dashes, (tag < 0 ? body.length() : tag) - from);
-        return body.startsWith(delimiter.substring(dashes, dashes + length), from)
-                && (tag == from + length || length == delimiter.length() - dashes);
+        var sent = new StringBuilder(rendered.length());
+        var marked = new BitSet();
+        var ownData = new BitSet();
+        int begin = -1;
+        for (int i = 0; i < rendered.length(); i++) {
+            switch (rendered.charAt(i)) {
+                case MARK -> marked.set(sent.length());
+                case BEGIN -> begin = sent.length();
+                case END -> {
+                    if (begin >= 0) {
+                        ownData.set(begin, sent.length());
+                    }
+                    begin = -1;
+                }
+                default -> sent.append(rendered.charAt(i));
+            }
+        }
+        boolean known = delimiter.length() > UNKNOWN_DELIMITER.length();
+        for (int at = sent.indexOf(delimiter); at >= 0; at = sent.indexOf(delimiter, at + 1)) {
+            boolean separates = known || at == 0 || sent.charAt(at - 1) == '\r' || sent.charAt(at - 1) == '\n';
+            if (separates && !marked.get(at) && ownData.get(at, at + delimiter.length()).cardinality() < delimiter.length()) {
+                return null;
+            }
+        }
+        return sent.toString();
+    }
+
+    /** Whether {@code text} has a character {@link #withoutMarks} takes out. */
+    static boolean holdsMark(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) >= MARK && text.charAt(i) <= END) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void read() {
@@ -305,33 +380,35 @@ final class EncodedBodyTemplate {
             char c = body.charAt(i);
             char next = i + 1 < n ? body.charAt(i + 1) : 0;
             if (c == '\\' && next == '{') {
-                rewritten.append("\\{");
-                literal('{');
+                rewritten.append('\\');
+                literal(i + 1, true);
                 i += 2;
                 continue;
             }
             if (c != '{' || next == 0) {
-                rewritten.append(c);
-                literal(c);
+                literal(i, true);
                 i++;
                 continue;
             }
             if (next == '!' || next == '|') {
                 int close = body.indexOf(next + "}", i + 2);
                 int stop = close < 0 ? n : close + 2;
-                for (int k = i + 2; next == '|' && k < (close < 0 ? n : close); k++) {
-                    literal(body.charAt(k));
+                int from = i;
+                if (next == '|') {
+                    rewritten.append("{|");
+                    for (from = i + 2; from < (close < 0 ? n : close); from++) {
+                        literal(from, false);
+                    }
                 }
                 states = LineStates.afterTag(states);
-                rewritten.append(body, i, stop);
+                rewritten.append(body, from, stop);
                 i = stop;
                 continue;
             }
             boolean tag = next == '#' || next == '/' || ToolArgumentBodyEscaper.isIdentifierStart(next);
             int end = !tag ? -1 : next == '/' ? body.indexOf('}', i) : ToolArgumentBodyEscaper.tagEnd(body, i + 1);
             if (end < 0) {
-                rewritten.append(c);
-                literal(c);
+                literal(i, true);
                 i++;
                 if (tag) {
                     rewritten.append(body, i, n);
@@ -352,8 +429,7 @@ final class EncodedBodyTemplate {
                     printInHeader(reads(text));
                     noteUnfollowed(text, "{" + text + "}");
                 }
-                int from = i;
-                states = LineStates.afterOutput(states, dashes -> delimiterFollows(from, dashes));
+                states = LineStates.afterOutput(states);
             }
         }
     }
@@ -531,12 +607,12 @@ final class EncodedBodyTemplate {
     private String output(String text, String tag) {
         Matcher serialize = ToolArgumentBodyEscaper.PLAIN_SERIALIZE.matcher("{" + text + "}");
         if (!serialize.matches()) {
-            return tag;
+            return ownData(text, tag);
         }
         String path = serialize.group(1);
         Set<Read> reads = resolve(path);
         if (reads.isEmpty()) {
-            return tag;
+            return ownData(text, tag);
         }
         boolean data = path.startsWith("data:");
         String name = data ? path.substring("data:".length()) : path;
@@ -546,5 +622,10 @@ final class EncodedBodyTemplate {
             return "{" + (scopes.stream().anyMatch(scope -> scope.with != null) ? "data:" : "") + serializedKey(name) + "}";
         }
         return "{" + (header() ? SerializedValues.HEADER_KEY : SerializedValues.KEY) + ".get(" + path + ")}";
+    }
+
+    /** {@code tag}, marked when it is an output that reads no argument. */
+    private String ownData(String text, String tag) {
+        return delimiter == null || !reads(text).isEmpty() ? tag : BEGIN + tag + END;
     }
 }

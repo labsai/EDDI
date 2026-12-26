@@ -364,7 +364,7 @@ public class ApiCallsTask implements ILifecycleTask {
                 || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.MULTIPART) {
             return Set.of();
         }
-        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call), ToolArgumentBodyEscaper.multipartBoundary(request))
+        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call), ToolArgumentBodyEscaper.partDelimiter(request))
                 .unfollowedHeaderReads();
     }
 

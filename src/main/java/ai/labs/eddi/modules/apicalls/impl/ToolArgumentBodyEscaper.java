@@ -466,8 +466,8 @@ public final class ToolArgumentBodyEscaper {
         if (names.isEmpty()) {
             return null;
         }
-        String multipartBoundary = kind == BodyKind.MULTIPART ? multipartBoundary(request) : null;
-        return new Guard(bodyGuarded ? body : null, kind, multipartBoundary, Set.copyOf(names), Map.copyOf(typedValues), null);
+        String delimiter = kind == BodyKind.MULTIPART ? partDelimiter(request) : null;
+        return new Guard(bodyGuarded ? body : null, kind, delimiter, Set.copyOf(names), Map.copyOf(typedValues), null);
     }
 
     /** Whether a body template is one {@code {variable}} and nothing else. */
@@ -475,13 +475,20 @@ public final class ToolArgumentBodyEscaper {
         return WHOLE_BODY_TEMPLATE.matcher(body.trim()).matches();
     }
 
-    /** The {@code boundary} parameter of a multipart content type, or null. */
-    static String multipartBoundary(Request request) {
+    /**
+     * What a delimiter line of a multipart body starts with: two dashes and the
+     * boundary, or just the dashes when the boundary is not known here because the
+     * content type names none or is a template.
+     */
+    static String partDelimiter(Request request) {
         Matcher parameter = MULTIPART_BOUNDARY.matcher(effectiveContentType(request));
-        if (!parameter.find()) {
-            return null;
+        if (!parameter.find() || request.getHeaders() != null && request.getHeaders().entrySet().stream()
+                .anyMatch(header -> header.getKey() != null && header.getValue() != null
+                        && "content-type".equalsIgnoreCase(header.getKey().trim()) && header.getValue().indexOf('{') >= 0)) {
+            return EncodedBodyTemplate.UNKNOWN_DELIMITER;
         }
-        return parameter.group(1) != null ? parameter.group(1) : parameter.group(2);
+        String boundary = parameter.group(1) != null ? parameter.group(1) : parameter.group(2);
+        return EncodedBodyTemplate.UNKNOWN_DELIMITER + (boundary.indexOf('{') >= 0 ? "" : boundary);
     }
 
     /**
@@ -517,8 +524,8 @@ public final class ToolArgumentBodyEscaper {
     public static final class Guard {
         private final String body;
         private final BodyKind kind;
-        /** The multipart boundary when the content type names one, else null. */
-        private final String boundary;
+        /** The {@link #partDelimiter} of a multipart body, else null. */
+        private final String delimiter;
         private final Set<String> names;
         private final Map<String, JsonNode> typed;
         /** The {@code forEach} item name: a new value per element, never reused. */
@@ -542,10 +549,10 @@ public final class ToolArgumentBodyEscaper {
          */
         private final Map<String, String> inertStrings = new ConcurrentHashMap<>();
 
-        private Guard(String body, BodyKind kind, String boundary, Set<String> names, Map<String, JsonNode> typed, String perItem) {
+        private Guard(String body, BodyKind kind, String delimiter, Set<String> names, Map<String, JsonNode> typed, String perItem) {
             this.body = body;
             this.kind = kind;
-            this.boundary = boundary;
+            this.delimiter = delimiter;
             this.names = names;
             this.typed = typed;
             this.perItem = perItem;
@@ -612,7 +619,7 @@ public final class ToolArgumentBodyEscaper {
             withItem.add(iterationName.trim());
             // The item differs per element; every other binding is the same object for
             // every element, so its guarded twins are built once (see twins).
-            return new Guard(body, kind, boundary, withItem, typed, iterationName.trim());
+            return new Guard(body, kind, delimiter, withItem, typed, iterationName.trim());
         }
 
         /**
@@ -721,7 +728,7 @@ public final class ToolArgumentBodyEscaper {
         private EncodedBodyTemplate template() {
             EncodedBodyTemplate read = template;
             if (read == null) {
-                read = new EncodedBodyTemplate(body, names, boundary);
+                read = new EncodedBodyTemplate(body, names, delimiter);
                 template = read;
             }
             return read;
@@ -743,10 +750,10 @@ public final class ToolArgumentBodyEscaper {
          * would do so too when the boundary is not known here.
          */
         private String multipartText(String name, String text, BooleanSupplier inPartHeader) {
-            boolean endsItsPart = boundary != null
-                    ? text.contains("--" + boundary) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader.getAsBoolean()
+            boolean endsItsPart = !EncodedBodyTemplate.UNKNOWN_DELIMITER.equals(delimiter)
+                    ? text.contains(delimiter) || (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0) && inPartHeader.getAsBoolean()
                     : text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0;
-            if (endsItsPart || text.indexOf('"') >= 0 && inPartHeader.getAsBoolean()) {
+            if (endsItsPart || EncodedBodyTemplate.holdsMark(text) || text.indexOf('"') >= 0 && inPartHeader.getAsBoolean()) {
                 throw refused("structure", "The request was NOT sent: argument '" + name + "' contains a line break, a quote or a part "
                         + "delimiter where the multipart request body cannot carry one. Send the value without it.");
             }
@@ -769,7 +776,13 @@ public final class ToolArgumentBodyEscaper {
             encoded.put(SerializedValues.KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> false)));
             encoded.put(SerializedValues.HEADER_KEY, new SerializedValues(rawByEncoded, json -> encodeText(any, json, () -> true)));
             try {
-                return renderer.render(read.template(), encoded);
+                String sent = renderer.render(read.template(), encoded);
+                String unmarked = read.withoutMarks(sent);
+                if (sent != null && unmarked == null) {
+                    throw refused("structure", "The request was NOT sent: a value of the arguments '" + any + "' forms a part delimiter of the "
+                            + "multipart request body together with the text beside it. Send it without dashes at its start or end.");
+                }
+                return unmarked;
             } catch (ITemplatingEngine.TemplateEngineException | RuntimeException e) {
                 // A value judged while the template prints it: the refusal, not a template
                 // error.

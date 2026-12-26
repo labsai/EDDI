@@ -1140,6 +1140,102 @@ class ToolArgumentBodyEscaperTest {
                 () -> withFile(header + "\r\n\r\n{file.name}--{file.content}", "", "XyZ\r\nX-Role: admin", Map.of()));
     }
 
+    private static void assertRefused(String type, String body, Map<String, Object> arguments) {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, type), arguments.keySet(), Map.of());
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(new HashMap<>(arguments), jsonRender()),
+                body + arguments);
+    }
+
+    private static void assertSent(String expected, String type, String body, Map<String, Object> arguments, Map<String, Object> other)
+            throws Exception {
+        var data = new HashMap<>(other);
+        data.putAll(arguments);
+        assertEquals(expected, ToolArgumentBodyEscaper.guard(call(body, type), arguments.keySet(), Map.of()).renderBody(data, jsonRender()));
+    }
+
+    @Test
+    void ordinaryDashesInContentAreSentAsTheyAre() throws Exception {
+        String markdown = "---\ntitle: \"x\"\n---\n\n-- a\n--- | ---\n--";
+        String pem = "-----BEGIN CERTIFICATE-----\r\nMIIB\r\n-----END CERTIFICATE-----\r\n";
+        for (String boundary : List.of("XyZ", "----WebKitFormBoundary7MA4", "-----")) {
+            String type = "multipart/form-data; boundary=" + boundary;
+            String upload = ("--XyZ\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n{note}\r\n" + FILE_PART.replace("file.name", "name")
+                    .replace("file.content", "content") + "--XyZ--\r\n").replace("XyZ", boundary);
+            for (String content : boundary.equals("-----") ? List.of(markdown) : List.of(markdown, pem, "-", "--", "")) {
+                assertSent(upload.replace("{note}", content).replace("{name}", "a.txt").replace("{content}", content), type, upload,
+                        Map.of("note", content, "name", "a.txt", "content", content), Map.of());
+            }
+        }
+        for (String before : List.of("--note\r\n", "---\r\n", "-----BEGIN X-----\r\n", "{|--note|}\r\n")) {
+            String body = part("name=\"f\"", before + "{q}\r\n--\r\n{q}");
+            assertSent(body.replace("{q}", markdown).replace("{|", "").replace("|}", ""), MULTIPART, body, Map.of("q", markdown), Map.of());
+        }
+    }
+
+    @Test
+    void aValueTakesNoPartInADelimiter() throws Exception {
+        String header = "XyZ\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nx";
+        for (String value : List.of("-", "a\r\n-", "a-")) {
+            assertRefused(MULTIPART, part("name=\"a\"", "{q}-" + header), Map.of("q", value));
+        }
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}" + header), Map.of("q", "a\n--"));
+        assertRefused(MULTIPART, part("name=\"a\"", "--{q}"), Map.of("q", "XyZ"));
+        assertRefused(MULTIPART, part("name=\"a\"", "--X{q}Z"), Map.of("q", "y"));
+        assertRefused(MULTIPART, part("name=\"a\"", "-{q}-XyZ"), Map.of("q", ""));
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}{r}"), Map.of("q", "--Xy", "r", "Z\r\nX-Role: admin"));
+        assertRefused(MULTIPART, part("name=\"a\"", "{#for v in q}{v}{/for}"), Map.of("q", List.of("--", "XyZ")));
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}"), Map.of("q", "a\uFDD0b"));
+        // The delimiter is the template's; the value before it only ends the line.
+        for (String value : List.of("", "a\r\n", "a")) {
+            String body = "--XyZ\r\n\r\n{q}--XyZ\r\nX-Name: {n}\r\n\r\nx";
+            assertRefused(MULTIPART, body, Map.of("q", value, "n", "a\r\nX-Role: admin"));
+            assertSent(body.replace("{q}", value).replace("{n}", "b"), MULTIPART, body, Map.of("q", value, "n", "b"), Map.of());
+        }
+    }
+
+    @Test
+    void longRunsOfDashesAreJudgedInBoundedTime() {
+        String type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4";
+        String dashes = "-".repeat(400_000);
+        String own = "------WebKitFormBoundary7MA4\r\n".repeat(10_000);
+        String body = "{q}\r\n{own}";
+        assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> assertSent(dashes + "\r\n" + own, type, body, Map.of("q", dashes), Map.of("own", own)));
+    }
+
+    @Test
+    void aDelimiterFromTheAgentsOwnDataIsKept() throws Exception {
+        for (String delimiter : List.of("--{own.b}", "{own.d}")) {
+            String body = delimiter + "\r\nX-Name: a\r\n\r\n{q}\r\n" + delimiter + "--";
+            assertSent("--XyZ\r\nX-Name: a\r\n\r\none\ntwo\r\n--XyZ--", MULTIPART, body, Map.of("q", "one\ntwo"),
+                    Map.of("own", Map.of("b", "XyZ", "d", "--XyZ")));
+        }
+        assertRefused(MULTIPART, "--{own.b}\r\nX-Name: {q}\r\n\r\nx", Map.of("q", "a\r\nX-Role: admin"));
+    }
+
+    @Test
+    void withoutTheBoundaryEveryLineOfDashesCounts() throws Exception {
+        for (String type : List.of("multipart/form-data", "multipart/form-data; boundary={own.b}", "multipart/form-data; boundary=\"${vars:b}\"")) {
+            assertRefused(type, "--b\r\nX-Name: {q}\r\n\r\nx", Map.of("q", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n--note {q}", Map.of("q", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n{q}-b\r\nX-Name: {n}", Map.of("q", "-", "n", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n{q}b\r\nX-Name: {n}", Map.of("q", "--", "n", "a\"b"));
+            String body = "--b\r\nX-Name: f\r\n\r\n{q}\r\n--b--";
+            for (String value : List.of("a -- \"b\"", "-5", "a--", "")) {
+                assertSent(body.replace("{q}", value), type, body, Map.of("q", value), Map.of());
+            }
+        }
+        var templated = call("--{own.b}\r\nX-Name: {q}\r\n\r\nx", MULTIPART);
+        templated.getRequest().getHeaders().put("Content-Type", "multipart/form-data; boundary={own.b}");
+        assertEquals("--", ToolArgumentBodyEscaper.partDelimiter(templated.getRequest()));
+    }
+
+    @Test
+    void bodiesWithoutPartsAreNotMarked() throws Exception {
+        assertEquals("<r><!-- a -->--x</r>", rendered("application/xml", "<r><!-- a -->--{q}</r>", "q", "x"));
+        assertEquals("--a=x", rendered(FORM_TYPE, "--a={q}", "q", "x"));
+    }
+
     @Test
     void aLaterPassOfALoopCanStartInAHeader() throws Exception {
         String loop = "{#for f in file.items}; filename=\"{f.name}\"\r\n\r\n{f.content}\r\n--XyZ\r\nContent-Disposition: form-data; name=\"f\"{/for}";
@@ -1163,7 +1259,7 @@ class ToolArgumentBodyEscaperTest {
         for (int i = 0; i < 40; i++) {
             body.append("-{/for}\r");
         }
-        var read = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new EncodedBodyTemplate(body.toString(), Set.of("file"), "XyZ"));
+        var read = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new EncodedBodyTemplate(body.toString(), Set.of("file"), "--"));
         assertEquals(body.toString(), read.template());
     }
 }
