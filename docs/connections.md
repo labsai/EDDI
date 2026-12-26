@@ -841,14 +841,18 @@ agent version and a workflow version that were saved by an author role**
 mark on each stored version. Among the agent's other workflows, one that no
 author saved counts as soon as a configuration it runs names any connection,
 because a language-model step finds its tools across all of the agent's
-workflows. A turn that runs with the caller's credentials withheld — a member turn
+workflows. A `${vars:…}` reference that stands for a connection counts too, also
+through another variable. The variable is read at each call: a change applies at
+once, except that one which stood for a connection still counts for up to an hour
+after its last use. Other variables, such as a base URL or a model name, are no
+reason to refuse; the server log names the workflow and the variable that is. A turn that runs with the caller's credentials withheld — a member turn
 of a group nobody vouched for, an agent called by such an agent — uses no linked
 account either. That is decided where the turn is started, also when nobody is
 signed in at that moment (a self-continuation, an approval somebody else decided,
 a group discussion somebody else resumed), and it stays with the work: the resume
-of such a turn after an approval, a rerun of it (whoever asks), the continuations and check-backs it schedules,
-its replay from the dead letters, and a group discussion it starts or continues
-run without linked accounts too, even if the calling agent has been approved
+of such a turn after an approval, a rerun of it (whoever asks), the continuations
+and check-backs it schedules, its replay from the dead letters, and a group
+discussion it starts or continues run without linked accounts too, even if the calling agent has been approved
 since. A turn the person starts afterwards is judged on its own. `SERVICE`
 connections are not affected, and nothing is checked with
 `authorization.enabled=false`.

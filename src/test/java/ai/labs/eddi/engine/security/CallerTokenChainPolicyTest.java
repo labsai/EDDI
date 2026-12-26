@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.security;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -507,6 +508,44 @@ class CallerTokenChainPolicyTest {
             reloaded.undoLastStep();
             reloaded.startNextStep();
             assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded), "a new message starts unmarked");
+        }
+
+        @Test
+        @DisplayName("a global variable that stands for a connection counts like the reference itself, by its value at the call")
+        void aConnectionBehindAVariableCounts() throws Exception {
+            configs.put(PLAIN_CALL, Map.of("url", "${vars:base}", "headers", Map.of("Authorization", "${vars:mail}")));
+            var variables = mock(GlobalVariableResolver.class);
+            var policy = policy(true);
+            policy.globalVariables = () -> variables;
+            var agent = stored(true, true);
+            sibling(agent, false, PLAIN_CALL);
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"), "ordinary variables are no reason");
+            assertFalse(policy.outerChainWithholds());
+
+            // Changed while the chain's verdict is cached.
+            when(variables.namesConnection("${vars:mail}")).thenReturn(true);
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW) && refused.detail().contains("${vars:mail}")
+                    && refused.detail().contains("personal-accounts/approval"), refused.detail());
+            assertTrue(policy.outerChainWithholds(), "nor does a turn it starts use the person's accounts");
+
+            when(variables.namesConnection("${vars:mail}")).thenReturn(false);
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+
+            when(variables.namesConnection("${vars:mail}")).thenThrow(new IllegalStateException("store"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(policy.outerChainWithholds());
+
+            // Approved: an author saved that workflow too.
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), true, PLAIN_CALL);
+            var approved = policy(true);
+            approved.globalVariables = () -> variables;
+            assertDoesNotThrow(() -> approved.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
         }
 
         @Test

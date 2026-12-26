@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
@@ -43,12 +44,14 @@ import java.util.function.Predicate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -135,7 +138,11 @@ public class CallerTokenChainPolicy {
     public static final String GRANDFATHER_PROPERTY = "eddi.caller-identity.grandfather-pre-upgrade-versions";
 
     /** What a release decision says, for the cache. */
-    private record Verdict(boolean allowed, String reason) {
+    private record Verdict(boolean allowed, String reason, Map<String, String> variables) {
+
+        Verdict(boolean allowed, String reason) {
+            this(allowed, reason, Map.of());
+        }
     }
 
     private final CallerTokenAuthorPolicy authorPolicy;
@@ -157,7 +164,10 @@ public class CallerTokenChainPolicy {
      * Verdicts of {@link #requireAuthorAssembledForConnection}, per agent version
      * and workflow version, kept apart from {@link #verdicts}: the two rules read
      * the agent's other workflows differently, and a chain may pass one and not the
-     * other. A verdict names no connection; the name is added when it is thrown.
+     * other. A verdict names no connection; the name is added when it is thrown. An
+     * allowing one lists the {@code ${vars:…}} references of the workflows no
+     * author saved, each with its workflow: what they stand for can change at any
+     * time and is never cached here ({@link #connectionVerdict}).
      */
     private final Cache<ExecutingChain, Verdict> connectionVerdicts = Caffeine.newBuilder().maximumSize(10_000)
             .expireAfterWrite(Duration.ofMinutes(10)).build();
@@ -844,7 +854,7 @@ public class CallerTokenChainPolicy {
             // Both rules: the inner turn may use the caller's token and the person's
             // linked accounts, so the calling chain has to be one that may use either.
             return !(outer.isComplete() && verdicts.get(outer, this::decide).allowed()
-                    && connectionVerdicts.get(outer, this::decideForConnection).allowed());
+                    && connectionVerdict(outer).allowed());
         } catch (RuntimeException e) {
             return true;
         }
@@ -1021,8 +1031,9 @@ public class CallerTokenChainPolicy {
      * answer goes, and the person chatting is never asked.
      * <p>
      * One difference: among the agent's <em>other</em> workflows, an unmarked one
-     * counts when the configurations it runs name any connection at all, since an
-     * LLM step's tools are discovered across every workflow of the agent.
+     * counts when the configurations it runs name any connection at all, written
+     * out or through a global variable, since an LLM step's tools are discovered
+     * across every workflow of the agent.
      *
      * @param chain
      *            the chain bound to this thread; {@code null} when none is, which
@@ -1059,7 +1070,7 @@ public class CallerTokenChainPolicy {
         }
         Verdict verdict;
         try {
-            verdict = connectionVerdicts.get(chain, this::decideForConnection);
+            verdict = connectionVerdict(chain);
         } catch (CallerIdentityResolver.CallerIdentityException e) {
             throw personalAccountRefused(connectionName, "the agent and workflow running this call could not be checked");
         }
@@ -1220,6 +1231,42 @@ public class CallerTokenChainPolicy {
         return agent != null && isAuthorWritten(agent.getCallerTokenAuthor());
     }
 
+    /**
+     * Expands global variables. Field-injected like {@link #groupStore}; null in a
+     * policy built by hand, where only references written out count.
+     */
+    @Inject
+    Provider<GlobalVariableResolver> globalVariables;
+
+    /**
+     * The verdict for a personal account in {@code chain}: the cached one, and for
+     * a chain it allows, whether a workflow no author saved names a connection
+     * through a global variable, by the variables' values now.
+     *
+     * @throws CallerIdentityResolver.CallerIdentityException
+     *             when the chain or a variable could not be read
+     */
+    private Verdict connectionVerdict(ExecutingChain chain) {
+        Verdict verdict = connectionVerdicts.get(chain, this::decideForConnection);
+        if (!verdict.allowed() || globalVariables == null) {
+            return verdict;
+        }
+        for (Map.Entry<String, String> variable : verdict.variables().entrySet()) {
+            boolean namesConnection;
+            try {
+                namesConnection = globalVariables.get().namesConnection(variable.getKey());
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not expand %s to decide whether a per-user account may be used: %s", sanitize(variable.getKey()),
+                        sanitize(e.getMessage()));
+                throw new CallerIdentityResolver.CallerIdentityException("a global variable could not be checked");
+            }
+            if (namesConnection) {
+                return new Verdict(false, variable.getValue() + ", and names a connection through " + variable.getKey());
+            }
+        }
+        return verdict;
+    }
+
     private Verdict decideForConnection(ExecutingChain chain) {
         try {
             AgentConfiguration agent = agentStore.get().read(chain.agentId(), chain.agentVersion());
@@ -1236,14 +1283,19 @@ public class CallerTokenChainPolicy {
             // LLM step's tools are discovered across all the agent's workflows, so the
             // account can be used while workflow B runs for a call configured in A.
             // Read only for an unmarked workflow, so an author's chain costs nothing.
+            Map<String, String> variables = new LinkedHashMap<>();
             for (URI workflowUri : agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows()) {
                 WorkflowConfiguration sibling = readWorkflow(workflowUri);
-                if (sibling != null && !isAuthorWritten(sibling.getCallerTokenAuthor()) && firstConnectionReference(sibling) != null) {
-                    return refusedForConnection(chain, "workflow " + withoutQuery(workflowUri) + " (version "
-                            + RestUtilities.extractResourceId(workflowUri).getVersion() + ") " + savedHow(sibling.getCallerTokenAuthor()));
+                if (sibling == null || isAuthorWritten(sibling.getCallerTokenAuthor())) {
+                    continue;
+                }
+                String what = "workflow " + withoutQuery(workflowUri) + " (version " + RestUtilities.extractResourceId(workflowUri).getVersion()
+                        + ") " + savedHow(sibling.getCallerTokenAuthor());
+                if (firstConnectionReference(sibling, reference -> variables.putIfAbsent(reference, what)) != null) {
+                    return refusedForConnection(chain, what);
                 }
             }
-            return new Verdict(true, null);
+            return new Verdict(true, null, Map.copyOf(variables));
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException | RuntimeException e) {
             // Not cached as a refusal, as in decide(): thrown through the cache.
             LOGGER.warnf("Could not read the chain %s to decide whether a per-user account may be used: %s", chain, sanitize(e.getMessage()));
@@ -1265,10 +1317,15 @@ public class CallerTokenChainPolicy {
     /**
      * The first resource {@code workflow} names whose stored document contains a
      * {@code ${connection:…}} reference, or {@code null}; read exactly as
-     * {@link #firstCallerTokenReference} reads for the token.
+     * {@link #firstCallerTokenReference} reads for the token. {@code variables} is
+     * given the {@code ${vars:…}} references of the documents before it: each may
+     * stand for a connection too.
      */
-    URI firstConnectionReference(WorkflowConfiguration workflow) {
-        return firstReference(workflow, authorPolicy::containsConnectionReference, "a connection reference");
+    private URI firstConnectionReference(WorkflowConfiguration workflow, Consumer<String> variables) {
+        return firstReference(workflow, document -> {
+            authorPolicy.variableReferences(document).forEach(variables);
+            return authorPolicy.containsConnectionReference(document);
+        }, "a connection reference");
     }
 
     private Verdict decide(ExecutingChain chain) {

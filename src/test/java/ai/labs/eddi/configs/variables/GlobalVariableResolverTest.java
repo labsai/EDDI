@@ -127,6 +127,44 @@ class GlobalVariableResolverTest {
         }
     }
 
+    @Nested
+    @DisplayName("namesConnection")
+    class NamesConnection {
+
+        @Test
+        @DisplayName("directly, in another tenant, through another variable, or padded past the length budget; a plain value or a secret does not")
+        void whatAVariableStandsFor() {
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("mail", "${connection:personal-mail}", "outer", "${vars:mail}", "padded",
+                    "${connection:personal-mail}" + " ".repeat(GlobalVariableResolver.MAX_EXPANDED_LENGTH), "base", "https://api.example",
+                    "key", "${vault:key}"));
+            when(store.getAll("team")).thenReturn(Map.of("mail", "${connection:team-mail}"));
+
+            for (String naming : new String[]{"${vars:mail}", "${vars:default/mail}", "${vars:team/mail}", "${vars:outer}", "${vars:padded}"}) {
+                assertTrue(resolver.namesConnection(naming), naming);
+            }
+            for (String other : new String[]{"${vars:base}", "${vars:key}", "${vars:missing}", "no variable"}) {
+                assertFalse(resolver.namesConnection(other), other);
+            }
+        }
+
+        @Test
+        @DisplayName("a changed variable counts with its new value at once, and with the one it was expanded to before")
+        void followsTheVariable() {
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "x", "outer", "${vars:inner}"));
+            assertFalse(resolver.namesConnection("${vars:outer}"));
+
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "${connection:personal-mail}", "outer", "${vars:inner}"));
+            resolver.invalidateLocal();
+            assertEquals("${connection:personal-mail}", GlobalVariableResolver.expandFully(resolver, "${vars:outer}"));
+
+            // What was bound a moment ago may still be used by the running turn.
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("inner", "x", "outer", "y"));
+            resolver.invalidateLocal();
+            assertTrue(resolver.namesConnection("${vars:outer}"));
+            assertTrue(resolver.namesConnection("${vars:inner}"));
+        }
+    }
+
     // ====================== Short Form (default tenant) ======================
 
     @Nested
