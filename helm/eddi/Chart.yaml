@@ -82,7 +82,8 @@ type: application
 # plain text now, not an expression EDDI expands. A value without a backslash,
 # "${", a line break or a leading blank renders as before. Images up to 6.7.1 still
 # change a value holding "$$" or "\$", or a backslash together with "${" (see the
-# helper's comment in _helpers.tpl).
+# helper's comment in _helpers.tpl). A blank or tab at the end of these and the
+# in-chart logins reaches EDDI now, and so do U+0085, U+2028 and U+2029.
 version: 3.3.3
 appVersion: "6.7.1"
 home: https://eddi.technology

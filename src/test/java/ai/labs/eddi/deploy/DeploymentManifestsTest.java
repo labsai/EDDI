@@ -3337,7 +3337,8 @@ class DeploymentManifestsTest {
 
             List<String> values = new ArrayList<>(List.of("plain-0123", "ab\\cd", "ab${x}cd", "ab$$cd", "ab$cd", "ab\\$cd",
                     "ab\\${x}", "ends$", "$$${y}", "a\\\\$b", "\\", "$", "${", "${}", "line\nbreak", "cr\rhere", " leading",
-                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+=="));
+                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+==", "nel\u0085x", "${nel}\u0085", "ls\u2028x", "ps\u2029x",
+                    "trailing ", "trailing\t", "two  ", "slash\\ ", " ", "\t", "${x} "));
             Random random = new Random(20261202);
             String alphabet = "ab$\\{}:= #!";
             for (int i = 0; i < 2000; i++) {
@@ -3347,6 +3348,9 @@ class DeploymentManifestsTest {
                 }
                 values.add(value.toString());
             }
+            assertTrue(body.contains("{{- if hasSuffix \" \" $v }}{{ $v = printf \"%s\\\\u0020\" (trimSuffix \" \" $v) }}"
+                    + "{{ else if hasSuffix \"\\t\" $v }}{{ $v = printf \"%s\\\\u0009\" (trimSuffix \"\\t\" $v) }}{{ end -}}"),
+                    "eddi.propertyValue no longer escapes a trailing blank, which gets lost in the render");
             List<String> changed = new ArrayList<>();
             for (String raw : values) {
                 String escaped = raw;
@@ -3358,6 +3362,11 @@ class DeploymentManifestsTest {
                 for (String[] r : replacements) {
                     escaped = escaped.replace(r[0], r[1]);
                 }
+                if (escaped.endsWith(" ") || escaped.endsWith("\t")) {
+                    escaped = escaped.substring(0, escaped.length() - 1) + (escaped.endsWith(" ") ? "\\u0020" : "\\u0009");
+                }
+                assertTrue(escaped.equals(escaped.stripTrailing()) && escaped.chars().noneMatch(ch -> "\u0085\u2028\u2029".indexOf(ch) >= 0),
+                        "YAML or the render would change [" + escaped + "]");
                 if (escaped.startsWith(" ") || escaped.startsWith("\t")) {
                     escaped = "\\" + escaped;
                 }
@@ -3407,6 +3416,10 @@ class DeploymentManifestsTest {
                     case 'r' -> out.append('\r');
                     case 't' -> out.append('\t');
                     case '\\', '"' -> out.append(next);
+                    case 'u' -> {
+                        out.append((char) Integer.parseInt(literal.substring(i + 1, i + 5), 16));
+                        i += 4;
+                    }
                     default -> throw new AssertionError("unhandled escape \\" + next + " in a Go string literal: " + literal);
                 }
             }

@@ -135,7 +135,8 @@ eddi:
     externalJdbcUrl: ""            # jdbc:postgresql://host:5432/eddi
     # Both REQUIRED when externalJdbcUrl is set. Do NOT put credentials in the
     # JDBC URL: that value is an address and is rendered into the ConfigMap.
-    # Write them plain, as PostgreSQL has them: the chart does the escaping.
+    # Write them plain, as PostgreSQL has them: the chart does the escaping. Put
+    # them in quotes: YAML reads an unquoted 12345678 as a number and changes it.
     externalJdbcUsername: ""
     externalJdbcPassword: ""
 

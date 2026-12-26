@@ -30,11 +30,13 @@
 |---|---|
 | The chart with `eddi.datastore.externalJdbcUrl`, and `externalJdbcUsername` or `externalJdbcPassword` is written pre-escaped (a backslash as `\\`, or `$${`) | Write the plain value, as PostgreSQL has it, before the upgrade. Otherwise EDDI's database logins fail |
 | The same, and one of the two is an expression such as `${NAME}` that EDDI expanded | Write the value itself, or use `eddi.existingSecret`. The chart now treats the text as the login |
-| Any other values file | Nothing. A value without a backslash, `${`, a line break or a leading blank renders as before |
+| Any other values file | Nothing. A value without a backslash, `${`, a line break or a blank at its start or end renders as before |
 
 ### What changed
 
 - `eddi.datastore.externalJdbcUsername` and `externalJdbcPassword` go through `eddi.propertyValue`, the helper that the in-chart PostgreSQL and NATS logins already use. A backslash or `${` in them now reaches EDDI as written. Both stay required.
+- The helper now also writes U+0085, U+2028, U+2029 and a blank or tab at the end of a login as `\uXXXX`, for the in-chart logins too. YAML reads the first three as line breaks, and the last got lost in the render.
+- `values.yaml` says to put these logins in quotes, because YAML reads an unquoted `12345678` as a number.
 - Images up to 6.7.1 still change a value that holds `$$` or `\$`, or a backslash together with `${`; the helper's comment has the details.
 - `eddi.vaultMasterKey` is rendered as before, because escaping it would change the effective key of existing installs. `values.yaml` now says to percent-encode special characters in `externalConnectionString`.
 - The chart lint in CI renders an external login with special characters.
