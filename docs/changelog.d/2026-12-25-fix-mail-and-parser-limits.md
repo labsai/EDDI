@@ -44,6 +44,8 @@
   `acceptedRecipients`.
 - If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`.
 
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
 ### Design decisions
 
 - `requireSignedRecipient` is opt-in: BCC, aliases and lists are ordinary ways for mail to arrive.

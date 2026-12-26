@@ -2268,11 +2268,3 @@ export function safetyPreambleForScope(scope: OperatorScope, productName?: strin
 export function buildOperatorSystemPrompt(body: string, scope: OperatorScope, productName?: string): string {
   return escapeQuteLiterals(`${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`);
 }
-
-/** Suggested opening questions, shown on the operator screen. */
-export const OPERATOR_STARTER_PROMPTS: readonly string[] = [
-  "operator.starters.whatsDeployed",
-  "operator.starters.recentConversations",
-  "operator.starters.healthCheck",
-  "operator.starters.diagnoseAgent",
-] as const;
