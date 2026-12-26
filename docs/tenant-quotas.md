@@ -44,6 +44,13 @@ reservation that another server still uses as expired. Then:
 
 A server whose clock is ahead also starts a new day, minute or month earlier than the others.
 
+## While servers are being upgraded
+
+A server of the previous version reserves no place when it deploys an agent. While one still runs, agents
+that are deployed at the same time through old and new servers can exceed the agent limit. Finish the
+upgrade on all servers before you rely on the limit. If there are more agents than allowed afterwards,
+undeploy some; until then every further new agent is refused.
+
 ## The monthly cost budget
 
 `maxMonthlyCostUsd` is enforced. It works in two halves:
@@ -168,7 +175,7 @@ The [Admin API](#admin-api) reports such an outage, too. Listing the quotas, rea
 resetting it answer `503` with a message that says what to do, never an empty list, zero usage or a reset
 that was not made. `read_tenant_quota` over MCP returns the same message as an error.
 
-The agent gate (`maxAgentsPerTenant`) is exact (with three exceptions, below), also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed. While the deployment runs, its server extends the place every minute, so a deployment that takes long keeps it; a place whose server died, or could not reach the database, is free again 10 minutes after it was last extended. Before the loaded agent goes into service the deployment checks that the place is still its own, and asks for a new one if it is not. If the limit is full by then, or cannot be checked, the deployment ends in `ERROR` with the reason, and the agent serves nobody. A deployment that hangs on a running server keeps its place until it ends or the server is restarted. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
+The agent gate (`maxAgentsPerTenant`) is exact (with three exceptions, below, and once [every server runs this release](#while-servers-are-being-upgraded)), also when several agents are deployed at once or through several nodes. A deployment first reserves its place in the tenant's usage record (MongoDB: `agentSlots` in `tenant_usage`; PostgreSQL: `tenant_agent_reservations`) and gives it back once the deployment is recorded or has failed. While the deployment runs, its server extends the place every minute, so a deployment that takes long keeps it; a place whose server died, or could not reach the database, is free again 10 minutes after it was last extended. Before the loaded agent goes into service the deployment checks that the place is still its own, and asks for a new one if it is not. If the limit is full by then, or cannot be checked, the deployment ends in `ERROR` with the reason, and the agent serves nobody. A deployment that hangs on a running server keeps its place until it ends or the server is restarted. A refused deployment answers `429` and says how many agents are allowed, how many are in use and what to do: undeploy one, or ask an administrator to raise the limit. When the last places are only reserved by deployments still running, it says to try again in a minute.
 
 The gate counts the deployed agents, from the deployment records and every node's runtime registry (any `READY` version, not only the newest — a failed newer version does not hide a live older one). When that count cannot be read the deploy is refused with the same `503`, counted on `eddi_tenant_quota_unavailable_total{type="agent"}` — but only while an agent limit is in force; with no quota, a disabled one or `maxAgentsPerTenant: -1` the outage blocks nothing.
 

@@ -68,6 +68,10 @@
   `SIGNATURE_REMOVED`, also when the whole deployment ran without its key for a time. The moment signing began is
   recorded at the first start of this release.
 - **Keep the clocks of the servers in agreement**, well under 10 minutes apart. Otherwise the agent limit and the
+- **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
+  no place, so agents deployed at the same time through old and new servers can exceed the limit.
+- **Repeat erasures made during the upgrade.** A server of the previous version can write back a spending change it
+  had read before the erasure, with the erased name.
   spending ceiling can be exceeded, see [Tenant quotas](../tenant-quotas.md#clocks-of-the-servers).
 - **Repeat an erasure** that was done before this release if the person started test runs, proposed or decided
   spending changes, or used version 5.
