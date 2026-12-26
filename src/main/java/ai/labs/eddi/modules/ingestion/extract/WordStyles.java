@@ -30,7 +30,7 @@ final class WordStyles {
     static final String PART = "word/styles.xml";
 
     /** No styles: nothing is hidden by one. */
-    static final WordStyles NONE = new WordStyles(Map.of(), Map.of(), new Style());
+    static final WordStyles NONE = new WordStyles(new HashMap<>(), new HashMap<>(), new Style());
 
     private static final String PARAGRAPH = "paragraph";
     private static final String CHARACTER = "character";
