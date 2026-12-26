@@ -95,22 +95,6 @@ public final class TurnCounter {
         return next;
     }
 
-    /**
-     * Gives {@code count} back, never below zero: for work that was counted and
-     * then not used, so its place is free again within the same turn.
-     */
-    public void giveBack(int count) {
-        if (count <= 0) {
-            return;
-        }
-        IWritableConversationStep step = currentStep();
-        if (step == null) {
-            local.updateAndGet(current -> Math.max(0, current - count));
-            return;
-        }
-        step.storeData(new Data<>(key, Math.max(0, get() - count)));
-    }
-
     private IWritableConversationStep currentStep() {
         return memory != null ? memory.getCurrentStep() : null;
     }

@@ -434,22 +434,21 @@ public class ConverseWithAgentTool {
      */
     String converse(String agentId, String message, String conversationId, List<String> attachments) {
         StringBuilder filesNote = new StringBuilder();
-        // How many files the first attempt granted, for the case below.
-        int[] granted = new int[1];
+        // The stored files the first attempt granted, one entry per grant.
+        List<String> granted = new ArrayList<>();
         String result = converseAndShare(agentId, message, conversationId, attachments, filesNote, false, granted);
         if (result == CONTINUE_IN_NEW_CONVERSATION) {
             // The conversation named took a turn from outside the discussion between
             // this call's check and its own turn: nothing ran there. The same call
             // again, without the conversation.
             filesNote = new StringBuilder(PRIVATE_CONVERSATION_NOTE.formatted(conversationId));
-            if (granted[0] > 0) {
-                // A grant cannot be taken back. Its place in the turn's allowance can: the
-                // files go to the conversation that receives the message, and the calling
-                // agent is told where else they are readable.
-                shareBinding.giveBack(granted[0]);
+            if (!granted.isEmpty()) {
+                // A grant cannot be taken back and stays counted. The second attempt may
+                // grant the same files once more even with the turn's allowance used up;
+                // the calling agent is told where else they are readable.
                 filesNote.append(FILES_STAY_READABLE_NOTE.formatted(conversationId));
             }
-            result = converseAndShare(agentId, message, null, attachments, filesNote, true, new int[1]);
+            result = converseAndShare(agentId, message, null, attachments, filesNote, true, granted);
         }
         return filesNote.isEmpty() ? result : filesNote + result;
     }
@@ -474,10 +473,12 @@ public class ConverseWithAgentTool {
      *            ({@link #CONTINUE_IN_NEW_CONVERSATION}): it is one delegation, and
      *            counted once
      * @param granted
-     *            one cell: raised by the number of files this attempt granted
+     *            the stored files granted for this call, one entry per grant: added
+     *            to by the first attempt, read by the second as what it may grant
+     *            again
      */
     private String converseAndShare(String agentId, String message, String conversationId, List<String> attachments,
-                                    StringBuilder filesNote, boolean retried, int[] granted) {
+                                    StringBuilder filesNote, boolean retried, List<String> granted) {
         // Whether the model named a conversation to continue, before the start branch
         // below fills conversationId in.
         boolean continuation = conversationId != null && !conversationId.isBlank();
@@ -766,7 +767,7 @@ public class ConverseWithAgentTool {
             }
 
             // --- Files: shared after every guardrail, before the message is sent ---
-            if (!shareFiles(agentId, conversationId, continuation, attachments, inputData.getContext(), filesNote, granted)) {
+            if (!shareFiles(agentId, conversationId, continuation, attachments, inputData.getContext(), filesNote, retried, granted)) {
                 // The conversation took a turn from outside the discussion since the check
                 // above: nothing was granted and nothing is sent there.
                 return CONTINUE_IN_NEW_CONVERSATION;
@@ -1017,7 +1018,7 @@ public class ConverseWithAgentTool {
      *         new conversation
      */
     private boolean shareFiles(String agentId, String targetConversationId, boolean continuation, List<String> attachments,
-                               Map<String, Context> turnContext, StringBuilder filesNote, int[] granted) {
+                               Map<String, Context> turnContext, StringBuilder filesNote, boolean retried, List<String> granted) {
         if (attachments == null || attachments.stream().allMatch(a -> a == null || a.isBlank())) {
             return true;
         }
@@ -1048,9 +1049,11 @@ public class ConverseWithAgentTool {
                 result = shareBinding.shareTo(targetConversationId, agentId, attachments);
             }
         } else {
-            result = shareBinding.shareTo(targetConversationId, agentId, attachments);
+            result = shareBinding.shareTo(targetConversationId, agentId, attachments, retried ? granted : List.of());
         }
-        granted[0] += result.shared().size();
+        if (!retried) {
+            result.shared().forEach(shared -> granted.add(shared.selector().storageRef()));
+        }
         int index = 0;
         for (ShareResult.Shared shared : result.shared()) {
             Map<String, Object> value = new LinkedHashMap<>();

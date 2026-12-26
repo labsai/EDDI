@@ -89,16 +89,6 @@ public final class AttachmentShareBinding {
         return policy.maxDepth();
     }
 
-    /**
-     * Frees {@code count} places of the turn's share allowance again: for files
-     * granted to a conversation that then did not take the message, when the same
-     * call sends them to another one. The grant itself stays (the store has no way
-     * to withdraw a single one) and so does its record on the step.
-     */
-    public void giveBack(int count) {
-        policy.sharesThisTurn().giveBack(count);
-    }
-
     /** The most files one call may share. */
     public int maxFilesPerShare() {
         return policy.maxFilesPerShare();
@@ -163,6 +153,19 @@ public final class AttachmentShareBinding {
      * @return what was shared and what was refused, in text the model may read
      */
     public ShareResult shareTo(String targetConversationId, String targetAgentId, List<String> names) {
+        return shareTo(targetConversationId, targetAgentId, names, List.of());
+    }
+
+    /**
+     * {@link #shareTo(String, String, List)} for the one retry of a call whose
+     * first target did not take the message.
+     *
+     * @param grantedBefore
+     *            storage references of the files that call has already granted, one
+     *            entry per grant: each may be granted once more past
+     *            {@code maxSharesPerTurn}, and is counted again
+     */
+    ShareResult shareTo(String targetConversationId, String targetAgentId, List<String> names, List<String> grantedBefore) {
         List<String> requested = names == null
                 ? List.of()
                 : names.stream().filter(n -> n != null && !n.isBlank()).toList();
@@ -185,7 +188,7 @@ public final class AttachmentShareBinding {
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);
         ShareResult result = service.share(source, listing, resolution.selectors(), targetConversationId, ShareReason.DELEGATION, policy,
-                parties);
+                parties, grantedBefore);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
         refused.addAll(result.refused());
         ShareResult merged = new ShareResult(result.shared(), refused);

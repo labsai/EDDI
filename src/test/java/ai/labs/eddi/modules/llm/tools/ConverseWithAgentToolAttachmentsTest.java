@@ -564,7 +564,7 @@ class ConverseWithAgentToolAttachmentsTest {
     }
 
     @Test
-    @DisplayName("the private turn is found only when the turn comes up: the file's place in the allowance is given back, the new conversation gets the file, and the agent is told where else it is readable")
+    @DisplayName("the private turn is found only when the turn comes up: the new conversation gets the file with the allowance used up, both grants count, and the agent is told where else it is readable")
     void aGrantLeftBehindDoesNotCostTheNewConversationItsFile() throws Exception {
         thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
 
@@ -577,6 +577,37 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(result.contains("stay readable"), result);
         assertTrue(result.contains(OTHER_OF_SAME_USER), result);
         assertFalse(result.contains("Not shared"), result);
+        assertEquals(2, TurnCounter.onStep(memory, "documents:shares").get(), "every committed grant counts");
+    }
+
+    @Test
+    @DisplayName("the files may be granted again by the retry of that call only: a later call of the turn finds the allowance used up")
+    void aLaterCallOfTheTurnSeesEveryGrant() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+        // Two a turn: one file, granted to both conversations, uses both places.
+        var tool = toolInASharedDiscussion(2);
+        tool.converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER, List.of("notes.txt"));
+
+        String later = tool.converseWithAgent("agent-b", "and the report", null, List.of("report.pdf"));
+        String sameFileLater = tool.converseWithAgent("agent-b", "the notes again", null, List.of("notes.txt"));
+
+        assertTrue(later.contains("report.pdf (too many files shared this turn)"), later);
+        assertEquals(0, store.grantCount(REPORT));
+        assertTrue(sameFileLater.contains("notes.txt (too many files shared this turn)"), sameFileLater);
+        assertEquals(2, TurnCounter.onStep(memory, "documents:shares").get());
+    }
+
+    @Test
+    @DisplayName("a file the first attempt did not grant is not let past the limit by the retry")
+    void theRetryLetsNoOtherFilePastTheLimit() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "both", OTHER_OF_SAME_USER,
+                List.of("notes.txt", "report.pdf"));
+
+        assertTrue(store.isGranted(NOTES, STARTED), result);
+        assertEquals(0, store.grantCount(REPORT));
+        assertTrue(result.contains("report.pdf (too many files shared this turn)"), result);
     }
 
     @Test

@@ -353,7 +353,7 @@ converse_with_agent("summarizer", "Summarize this chapter in 200 words.", null, 
 - **What the delegate's model receives** is only those pages, in the form the delegate's own `documents` block picks ([How a part reaches the model](#how-a-part-reaches-the-model)): a PDF of the pages for a model that reads PDFs, their text otherwise, or their text and figures.
 - **A figure** `extractDocumentImages` recorded is handed on the same way, by the name the tool reported (`report.pdf — image p.3 i-3-2`); the delegate's turn receives it as an image file, and a vision model sees it.
 - **A shared part grants read access to the whole file.** The grant is on the file, not on the pages: the delegate can read any page with `readAttachment`. The part limits what is *sent*, not what may be *read*. Do not hand a part of a file to an agent that must not see the rest of it.
-- All delegation rules apply unchanged: only to a conversation this one started, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth`, and a file of a turn an input guardrail refused is never named, read or shared.
+- All delegation rules apply unchanged: only to a conversation this one started, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth`, and a file of a turn an input guardrail refused is never named, read or shared. `sharing.maxSharesPerTurn` has one exception, described [with the key](langchain.md#handing-files-to-a-delegated-agent): the retry of a call in a new conversation may grant the files that call had already granted once more.
 
 ## The personal library
 
