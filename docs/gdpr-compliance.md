@@ -474,8 +474,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     proposal that only carries the user's name as the last one to save the price catalog keeps
     waiting. An approval that is being applied at that moment records its result with the pseudonym.
     **While servers are being upgraded**, a server of the previous version can write back a change it had
-    read before the erasure, with the name in it. Finish the upgrade on all servers, then repeat the
-    erasures made during it.
+    read before the erasure, with the name in it. Finish the upgrade on all servers, then repeat
+    every erasure made during it.
 
     **Version 5 user data** (`legacyProperties`, MongoDB only) — **permanently deleted**: the user's
     documents in `properties` and in its backup `properties_migrated_v6`. Documents there that name no
@@ -910,8 +910,10 @@ consequence of a deployment condition the guarantee states it relies on:
    they must complete immediately. The same applies to the spend outbox: an erasure
    coordinated by a release without it neither deletes nor exports the charges still
    queued there, so finish the rollout before erasing, and before a rollback let the
-   outbox drain. It applies to spending-control changes, too: a node of a release without their
-   erasure can write a change it read before the erasure back with the person's name.
+   outbox drain. It applies to agent test runs, spending-control changes and
+   version 5 user data, too: an erasure handled by a node of a release without their erasure leaves all three as
+   they are, and such a node can write a spending-control change it read before an erasure back with the
+   person's name. **Repeat every erasure made during the upgrade once all nodes run the new release.**
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
 document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:

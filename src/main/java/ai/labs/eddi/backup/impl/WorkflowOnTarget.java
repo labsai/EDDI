@@ -74,6 +74,9 @@ final class WorkflowOnTarget {
         for (int i = 0; i < steps.size(); i++) {
             if (counterparts.get(i) != null) {
                 WorkflowStep step = steps.get(i);
+                // Each map on its own: every step type keeps a credential next to its
+                // destination, so a changed destination in one map says nothing about the
+                // other.
                 step.setConfig(ScrubbedSecrets.restoreMap(step.getConfig(), counterparts.get(i).getConfig()));
                 step.setExtensions(ScrubbedSecrets.restoreMap(step.getExtensions(), counterparts.get(i).getExtensions()));
             }

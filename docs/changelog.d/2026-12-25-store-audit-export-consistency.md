@@ -70,8 +70,9 @@
 
 - **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
   no place, so agents deployed at the same time through old and new servers can exceed the limit.
-- **Repeat erasures made during the upgrade.** A server of the previous version can write back a spending change it
-  had read before the erasure, with the erased name.
+- **Repeat every erasure made during the upgrade.** A server of the previous version does not erase agent test runs,
+  spending changes and version 5 user data, and it can write back a spending change it had read before the erasure,
+  with the erased name.
 - **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
   cannot save such a document until its credential is a reference.
 - **Give every node the same audit signing key.** An entry written by a node without it is reported as
