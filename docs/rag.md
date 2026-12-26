@@ -2313,7 +2313,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
 
 - **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
   versions), whether each is approved, waiting, or changed since the last approval, what changed, and the models and
-  servers it names. *Approve* and *Take back* count from the next question on. Deploying an agent that uses your own
+  servers it names, and its built-in tools. *Approve* and *Take back* count from the next question on. Deploying an agent that uses your own
   knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
 - **Over REST:**
 
@@ -2332,22 +2332,34 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   the agent names one (`{snippets.tone}`, `{vars.model ?: 'small'}`, `${vars:url}`), its value is compared at every
   question, and so are the values of the variables it names in turn, and a snippet that replaces a built-in
   [counterweight](langchain.md#behavioral-counterweight) text. When one is changed, added or removed, you are asked again and
-  told which one (its name, never its value); once it holds the approved text again, the approval counts again. One
+  told which one (its name, never its value: `vars['team/tone']` is a variable whose own name holds the slash,
+  `vars:team/tone` the variable `tone` of the workspace `team`); once it holds the approved text again, the approval counts again. One
   that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
   or a server address is listed as the model or host it stands for.
 - **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
   `{vars[context.x]}`, or everything a template is given: `{this}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
   (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; one that names a configuration in
   another form than `eddi://<type>/<store>/<kind>/<id>?version=<version>` (more than one version, or a workflow that is
-  not written as one); and one with a part that cannot be read. The length of a reference makes no difference. The answer
+  not written as one); one whose configurations name one the next more than 10 times in a row, or that has more than 100
+  objects and lists inside one another in one configuration; and one with a part that cannot be read. The length of a reference makes no difference. The answer
   (`400`) names the configuration and says what to change.
 - **Within one question** the values the prompts were rendered with and the current ones both have to be approved
   before anything is searched. A variable or snippet that is changed after that, while the same question is still being
   answered, is noticed at the next question.
+- **A question that waits for a person is checked again.** When a tool call waits for an
+  [approval](hitl.md) and the turn already holds passages of your knowledge base, your approval of the agent is asked
+  for again before the turn goes on, because the model would receive those passages once more. If it was taken back in
+  the meantime, or the agent does something else now, the waiting tool call is not carried out and no model is asked.
+  The conversation says so and what became of the call; approve the agent again and repeat the question. An answer that
+  a reviewer sent back with a note is not revised then; the rejection applies as it is.
 - **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
   change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
   agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
-  Approve agents whose tools you would hand the documents to.
+  Approve agents whose tools you would hand the documents to. Built-in tools (web search, fetching pages, sending
+  mail and others) are such tools too; the list names the ones a task may use.
+- **An approval governs what is looked up, not what was already said.** Answers already given are part of the
+  conversation and are still sent to the agent's model on later turns, also after you took the approval back or the
+  model's address changed. To avoid that, start a new conversation or delete the old one.
 - Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
   GDPR erasure of its owner, and are in the owner's data export.
 
@@ -3221,7 +3233,7 @@ RAG operations write audit traces to conversation memory:
 
 | Memory Key | Content |
 |---|---|
-| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount) |
+| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount, and `personalKnowledgeBase` with its id when one answered) |
 | `rag:context:{taskId}` | Formatted context string injected into the LLM |
 | `rag:httpcall:trace:{taskId}` | httpCall RAG execution metadata (httpCall name, context length) |
 

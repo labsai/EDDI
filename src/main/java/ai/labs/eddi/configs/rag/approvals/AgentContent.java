@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Changeable;
 import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Destination;
 import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Document;
 import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Obstacle;
+import ai.labs.eddi.configs.rag.approvals.Marked.Mark;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -53,8 +54,8 @@ record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue
      *             when a value cannot be read
      */
     AgentChain with(NamedValues values) {
-        Map<String, String> digests = digestsOf(values);
-        String total = AgentChainReader.SCHEME + (digests.isEmpty() ? content : AgentChainReader.hash(List.of(content, digests)));
+        Map<NamedValue, String> digests = digestsOf(values);
+        String total = AgentChainReader.SCHEME + (digests.isEmpty() ? content : AgentChainReader.hash(withValues(digests)));
         Obstacle first = obstacle;
         Set<Destination> named = new LinkedHashSet<>(destinations);
         if (!settings.isEmpty()) {
@@ -65,25 +66,29 @@ record AgentContent(String content, Map<ChainPart, String> parts, Set<NamedValue
         return new AgentChain(new AgentChainDigest(total, content, parts, digests), first, List.copyOf(named), personalKnowledgeBases);
     }
 
+    private Marked withValues(Map<NamedValue, String> digests) {
+        List<Object> all = new ArrayList<>(List.of(content));
+        digests.forEach((name, digest) -> all.add(Marked.of(Mark.VALUE, name.identity(), digest)));
+        return new Marked(Mark.WITH_VALUES, all);
+    }
+
     /**
      * By name, a digest of every value: of those the configurations name, and of
      * those that such a value names in turn. That there is none counts too.
      */
-    private Map<String, String> digestsOf(NamedValues values) {
-        Map<String, String> digests = new TreeMap<>();
+    private Map<NamedValue, String> digestsOf(NamedValues values) {
+        Map<NamedValue, String> digests = new TreeMap<>();
         Deque<NamedValue> open = new ArrayDeque<>(names);
         while (!open.isEmpty()) {
             NamedValue name = open.pop();
-            if (digests.containsKey(name.label())) {
+            if (digests.containsKey(name)) {
                 continue;
             }
             if (digests.size() >= MAX_NAMES) {
                 throw new ChainUnreadableException("it names more than " + MAX_NAMES + " prompt snippets and global variables", null);
             }
             String value = values.of(name);
-            List<Object> digested = new ArrayList<>(List.of(name.label()));
-            digested.add(value);
-            digests.put(name.label(), AgentChainReader.hash(digested));
+            digests.put(name, AgentChainReader.hash(Marked.of(Mark.VALUE, name.identity(), value)));
             if (value != null) {
                 open.addAll(NamedValueReferences.inValue(value));
             }

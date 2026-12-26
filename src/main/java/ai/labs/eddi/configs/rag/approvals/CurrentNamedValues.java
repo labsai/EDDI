@@ -44,36 +44,35 @@ public class CurrentNamedValues {
      *            what it was given: {@code snippets} and {@code vars}
      */
     public NamedValues rendered(String agentId, Map<String, Object> templateData) {
-        Map<String, Map<?, ?>> read = new HashMap<>();
-        read.put(Read.SNIPPETS, templateData.get("snippets") instanceof Map<?, ?> map ? map : Map.of());
-        read.put(GlobalVariable.DEFAULT_TENANT, templateData.get("vars") instanceof Map<?, ?> map ? map : Map.of());
+        Map<Source, Map<?, ?>> read = new HashMap<>();
+        read.put(new Source(Kind.SNIPPET, null), templateData.get("snippets") instanceof Map<?, ?> map ? map : Map.of());
+        read.put(new Source(Kind.VARIABLE, GlobalVariable.DEFAULT_TENANT), templateData.get("vars") instanceof Map<?, ?> map ? map : Map.of());
         return new Read(agentId, read);
+    }
+
+    /** The snippets, or the variables of one tenant. */
+    private record Source(Kind kind, String tenant) {
     }
 
     private final class Read implements NamedValues {
 
-        /** No tenant's name: those have no space. */
-        private static final String SNIPPETS = "the snippets";
-
         private final String agentId;
-        /** The snippets, and the variables by tenant. */
-        private final Map<String, Map<?, ?>> read;
+        private final Map<Source, Map<?, ?>> read;
 
-        private Read(String agentId, Map<String, Map<?, ?>> read) {
+        private Read(String agentId, Map<Source, Map<?, ?>> read) {
             this.agentId = agentId;
             this.read = read;
         }
 
         @Override
         public String of(NamedValue name) {
-            Map<?, ?> values = name.kind() == Kind.SNIPPET
-                    ? once(SNIPPETS, () -> snippets.getForAgent(agentId))
-                    : once(name.tenant(), () -> variables.getTemplateData(name.tenant()));
+            Map<?, ?> values = once(new Source(name.kind(), name.tenant()),
+                    () -> name.kind() == Kind.SNIPPET ? snippets.getForAgent(agentId) : variables.getTemplateData(name.tenant()));
             Object value = values.get(name.key());
             return value == null ? null : value.toString();
         }
 
-        private Map<?, ?> once(String source, Supplier<Map<String, Object>> service) {
+        private Map<?, ?> once(Source source, Supplier<Map<String, Object>> service) {
             return read.computeIfAbsent(source, key -> {
                 try {
                     return service.get();

@@ -75,6 +75,39 @@ class KnowledgeBaseApprovalStoreParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
+    void idsThatLookAlikeAreNotTheSame(String name, Supplier<IKnowledgeBaseApprovalStore> factory) {
+        IKnowledgeBaseApprovalStore store = factory.get();
+        String kb = fresh("kb");
+        store.approve(approval(kb, "o|a", "gent", 1, "d"));
+        for (String[] other : new String[][]{{"o", "a|gent"}, {"O|a", "gent"}, {"o|a", "Gent"}, {"o|a ", "gent"}, {"o|a", "gent "}}) {
+            assertFalse(store.isApproved(kb, other[0], other[1], "d"), String.join(",", other));
+        }
+        assertFalse(store.isApproved(kb, "o|a", "gent", "D"));
+        assertTrue(store.isApproved(kb, "o|a", "gent", "d"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    void aStoredApprovalTellsWhichOfTwoValuesChanged(String name, Supplier<IKnowledgeBaseApprovalStore> factory) {
+        IKnowledgeBaseApprovalStore store = factory.get();
+        String kb = fresh("kb");
+        ChainFixture chain = new ChainFixture();
+        chain.put(ChainFixture.LLM, 1, ChainFixture.llmWith("systemMessage", "{vars['other/tone']} ${vars:other/tone}"));
+        chain.variables.put("other/tone", "one");
+        AgentChainDigest digest = chain.read(1).digest();
+        store.approve(new KnowledgeBaseApproval(kb, "o", "agent", 1, digest.total(), digest.encodedParts(), AT));
+
+        chain.variables.put("other/tone", "two");
+        AgentChainDigest changed = chain.read(1).digest();
+        assertFalse(store.isApproved(kb, "o", "agent", changed.total()));
+        KnowledgeBaseApproval stored = store.findByAgent(kb, "o", "agent", 1).getFirst();
+        assertEquals(List.of("vars['other/tone']"), changed.changedValuesSince(stored));
+        assertEquals(List.of(ChainPart.SNIPPETS_AND_VARIABLES), changed.changesSince(stored));
+        assertEquals(digest.content(), AgentChainDigest.contentOf(stored));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
     void listingsAreNewestFirstAndBounded(String name, Supplier<IKnowledgeBaseApprovalStore> factory) {
         IKnowledgeBaseApprovalStore store = factory.get();
         String kb = fresh("kb");

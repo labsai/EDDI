@@ -4,8 +4,6 @@
  */
 package ai.labs.eddi.configs.rag.approvals;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,12 +25,14 @@ import java.util.TreeMap;
  * @param parts
  *            per {@link ChainPart}, only to say in words what differs
  * @param values
- *            per {@linkplain NamedValue#label() snippet and variable}, only to
- *            say which one differs; never a value itself
+ *            per snippet and variable, only to say which one differs; never a
+ *            value itself
  */
-public record AgentChainDigest(String total, String content, Map<ChainPart, String> parts, Map<String, String> values) {
+public record AgentChainDigest(String total, String content, Map<ChainPart, String> parts, Map<NamedValue, String> values) {
 
     private static final String CONTENT = "CONTENT";
+    /** In front of a snippet or a variable; no {@link ChainPart} holds a slash. */
+    private static final String VALUE = "VALUE/";
     /** As many as a person reads. */
     private static final int MAX_NAMED = 20;
 
@@ -41,8 +41,13 @@ public record AgentChainDigest(String total, String content, Map<ChainPart, Stri
         List<String> entries = new ArrayList<>();
         entries.add(CONTENT + "=" + content);
         new TreeMap<>(parts).forEach((part, digest) -> entries.add(part + "=" + digest));
-        new TreeMap<>(values).forEach((label, digest) -> entries.add(URLEncoder.encode(label, StandardCharsets.UTF_8) + "=" + digest));
+        new TreeMap<>(values).forEach((name, digest) -> entries.add(entryOf(name) + "=" + digest));
         return String.join(";", entries);
+    }
+
+    /** By digest: a name can hold anything, and be as long as a prompt. */
+    private static String entryOf(NamedValue name) {
+        return VALUE + AgentChainReader.hash(name.identity());
     }
 
     /** The {@link #content()} an approval was given for, or null. */
@@ -92,8 +97,8 @@ public record AgentChainDigest(String total, String content, Map<ChainPart, Stri
     public List<String> changedValuesSince(KnowledgeBaseApproval approved) {
         Map<String, String> before = entriesOf(approved);
         return new TreeMap<>(values).entrySet().stream().filter(value -> {
-            String known = before.get(URLEncoder.encode(value.getKey(), StandardCharsets.UTF_8));
+            String known = before.get(entryOf(value.getKey()));
             return known != null && !known.equals(value.getValue());
-        }).map(Map.Entry::getKey).limit(MAX_NAMED).toList();
+        }).map(value -> value.getKey().label()).limit(MAX_NAMED).toList();
     }
 }

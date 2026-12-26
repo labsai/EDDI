@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.model.ChangeableReferences;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.rag.approvals.Marked.Mark;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.PersistenceMapper;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -16,6 +17,8 @@ import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
 import ai.labs.eddi.utils.RestUtilities;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.introspect.Annotated;
 import com.fasterxml.jackson.databind.introspect.AnnotatedClass;
@@ -27,7 +30,7 @@ import jakarta.inject.Provider;
 import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -44,6 +47,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * Reads everything one agent version runs: its digest, what in it could change
@@ -53,12 +57,13 @@ import java.util.TreeMap;
  * <p>
  * <b>What counts.</b> The agent, its workflows, and every configuration any of
  * them names by a versioned reference, whichever field holds it. A reference is
- * replaced by the type and id it names and the content behind it, so a new
- * version with the same content is the same. Left out is what the stores write
- * themselves and what only describes the agent. A knowledge base with audience
- * {@code OWNER} counts by its id: only its owner can change it. An agent or a
- * group counts by its reference: it runs what it runs in a conversation of its
- * own, in which no personal knowledge base answers.
+ * replaced by the type and id it names, the rest of its text without the
+ * version, and the content behind it, so a new version with the same content is
+ * the same. Left out is what the stores write themselves and what only
+ * describes the agent. A knowledge base with audience {@code OWNER} counts by
+ * its id: only its owner can change it. An agent or a group counts by its
+ * reference: it runs what it runs in a conversation of its own, in which no
+ * personal knowledge base answers.
  *
  * <p>
  * Read below the REST layer, as the engine reads it, and never partly: what
@@ -75,6 +80,15 @@ public class AgentChainReader {
 
     /** More than any real agent has; ends a reference that leads nowhere. */
     private static final int MAX_CONFIGURATIONS = 2_000;
+
+    /**
+     * Configurations that name one the next, the workflow included; a real agent
+     * has two or three. With {@link #MAX_LEVELS} it bounds every recursion here to
+     * a small part of a thread's stack.
+     */
+    private static final int MAX_IN_A_ROW = 10;
+    /** Objects and lists inside one another, in one configuration. */
+    private static final int MAX_LEVELS = 100;
 
     private static final String AGENT = "ai.labs.agent";
     private static final String WORKFLOW = "ai.labs.workflow";
@@ -118,6 +132,9 @@ public class AgentChainReader {
         this.workflowStore = workflowStore;
         this.resourceClientLibrary = resourceClientLibrary;
         this.mapper = mapper.copy();
+        this.mapper.getFactory().setStreamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_LEVELS).build());
+        // A null in a map counts; for the properties of a class OnlyWhatWasSet decides.
+        this.mapper.setDefaultPropertyInclusion(JsonInclude.Include.ALWAYS);
         this.mapper.setAnnotationIntrospector(new OnlyWhatWasSet());
     }
 
@@ -199,9 +216,11 @@ public class AgentChainReader {
      * A server or model the agent names.
      *
      * @param kind
-     *            {@code MODEL}, {@code API}, {@code MCP} or {@code AGENT}
+     *            {@code MODEL}, {@code API}, {@code MCP}, {@code AGENT} or
+     *            {@code BUILT_IN_TOOLS}
      * @param name
-     *            for a model its provider and name, else null
+     *            for a model its provider and name; for built-in tools which ones,
+     *            null for all of them; else null
      * @param address
      *            the host, or null for the provider's own
      */
@@ -229,14 +248,16 @@ public class AgentChainReader {
         Walk walk = new Walk();
         Object agent;
         try {
-            agent = tree(agentStore.get().read(agentId, version), NOT_RUN);
+            agent = tree(agentStore.get().read(agentId, version), NOT_RUN, new Part(AGENT, agentId, version));
+        } catch (ChainUnreadableException e) {
+            throw e;
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException | RuntimeException e) {
             throw unreadable(new Part(AGENT, agentId, version), e);
         }
         Document document = new Document(AGENT, agentId, version, agent, false);
         requireWorkflows(document);
         requireClearReferences(document);
-        String content = walk.digestOf(agent);
+        String content = walk.contentOf(agent);
         List<Document> all = new ArrayList<>();
         all.add(document);
         all.addAll(walk.documents.values());
@@ -318,10 +339,22 @@ public class AgentChainReader {
     /** Follows the references of one chain; used once. */
     private final class Walk {
 
-        /** By type, id and version, in the order they were met. */
-        private final Map<String, Document> documents = new LinkedHashMap<>();
-        private final Map<String, String> digests = new HashMap<>();
-        private final Set<String> open = new LinkedHashSet<>();
+        /** In the order they were met. */
+        private final Map<Part, Document> documents = new LinkedHashMap<>();
+        private final Map<Part, String> digests = new HashMap<>();
+        private final Set<Part> open = new LinkedHashSet<>();
+        /** Which configuration each reference led to, by the order they were met. */
+        private final List<Object> ledTo = new ArrayList<>();
+        private final Map<Part, Integer> numbers = new HashMap<>();
+        private boolean circle;
+
+        /** Digest over everything the agent runs. */
+        private String contentOf(Object agent) {
+            String content = digestOf(agent);
+            // Without a circle the content says it all, and equal configurations count as
+            // equal whatever their versions.
+            return circle ? hash(Marked.of(Mark.CIRCLE, content, ledTo)) : content;
+        }
 
         /**
          * Whether a reference means whatever version is the newest. A personal
@@ -335,19 +368,30 @@ public class AgentChainReader {
         private Object resolved(Object node) {
             return switch (node) {
                 case Map<?, ?> map -> {
+                    // By key before anything is followed: the order in a document is the
+                    // database's.
                     Map<String, Object> sorted = new TreeMap<>();
-                    map.forEach((key, value) -> sorted.put(String.valueOf(key), resolved(value)));
+                    map.forEach((key, value) -> sorted.put(String.valueOf(key), value));
+                    for (Map.Entry<String, Object> entry : sorted.entrySet()) {
+                        entry.setValue(resolved(entry.getValue()));
+                    }
                     yield sorted;
                 }
-                case List<?> list -> list.stream().map(this::resolved).toList();
+                case List<?> list -> {
+                    List<Object> copy = new ArrayList<>();
+                    for (Object element : list) {
+                        copy.add(resolved(element));
+                    }
+                    yield copy;
+                }
                 case String text -> {
                     Reference reference = referenceIn(text);
                     if (reference == null) {
                         yield text;
                     }
-                    String content = contentOf(reference);
+                    Object behind = behind(reference);
                     // Told apart from one with a version: what it runs can change at any time.
-                    yield List.of("reference", reference.type(), reference.id(), follows(reference) ? "newest" : "", content);
+                    yield Marked.of(Mark.REFERENCE, reference.type(), reference.id(), reference.rest(), follows(reference), behind);
                 }
                 case null, default -> node;
             };
@@ -357,20 +401,28 @@ public class AgentChainReader {
             return hash(resolved(tree));
         }
 
-        private String contentOf(Reference reference) {
+        /** The digest of what a reference names, or what is said instead. */
+        private Object behind(Reference reference) {
             Document document = documentAt(reference);
             if (document.byId()) {
-                return "";
+                return Marked.of(Mark.BY_ID);
             }
-            String key = keyOf(document);
+            Part key = document.part();
+            numbers.putIfAbsent(key, numbers.size());
+            ledTo.add(numbers.get(key));
             String known = digests.get(key);
             if (known != null) {
                 return known;
             }
-            if (!open.add(key)) {
-                // Its own content is being put together further up.
-                return "itself";
+            if (open.contains(key)) {
+                circle = true;
+                return Marked.of(Mark.OPEN);
             }
+            if (open.size() >= MAX_IN_A_ROW) {
+                throw new ChainUnreadableException("more than " + MAX_IN_A_ROW + " configurations name one the next. Let the agent's workflows name "
+                        + "them directly", null);
+            }
+            open.add(key);
             String digest = digestOf(document.tree());
             open.remove(key);
             digests.put(key, digest);
@@ -379,7 +431,7 @@ public class AgentChainReader {
 
         private Document documentAt(Reference reference) {
             int version = reference.version() > 0 ? reference.version() : currentVersionOf(reference);
-            String key = reference.type() + "|" + reference.id() + "|" + version;
+            Part key = new Part(reference.type(), reference.id(), version);
             Document known = documents.get(key);
             if (known != null) {
                 return known;
@@ -409,7 +461,7 @@ public class AgentChainReader {
                     case WORKFLOW -> content.get(ChainPart.WORKFLOW_STEPS).add(withoutVersions(document.tree()));
                     case LLM -> addTasks(document.tree(), content);
                     case API_CALLS, MCP_CALLS -> content.get(ChainPart.TOOLS).add(withoutVersions(document.tree()));
-                    case RAG -> content.get(ChainPart.KNOWLEDGE_BASES).add(document.byId() ? document.id() : document.tree());
+                    case RAG -> content.get(ChainPart.KNOWLEDGE_BASES).add(document.byId() ? Marked.of(Mark.BY_ID, document.id()) : document.tree());
                     default -> content.get(ChainPart.STEP_CONTENT).add(withoutVersions(document.tree()));
                 }
             }
@@ -463,17 +515,27 @@ public class AgentChainReader {
                 map.forEach((key, value) -> copy.put(key, withoutVersions(value)));
                 yield copy;
             }
-            case List<?> list -> list.stream().map(AgentChainReader::withoutVersions).toList();
+            case List<?> list -> {
+                List<Object> copy = new ArrayList<>();
+                list.forEach(element -> copy.add(withoutVersions(element)));
+                yield copy;
+            }
             case String text -> {
                 Reference reference = referenceIn(text);
-                yield reference == null ? text : reference.type() + "|" + reference.id();
+                yield reference == null ? text : Marked.of(Mark.REFERENCE, reference.type(), reference.id(), reference.rest());
             }
             case null, default -> node;
         };
     }
 
-    /** A reference the engine follows. */
-    private record Reference(String type, String host, String id, int version) {
+    /**
+     * A reference the engine follows.
+     *
+     * @param rest
+     *            all it says besides the type and the version: in a prompt, it is
+     *            text like any other
+     */
+    private record Reference(String type, String host, String id, int version, List<Object> rest) {
     }
 
     /**
@@ -512,7 +574,14 @@ public class AgentChainReader {
         if (!inPath.equals(id) || versionsIn(uri.getQuery()) > 1) {
             throw new IllegalArgumentException("more than one id or version");
         }
-        return new Reference(type, host, id, named.getVersion() == null ? 0 : named.getVersion());
+        return new Reference(type, host, id, named.getVersion() == null ? 0 : named.getVersion(), restOf(uri));
+    }
+
+    private static List<Object> restOf(URI uri) {
+        List<String> parameters = uri.getRawQuery() == null
+                ? List.of()
+                : Arrays.stream(uri.getRawQuery().split("&", -1)).filter(parameter -> !parameter.startsWith("version=")).toList();
+        return Arrays.asList(uri.getScheme(), uri.getRawUserInfo(), uri.getPort(), uri.getRawPath(), parameters, uri.getRawFragment());
     }
 
     private static String lastSegmentOf(String path) {
@@ -583,8 +652,11 @@ public class AgentChainReader {
                     ? workflowStore.get().read(reference.id(), version)
                     : resourceClientLibrary.get().getResource(uriOf(reference, version), Object.class);
             boolean byId = content instanceof RagConfiguration knowledgeBase && KnowledgeBaseAudience.isOwnerOnly(knowledgeBase);
-            Object tree = tree(content, WORKFLOW.equals(reference.type()) ? WRITER_FIELDS : Set.of());
+            Object tree = tree(content, WORKFLOW.equals(reference.type()) ? WRITER_FIELDS : Set.of(),
+                    new Part(reference.type(), reference.id(), version));
             document = new Document(reference.type(), reference.id(), version, tree, byId);
+        } catch (ChainUnreadableException e) {
+            throw e;
         } catch (Exception e) {
             // Exception, not the declared ones: the library rethrows the stores' checked
             // exceptions undeclared.
@@ -600,7 +672,7 @@ public class AgentChainReader {
         return URI.create("eddi://" + reference.host() + "/store/configurations/" + reference.id() + (version > 0 ? "?version=" + version : ""));
     }
 
-    private Object tree(Object content, Set<String> leftOut) {
+    private Object tree(Object content, Set<String> leftOut, Part part) {
         if (content == null) {
             throw new IllegalStateException("there is no such version");
         }
@@ -608,6 +680,10 @@ public class AgentChainReader {
         try {
             tree = mapper.readValue(mapper.writeValueAsString(content), Object.class);
         } catch (JsonProcessingException e) {
+            if (isTooDeep(e)) {
+                throw new ChainUnreadableException(part.type() + " " + part.id() + " version " + part.version() + " has more than " + MAX_LEVELS
+                        + " objects and lists inside one another. Split it up or write it flatter", null);
+            }
             // Its message can quote the document.
             throw new IllegalStateException("it cannot be written as JSON (" + e.getClass().getSimpleName() + ")");
         }
@@ -619,25 +695,33 @@ public class AgentChainReader {
         return tree;
     }
 
+    private static boolean isTooDeep(Throwable e) {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof StreamConstraintsException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static ChainUnreadableException unreadable(Part part, Exception cause) {
         return new ChainUnreadableException(part.type() + " " + part.id() + (part.version() > 0 ? " version " + part.version() : "")
                 + " could not be read", cause);
     }
 
-    private static String keyOf(Document document) {
-        return document.type() + "|" + document.id() + "|" + document.version();
-    }
-
     /**
      * SHA-256 over an unambiguous form of the tree: map entries by key, every
-     * container with its size, every text with its length.
+     * container with its size, every text with its length, what the reader put in
+     * with its {@linkplain Mark kind}. Over the characters as they are: an encoding
+     * would replace half a surrogate pair by a question mark.
      */
     static String hash(Object tree) {
         try {
             StringBuilder canonical = new StringBuilder();
             write(tree, canonical);
-            return HexFormat.of()
-                    .formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.toString().getBytes(StandardCharsets.UTF_8)));
+            ByteBuffer characters = ByteBuffer.allocate(canonical.length() * Character.BYTES);
+            characters.asCharBuffer().put(canonical.toString());
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(characters.array()));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
@@ -658,6 +742,10 @@ public class AgentChainReader {
             case Collection<?> list -> {
                 out.append('l').append(list.size()).append(':');
                 list.forEach(element -> write(element, out));
+            }
+            case Marked marked -> {
+                writeText('x', marked.mark().name(), out);
+                write(marked.holds(), out);
             }
             case Number number -> writeText('d', plain(number), out);
             case Boolean flag -> out.append(flag ? 't' : 'f');
@@ -842,6 +930,13 @@ public class AgentChainReader {
                     .findFirst().orElse(null);
             Object address = parameters.get("baseUrl") != null ? parameters.get("baseUrl") : parameters.get("endpoint");
             found.add(new Destination("MODEL", model == null ? provider : provider + " / " + model, hostOf(address)));
+        }
+        if (Boolean.TRUE.equals(map.get("enableBuiltInTools"))) {
+            // Without a list it may use all of them.
+            String tools = map.get("builtInToolsWhitelist") instanceof List<?> list && !list.isEmpty()
+                    ? list.stream().map(String::valueOf).distinct().sorted().collect(Collectors.joining(", "))
+                    : null;
+            found.add(new Destination("BUILT_IN_TOOLS", tools, null));
         }
         map.forEach((key, value) -> {
             if ("mcpServers".equals(key) && value instanceof List<?> servers) {

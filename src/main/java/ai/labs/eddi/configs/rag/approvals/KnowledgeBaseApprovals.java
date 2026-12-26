@@ -484,7 +484,7 @@ public class KnowledgeBaseApprovals {
 
     private static String unreadable(ChainUnreadableException e) {
         return "Part of this agent version cannot be read, so nobody can say what it does with your documents: " + e.getMessage()
-                + ". Repair or remove that reference, then approve the new version.";
+                + ". Repair that, then approve the new version.";
     }
 
     private static RuntimeException refusal(String agentId, int version, ChainUnreadableException e) {

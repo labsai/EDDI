@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.rag.approvals.ApprovalOverview;
 import ai.labs.eddi.configs.rag.approvals.ApprovalOverview.State;
 import ai.labs.eddi.configs.rag.approvals.ChainFixture;
 import ai.labs.eddi.configs.rag.approvals.ChainPart;
+import ai.labs.eddi.configs.rag.approvals.ChainUnreadableException;
 import ai.labs.eddi.configs.rag.approvals.InMemoryKnowledgeBaseApprovalStore;
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -291,6 +292,31 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertTrue(overview.more());
         // None of them can be read: said, not left out.
         assertTrue(overview.agents().getFirst().problem().contains("cannot be read"));
+    }
+
+    @Test
+    @DisplayName("an agent that cannot be followed to its end is listed with what to do, and the others are listed as they are")
+    void oneUnreadableAgentDoesNotSpoilTheOthers() {
+        String deep = "888888888888888888888888";
+        for (int i = 1; i <= 1_900; i++) {
+            chain.put("%024x".formatted(i), 1, Map.of("next", uri("ai.labs.parser", "%024x".formatted(i + 1), 1).toString()));
+        }
+        var workflow = workflow(1, 1, 1);
+        workflow.getWorkflowSteps().add(step("ai.labs.parser", uri("ai.labs.parser", "%024x".formatted(1), 1)));
+        chain.put(WORKFLOW, 7, workflow);
+        chain.put(deep, 1, agent(7));
+        when(chain.agentStore.findAgentVersionsListing(any()))
+                .thenReturn(new ReferringVersions(List.of(id(deep, 1), id(AGENT, 1)), List.of()));
+
+        var overview = rest.readApprovals(KB).agents();
+        assertEquals(2, overview.size());
+        for (var agent : overview) {
+            assertEquals(State.WAITING, agent.state());
+            assertEquals(agent.agentId().equals(deep), agent.problem() != null, agent.agentId());
+        }
+        assertFalse(approvals.isApproved(KB, "alice", AGENT, 1, null));
+        assertThrows(ChainUnreadableException.class, () -> approvals.isApproved(KB, "alice", deep, 1, null));
+        assertTrue(refusal(() -> rest.approveAgent(KB, deep, 1, null)).contains("10"));
     }
 
     @Test
