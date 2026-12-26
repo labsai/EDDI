@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionExceptio
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -1441,6 +1442,92 @@ class MemberTurnExecutorTest {
 
         assertNotEquals(TranscriptEntryType.SKIPPED, entry.type());
         assertEquals("conv-1", gc.getMemberConversationIds().get(AGENT_A));
+    }
+
+    private static SimpleConversationMemorySnapshot spent(String conversationId, double cost) {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationId(conversationId);
+        snapshot.setConversationState(ConversationState.READY);
+        snapshot.setConversationCost(cost);
+        return snapshot;
+    }
+
+    /**
+     * The first fresh conversation spent something while it was started and is
+     * refused before any turn: counted once, beside the others.
+     */
+    @Test
+    void executeAgentTurn_aFreshConversationRefusedBeforeAnyTurn_keepsWhatItsStartSpent() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        for (String refused : List.of("conv-old", "conv-1")) {
+            doThrow(new IConversationService.ConversationHistoryAudienceException(refused))
+                    .when(conversationService).say(any(), any(), eq(refused), any(), any(), any(), any(), anyBoolean(), any());
+        }
+        when(conversationService.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(spent("conv-1", 0.02));
+        answers(conversationService, "conv-2", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals(Map.of(AGENT_A + ":conv-old", 0.30, AGENT_A + ":conv-1", 0.02, AGENT_A, 0.05), gc.getMemberCosts());
+        assertEquals(0.37, gc.getTotalCost(), 1e-9);
+        verify(conversationService, never()).readConversation(eq("conv-old"), any(), any(), any());
+    }
+
+    @Test
+    void executeAgentTurn_spendThatCannotBeRead_doesNotStopTheTurn() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        gc.getMemberCosts().clear();
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-old"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        when(conversationService.readConversation(any(), any(), any(), any())).thenThrow(new IllegalStateException("db"));
+        answers(conversationService, "conv-1", new InputData[1]);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNotEquals(TranscriptEntryType.SKIPPED, entry.type());
+    }
+
+    /**
+     * Somebody joined while the member's tool call waited: the paused turn ran for
+     * the starter alone, so it is cancelled, not resumed into the discussion.
+     */
+    @Test
+    void aPausedTurnMadeForTheStarterAlone_isNotResumedOnceOthersRead() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        var paused = spent("conv-old", 0.30);
+        paused.setConversationState(ConversationState.AWAITING_HUMAN);
+        paused.setHitlPauseType("TOOL_CALL");
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(paused);
+            return null;
+        }).when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        when(conversationService.memberHistoryIsNotFor("conv-old", "gc-1")).thenReturn(true);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertEquals(TranscriptEntryType.SKIPPED, entry.type());
+        verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+        verify(conversationService).cancelConversation("conv-old", ControlSignal.CANCEL_GRACEFUL, "system:group");
+    }
+
+    @Test
+    void aPausedFollowUpMadeForTheStarterAlone_isNotResumedOnceOthersRead() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        when(conversationService.memberHistoryIsNotFor("conv-old", "gc-1")).thenReturn(true);
+
+        assertNull(executor.rejectFollowUpToolPause(member(), gc, "conv-old", 1, phase(PhaseType.OPINION)));
+
+        verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
     }
 
     @Test

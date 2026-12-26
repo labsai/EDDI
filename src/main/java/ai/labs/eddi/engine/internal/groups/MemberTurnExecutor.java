@@ -1017,10 +1017,28 @@ public class MemberTurnExecutor {
             throws Exception {
         // Before the fresh conversation's first harvest replaces the total under the
         // same key.
+        bookUnharvestedSpend(gc, convKey, replacedConvId);
         GroupCostLedger.retireConversation(gc, convKey, replacedConvId);
         String fresh = startMemberConversation(gc, member, convKey);
         gc.getMemberConversationIds().put(replacedKey(convKey, replacedConvId), replacedConvId);
         return fresh;
+    }
+
+    /**
+     * Records what a conversation spent that is replaced before any turn of it
+     * reported its total: its start can run a model too. One that has reported is
+     * left alone, its entry already covers the start.
+     */
+    private void bookUnharvestedSpend(GroupConversation gc, String convKey, String convId) {
+        if (gc.getMemberCosts().containsKey(convKey)) {
+            return;
+        }
+        try {
+            GroupCostLedger.accumulateMemberCost(gc, convKey, conversationService.readConversation(convId, false, true, List.of()));
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read what replaced conversation %s spent: %s", LogSanitizer.sanitize(convId),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     /** The key a member's replaced conversation is kept under. */
@@ -1095,7 +1113,9 @@ public class MemberTurnExecutor {
      * still {@code AWAITING_HUMAN}), this returns {@code null} — the caller then
      * falls back to the existing member-pause handling (SKIP + cancel). A resume
      * infrastructure failure likewise returns {@code null} so the fallback still
-     * terminates the turn cleanly.
+     * terminates the turn cleanly. So does a turn that ran for the starter alone
+     * once other people read the discussion
+     * ({@code IConversationService#memberHistoryIsNotFor}).
      *
      * @return a real contribution entry on graceful success, or {@code null} to
      *         signal "fall back to SKIP + cancel"
@@ -1166,6 +1186,15 @@ public class MemberTurnExecutor {
                         LogSanitizer.sanitize(e.getMessage()));
             }
             throw new GroupConversationService.MemberTurnCancelledException();
+        }
+
+        // Somebody joined since the paused turn began: what it already gave the model
+        // was for the starter alone, and the answer would go to everybody. Not run
+        // again in a fresh conversation, which would repeat the calls it already made.
+        if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
+            LOGGER.infof("The paused turn of member %s in discussion %s is not resumed: it ran before other people took part",
+                    LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
+            return null;
         }
 
         var decision = new HitlDecision();

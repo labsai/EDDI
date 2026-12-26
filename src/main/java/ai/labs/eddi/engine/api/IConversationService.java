@@ -789,6 +789,16 @@ public interface IConversationService {
             throws ResourceStoreException, ResourceNotFoundException;
 
     /**
+     * Whether a paused turn of a member's conversation must not be resumed for the
+     * discussion it belongs to: other people take part in it by now, and the
+     * conversation holds a turn, the paused one included, that ran for the starter
+     * alone. The question {@code say} answers for a new turn
+     * ({@code InputData#getHistoryAudience}), asked by the group before it resumes
+     * one. {@code true} when it cannot be told.
+     */
+    boolean memberHistoryIsNotFor(String conversationId, String groupConversationId);
+
+    /**
      * As
      * {@link #resumeConversation(String, HitlDecision, ConversationResponseHandler)},
      * with the snapshot flags {@code say} takes, applied to the snapshot handed to

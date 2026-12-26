@@ -780,6 +780,35 @@ class ConversationServiceContinuationTest {
             verify(conversationCoordinator, never()).submitInOrder(eq(CONVERSATION_ID), any());
         }
 
+        private void rosterIs(TeamLibraryEnvironment roster) {
+            fromDiscussion(roster);
+        }
+
+        @Test
+        @DisplayName("a paused member's turn is not for others when it, or an earlier one, ran for the starter alone")
+        void aPausedMembersTurnIsJudgedByItsStoredTurns() throws Exception {
+            rosterIs(othersRead());
+
+            doReturn(membersOwn(false)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertTrue(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"), "the paused turn is the only one");
+            doReturn(membersOwn(false, true)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertTrue(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"));
+            doReturn(membersOwn(true, true)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertFalse(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"), "every turn was shared");
+        }
+
+        @Test
+        @DisplayName("a paused member's turn goes on while only the starter reads; unreadable turns do not")
+        void aPausedMembersTurnGoesOnForTheStarterAlone() throws Exception {
+            rosterIs(mock(TeamLibraryEnvironment.class));
+            doReturn(membersOwn(false)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertFalse(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"));
+
+            rosterIs(othersRead());
+            doThrow(new IllegalStateException("db")).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            assertTrue(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"));
+        }
+
         @Test
         @DisplayName("somebody joins while a member's turn is queued: skipped, and the answer says why")
         void aQueuedMembersTurnSaysWhyItWasSkipped() throws Exception {

@@ -2833,6 +2833,21 @@ public class ConversationService implements IConversationService, UserErasurePar
         return discussionId == null || TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId);
     }
 
+    @Override
+    public boolean memberHistoryIsNotFor(String conversationId, String groupConversationId) {
+        // The roster first: most discussions have one reader, and the history is large.
+        if (!TeamLibraryEnvironment.isShared(teamLibraryEnvironment, groupConversationId)) {
+            return false;
+        }
+        try {
+            return !DiscussionAudience.everyMemberTurnSharedWith(conversationMemoryStore.loadConversationMemorySnapshot(conversationId),
+                    Set.of(groupConversationId));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read the turns of member conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
     /**
      * An ended conversation is refused before its agent is looked up.
      * <p>
