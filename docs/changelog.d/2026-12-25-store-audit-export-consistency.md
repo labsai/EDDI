@@ -73,6 +73,8 @@
   spending changes, or used version 5.
 - PostgreSQL gets the table `tenant_agent_reservations` by itself.
 
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
 ### Before going back to the previous version
 
 - **Wait until no closed agent test run has conversations left to delete.** The previous version does not find those
