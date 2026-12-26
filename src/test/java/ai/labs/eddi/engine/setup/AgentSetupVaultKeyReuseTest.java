@@ -534,6 +534,21 @@ class AgentSetupVaultKeyReuseTest {
             assertEquals("openai-prod", ref.getValue().keyName());
         }
 
+        @Test
+        @DisplayName("a named key whose grant awaits confirmation is refused with the way to confirm it, not as an internal failure")
+        void aKeyAwaitingConfirmationSaysSo() throws Exception {
+            when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.GrantIntegrityException("Confirm it: POST …/grant/accept"));
+
+            var e = assertThrows(AgentSetupService.AgentSetupException.class, () -> vaultApiKey(KEY, "openai-prod"));
+
+            assertFalse(e instanceof AgentSetupService.AgentSetupInternalException, String.valueOf(e));
+            assertTrue(e.getMessage().contains("openai-prod") && e.getMessage().contains("/grant/accept"), e.getMessage());
+
+            // A reference pasted as it is stays accepted, with the reason as a warning.
+            assertEquals("${vault:openai-prod}", vaultApiKey("${vault:openai-prod}", null));
+            assertTrue(String.valueOf(createdResources.get(AgentSetupService.VAULT_WARNING)).contains("/grant/accept"));
+        }
+
         /**
          * Two setups naming one key both find it absent; the atomic insert lets exactly
          * one create it. The loser must not overwrite it — and must not proceed as if
