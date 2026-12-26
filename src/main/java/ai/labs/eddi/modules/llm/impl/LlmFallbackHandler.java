@@ -62,7 +62,12 @@ final class LlmFallbackHandler {
     /** Longest error message kept on the step. */
     static final int MAX_MESSAGE_LENGTH = 200;
 
-    private static final Pattern URL = Pattern.compile("(?i)\\b[a-z][a-z0-9+.-]*://\\S+");
+    /**
+     * A URL of any scheme. The scheme is bounded, so a long text without one costs
+     * time in proportion to its length; there is no word boundary in front, or a
+     * URL glued to a longer word would be missed.
+     */
+    private static final Pattern URL = Pattern.compile("(?i)[a-z][a-z0-9+.-]{0,30}+://\\S++");
     private static final int MAX_CAUSE_DEPTH = 16;
 
     /**

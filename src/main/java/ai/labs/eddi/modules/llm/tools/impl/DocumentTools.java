@@ -132,7 +132,8 @@ public class DocumentTools {
 
     static final String PDF = "application/pdf";
 
-    private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
+    // Possessive, so a long run of parts is matched in a loop, not by recursion.
+    private static final Pattern UNIT = Pattern.compile("u[0-9]++(?:\\.[0-9]++)*+");
     /**
      * {@code p7}, {@code p4-9}, or a bare range {@code 4-9}. A bare number is not a
      * page: a model that saw {@code u3} may well write {@code 3}, which must not

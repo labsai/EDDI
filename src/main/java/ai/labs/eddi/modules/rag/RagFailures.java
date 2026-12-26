@@ -48,8 +48,11 @@ public final class RagFailures {
     private static final int MAX_CAUSE_DEPTH = 8;
     private static final int MAX_AUTHOR_MESSAGE = 300;
 
-    private static final Pattern URL_USERINFO = Pattern.compile("(?i)(\\b[a-z][a-z0-9+.-]*://)[^/\\s@?#]*@");
-    private static final Pattern URL_QUERY_OR_FRAGMENT = Pattern.compile("(?i)(\\b[a-z][a-z0-9+.-]*://[^\\s?#]*)[?#]\\S*");
+    // Bounded schemes and possessive tails: a long text costs time in proportion to
+    // its length. The query is optional, so an address without one is passed over
+    // once instead of being searched again from inside itself.
+    private static final Pattern URL_USERINFO = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,30}+://)[^/\\s@?#]*+@");
+    private static final Pattern URL_QUERY_OR_FRAGMENT = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,30}+://[^\\s?#]*+)(?:[?#]\\S*+)?");
 
     /**
      * Texts the JDK writes about the input it could not parse, and file paths:

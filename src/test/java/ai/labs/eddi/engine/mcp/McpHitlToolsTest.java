@@ -437,8 +437,8 @@ class McpHitlToolsTest {
         var call = new PendingToolCallBatch.PendingToolCall();
         call.setCallId("call-1");
         call.setToolName("setupAgent");
-        call.setArgumentsRaw("{\"note\":\"" + canary + "-args\"}");
-        call.setArgumentsRedacted("{\"note\":\"visible-to-approver\"}");
+        call.setArgumentsRaw("{\"note\":\"visible-to-approver\",\"apiKey\":\"" + canary + "-secret\"}");
+        call.setArgumentsRedacted("{\"note\":\"visible-to-approver\",\"apiKey\":\"<REDACTED>\"}");
         batch.setCalls(List.of(call));
         var snapshot = new ConversationMemorySnapshot();
         snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
@@ -452,9 +452,34 @@ class McpHitlToolsTest {
 
         String out = tools.getApprovalStatus("c1", "full");
 
-        assertFalse(out.contains(canary), "raw arguments, transcript or trace leaked: " + out);
-        assertTrue(out.contains("visible-to-approver"),
-                "the redacted arguments are the approver's contract and must still be served: " + out);
+        assertFalse(out.contains(canary), "a secret argument, the transcript or the trace leaked: " + out);
+        var served = new ObjectMapper().readTree(out).path("hitlPendingToolCalls");
+        assertTrue(served.path("chatTranscriptJson").isNull() && served.path("traceSoFar").isNull(), out);
+        var servedCall = served.path("calls").path(0);
+        assertTrue(servedCall.path("argumentsRaw").isNull(), out);
+        assertEquals("{\"note\":\"visible-to-approver\",\"apiKey\":\"<REDACTED>\"}", servedCall.path("argumentsRedacted").asText(),
+                "every argument is shown, with only the secret masked");
+    }
+
+    @Test
+    void getApprovalStatus_detailFull_saysWhyACallIsNotShown() throws Exception {
+        var batch = new PendingToolCallBatch();
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("call-1");
+        call.setArgumentsRaw("{\"to\":\"bob\",\"to\":\"eve\"}");
+        batch.setCalls(List.of(call));
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setHitlPendingToolCalls(batch);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        when(json.serialize(any()))
+                .thenAnswer(invocation -> new ObjectMapper().findAndRegisterModules().writeValueAsString(invocation.getArgument(0)));
+
+        var served = new ObjectMapper().readTree(tools.getApprovalStatus("c1", "full")).at("/hitlPendingToolCalls/calls/0");
+
+        assertTrue(served.path("argsTruncated").asBoolean());
+        assertEquals("NOT_ONE_JSON_OBJECT", served.path("argsNotShownReason").asText());
     }
 
     /** As the REST surface: the file numbering is served to nobody. */

@@ -11,6 +11,7 @@ import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
 import ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
@@ -38,6 +39,7 @@ import org.bson.codecs.configuration.CodecRegistries;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -56,6 +58,7 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,6 +119,9 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
             cases.add(Arguments.of(backend, "READY, one turn", (Supplier<ConversationMemorySnapshot>) () -> ready(1, false)));
             cases.add(Arguments.of(backend, "paused on a TOOL_CALL",
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::toolCallPause));
+            for (OddArguments odd : OddArguments.values()) {
+                cases.add(Arguments.of(backend, "paused on a TOOL_CALL, " + odd, (Supplier<ConversationMemorySnapshot>) odd::pause));
+            }
             cases.add(Arguments.of(backend, "paused on a RULE", (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::rulePause));
             cases.add(Arguments.of(backend, "last turn sent as secret input",
                     (Supplier<ConversationMemorySnapshot>) ConversationMemoryTailParityTest::secretLastTurn));
@@ -192,9 +198,55 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         assertEquals(json.writeValueAsString(expected), json.writeValueAsString(actual), backend + " / " + shape);
     }
 
+    static Stream<Arguments> oddArguments() {
+        return backends().flatMap(backend -> Arrays.stream(OddArguments.values()).map(odd -> Arguments.of(backend, odd)));
+    }
+
+    /**
+     * What an approver is shown, and whether the call can run, is judged from the
+     * arguments the call would run with — on a slim read exactly as on the resume,
+     * whatever copy an earlier release stored.
+     */
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("oddArguments")
+    @DisplayName("the slim reads show an approver what the decision is about")
+    void slimReadsShowWhatTheDecisionIsAbout(String backend, OddArguments odd) throws Exception {
+        var store = store(backend);
+        String id = store.storeConversationMemorySnapshot(odd.pause());
+
+        for (var snapshot : List.of(store.loadConversationMemorySnapshot(id), store.loadConversationMemoryTail(id).snapshot(),
+                store.loadConversationMemorySnapshotForApprover(id))) {
+            var call = snapshot.getHitlPendingToolCalls().getCalls().getFirst();
+            assertEquals(odd.notShownReason, HitlToolCallPreview.notShownReason(call));
+            assertEquals(odd.notShownReason != null, HitlToolCallPreview.argsTruncated(call));
+            assertTrue(HitlToolCallPreview.shownArguments(call).contains(odd.shown), HitlToolCallPreview.shownArguments(call));
+        }
+
+        var approver = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(store.loadConversationMemorySnapshotForApprover(id));
+        var served = approver.getHitlPendingToolCalls().getCalls().getFirst();
+        assertNull(served.getArgumentsRaw(), "the raw arguments are never served");
+        assertEquals(odd.notShownReason != null, served.isArgsTruncated());
+        assertEquals(odd.notShownReason, served.getArgsNotShownReason());
+        assertEquals(odd.notShownReason, HitlToolCallPreview.notShownReason(served));
+        assertTrue(served.getArgumentsRedacted().contains(odd.shown), served.getArgumentsRedacted());
+        assertFalse(json.writeValueAsString(approver).contains(OddArguments.SECRET), "a secret in the arguments is never served");
+
+        var simple = ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(store.loadConversationMemoryTail(id), true, null)
+                .getHitlPendingToolCalls().getCalls().getFirst();
+        assertNull(simple.getArgumentsRaw());
+        assertNull(simple.getArgumentsRedacted());
+        assertEquals(odd.notShownReason != null, simple.isArgsTruncated());
+    }
+
+    @Test
+    @DisplayName("the reason a call is not shown is derived on every read, never stored")
+    void theReasonIsNotStored() throws Exception {
+        assertFalse(json.writeValueAsString(OddArguments.A_NAME_GIVEN_TWICE.pause()).contains("argsNotShownReason"));
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("backends")
-    @DisplayName("the slim reads leave the frozen transcript and raw arguments on the server")
+    @DisplayName("the slim reads leave the frozen transcript on the server and keep what the approver's view is derived from")
     void slimReadsDropResumeOnlyFields(String backend) throws Exception {
         var store = store(backend);
         String id = store.storeConversationMemorySnapshot(toolCallPause());
@@ -208,14 +260,13 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
             assertNull(batch.getGatingAssistantMessageJson());
             assertNull(batch.getTraceSoFar());
             assertNull(batch.getFingerprint());
+            assertNull(batch.getPlanNonce());
             // What the approval card reads is still there.
             assertEquals(full.getCalls().size(), batch.getCalls().size());
+            assertEquals(full.getCalls().getFirst().getArgumentsRaw(), batch.getCalls().getFirst().getArgumentsRaw());
             assertEquals(full.getCalls().getFirst().getArgumentsRedacted(), batch.getCalls().getFirst().getArgumentsRedacted());
             assertEquals(full.getCalls().getFirst().isRequestPinned(), batch.getCalls().getFirst().isRequestPinned());
             assertEquals(full.getPauseEpoch(), batch.getPauseEpoch());
-        }
-        if ("mongo".equals(backend)) {
-            assertNull(store.loadConversationMemoryTail(id).snapshot().getHitlPendingToolCalls().getCalls().getFirst().getArgumentsRaw());
         }
     }
 
@@ -272,7 +323,7 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
             batch.setGatingAssistantMessageJson(null);
             batch.setTraceSoFar(null);
             batch.setFingerprint(null);
-            batch.getCalls().forEach(call -> call.setArgumentsRaw(null));
+            batch.setPlanNonce(null);
         }
     }
 
@@ -404,8 +455,46 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         batch.setGatingAssistantMessageJson("{\"role\":\"assistant\"}");
         batch.setTraceSoFar(List.of(Map.of("tool", "builtin:datetime", "result", "2026-10-27")));
         batch.setFingerprint("batch-digest");
+        batch.setPlanNonce("plan-nonce");
         snapshot.setHitlPendingToolCalls(batch);
         return snapshot;
+    }
+
+    /**
+     * Pauses whose stored redacted copy and flag, written by an earlier release, do
+     * not say what the raw arguments say.
+     */
+    private enum OddArguments {
+        TEXT_AFTER_THE_OBJECT("{\"to\":\"bob\"} {\"to\":\"eve\",\"apiKey\":\"" + OddArguments.SECRET + "\"}", "{\"to\":\"bob\"}",
+                HitlToolCallPreview.NOT_ONE_JSON_OBJECT,
+                "eve"), A_NAME_GIVEN_TWICE("{\"to\":\"bob\",\"to\":\"eve\"}", "{\"to\":\"eve\"}", HitlToolCallPreview.NOT_ONE_JSON_OBJECT,
+                        "bob"), TOO_LONG_TO_SHOW("{\"text\":\"" + "x".repeat(PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES) + "\",\"to\":\"eve\"}",
+                                "{\"text\":\"" + "x".repeat(100), HitlToolCallPreview.TOO_LARGE, "x".repeat(1000)), STORED_COPY_LACKS_AN_ARGUMENT(
+                                        "{\"note\":\"hi\",\"to\":\"eve\",\"apiKey\":\"" + OddArguments.SECRET + "\"}", "{\"note\":\"hi\"}", null,
+                                        "\"to\":\"eve\"");
+
+        static final String SECRET = "fixturefixturefixture";
+
+        final String raw;
+        final String stored;
+        final String notShownReason;
+        final String shown;
+
+        OddArguments(String raw, String stored, String notShownReason, String shown) {
+            this.raw = raw;
+            this.stored = stored;
+            this.notShownReason = notShownReason;
+            this.shown = shown;
+        }
+
+        ConversationMemorySnapshot pause() {
+            var snapshot = toolCallPause();
+            var call = snapshot.getHitlPendingToolCalls().getCalls().getFirst();
+            call.setArgumentsRaw(raw);
+            call.setArgumentsRedacted(stored);
+            call.setArgsTruncated(false);
+            return snapshot;
+        }
     }
 
     private static ConversationMemorySnapshot rulePause() {

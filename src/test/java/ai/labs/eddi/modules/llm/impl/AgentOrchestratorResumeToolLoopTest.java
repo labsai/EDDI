@@ -1616,7 +1616,7 @@ class AgentOrchestratorResumeToolLoopTest {
     void suspensionOverlayAppliesToTheResumedLoop() throws Exception {
         var task = twoToolTask(); // no task-level gate: only the suspension can gate calculate
         var overlay = mock(AutonomyOverlayService.class);
-        when(overlay.apply(any(), any())).thenReturn(gateCalculate());
+        when(overlay.apply(any(), any(), any())).thenReturn(gateCalculate());
         orchestrator.autonomyOverlay = overlay;
 
         var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();

@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.httpclient.IResponse;
 import ai.labs.eddi.engine.memory.SecretEncodings;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -199,7 +200,7 @@ public class RequestRedactor {
      * of "redacted body" across both consumers.
      */
     public static String redactBody(String body) {
-        return SecretRedactionFilter.redact(body);
+        return JsonArgumentRedactor.redactBody(body);
     }
 
     /**

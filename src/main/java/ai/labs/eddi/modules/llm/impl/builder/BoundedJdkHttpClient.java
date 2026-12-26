@@ -188,42 +188,66 @@ public final class BoundedJdkHttpClient {
         private final HttpClient delegate;
         private final long maxBytes;
         private final Consumer<URI> requestGuard;
+        /** Whether whoever built the client named the HTTP version. */
+        private final boolean versionChosen;
 
         CappedClient(HttpClient delegate, long maxBytes) {
-            this(delegate, maxBytes, NO_GUARD);
+            this(delegate, maxBytes, NO_GUARD, false);
         }
 
-        CappedClient(HttpClient delegate, long maxBytes, Consumer<URI> requestGuard) {
+        CappedClient(HttpClient delegate, long maxBytes, Consumer<URI> requestGuard, boolean versionChosen) {
+            this.versionChosen = versionChosen;
             this.delegate = delegate;
             this.maxBytes = maxBytes;
             this.requestGuard = requestGuard;
         }
 
+        /**
+         * {@code request} with HTTP/1.1 for a plain {@code http} URL, unless it or the
+         * client names a version. langchain4j does the same, but only while it builds
+         * the client itself. The JDK would ask such a server to upgrade to HTTP/2, and
+         * some servers then drop the request's body.
+         */
+        private HttpRequest versioned(HttpRequest request) {
+            if (versionChosen || request.version().isPresent() || !"http".equalsIgnoreCase(request.uri().getScheme())) {
+                return request;
+            }
+            return HttpRequest.newBuilder(request, (name, value) -> true).version(Version.HTTP_1_1).build();
+        }
+
+        private void requireAllowed(URI uri) {
+            try {
+                requestGuard.accept(uri);
+            } catch (IllegalArgumentException e) {
+                throw new RequestNotSentException(e);
+            }
+        }
+
         @Override
         public <T> HttpResponse<T> send(HttpRequest request, BodyHandler<T> handler) throws IOException, InterruptedException {
-            requestGuard.accept(request.uri());
-            return delegate.send(request, capped(handler, maxBytes));
+            requireAllowed(request.uri());
+            return delegate.send(versioned(request), capped(handler, maxBytes));
         }
 
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, BodyHandler<T> handler) {
             try {
-                requestGuard.accept(request.uri());
+                requireAllowed(request.uri());
             } catch (RuntimeException e) {
                 return CompletableFuture.failedFuture(e);
             }
-            return delegate.sendAsync(request, capped(handler, maxBytes));
+            return delegate.sendAsync(versioned(request), capped(handler, maxBytes));
         }
 
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, BodyHandler<T> handler,
                                                                 PushPromiseHandler<T> pushPromiseHandler) {
             try {
-                requestGuard.accept(request.uri());
+                requireAllowed(request.uri());
             } catch (RuntimeException e) {
                 return CompletableFuture.failedFuture(e);
             }
-            return delegate.sendAsync(request, capped(handler, maxBytes), pushPromiseHandler);
+            return delegate.sendAsync(versioned(request), capped(handler, maxBytes), pushPromiseHandler);
         }
 
         @Override
@@ -302,6 +326,7 @@ public final class BoundedJdkHttpClient {
         private final HttpClient.Builder delegate;
         private final long maxBytes;
         private final Consumer<URI> requestGuard;
+        private boolean versionChosen;
 
         CappedBuilder(HttpClient.Builder delegate, long maxBytes) {
             this(delegate, maxBytes, NO_GUARD);
@@ -352,6 +377,7 @@ public final class BoundedJdkHttpClient {
         @Override
         public HttpClient.Builder version(HttpClient.Version version) {
             delegate.version(version);
+            versionChosen = true;
             return this;
         }
 
@@ -381,7 +407,7 @@ public final class BoundedJdkHttpClient {
 
         @Override
         public HttpClient build() {
-            return new CappedClient(delegate.build(), maxBytes, requestGuard);
+            return new CappedClient(delegate.build(), maxBytes, requestGuard, versionChosen);
         }
     }
 }
