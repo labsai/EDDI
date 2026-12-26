@@ -209,6 +209,7 @@ class SlackHitlEditModalTest {
             String shown = HitlToolCallPreview.redactedCopyOf(raw);
             assertEquals("{\"authorization\":\"<REDACTED>\",\"to\":\"bob\"}", shown);
 
+            assertNull(HitlToolCallPreview.notShownReason(call("c1", raw, shown)), "the call can still be approved");
             assertEquals(raw, SlackRedactedArgumentsMerge.merge(raw, shown, shown));
             for (String submitted : List.of("{\"authorization\":{\"a\":1},\"to\":\"bob\"}", "{\"authorization\":[],\"to\":\"bob\"}",
                     "{\"authorization\":\"x\",\"to\":\"bob\"}")) {

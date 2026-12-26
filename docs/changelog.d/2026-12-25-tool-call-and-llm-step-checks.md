@@ -13,7 +13,7 @@
 
 **HTTP calls**
 
-- **Model-supplied arguments are escaped in form, XML and multipart bodies too**, not only in JSON ones. Text such as `Tom & Jerry` or `50% off` arrives unchanged at the receiver. A body the arguments would break is refused with a reason. Deployment logs a warning for a body type whose arguments cannot be escaped. In a multipart body only the values a part's header prints are held to the header rule, so a file's text may have line breaks and quotes beside its name. `{json:serialize(…)}` of a field, a loop variable or a `{#let}` is the JSON of the original value.
+- **Model-supplied arguments are escaped in form, XML and multipart bodies too**, not only in JSON ones. Text such as `Tom & Jerry` or `50% off` arrives unchanged at the receiver. A body the arguments would break is refused with a reason. Deployment logs a warning for a body type whose arguments cannot be escaped. In a multipart body only the values a part's header prints are held to the header rule, so a file's text may have line breaks and quotes beside its name; deployment warns about a header read that cannot be followed. `{json:serialize(…)}` of a field, a loop variable or a `{#let}` is the JSON of the original value.
 - **A `${connection:…}` reference is honoured only where an author wrote it** (the header itself or a `${vars:…}` variable), not when it comes out of a stored vault value. The chat user is asked to enter their own key; the log names the header, and so does the task error for whoever may edit the agent.
 - **Failure messages** no longer carry a secret in its URL-encoded form, and a failed request is logged with its method and origin only.
 

@@ -523,13 +523,15 @@ class ToolArgumentBodyEscaperTest {
         return data;
     }
 
+    /** On the engine agents run on, which is stricter than a plain Qute one. */
     private static ToolArgumentBodyEscaper.Renderer jsonRender() {
-        Engine engine = Engine.builder().addDefaults()
+        Engine source = Engine.builder().addDefaults()
                 .addNamespaceResolver(NamespaceResolver.builder("json")
                         .resolve(ctx -> ctx.evaluate(ctx.getParams().getFirst())
                                 .thenApply(v -> "deserialize".equals(ctx.getName()) ? fromJson(v) : toJson(v)))
                         .build())
                 .build();
+        Engine engine = RuntimeTemplateEngineFactory.build(source, RuntimeTemplateEngineFactory.Settings.defaults());
         return (template, data) -> engine.parse(template).data(data).render();
     }
 

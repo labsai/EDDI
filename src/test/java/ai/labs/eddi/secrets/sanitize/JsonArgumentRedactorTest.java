@@ -131,6 +131,7 @@ class JsonArgumentRedactorTest {
             "{'authorization':{'type':'bearer','headers':{'mytenantcredential123':1}}} | {'authorization':{'type':'bearer','headers':'<REDACTED>'}}",
             "{'tokens':[{'to':'eve','amount':5},{'mytenantcredential123':1}],'n':2} | {'tokens':[{'to':'eve','amount':5},'<REDACTED>'],'n':2}",
             "{'api_key':{'sk-ant-api03-fixturefixturefixturefixture':1},'to':'eve'} | {'api_key':'<REDACTED>','to':'eve'}",
+            "{'token':{'value':'correct-horse','old':'old-fixture','new':'new-fixture','code':12345678,'hint':'fixture hint'}} | {'token':{'value':'<REDACTED>','old':'<REDACTED>','new':'<REDACTED>','code':'<REDACTED>','hint':'<REDACTED>'}}",
             "{'authorization':{}} | {'authorization':{}}"})
     @DisplayName("below a credential name an object with ordinary names is shown, any other one is masked as one value")
     void namesBelowACredential(String json, String shown) {
