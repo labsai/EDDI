@@ -32,6 +32,9 @@
 - A place under the agent limit is reserved first and the agents are counted afterwards. The reservation is
   extended while the deployment runs and ends with it, or 10 minutes after the last extension if the server died.
   A deployment that lost it asks again before the agent goes into service, and ends in `ERROR` if the limit is full.
+- The version 5 collections carry no organisation. Their erasure and export are limited to the caller's
+  organisation like every other store; once a deployment tells organisations apart, a document assigned to none is
+  reached by nobody's request, and the erasure or export says so in a notice.
 - An erasure withdraws a pending spending-control proposal the person made, because the rule that nobody approves
   their own proposal compares the name. It also stops a test run of theirs that is still executing.
 - Who last saved a deployment setting stays recorded; the GDPR page lists it and how to replace it.
