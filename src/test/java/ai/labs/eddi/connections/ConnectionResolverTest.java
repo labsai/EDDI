@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -220,7 +221,7 @@ class ConnectionResolverTest {
             callerSupplies(Map.of("acme", "key-id:secret"));
             var refusing = mock(CallerTokenChainPolicy.class);
             doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'acme' was not used: not approved", "agent a v1"))
-                    .when(refusing).requireAuthorAssembledForConnection(any(), any());
+                    .when(refusing).requireAuthorAssembledForConnection(any(), any(), any());
             var resolver = resolver(true);
             resolver.personalAccountPolicy = refusing;
 
@@ -701,7 +702,7 @@ class ConnectionResolverTest {
         private CallerTokenChainPolicy refusing() {
             var policy = mock(CallerTokenChainPolicy.class);
             doThrow(new CallerTokenChainPolicy.PersonalAccountRefusedException("Connection 'drive' was not used: not approved", "agent a v1"))
-                    .when(policy).requireAuthorAssembledForConnection(any(), any());
+                    .when(policy).requireAuthorAssembledForConnection(any(), any(), any());
             return policy;
         }
 
@@ -734,7 +735,27 @@ class ConnectionResolverTest {
             } finally {
                 CallerIdentityContext.bindExecutingChain(previous);
             }
-            verify(policy).requireAuthorAssembledForConnection(chain, "drive");
+            // The verified user of the turn is passed along: their own account in what they
+            // wrote.
+            verify(policy).requireAuthorAssembledForConnection(chain, "drive", "alice");
+        }
+
+        @Test
+        @DisplayName("a user id nothing authenticated is not passed as the account's owner")
+        void unverifiedPrincipalIsNoOwner() {
+            ConnectionConfiguration connection = perUserConnection();
+            register(connection);
+            boundPrincipal("alice", ResolutionPrincipal.Provenance.SELF_ASSERTED);
+            var policy = mock(CallerTokenChainPolicy.class);
+
+            // Whatever the resolver decides about the unverified user afterwards, the
+            // policy was asked without an owner.
+            try {
+                judged(policy).resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test"));
+            } catch (ConnectionException expected) {
+                assertEquals(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, expected.getReason());
+            }
+            verify(policy).requireAuthorAssembledForConnection(any(), eq("drive"), isNull());
         }
 
         @Test
@@ -782,7 +803,7 @@ class ConnectionResolverTest {
             when(accessTokenSupplier.accessToken(any(), any())).thenReturn("ya29.token");
             assertEquals("Bearer ya29.token",
                     off.resolve("${connection:drive}", ALLOWED_TARGET, null, SecretAccess.outsideAgentGrants("test")).headerValue());
-            verify(policy, never()).requireAuthorAssembledForConnection(any(), any());
+            verify(policy, never()).requireAuthorAssembledForConnection(any(), any(), any());
         }
 
         @Test

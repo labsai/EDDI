@@ -340,6 +340,22 @@ public class VaultGrantChecker {
         return connections;
     }
 
+    /**
+     * {@link #referencedConnections(String, Integer)} for one configuration
+     * document on its own, as it is being saved: the connections it names itself,
+     * variables expanded.
+     *
+     * @throws UnverifiableReferencesException
+     *             when a variable it names cannot be read
+     */
+    public Set<ConnectionReference> referencedConnectionsOf(Object configuration) {
+        Set<ConnectionReference> connections = new LinkedHashSet<>();
+        if (configuration != null) {
+            collectConnections(configuration, connections);
+        }
+        return connections;
+    }
+
     private void collectConnections(Object config, Set<ConnectionReference> sink) {
         List<String> unresolved = new ArrayList<>();
         List<String> scanned = new ArrayList<>();

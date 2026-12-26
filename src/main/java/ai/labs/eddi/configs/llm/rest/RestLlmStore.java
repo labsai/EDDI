@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.llm.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.LenientConfigWrite;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -38,6 +39,18 @@ import java.util.Set;
 @OrgBound
 public class RestLlmStore implements IRestLlmStore {
     private static final Logger LOGGER = Logger.getLogger(RestLlmStore.class);
+
+    /**
+     * Tells a saver without an author role that a personal-account connection this
+     * document names needs an approved agent. Field-injected so the constructors
+     * keep their shape; null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    private Response withSaveNotice(Response response, LlmConfiguration saved) {
+        return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
+    }
 
     /**
      * What a non-administrator reads in place of a plaintext credential — the
@@ -149,7 +162,7 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, id, target);
         warnOnPlaintextSecrets(llmConfiguration);
-        return restVersionInfo.update(id, target, llmConfiguration);
+        return withSaveNotice(restVersionInfo.update(id, target, llmConfiguration), llmConfiguration);
     }
 
     @Override
@@ -169,7 +182,7 @@ public class RestLlmStore implements IRestLlmStore {
         requireMayAuthorCallerToken(llmConfiguration);
         requireMayAuthorProvider(llmConfiguration, null, null);
         warnOnPlaintextSecrets(llmConfiguration);
-        return restVersionInfo.create(llmConfiguration);
+        return withSaveNotice(restVersionInfo.create(llmConfiguration), llmConfiguration);
     }
 
     /**

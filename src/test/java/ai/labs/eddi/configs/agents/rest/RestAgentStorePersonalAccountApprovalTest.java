@@ -104,7 +104,7 @@ class RestAgentStorePersonalAccountApprovalTest {
         when(policy.authorMark()).thenReturn(Boolean.TRUE);
         when(policy.workflowsNotSavedByAnAuthor(agent)).thenReturn(List.of(UNMARKED_URI));
         when(personalAccounts.assess(AGENT, 3)).thenReturn(new PersonalAccountAgents.Assessment(AGENT, 3, List.of("personal-mail"),
-                List.of("workflow " + UNMARKED + " (version 2) was saved without an author role"), true, "needs approval"));
+                List.of("workflow " + UNMARKED + " (version 2) was saved without an author role"), true, false, "needs approval"));
 
         IResourceStore.IResourceId newestWorkflow = version(UNMARKED, 2);
         when(workflowStore.getCurrentResourceId(UNMARKED)).thenReturn(newestWorkflow);
@@ -132,6 +132,102 @@ class RestAgentStorePersonalAccountApprovalTest {
                 saved.getValue().getWorkflows());
     }
 
+    private static final String SECOND = "ff00112233445566aa99";
+    private static final URI SECOND_URI = URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + SECOND + "?version=4");
+
+    /** A second workflow no author saved, at its current version. */
+    private WorkflowConfiguration secondUnmarkedWorkflow() throws Exception {
+        agent.setWorkflows(new ArrayList<>(List.of(UNMARKED_URI, SECOND_URI, MARKED_URI)));
+        when(policy.workflowsNotSavedByAnAuthor(agent)).thenReturn(List.of(UNMARKED_URI, SECOND_URI));
+        IResourceStore.IResourceId newest = version(SECOND, 4);
+        when(workflowStore.getCurrentResourceId(SECOND)).thenReturn(newest);
+        var second = new WorkflowConfiguration();
+        when(workflowStore.read(SECOND, 4)).thenReturn(second);
+        when(restWorkflowStore.updateWorkflow(eq(SECOND), eq(4), any())).thenReturn(Response.ok()
+                .location(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + SECOND + "?version=5")).build());
+        return second;
+    }
+
+    @Test
+    @DisplayName("everything is checked before anything is written: a second workflow that cannot be approved leaves the first unsaved")
+    void nothingIsWrittenWhenALaterWorkflowIsRefused() throws Exception {
+        secondUnmarkedWorkflow();
+        IResourceStore.IResourceId movedOn = version(SECOND, 9);
+        when(workflowStore.getCurrentResourceId(SECOND)).thenReturn(movedOn);
+        when(workflowStore.read(SECOND, 9)).thenReturn(new WorkflowConfiguration());
+
+        var refused = assertThrows(WebApplicationException.class, () -> rest.approvePersonalAccountUse(AGENT, 3));
+
+        assertEquals(409, refused.getResponse().getStatus());
+        assertTrue(String.valueOf(refused.getResponse().getEntity()).contains("Nothing was changed"));
+        verify(restWorkflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+        verify(agentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a workflow that cannot be read stops the approval before anything is written")
+    void unreadableWorkflowStopsBeforeWriting() throws Exception {
+        secondUnmarkedWorkflow();
+        when(workflowStore.read(SECOND, 4)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+
+        var refused = assertThrows(WebApplicationException.class, () -> rest.approvePersonalAccountUse(AGENT, 3));
+
+        assertEquals(503, refused.getResponse().getStatus());
+        verify(restWorkflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("a write that fails halfway says which workflows were saved again, and that the agent is not approved")
+    void partialWriteIsReportedTruthfully() throws Exception {
+        secondUnmarkedWorkflow();
+        when(restWorkflowStore.updateWorkflow(eq(SECOND), eq(4), any())).thenThrow(new IllegalStateException("store down"));
+
+        var failed = assertThrows(WebApplicationException.class, () -> rest.approvePersonalAccountUse(AGENT, 3));
+
+        assertEquals(500, failed.getResponse().getStatus());
+        Map<?, ?> body = (Map<?, ?>) failed.getResponse().getEntity();
+        assertEquals(Boolean.FALSE, body.get("approved"));
+        assertEquals(1, ((List<?>) body.get("workflowsSavedAgain")).size());
+        assertTrue(String.valueOf(body.get("workflowsSavedAgain")).contains(UNMARKED), String.valueOf(body));
+        assertTrue(String.valueOf(body.get("error")).contains("Repeating the approval is safe"), String.valueOf(body.get("error")));
+        verify(agentStore, never()).update(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("repeating an approval that stopped halfway takes the workflow saved before as it is, and saves only what is missing")
+    void repeatedApprovalDoesNotSaveTwice() throws Exception {
+        WorkflowConfiguration second = secondUnmarkedWorkflow();
+        // The first workflow was saved again by the earlier attempt: version 3 is
+        // version 2 with an author's mark.
+        IResourceStore.IResourceId savedBefore = version(UNMARKED, 3);
+        when(workflowStore.getCurrentResourceId(UNMARKED)).thenReturn(savedBefore);
+        var copy = new WorkflowConfiguration();
+        when(workflowStore.read(UNMARKED, 3)).thenReturn(copy);
+        when(policy.isAuthorSavedCopyOf(eq(copy), any())).thenReturn(true);
+
+        Response response = rest.approvePersonalAccountUse(AGENT, 3);
+
+        assertEquals(200, response.getStatus());
+        verify(restWorkflowStore, never()).updateWorkflow(eq(UNMARKED), anyInt(), any());
+        verify(restWorkflowStore).updateWorkflow(eq(SECOND), eq(4), eq(second));
+        ArgumentCaptor<AgentConfiguration> saved = ArgumentCaptor.forClass(AgentConfiguration.class);
+        verify(agentStore).update(eq(AGENT), eq(3), saved.capture(), eq(true));
+        assertEquals(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + UNMARKED + "?version=3"),
+                URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + SECOND + "?version=5"), MARKED_URI), saved.getValue().getWorkflows());
+    }
+
+    @Test
+    @DisplayName("an approval of an agent that also forwards the sign-in token says so: the same mark releases it")
+    void approvalNamesTheSignInToken() throws Exception {
+        when(personalAccounts.assess(AGENT, 3)).thenReturn(new PersonalAccountAgents.Assessment(AGENT, 3, List.of("personal-mail"),
+                List.of("workflow " + UNMARKED + " (version 2) was saved without an author role"), true, true, "needs approval"));
+
+        Map<?, ?> body = (Map<?, ?>) rest.approvePersonalAccountUse(AGENT, 3).getEntity();
+
+        assertEquals(Boolean.TRUE, body.get("alsoForwardsSignInToken"));
+        assertTrue(String.valueOf(body.get("message")).contains("sign-in token"), String.valueOf(body.get("message")));
+    }
+
     @Test
     @DisplayName("only an author role approves")
     void onlyAnAuthorApproves() throws Exception {
@@ -147,7 +243,7 @@ class RestAgentStorePersonalAccountApprovalTest {
     @Test
     @DisplayName("an agent with nothing to approve is left as it is")
     void nothingToApproveChangesNothing() throws Exception {
-        when(personalAccounts.assess(AGENT, 3)).thenReturn(new PersonalAccountAgents.Assessment(AGENT, 3, List.of(), List.of(), false, null));
+        when(personalAccounts.assess(AGENT, 3)).thenReturn(new PersonalAccountAgents.Assessment(AGENT, 3, List.of(), List.of(), false, false, null));
 
         Response response = rest.approvePersonalAccountUse(AGENT, 3);
 

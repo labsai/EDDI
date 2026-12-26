@@ -41,6 +41,27 @@ public class WorkflowConfiguration {
         this.callerTokenAuthor = callerTokenAuthor;
     }
 
+    /**
+     * The user id of whoever wrote this version, absent when nobody was signed in
+     * (and on a version saved before the field existed). Owned by the store like
+     * {@code callerTokenAuthor}: set on every create and update, whatever the body
+     * says. Read by {@code CallerTokenChainPolicy}, which lets a person use their
+     * own linked account in a version they wrote themselves before anyone has
+     * approved it.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String savedBy;
+
+    public String getSavedBy() {
+        return savedBy;
+    }
+
+    public void setSavedBy(String savedBy) {
+        this.savedBy = savedBy;
+    }
+
     public static class WorkflowStep {
         private URI type;
         private Map<String, Object> extensions = new HashMap<>();

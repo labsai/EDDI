@@ -262,7 +262,41 @@ public class CallerTokenChainPolicy {
      * (changed only by the admin-only signing-key endpoints) and the two fields the
      * store assigns on every write.
      */
-    private static final Set<String> NON_ASSEMBLY_AGENT_FIELDS = Set.of("identity", "compatibilityGeneration", "callerTokenAuthor");
+    private static final Set<String> NON_ASSEMBLY_AGENT_FIELDS = Set.of("identity", "compatibilityGeneration", "callerTokenAuthor", "savedBy");
+
+    /**
+     * The fields the stores assign on every write, which say who wrote a version
+     * and not what it runs.
+     */
+    private static final Set<String> WRITER_FIELDS = Set.of("callerTokenAuthor", "savedBy");
+
+    /**
+     * Who is writing now: the signed-in caller's user id, {@code null} when nobody
+     * is.
+     */
+    public String saver() {
+        return authorPolicy.callerUserId();
+    }
+
+    /**
+     * Who wrote the agent version replacing {@code previous}: the caller, except
+     * that a version differing only in its signing identity keeps
+     * {@code previous}'s writer, as it keeps its mark ({@link #agentMark}) — a
+     * rotated key assembles nothing. A cascade's version is the caller's: it
+     * carries the change the caller made further down.
+     */
+    public String agentSaver(AgentConfiguration previous, AgentConfiguration next) {
+        if (previous != null && next != null
+                && !Objects.equals(authorPolicy.treeWithout(previous.getIdentity(), Set.of()),
+                        authorPolicy.treeWithout(next.getIdentity(), Set.of()))) {
+            Object before = authorPolicy.treeWithout(previous, NON_ASSEMBLY_AGENT_FIELDS);
+            Object after = authorPolicy.treeWithout(next, NON_ASSEMBLY_AGENT_FIELDS);
+            if (before != null && before.equals(after)) {
+                return previous.getSavedBy();
+            }
+        }
+        return saver();
+    }
 
     /**
      * The mark for a new agent version replacing {@code previous}.
@@ -885,6 +919,23 @@ public class CallerTokenChainPolicy {
      *             checked
      */
     public void requireAuthorAssembledForConnection(ExecutingChain chain, String connectionName) {
+        requireAuthorAssembledForConnection(chain, connectionName, null);
+    }
+
+    /**
+     * {@link #requireAuthorAssembledForConnection(ExecutingChain, String)} that
+     * also lets a person use their own account in what they wrote themselves: when
+     * the chain is not an author's, the call still goes through if
+     * {@code accountOwner} wrote this agent version and every one of its workflow
+     * versions that no author wrote. Nobody else's configuration is then involved
+     * in where that person's account is used, so building and trying out an agent
+     * needs no approval; anybody else's account in it does.
+     *
+     * @param accountOwner
+     *            the verified user id whose account would be used, or {@code null}
+     *            when it is not verified or not one person's
+     */
+    public void requireAuthorAssembledForConnection(ExecutingChain chain, String connectionName, String accountOwner) {
         if (!authorPolicy.isActive()) {
             return;
         }
@@ -898,7 +949,56 @@ public class CallerTokenChainPolicy {
             throw personalAccountRefused(connectionName, "the agent and workflow running this call could not be checked");
         }
         if (!verdict.allowed()) {
+            if (accountOwner != null && !accountOwner.isBlank() && writtenEntirelyBy(chain, accountOwner)) {
+                return;
+            }
             throw personalAccountRefused(connectionName, verdict.reason());
+        }
+    }
+
+    private record OwnUse(ExecutingChain chain, String userId) {
+    }
+
+    /**
+     * Verdicts of {@link #writtenEntirelyBy}, per chain and person; versions are
+     * immutable, so only the size is bounded.
+     */
+    private final Cache<OwnUse, Boolean> ownUseVerdicts = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+
+    /**
+     * Whether {@code userId} wrote everything in this agent version that no author
+     * wrote: the agent version itself and each of its workflow versions, the one
+     * running and the others alike (an LLM step's tools come from all of them). A
+     * part that cannot be read answers no.
+     */
+    private boolean writtenEntirelyBy(ExecutingChain chain, String userId) {
+        try {
+            return ownUseVerdicts.get(new OwnUse(chain, userId), key -> {
+                try {
+                    AgentConfiguration agent = agentStore.get().read(chain.agentId(), chain.agentVersion());
+                    if (agent == null || !(isAuthorWritten(agent.getCallerTokenAuthor()) || userId.equals(agent.getSavedBy()))) {
+                        return false;
+                    }
+                    WorkflowConfiguration running = workflowStore.get().read(chain.workflowId(), chain.workflowVersion());
+                    if (running == null || !(isAuthorWritten(running.getCallerTokenAuthor()) || userId.equals(running.getSavedBy()))) {
+                        return false;
+                    }
+                    for (URI workflowUri : agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows()) {
+                        WorkflowConfiguration workflow = readWorkflow(workflowUri);
+                        if (workflow == null || !(isAuthorWritten(workflow.getCallerTokenAuthor()) || userId.equals(workflow.getSavedBy()))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read the chain %s to decide whether its writer may use their own account: %s", chain,
+                    sanitize(e.getMessage()));
+            return false;
         }
     }
 
@@ -962,6 +1062,38 @@ public class CallerTokenChainPolicy {
             }
         }
         return unmarked;
+    }
+
+    /**
+     * Whether {@code newer} is {@code pinned} saved again by an author: the same
+     * document apart from the mark, with an author's mark. What an approval that
+     * was interrupted leaves behind, and what a repeated one takes instead of
+     * saving the workflow a second time.
+     */
+    public boolean isAuthorSavedCopyOf(WorkflowConfiguration newer, WorkflowConfiguration pinned) {
+        if (newer == null || pinned == null || !isAuthorWritten(newer.getCallerTokenAuthor())) {
+            return false;
+        }
+        Object saved = authorPolicy.treeWithout(newer, WRITER_FIELDS);
+        return saved != null && saved.equals(authorPolicy.treeWithout(pinned, WRITER_FIELDS));
+    }
+
+    /**
+     * Whether one of this agent version's workflows runs a configuration that
+     * contains {@code ${caller:token}}. The mark that lets an agent act with
+     * people's own accounts is the one that releases that token, so whoever
+     * approves the one is told about the other. Inactive policy or missing agent:
+     * {@code false}.
+     *
+     * @throws IllegalStateException
+     *             when the agent or one of its workflows cannot be read
+     */
+    public boolean forwardsCallerToken(String agentId, int agentVersion) {
+        if (!authorPolicy.isActive()) {
+            return false;
+        }
+        AgentConfiguration agent = readAgentVersion(agentId, agentVersion);
+        return agent != null && runsCallerToken(agent);
     }
 
     /** Whether {@code agent}'s own mark counts as an author's. */

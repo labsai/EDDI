@@ -845,11 +845,24 @@ of a group nobody vouched for, an agent called by such an agent — uses no link
 account either. `SERVICE` connections are not affected, and nothing is checked
 with `authorization.enabled=false`.
 
+**Your own account in your own agent needs no approval.** A `PER_USER` call still
+goes through when the person whose account it uses is the person who saved this
+agent version and every one of its workflow versions that no author saved, and
+the conversation's user id is authenticated as theirs. Nobody else's
+configuration is then involved in where that account's data goes, so an editor
+can build an agent and try it with their own linked account. Each agent and
+workflow version records who saved it (`savedBy`, set by the store, whatever the
+body says); a version saved by somebody else, by nobody signed in, or before the
+field existed does not count. Anybody else chatting with the same agent is
+refused until it is approved. This does not apply to `CALLER_SUPPLIED`
+credentials, which belong to whoever sent the request.
+
 What each person sees:
 
 | Who | When | What |
 | --- | --- | --- |
-| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking |
+| Whoever saves an API-call, MCP-call or language-model configuration that names such a connection, without an author role | on saving | the save goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and a `warnings` sentence, which the Manager shows above the editor. Never a refusal |
+| The agent's author | before deploying: `GET /administration/{environment}/deploy/{agentId}/preflight` | a notice `PERSONAL_ACCOUNTS_NEED_APPROVAL` naming the connections and the approval call. Not blocking. In the Manager a dialog opens where the deployment is started: an administrator sees what an approval vouches for and can approve and deploy the approved version; anyone else gets a request to copy for an administrator. Both may deploy the version as it is, and the same version is not asked about again |
 | The agent's author | on deploying | the deploy goes through; the answer carries `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and the same sentence in `warnings` |
 | An administrator | at startup, after an upgrade | a `[PERSONAL-ACCOUNT]` warning that lists every agent concerned with its connections |
 | The person chatting | when a call would have used their account | the call is refused like any other refused connection (`NOT_PERMITTED`), with one plain sentence: the connection was not used because the assistant has not been approved to act with people's own accounts, and an administrator can approve it. No setting or role name is in it |
@@ -867,10 +880,26 @@ saved again, unchanged, as a new version, and the agent as a new version that us
 them — exactly what an administrator re-saving them by hand does. Nothing is
 marked in place and nothing is deployed; deploy the approved version afterwards.
 Check first what the agent runs: every call, and where each one sends its data.
+
+**The approval also releases `${caller:token}`.** The mark an approval sets is
+the one that lets an agent forward the sign-in token of whoever chats with it. An
+agent whose configuration contains `${caller:token}` is therefore reported with
+`alsoForwardsSignInToken: true` — by the `GET`, in the approval's answer and in
+the Manager's dialog — together with a sentence saying so, so that whoever
+approves sees everything they vouch for. Check where each of those calls sends
+the token.
+
+The approval reads and checks every workflow before it writes anything, so a
+refusal (`409`, or `503` when a workflow cannot be read) leaves nothing changed.
+If a write fails afterwards, the answer says so with `approved: false` and lists
+the workflows that were already saved again in `workflowsSavedAgain`; the agent
+itself is then not saved and not approved. Repeating the call is safe: a workflow
+that an earlier attempt saved again is taken as it is, not saved a second time.
 The approval is for that version only. A later change by someone without an author
 role needs a new approval; an agent that did not change is never asked again. The
 call answers **409** when the version is not the agent's current one, or when the
-agent pins a workflow at an older version than that workflow's current one.
+agent pins a workflow at an older version than that workflow's current one and
+the two differ.
 
 **After upgrading.** No connection document changes. Agents whose current version
 or workflows were last saved by an editor stop using linked accounts until an
@@ -883,7 +912,16 @@ approved agent whose other call takes its target from a `${vars:…}` value or a
 prompt snippet still follows a later change to that value by anyone who may edit
 it. And for an agent called by another agent, the calling agent's other workflows
 are judged by the `${caller:token}` rule, which counts only workflows that run a
-caller-token configuration.
+caller-token configuration. The rule for one's own account trusts the person to
+have looked at what they save: someone who saves a copy of another person's agent
+and chats with it uses their own account in it.
+
+**Outside a conversation** nothing changed for people: a personal account was
+never used there. MCP and A2A discovery (also the Manager's tool discovery, which
+refuses a `${connection:…}` altogether) is sent without a per-user credential, as
+before; a document source reads its owner's files through its own path, which
+this rule does not touch; scheduled turns and test conversations run as
+conversations and are judged like any other.
 
 ### When a refusal escapes to a REST caller
 

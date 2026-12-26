@@ -204,6 +204,26 @@ public class CallerTokenAuthorPolicy {
         }
     }
 
+    /**
+     * The user id of the signed-in caller of this request, as a conversation's
+     * verified user id is spelled (the principal's name); {@code null} without
+     * authorization, for an anonymous caller and outside a request.
+     */
+    public String callerUserId() {
+        if (!authorizationEnabled) {
+            return null;
+        }
+        try {
+            if (identity == null || identity.isAnonymous() || identity.getPrincipal() == null) {
+                return null;
+            }
+            String name = identity.getPrincipal().getName();
+            return name == null || name.isBlank() ? null : name;
+        } catch (RuntimeException outsideARequest) {
+            return null;
+        }
+    }
+
     private boolean callerHoldsAuthorRole() {
         try {
             return identity != null && !identity.isAnonymous() && authorRoles.stream().anyMatch(identity::hasRole);

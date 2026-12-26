@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -254,6 +255,55 @@ class CallerTokenChainPolicyTest {
         }
 
         @Test
+        @DisplayName("whoever saved the agent version and every workflow version uses their own account in it; nobody else does")
+        void theWriterMayUseTheirOwnAccount() throws Exception {
+            var agent = stored(false, false);
+            agent.setSavedBy("alice");
+            workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
+            var policy = policy(true);
+
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "bob"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("one part somebody else saved, or a part saved before writers were recorded, and the writer's own account is not used")
+        void aPartSomebodyElseSavedIsNotTheWritersOwn() throws Exception {
+            var agent = stored(false, false);
+            agent.setSavedBy("alice");
+            workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
+            sibling(agent, false, PLAIN_CALL);
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+
+            workflowStore.read(OTHER_WORKFLOW, 1).setSavedBy("mallory");
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+
+            // An author's part needs no writer: it is vouched for already.
+            workflowStore.read(OTHER_WORKFLOW, 1).setCallerTokenAuthor(true);
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice"));
+        }
+
+        @Test
+        @DisplayName("the writer recorded on a version is the signed-in caller, and nobody without authorization")
+        void theWriterIsTheSignedInCaller() throws Exception {
+            var principal = mock(Principal.class);
+            when(principal.getName()).thenReturn("alice");
+            when(identity.getPrincipal()).thenReturn(principal);
+
+            assertEquals("alice", policy(true).saver());
+            assertNull(policy(false).saver());
+            when(identity.isAnonymous()).thenReturn(true);
+            assertNull(policy(true).saver());
+        }
+
+        @Test
         @DisplayName("refused for an agent version or a workflow version no author saved, in a sentence without property names")
         void unmarkedChainIsRefused() throws Exception {
             stored(false, true);
@@ -315,6 +365,44 @@ class CallerTokenChainPolicyTest {
             assertTrue(blockers.get(0).contains("agent " + AGENT_ID), blockers.get(0));
             assertTrue(blockers.get(1).contains(OTHER_WORKFLOW) && blockers.get(1).contains("before the upgrade"), blockers.get(1));
             assertEquals(List.of(), policy(false).personalAccountBlockers(AGENT_ID, 3));
+        }
+
+        @Test
+        @DisplayName("an agent whose workflow runs a caller-token configuration is known to forward the sign-in token")
+        void forwardsCallerTokenIsDetected() throws Exception {
+            stored(false, false);
+            assertFalse(policy(true).forwardsCallerToken(AGENT_ID, 3));
+
+            var agent = agentOn(WORKFLOW_ID, 2);
+            when(agentStore.read(AGENT_ID, 3)).thenReturn(agent);
+            when(workflowStore.read(WORKFLOW_ID, 2)).thenReturn(workflowRunning(TOKEN_CALL));
+            assertTrue(policy(true).forwardsCallerToken(AGENT_ID, 3));
+            assertFalse(policy(false).forwardsCallerToken(AGENT_ID, 3));
+        }
+
+        @Test
+        @DisplayName("a workflow saved again by an author is recognised as a copy of the one it replaces, and nothing else is")
+        void authorSavedCopy() throws Exception {
+            // With a serializer that reads back what it wrote, as the real one does.
+            IJsonSerialization json = mock(IJsonSerialization.class);
+            var mapper = new ObjectMapper();
+            when(json.serialize(any())).thenAnswer(i -> mapper.writeValueAsString(i.getArgument(0)));
+            when(json.deserialize(anyString())).thenAnswer(i -> mapper.readValue(i.<String>getArgument(0), Object.class));
+            var comparing = new CallerTokenChainPolicy(new CallerTokenAuthorPolicy(identity, json, true, List.of("eddi-admin")), () -> library,
+                    () -> workflowStore, () -> agentStore);
+
+            var pinned = workflowRunning(CONNECTION_CALL);
+            pinned.setCallerTokenAuthor(false);
+            var copy = workflowRunning(CONNECTION_CALL);
+            copy.setCallerTokenAuthor(true);
+            assertTrue(comparing.isAuthorSavedCopyOf(copy, pinned));
+
+            var unmarkedCopy = workflowRunning(CONNECTION_CALL);
+            unmarkedCopy.setCallerTokenAuthor(false);
+            assertFalse(comparing.isAuthorSavedCopyOf(unmarkedCopy, pinned));
+            var other = workflowRunning(PLAIN_CALL);
+            other.setCallerTokenAuthor(true);
+            assertFalse(comparing.isAuthorSavedCopyOf(other, pinned));
         }
 
         @Test

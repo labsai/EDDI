@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.apicalls.rest;
 
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -74,6 +75,18 @@ public class RestApiCallsStore implements IRestApiCallsStore {
     // there, which skips the check.
     @Inject
     CallerTokenAuthorPolicy callerTokenAuthorPolicy;
+
+    /**
+     * Tells a saver without an author role that a personal-account connection this
+     * document names needs an approved agent. Field-injected like the policy above;
+     * null in tests built by hand, where nothing is said.
+     */
+    @Inject
+    PersonalAccountAgents personalAccountAgents;
+
+    private Response withSaveNotice(Response response, ApiCallsConfiguration saved) {
+        return personalAccountAgents == null ? response : personalAccountAgents.withSaveNotice(response, saved);
+    }
 
     private static final String KIND = "httpcalls";
 
@@ -146,7 +159,7 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         if (invalid != null) {
             return invalid;
         }
-        return restVersionInfo.update(id, version, httpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.update(id, version, httpCallsConfiguration), httpCallsConfiguration);
     }
 
     /**
@@ -179,7 +192,7 @@ public class RestApiCallsStore implements IRestApiCallsStore {
         if (invalid != null) {
             return invalid;
         }
-        return restVersionInfo.create(httpCallsConfiguration);
+        return withSaveNotice(restVersionInfo.create(httpCallsConfiguration), httpCallsConfiguration);
     }
 
     /**

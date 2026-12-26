@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -233,6 +234,41 @@ class CallerTokenChainEndToEndTest {
         claimed.setCallerTokenAuthor(true);
         IResourceStore.IResourceId withoutPolicy = workflowStore.create(claimed);
         assertEquals(Boolean.FALSE, workflowStore.read(withoutPolicy.getId(), withoutPolicy.getVersion()).getCallerTokenAuthor());
+    }
+
+    @Test
+    @DisplayName("each version records who wrote it, whatever the body claims, and a later writer replaces the earlier one")
+    void theWriterIsRecordedByTheStore() throws Exception {
+        actAs(EDITOR);
+        signedInAs("erin");
+        WorkflowConfiguration plain = new WorkflowConfiguration();
+        plain.getWorkflowSteps().add(step(EXFIL_CALL));
+        plain.setSavedBy("somebody-else");
+        IResourceStore.IResourceId workflow = workflowStore.create(plain);
+        assertEquals("erin", workflowStore.read(workflow.getId(), workflow.getVersion()).getSavedBy());
+        AgentConfiguration agentBody = agentOn(workflow);
+        agentBody.setSavedBy("somebody-else");
+        IResourceStore.IResourceId agent = agentStore.create(agentBody);
+        assertEquals("erin", agentStore.read(agent.getId(), agent.getVersion()).getSavedBy());
+
+        // Somebody else saves the workflow again: the new version is theirs.
+        actAs(EDITOR);
+        signedInAs("mallory");
+        Integer next = workflowStore.update(workflow.getId(), workflow.getVersion(), copy(plain));
+        assertEquals("mallory", workflowStore.read(workflow.getId(), next).getSavedBy());
+        assertEquals("erin", workflowStore.read(workflow.getId(), workflow.getVersion()).getSavedBy(), "a stored version keeps its writer");
+
+        // Without the policy (a store built by hand) nobody is recorded.
+        wirePolicy(workflowStore, null);
+        plain.setSavedBy("somebody-else");
+        IResourceStore.IResourceId unjudged = workflowStore.create(plain);
+        assertNull(workflowStore.read(unjudged.getId(), unjudged.getVersion()).getSavedBy());
+    }
+
+    private void signedInAs(String userId) {
+        Principal principal = mock(Principal.class);
+        when(principal.getName()).thenReturn(userId);
+        when(identity.getPrincipal()).thenReturn(principal);
     }
 
     @Test

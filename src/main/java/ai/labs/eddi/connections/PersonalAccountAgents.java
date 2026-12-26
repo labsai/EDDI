@@ -14,9 +14,12 @@ import ai.labs.eddi.secrets.VaultGrantChecker;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
 
 /**
@@ -68,18 +71,28 @@ public class PersonalAccountAgents {
      *            it names such a connection and part of it was not saved by an
      *            author: calls with those connections are refused until it is
      *            approved
+     * @param alsoForwardsSignInToken
+     *            the agent also runs a configuration that forwards the sign-in
+     *            token of whoever chats (a {@code caller:token} reference). The
+     *            approval that lets it act with personal accounts is the same one
+     *            that releases that token, so an approver vouches for both
      * @param message
-     *            one sentence for whoever is about to deploy, or null when nothing
+     *            for whoever is about to deploy or approve, or null when nothing
      *            needs saying
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Assessment(String agentId, int version, List<String> connections, List<String> notSavedByAnAuthor, boolean needsApproval,
-            String message) {
+            boolean alsoForwardsSignInToken, String message) {
 
         static Assessment nothing(String agentId, int version) {
-            return new Assessment(agentId, version, List.of(), List.of(), false, null);
+            return new Assessment(agentId, version, List.of(), List.of(), false, false, null);
         }
     }
+
+    /** What an approver is told when the agent also forwards the sign-in token. */
+    public static final String SIGN_IN_TOKEN_NOTE = "This agent also forwards the sign-in token of whoever chats with it (a caller:token "
+            + "reference in one of its configurations). The same approval releases that token, so approving vouches for those calls "
+            + "too: check where each of them sends it.";
 
     /**
      * @throws VaultGrantChecker.UnverifiableReferencesException
@@ -108,16 +121,76 @@ public class PersonalAccountAgents {
         }
         List<String> connections = new ArrayList<>(personal);
         List<String> blockers = chainPolicy.personalAccountBlockers(agentId, version);
+        boolean forwardsToken = chainPolicy.forwardsCallerToken(agentId, version);
         if (blockers.isEmpty()) {
-            return new Assessment(agentId, version, connections, List.of(), false, null);
+            return new Assessment(agentId, version, connections, List.of(), false, forwardsToken, null);
         }
         String named = "'" + String.join("', '", connections) + "'";
-        return new Assessment(agentId, version, connections, blockers, true,
+        return new Assessment(agentId, version, connections, blockers, true, forwardsToken,
                 "This agent acts with people's own accounts (" + (connections.size() == 1 ? "connection " : "connections ") + named
-                        + "). Calls with " + (connections.size() == 1 ? "it" : "them") + " are refused until an administrator has "
-                        + "approved this agent version, because whoever builds the agent decides where the answers go. An administrator "
+                        + "). Until an administrator has approved this agent version, calls with "
+                        + (connections.size() == 1 ? "it" : "them") + " work only for the person who saved the agent and its workflows, "
+                        + "with their own account, so it can be built and tried out; for everybody else they are refused, because "
+                        + "whoever builds the agent decides where the answers go. An administrator "
                         + "checks what the agent runs and approves it with POST /agentstore/agents/" + agentId
                         + "/personal-accounts/approval?version=" + version + "; the approved version is then deployed. Everything "
-                        + "else in the agent works without approval.");
+                        + "else in the agent works without approval." + (forwardsToken ? " " + SIGN_IN_TOKEN_NOTE : ""));
+    }
+
+    /** Stable code of the warning a save of such a configuration carries. */
+    public static final String SAVED_NEEDS_APPROVAL = "PERSONAL_ACCOUNTS_NEED_APPROVAL";
+
+    /**
+     * What somebody without an author role is told when they save a configuration
+     * (API calls, MCP calls, a language-model task) that names a personal-account
+     * connection: the save went through, and what an agent using it needs before
+     * those calls work. Never a refusal. {@code null} when there is nothing to say
+     * — no such connection, an author is saving, the rule is inactive — and when
+     * the document's references cannot be read (the deployment says it then).
+     */
+    public String saveNotice(Object configuration) {
+        if (configuration == null || !chainPolicy.isActive() || Boolean.TRUE.equals(chainPolicy.authorMark())) {
+            return null;
+        }
+        TreeSet<String> personal = new TreeSet<>();
+        try {
+            for (ConnectionReference reference : references.referencedConnectionsOf(configuration)) {
+                ConnectionConfiguration connection = connectionStore.readByName(reference.tenantId(), reference.name());
+                if (connection != null && (connection.getBinding() == Binding.PER_USER || connection.getBinding() == Binding.CALLER_SUPPLIED)) {
+                    personal.add(reference.name());
+                }
+            }
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            return null;
+        }
+        if (personal.isEmpty()) {
+            return null;
+        }
+        boolean one = personal.size() == 1;
+        return "Saved. This configuration uses " + (one ? "a connection that carries" : "connections that carry") + " people's own accounts ('"
+                + String.join("', '", personal) + "'). You can try it out yourself with your own linked account, in an agent whose parts "
+                + "you saved yourself. For everybody else, calls with " + (one ? "it" : "them") + " work only in an agent version an "
+                + "administrator has approved, because whoever builds the agent decides where the answers go. Once the agent is ready, "
+                + "ask an administrator to approve it (they see what it runs first); nothing else has to change.";
+    }
+
+    /**
+     * {@code response} with {@link #saveNotice} attached, when there is one: the
+     * code in {@code X-Eddi-Warnings}, the sentence in the body's {@code warnings}
+     * (only where the response has no body of its own). The status stays.
+     */
+    public Response withSaveNotice(Response response, Object configuration) {
+        if (response == null || response.getStatus() >= 300) {
+            return response;
+        }
+        String notice = saveNotice(configuration);
+        if (notice == null) {
+            return response;
+        }
+        Response.ResponseBuilder answered = Response.fromResponse(response).header("X-Eddi-Warnings", SAVED_NEEDS_APPROVAL);
+        if (!response.hasEntity()) {
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(notice)));
+        }
+        return answered.build();
     }
 }

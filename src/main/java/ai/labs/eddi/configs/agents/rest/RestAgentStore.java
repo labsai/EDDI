@@ -486,43 +486,92 @@ public class RestAgentStore implements IRestAgentStore {
             unchanged.put("approvedVersion", resolved);
             unchanged.put("changed", false);
             unchanged.put("connections", before.connections());
+            unchanged.put("alsoForwardsSignInToken", before.alsoForwardsSignInToken());
             unchanged.put("message", before.connections().isEmpty()
                     ? "This agent version names no connection that carries a person's own account; there is nothing to approve."
                     : "This agent version and its workflows were saved by an author already; nothing was changed.");
             return Response.ok(unchanged, MediaType.APPLICATION_JSON).build();
         }
-        List<Map<String, Object>> resaved = new ArrayList<>();
-        List<URI> workflows = new ArrayList<>(agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows());
+        // First read and check everything, then write: a refusal found halfway through
+        // must not leave some workflows saved again and others not.
+        record Resave(URI uri, IResourceStore.IResourceId used, WorkflowConfiguration workflow, URI alreadySavedAs) {
+        }
+        List<Resave> plan = new ArrayList<>();
         for (URI workflowUri : callerTokenChainPolicy.workflowsNotSavedByAnAuthor(agent)) {
             IResourceStore.IResourceId used = RestUtilities.extractResourceId(workflowUri);
-            WorkflowConfiguration workflow;
             try {
+                WorkflowConfiguration workflow = workflowStore.read(used.getId(), used.getVersion());
                 IResourceStore.IResourceId newest = workflowStore.getCurrentResourceId(used.getId());
-                if (newest == null || !used.getVersion().equals(newest.getVersion())) {
-                    throw new WebApplicationException(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
-                            .entity(Map.of("error", "This agent uses workflow " + used.getId() + " at version " + used.getVersion()
-                                    + ", but that workflow's current version is " + (newest == null ? "unknown" : newest.getVersion())
-                                    + ". Point the agent at the current version first (or decide to keep the old one by saving it "
-                                    + "again as the current version), then approve. Nothing was changed."))
-                            .build());
+                if (workflow == null || newest == null) {
+                    throw new IResourceStore.ResourceNotFoundException("workflow " + used.getId());
                 }
-                workflow = workflowStore.read(used.getId(), used.getVersion());
+                if (used.getVersion().equals(newest.getVersion())) {
+                    plan.add(new Resave(workflowUri, used, workflow, null));
+                    continue;
+                }
+                // An earlier approval that did not finish saved this workflow again
+                // already: its current version is the pinned one with an author's mark.
+                // Taken as it is, so repeating the approval saves nothing twice.
+                WorkflowConfiguration current = workflowStore.read(used.getId(), newest.getVersion());
+                if (callerTokenChainPolicy.isAuthorSavedCopyOf(current, workflow)) {
+                    plan.add(new Resave(workflowUri, used, workflow,
+                            RestUtilities.createURI(IRestWorkflowStore.resourceURI, used.getId(), versionQueryParam, newest.getVersion())));
+                    continue;
+                }
+                throw new WebApplicationException(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(Map.of("error", "This agent uses workflow " + used.getId() + " at version " + used.getVersion()
+                                + ", but that workflow's current version is " + newest.getVersion() + " and differs from it. Point the "
+                                + "agent at the current version first (or decide to keep the old one by saving it again as the "
+                                + "current version), then approve. Nothing was changed."))
+                        .build());
             } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceStoreException e) {
-                throw sneakyThrow(e);
+                log.warnf("Approval of agent %s v%s: workflow %s could not be read: %s", sanitize(id), resolved, sanitize(used.getId()),
+                        sanitize(e.getMessage()));
+                throw new WebApplicationException(Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON)
+                        .entity(Map.of("error", "Workflow " + used.getId() + " (version " + used.getVersion() + ") of this agent could "
+                                + "not be read, so the approval was not started. Nothing was changed; try again."))
+                        .build());
             }
-            Response saved = restWorkflowStore.updateWorkflow(used.getId(), used.getVersion(), workflow);
-            URI savedAs = saved.getLocation();
-            workflows.replaceAll(uri -> uri.equals(workflowUri) ? savedAs : uri);
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("workflowId", used.getId());
-            entry.put("fromVersion", used.getVersion());
-            entry.put("toVersion", RestUtilities.extractResourceId(savedAs).getVersion());
-            resaved.add(entry);
         }
-        agent.setWorkflows(workflows);
-        // Compatible: an approval changes nothing the agent runs.
-        Response savedAgent = updateAgent(id, resolved, agent, true);
-        Integer approved = RestUtilities.extractResourceId(savedAgent.getLocation()).getVersion();
+        List<Map<String, Object>> resaved = new ArrayList<>();
+        List<URI> workflows = new ArrayList<>(agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows());
+        Integer approved;
+        Response savedAgent;
+        try {
+            for (Resave step : plan) {
+                URI savedAs = step.alreadySavedAs() != null
+                        ? step.alreadySavedAs()
+                        : restWorkflowStore.updateWorkflow(step.used().getId(), step.used().getVersion(), step.workflow()).getLocation();
+                workflows.replaceAll(uri -> uri.equals(step.uri()) ? savedAs : uri);
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("workflowId", step.used().getId());
+                entry.put("fromVersion", step.used().getVersion());
+                entry.put("toVersion", RestUtilities.extractResourceId(savedAs).getVersion());
+                resaved.add(entry);
+            }
+            agent.setWorkflows(workflows);
+            // Compatible: an approval changes nothing the agent runs.
+            savedAgent = updateAgent(id, resolved, agent, true);
+            approved = RestUtilities.extractResourceId(savedAgent.getLocation()).getVersion();
+        } catch (Exception e) {
+            // Said as it is: some workflows may have a new version, the agent has not.
+            log.errorf(e, "[PERSONAL-ACCOUNT] The approval of agent %s v%s stopped after %d workflow(s) were saved again; the agent was "
+                    + "not saved", sanitize(id), resolved, resaved.size());
+            Map<String, Object> partial = new LinkedHashMap<>();
+            partial.put("error", "The approval did not finish. " + (resaved.isEmpty()
+                    ? "Nothing was saved."
+                    : resaved.size() + " workflow(s) were saved again as new versions (listed in workflowsSavedAgain); the agent itself was "
+                            + "not saved, so it still uses the earlier versions and is not approved.")
+                    + " Repeating the approval is safe: a workflow that was saved again already is taken as it is, not saved a second "
+                    + "time.");
+            partial.put("agentId", id);
+            partial.put("approved", false);
+            partial.put("workflowsSavedAgain", resaved);
+            int status = e instanceof WebApplicationException refused && refused.getResponse() != null
+                    ? refused.getResponse().getStatus()
+                    : Response.Status.INTERNAL_SERVER_ERROR.getStatusCode();
+            throw new WebApplicationException(Response.status(status).type(MediaType.APPLICATION_JSON).entity(partial).build());
+        }
         log.infof("[PERSONAL-ACCOUNT] Agent %s was approved to act with people's own accounts %s: version %s was saved as version %s "
                 + "with %d workflow(s) saved again. The approved version is not deployed by this.", sanitize(id),
                 sanitize(String.valueOf(before.connections())), resolved, approved, resaved.size());
@@ -532,11 +581,13 @@ public class RestAgentStore implements IRestAgentStore {
         answer.put("approvedVersion", approved);
         answer.put("changed", true);
         answer.put("connections", before.connections());
+        answer.put("alsoForwardsSignInToken", before.alsoForwardsSignInToken());
         answer.put("vouchedFor", before.notSavedByAnAuthor());
         answer.put("workflows", resaved);
         answer.put("message", "Version " + approved + " is approved and can act with people's own accounts once it is deployed. Deploy "
                 + "it: POST /administration/{environment}/deploy/" + id + "?version=" + approved + ". A later change by someone without "
-                + "an author role needs a new approval; an unchanged agent is never asked again.");
+                + "an author role needs a new approval; an unchanged agent is never asked again."
+                + (before.alsoForwardsSignInToken() ? " " + PersonalAccountAgents.SIGN_IN_TOKEN_NOTE : ""));
         return Response.ok(answer, MediaType.APPLICATION_JSON).location(savedAgent.getLocation()).build();
     }
 
