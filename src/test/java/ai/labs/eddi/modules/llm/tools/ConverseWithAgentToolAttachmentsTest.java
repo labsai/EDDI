@@ -510,10 +510,14 @@ class ConverseWithAgentToolAttachmentsTest {
      * started on an earlier turn.
      */
     private ConverseWithAgentAndFilesTool toolInASharedDiscussionWithOneShareLeft() {
+        return toolInASharedDiscussion(1);
+    }
+
+    private ConverseWithAgentAndFilesTool toolInASharedDiscussion(int sharesPerTurn) {
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.DELEGATIONS_STARTED.key(), List.of(OTHER_OF_SAME_USER)));
         memory.startNextStep();
-        var onePerTurn = new SharePolicy(5, 1, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
-        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, onePerTurn);
+        var policy = new SharePolicy(5, sharesPerTurn, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy);
         return new ConverseWithAgentAndFilesTool(
                 new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0, null, null, TurnCounter.local(), binding)
                         .continueOnlyHandedOverWhen(() -> true, () -> Set.of("gc-1")));
@@ -524,6 +528,22 @@ class ConverseWithAgentToolAttachmentsTest {
         verify(conversationService, times(says)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(),
                 captor.capture(), anyBoolean(), any());
         return captor.getValue();
+    }
+
+    /**
+     * The checks before the turn see handed-over turns only; the turn itself is
+     * refused.
+     */
+    private void thePrivateTurnIsFoundOnlyWhenTheTurnComesUp() throws Exception {
+        doReturn(startedEarlier("gc-1")).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
+        doAnswer(invocation -> {
+            if (OTHER_OF_SAME_USER.equals(invocation.getArgument(2))) {
+                throw new IConversationService.ConversationHistoryAudienceException(OTHER_OF_SAME_USER);
+            }
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
     @Test
@@ -546,15 +566,7 @@ class ConverseWithAgentToolAttachmentsTest {
     @Test
     @DisplayName("the private turn is found only when the turn comes up: the file's place in the allowance is given back, the new conversation gets the file, and the agent is told where else it is readable")
     void aGrantLeftBehindDoesNotCostTheNewConversationItsFile() throws Exception {
-        doReturn(startedEarlier("gc-1")).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
-        doAnswer(invocation -> {
-            if (OTHER_OF_SAME_USER.equals(invocation.getArgument(2))) {
-                throw new IConversationService.ConversationHistoryAudienceException(OTHER_OF_SAME_USER);
-            }
-            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
-            handler.onComplete(new SimpleConversationMemorySnapshot());
-            return null;
-        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
 
         String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
                 List.of("notes.txt"));
@@ -565,5 +577,21 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(result.contains("stay readable"), result);
         assertTrue(result.contains(OTHER_OF_SAME_USER), result);
         assertFalse(result.contains("Not shared"), result);
+    }
+
+    @Test
+    @DisplayName("the retry cannot start a conversation: the result says where the file is readable and claims no share with a new conversation")
+    void aRetryThatCannotStartReportsNoShare() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+        doThrow(new IllegalStateException("agent not deployed")).when(conversationService).startConversation(any(), anyString(), any(), any());
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertTrue(result.contains("Failed to start conversation"), result);
+        assertTrue(result.contains("stay readable"), result);
+        assertFalse(result.contains("shared with the new conversation"), result);
+        assertFalse(result.contains("📎 Shared with the agent"), result);
+        assertEquals(1, store.grantCount(NOTES));
     }
 }

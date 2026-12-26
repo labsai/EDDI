@@ -455,13 +455,17 @@ public class ConverseWithAgentTool {
     }
 
     /**
+     * Only about the grants already made: written before the second attempt, whose
+     * own sharing result says what the new conversation received.
+     */
+    static final String FILES_STAY_READABLE_NOTE = "ℹ️ Files shared for this call were already made readable in conversation '%s' "
+            + "(the same user's conversation with the agent) and stay readable there.\n";
+
+    /**
      * What {@link #converseAndShare} answers, by identity, when the conversation it
      * was to continue turned out to hold a turn from outside the discussion once
      * its own turn came up: nothing ran, and the call is made again without it.
      */
-    static final String FILES_STAY_READABLE_NOTE = "ℹ️ The files named for this call were already made readable in conversation '%s' "
-            + "(the same user's conversation with the agent) and stay readable there; they are shared with the new conversation as well.\n";
-
     private static final String CONTINUE_IN_NEW_CONVERSATION = new String("continue in a new conversation");
 
     /**
