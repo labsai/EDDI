@@ -8,6 +8,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.vertx.http.runtime.filters.Filters;
 import io.quarkus.vertx.http.runtime.security.QuarkusHttpUser;
+import io.smallrye.mutiny.Uni;
 import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpMethod;
@@ -71,6 +72,15 @@ class McpSessionOwnershipTest {
                 when(identity.isAnonymous()).thenReturn(false);
                 when(context.user()).thenReturn(new QuarkusHttpUser(identity));
             }
+        }
+
+        /** The identity lazy authentication would produce for this request. */
+        void defer(String principal) {
+            SecurityIdentity identity = mock(SecurityIdentity.class);
+            Principal named = () -> principal;
+            when(identity.getPrincipal()).thenReturn(named);
+            when(identity.isAnonymous()).thenReturn(false);
+            when(context.get(QuarkusHttpUser.DEFERRED_IDENTITY_KEY)).thenReturn(Uni.createFrom().item(identity));
         }
 
         /** Sends the answer's headers, as the server does when it responds. */
@@ -216,6 +226,43 @@ class McpSessionOwnershipTest {
         ownership.handle(unsigned.context);
 
         unsigned.assertNotFound();
+    }
+
+    @Test
+    @DisplayName("with lazy authentication the deferred identity is resolved: signed callers are not all one anonymous owner")
+    void deferredIdentityIsResolved() {
+        Exchange opening = new Exchange(HttpMethod.POST, "/mcp", null, null);
+        opening.defer("alice");
+        ownership.handle(opening.context);
+        opening.assertPassedOn();
+        opening.answerWithSession(SESSION);
+
+        Exchange other = new Exchange(HttpMethod.POST, "/mcp", null, SESSION);
+        other.defer("mallory");
+        ownership.handle(other.context);
+        other.assertNotFound();
+
+        Exchange owner = new Exchange(HttpMethod.POST, "/mcp", null, SESSION);
+        owner.defer("alice");
+        ownership.handle(owner.context);
+        owner.assertPassedOn();
+    }
+
+    @Test
+    @DisplayName("credentials that nothing resolved own no session and open none that is recorded")
+    void unresolvedCredentialsOwnNothing() {
+        open("alice", SESSION);
+
+        Exchange unresolved = new Exchange(HttpMethod.POST, "/mcp", null, SESSION);
+        when(unresolved.request.getHeader("Authorization")).thenReturn("Bearer something");
+        ownership.handle(unresolved.context);
+        unresolved.assertNotFound();
+
+        Exchange opening = new Exchange(HttpMethod.POST, "/mcp", null, null);
+        when(opening.request.getHeader("Authorization")).thenReturn("Bearer something");
+        ownership.handle(opening.context);
+        opening.assertPassedOn();
+        verify(opening.context, never()).addHeadersEndHandler(any());
     }
 
     @Test
