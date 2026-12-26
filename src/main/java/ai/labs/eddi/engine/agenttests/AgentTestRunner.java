@@ -1217,7 +1217,7 @@ public class AgentTestRunner {
         if (arguments == null) {
             return new RecordedArguments(null, null);
         }
-        String text = HitlToolCallPreview.redactedCopyOf(scrub.apply(arguments));
+        String text = HitlToolCallPreview.recordedCopyOf(scrub.apply(arguments));
         boolean cut = false;
         if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
             text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";

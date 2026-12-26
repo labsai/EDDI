@@ -4,10 +4,10 @@
 
 ### What changed
 
-- A value substituted into the path of an API call is percent-encoded, dots included. The rendered path is now also checked: a segment that contains a value and reads `.` or `..` after decoding once is refused, also when the value brings its own separator (`a/../b`), a `;…` parameter, a blank at the end or a NUL character, and the request is not sent. RFC 3986 section 6.2.2.2 lets a server decode unreserved characters before it removes dot segments, so encoding alone does not settle how such a segment is read.
+- A value substituted into the path of an API call is percent-encoded, dots included. The rendered path is now also checked: a segment that contains a value and reads `.` or `..` after decoding once is refused, also when the value brings its own separator (`a/../b`), a `;…` parameter, a blank at the end, a NUL character, a `?` or a `#`, and the request is not sent. RFC 3986 section 6.2.2.2 lets a server decode unreserved characters before it removes dot segments, so encoding alone does not settle how such a segment is read.
 - The check covers values put together (`{a}{b}`, `.{a}`) and runs on the rendered path, before `${vars:…}` and `${vault:…}` are resolved. It sits where the path is rendered, which the approval preview, the call itself, retries, `forEach` items and batches share.
 - Values such as `6.2.0`, `..name` and `a..b` arrive unchanged. Dot segments written by the author, also in an `{#if}` section, or in a global variable stay allowed.
-- The keys of a map (`{#each m}{it.key}{/each}`) are percent-encoded in the path like its values.
+- The keys of a map (`{#each m}{it.key}{/each}`) are percent-encoded in the path like its values, and `{m.get(k)}` finds a value by the key it gave.
 - An LLM tool call gets the refusal as its result and the turn goes on; it is counted in `eddi.httpcalls.tool.argument.refused` with `reason=path`. A call triggered by a behavior rule fails its step like any request that cannot be built; the reason is in the server log, and the task error only says that the call was not sent.
 - See [Values in the request path](../httpcalls.md#values-in-the-request-path).
 
@@ -55,7 +55,7 @@
 
 - An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens` that holds no other credential word. They were shown as `<REDACTED>`.
 - Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`), a `…Url` too, because such addresses often carry a login or a signature, and so does one with letters outside ASCII or with a second credential word (`passwordForTokenAddress`). Values that look like a secret by themselves stay masked under any name.
-- This holds in every approval view, because all of them show the same copy, and in the redacted JSON bodies of API calls. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
+- This holds in every approval view, the request preview included. Copies that are stored for later (the tool trace of a turn, audit samples, agent test records, recorded request bodies) mask the value under every name with a credential word, as before: nobody decides about them, and they stay. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
 - `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
 - See [pauseDetails shape](../hitl.md#pausedetails-shape).
 

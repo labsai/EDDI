@@ -44,10 +44,11 @@ final class RenderedPathSegments {
     private static final Pattern REFERENCE = Pattern.compile("\\$\\{[^}]*}");
     private static final Pattern ESCAPE = Pattern.compile("%(\uE003*)([0-9A-Fa-f])(\uE003*)([0-9A-Fa-f])");
     /**
-     * Servers drop a {@code ;} parameter, some what is blank at the end, and some
-     * read a text only up to a NUL.
+     * Servers drop a {@code ;} parameter, some what is blank at the end, some read
+     * a text only up to a NUL, and one that decodes a path before it passes it on
+     * makes a {@code ?} or {@code #} end it.
      */
-    private static final Pattern DOT_SEGMENT = Pattern.compile("\uE003*+([.\uE000])\uE003*+([.\uE000])?+[\uE003\\x01-\\x20\\x7F]*+(?:[;\\x00].*)?",
+    private static final Pattern DOT_SEGMENT = Pattern.compile("\uE003*+([.\uE000])\uE003*+([.\uE000])?+[\uE003\\x01-\\x20\\x7F]*+(?:[;?#\\x00].*)?",
             Pattern.DOTALL);
     /** A plain {@code {name}} or {@code {properties.name}}, not a reference. */
     private static final Pattern PLACEHOLDER = Pattern.compile("(?<!\\$)\\{[A-Za-z_][A-Za-z0-9_.-]*}");
@@ -78,7 +79,7 @@ final class RenderedPathSegments {
                 } else if (c == '{') {
                     depth++;
                 } else if (c == '}' && --depth == 0 && expression) {
-                    out.append(EDGE);
+                    out.append(keyed(EDGE));
                 }
             } else if (unparsed && template.startsWith("|}", i)) {
                 out.append("|}");
@@ -98,31 +99,32 @@ final class RenderedPathSegments {
                 char next = i + 1 < template.length() ? template.charAt(i + 1) : 0;
                 expression = before != '$' && before != '\\' && "#/!".indexOf(next) < 0;
                 if (expression) {
-                    out.append(EDGE);
+                    out.append(keyed(EDGE));
                 }
                 out.append(c);
                 depth = 1;
             } else if (c == '.') {
-                out.append(DOT);
+                out.append(keyed(DOT));
             } else if (template.startsWith("%2E", i) || template.startsWith("%2e", i)) {
-                out.append(template.charAt(i + 2) == 'E' ? ENCODED_DOT : ENCODED_DOT_LOWER_CASE);
+                out.append(keyed(template.charAt(i + 2) == 'E' ? ENCODED_DOT : ENCODED_DOT_LOWER_CASE));
                 i += 2;
             } else {
                 out.append(c);
             }
         }
-        StringBuilder marked = new StringBuilder(out.length() * 2);
-        for (int i = 0; i < out.length(); i++) {
-            char c = out.charAt(i);
-            marked.append(c >= DOT && c <= EDGE ? KEY + (c - DOT) : String.valueOf(c));
-        }
-        return marked.toString();
+        return out.toString();
+    }
+
+    /** A mark as it stands in a template and in what that renders to. */
+    private static String keyed(char mark) {
+        return KEY + (mark - DOT);
     }
 
     /**
      * The rendered text of a {@linkplain #mark marked} template with its marks as
-     * one character each. The same characters in a value are encoded, so they mark
-     * nothing.
+     * one character each. The same characters in a value or in the author's own
+     * text are encoded, so they mark nothing. Without marks every dot counts as a
+     * value's.
      */
     static String marksIn(String rendered) {
         String text = rendered;
@@ -130,7 +132,7 @@ final class RenderedPathSegments {
             text = text.replace(String.valueOf(mark), ApiCallExecutor.encodePathSegment(String.valueOf(mark)));
         }
         for (char mark = DOT; mark <= EDGE; mark++) {
-            text = text.replace(KEY + (mark - DOT), String.valueOf(mark));
+            text = text.replace(keyed(mark), String.valueOf(mark));
         }
         return text;
     }

@@ -118,6 +118,16 @@ public final class HitlToolCallPreview {
         return redact(arguments).text();
     }
 
+    /**
+     * {@code arguments} for a trace, an audit sample or a test record: uncapped,
+     * and masked under every name with a credential word, because nobody decides
+     * about this copy and it is kept.
+     */
+    public static String recordedCopyOf(String arguments) {
+        String structural = JsonArgumentRedactor.redactArgumentsForRecord(arguments);
+        return structural != null ? structural : SecretRedactionFilter.redact(arguments);
+    }
+
     /** What an approver is shown of {@code call}, from one redaction pass. */
     public static Shown shown(PendingToolCallBatch.PendingToolCall call) {
         if (call == null) {

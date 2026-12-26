@@ -614,7 +614,7 @@ One kind of value is refused: a segment that contains a value may not read `.` o
 `..` once decoded, because a server resolves such a segment as a step in the
 path. That covers a single value (`{id}`), several values side by side (`{a}{b}`)
 and literal text with a value (`.{a}`). The decoded value is split at `/` and `\`,
-and a `;…` parameter, blanks at the end of a piece and what follows a NUL character are ignored, so `a/../b` and
+and a `;…` parameter, blanks at the end of a piece and what follows a NUL character, a `?` or a `#` are ignored, so `a/../b` and
 `..;v=1` are refused too, while `a/b` is sent. Values such as `6.2.0`, `..name` or
 `a..b` are sent as they are, and so is a `.` or `..` segment the author wrote in
 the path, `{#if}` sections included, or an operator wrote in a `${vars:…}` value.

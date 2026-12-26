@@ -317,7 +317,7 @@ class ToolLoopResumer {
             entry.put("note", SecretRedactionFilter.redact(callNote));
         }
         if (c.getArgumentsRaw() != null) {
-            entry.put("arguments", HitlToolCallPreview.redactedCopyOf(c.getArgumentsRaw()));
+            entry.put("arguments", HitlToolCallPreview.recordedCopyOf(c.getArgumentsRaw()));
         }
         return entry;
     }

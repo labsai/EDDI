@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 
 /**
@@ -37,6 +38,12 @@ import java.util.regex.Pattern;
  * field when every name in it is an {@linkplain #ORDINARY_NAMES ordinary one},
  * and as one masked value otherwise, so an unknown name is never shown and the
  * reader still sees that something is concealed.
+ * <p>
+ * There are two readers. An approver is shown a value whose name is clearly
+ * about something else than the credential ({@code tokenAddress}), because the
+ * decision can depend on it. What is written to a store ({@code …ForRecord}) is
+ * masked under every name with a credential word: nobody decides about it, and
+ * it stays.
  */
 public final class JsonArgumentRedactor {
 
@@ -110,7 +117,12 @@ public final class JsonArgumentRedactor {
      * when there is nothing to mask.
      */
     public static String redactArguments(String json) {
-        return redactDocument(json, false);
+        return redactDocument(json, false, JsonArgumentRedactor::holdsCredential);
+    }
+
+    /** {@link #redactArguments} for a copy that is stored. */
+    public static String redactArgumentsForRecord(String json) {
+        return redactDocument(json, false, JsonArgumentRedactor::mayHoldCredential);
     }
 
     /**
@@ -118,11 +130,23 @@ public final class JsonArgumentRedactor {
      * object or array, as plain text otherwise.
      */
     public static String redactBody(String body) {
-        String redacted = redactDocument(body, true);
+        return orAsText(body, redactDocument(body, true, JsonArgumentRedactor::holdsCredential));
+    }
+
+    /** {@link #redactBody} for a copy that is stored. */
+    public static String redactBodyForRecord(String body) {
+        return orAsText(body, redactDocument(body, true, JsonArgumentRedactor::mayHoldCredential));
+    }
+
+    private static String orAsText(String body, String redacted) {
         return redacted != null ? redacted : SecretRedactionFilter.redact(body);
     }
 
-    private static String redactDocument(String json, boolean arrayAllowed) {
+    /**
+     * @param credentialName
+     *            whether a value is a credential because of its name
+     */
+    private static String redactDocument(String json, boolean arrayAllowed, BiPredicate<String, JsonNode> credentialName) {
         if (json == null || json.isBlank()) {
             return null;
         }
@@ -132,7 +156,7 @@ public final class JsonArgumentRedactor {
                 return null;
             }
             boolean[] changed = {false};
-            JsonNode redacted = redactNode(null, document, false, changed);
+            JsonNode redacted = redactNode(null, document, false, credentialName, changed);
             if (redacted == null) {
                 return null;
             }
@@ -143,7 +167,8 @@ public final class JsonArgumentRedactor {
     }
 
     /** The redacted copy of {@code node}; null when one of its keys is a secret. */
-    private static JsonNode redactNode(String key, JsonNode node, boolean credential, boolean[] changed) {
+    private static JsonNode redactNode(String key, JsonNode node, boolean credential, BiPredicate<String, JsonNode> credentialName,
+                                       boolean[] changed) {
         if (node instanceof ObjectNode object) {
             if (credential && !namesAreOrdinary(object)) {
                 changed[0] = true;
@@ -155,7 +180,8 @@ public final class JsonArgumentRedactor {
                 if (!name.equals(SecretRedactionFilter.redact(name))) {
                     return null;
                 }
-                JsonNode child = redactNode(name, field.getValue(), credential || holdsCredential(name, field.getValue()), changed);
+                JsonNode child = redactNode(name, field.getValue(), credential || credentialName.test(name, field.getValue()), credentialName,
+                        changed);
                 if (child == null) {
                     return null;
                 }
@@ -166,7 +192,7 @@ public final class JsonArgumentRedactor {
         if (node instanceof ArrayNode array) {
             ArrayNode copy = STRICT.createArrayNode();
             for (JsonNode item : array) {
-                JsonNode child = redactNode(key, item, credential, changed);
+                JsonNode child = redactNode(key, item, credential, credentialName, changed);
                 if (child == null) {
                     return null;
                 }
@@ -216,6 +242,11 @@ public final class JsonArgumentRedactor {
         }
         return !ABOUT_SOMETHING_ELSE.matcher(plain.substring(end)).matches()
                 && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
+    }
+
+    /** Whether the name holds a credential word at all. */
+    private static boolean mayHoldCredential(String name, JsonNode value) {
+        return SecretRedactionFilter.isCredentialFieldName(name) || holdsCredential(name, value);
     }
 
     private static String withoutSeparators(String name) {

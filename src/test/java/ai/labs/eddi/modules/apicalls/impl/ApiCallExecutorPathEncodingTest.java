@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.modules.apicalls.impl.ToolArgumentBodyEscaper.ArgumentRefusedException;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
+import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.secrets.SecretResolver;
 import io.quarkus.qute.Engine;
@@ -80,6 +81,10 @@ class ApiCallExecutorPathEncodingTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        setUp(RuntimeTemplateEngineFactory.Settings.defaults());
+    }
+
+    private void setUp(RuntimeTemplateEngineFactory.Settings limits) throws Exception {
         httpClient = mock(IHttpClient.class);
         var jsonSerialization = mock(IJsonSerialization.class);
         runtime = mock(IRuntime.class);
@@ -103,7 +108,7 @@ class ApiCallExecutorPathEncodingTest {
                 .addValueResolver(ValueResolver.builder().applyToBaseClass(String.class).applyToName("replace")
                         .resolveSync(ctx -> ((String) ctx.getBase()).replace("%2E", ".")).build())
                 .build();
-        var prePostUtils = new PrePostUtils(jsonSerialization, new TemplatingEngine(realEngine), mock(IDataFactory.class),
+        var prePostUtils = new PrePostUtils(jsonSerialization, new TemplatingEngine(realEngine, limits), mock(IDataFactory.class),
                 mock(SecretPropertyVault.class));
 
         executor = new ApiCallExecutor(httpClient, jsonSerialization, runtime, prePostUtils, globalVariableResolver,
@@ -234,7 +239,8 @@ class ApiCallExecutorPathEncodingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"../x", "..\\x", "/..", "x/../y", "./", "x/.", "..;x", "..;/x", "x/..;y/z", "..\0", ".. ", "..\t", "x/..\r\n/y",
+    @ValueSource(strings = {"../x", "..\\x", "/..", "x/../y", "./", "x/.", "..;x", "..;/x", "x/..;y/z", "..?x", "..#x", "..\0", ".. ", "..\t",
+            "x/..\r\n/y",
             "../../secretstore/secrets/default/masterkey"})
     @DisplayName("a value with a separator is refused when one of its pieces is a dot segment")
     void dotSegmentBetweenSeparatorsOfAValue(String value) {
@@ -296,6 +302,27 @@ class ApiCallExecutorPathEncodingTest {
     }
 
     @Test
+    @DisplayName("the same characters in the author's own text are kept, encoded, and are no dots")
+    void markCharactersInTheTemplate() throws Exception {
+        assertEquals("/a/%EE%80%80%EE%80%80/1", sentTo("/a/\uE000\uE000/{id}", Map.of("id", "1")).getRawPath());
+        assertEquals("/a/x%EE%80%83y%EE%80%81%EE%80%82/1", sentTo("/a/x\uE003y\uE001\uE002/{id}", Map.of("id", "1")).getRawPath());
+    }
+
+    @Test
+    @DisplayName("the marks do not count against the engine's output limit, and the check holds without them")
+    void outputLimit() throws Exception {
+        var defaults = RuntimeTemplateEngineFactory.Settings.defaults();
+        setUp(new RuntimeTemplateEngineFactory.Settings(24, defaults.maxIterations(), defaults.strictRendering(), defaults.removeStandaloneLines(),
+                defaults.iterationMetadataPrefix(), defaults.timeoutMillis()));
+
+        assertEquals("/a/v1.0/x.json", sentTo("/a/v1.0/{id}.json", Map.of("id", "x")).getRawPath());
+        clearInvocations(httpClient);
+        refused("/a/v1.0/{id}/b", Map.of("id", ".."));
+        assertThrows(LifecycleException.class, () -> sentTo("/a/{id}", Map.of("id", "x".repeat(30))), "over the limit by itself");
+        verifyNoInteractions(httpClient);
+    }
+
+    @Test
     @DisplayName("text in any collection is encoded")
     void collectionsInThePath() throws Exception {
         assertEquals("/agents/a%2Fb", sentTo("/agents/{#each ids}{it}{/each}", Map.of("ids", Set.of("a/b"))).getRawPath());
@@ -326,6 +353,9 @@ class ApiCallExecutorPathEncodingTest {
         assertEquals("/agents/a%2Fb%3Fc", sentTo(path, Map.of("m", Map.of("a/b?c", 1))).getRawPath());
         assertEquals("/agents/v", sentTo("/agents/{m.a-b}", Map.of("m", Map.of("a-b", "v"))).getRawPath());
         assertEquals("v", ((Map<?, ?>) ApiCallExecutor.encodePathValue(Map.of("a/b", "v"), 0)).get("a/b"), "read by its own key");
+        assertEquals("/agents/a%2Fb=v%2Fw",
+                sentTo("/agents{#for k in m.keySet}/{k}={m.get(k)}{/for}", Map.of("m", Map.of("a/b", "v/w"))).getRawPath(),
+                "read by a key it gave");
         clearInvocations(httpClient);
         refused(path, Map.of("m", Map.of("..", 1)));
         verifyNoInteractions(httpClient);

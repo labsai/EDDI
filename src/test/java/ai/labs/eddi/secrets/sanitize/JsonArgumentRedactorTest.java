@@ -122,6 +122,8 @@ class JsonArgumentRedactorTest {
         assertEquals("a=1&b=2", JsonArgumentRedactor.redactBody("a=1&b=2"));
         assertEquals("api-key: <REDACTED>", JsonArgumentRedactor.redactBody("api-key: fixturefixturefixturefixture"));
         assertNull(JsonArgumentRedactor.redactBody(null));
+        assertEquals("api-key: <REDACTED>", JsonArgumentRedactor.redactBodyForRecord("api-key: fixturefixturefixturefixture"));
+        assertNull(JsonArgumentRedactor.redactBodyForRecord(null));
     }
 
     @ParameterizedTest
@@ -133,6 +135,11 @@ class JsonArgumentRedactorTest {
             String json = "{\"" + name + "\":" + value + "}";
             assertSame(json, JsonArgumentRedactor.redactArguments(json));
         }
+        String text = "{\"" + name + "\":\"0xfixture-address-1\"}";
+        String masked = "{\"" + name + "\":\"<REDACTED>\"}";
+        assertSame(text, JsonArgumentRedactor.redactBody(text));
+        assertEquals(masked, JsonArgumentRedactor.redactArgumentsForRecord(text), "a copy that is stored");
+        assertEquals(masked, JsonArgumentRedactor.redactBodyForRecord(text));
         String secret = "{\"" + name + "\":\"AKIAIOSFODNN7EXAMPLE\"}";
         assertEquals("{\"" + name + "\":\"<REDACTED>\"}", JsonArgumentRedactor.redactArguments(secret), "a value that is a secret by itself");
     }
@@ -159,6 +166,7 @@ class JsonArgumentRedactorTest {
             String redacted = JsonArgumentRedactor.redactArguments("{\"" + name + "\":" + value + "}");
             assertEquals("{\"" + name + "\":\"<REDACTED>\"}", redacted);
             assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
+            assertEquals(redacted, JsonArgumentRedactor.redactArgumentsForRecord("{\"" + name + "\":" + value + "}"), "a copy that is stored");
         }
         assertEquals("{\"" + name + "\":[\"<REDACTED>\",\"<REDACTED>\"]}",
                 JsonArgumentRedactor.redactArguments("{\"" + name + "\":[\"fixture-value-1\",\"fixture-value-2\"]}"));

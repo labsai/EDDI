@@ -2496,9 +2496,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             rendered = prePostUtils.templateValues(RenderedPathSegments.mark(template), pathSafeView(templateDataObjects));
         } catch (ITemplatingEngine.TemplateEngineException e) {
             // Its message can quote the template: the same error, about the text as
-            // written.
-            prePostUtils.templateValues(template, pathSafeView(templateDataObjects));
-            throw new ITemplatingEngine.TemplateEngineException("The request path could not be rendered", null);
+            // written. When that renders, the marks alone were over a limit of the
+            // engine, and without them every dot counts as a value's.
+            rendered = prePostUtils.templateValues(template, pathSafeView(templateDataObjects));
         }
         if (rendered == null) {
             return null;
@@ -2903,20 +2903,40 @@ public class ApiCallExecutor implements IApiCallExecutor {
 
     /**
      * A map that is read by its own keys, while iterating over it (or printing it)
-     * gives the keys encoded like the values.
+     * gives the keys encoded like the values. A key it gave reads its value too.
      */
     private static final class EncodedKeysMap extends LinkedHashMap<Object, Object> {
 
         private final transient String unreserved;
+        private transient Map<Object, Object> encoded;
 
         EncodedKeysMap(String unreserved) {
             this.unreserved = unreserved;
         }
 
         private Map<Object, Object> encoded() {
-            var encoded = new LinkedHashMap<Object, Object>();
-            forEach((key, value) -> encoded.put(key instanceof String text ? encodeSegment(text, unreserved) : key, value));
+            if (encoded == null) {
+                var copy = new LinkedHashMap<Object, Object>();
+                forEach((key, value) -> copy.put(key instanceof String text ? encodeSegment(text, unreserved) : key, value));
+                encoded = copy;
+            }
             return encoded;
+        }
+
+        @Override
+        public Object put(Object key, Object value) {
+            encoded = null;
+            return super.put(key, value);
+        }
+
+        @Override
+        public Object get(Object key) {
+            return super.containsKey(key) ? super.get(key) : encoded().get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return super.containsKey(key) || encoded().containsKey(key);
         }
 
         @Override
