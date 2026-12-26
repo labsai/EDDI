@@ -187,8 +187,14 @@ A suspension:
 - always **waits for a human** — the overlay adds a `WAIT_INDEFINITELY` friction rule for the pattern, and an
   overlapping `AUTO_APPROVE` rule waits instead; a suspension never auto-executes;
 - resets the evidence and starts the cooldown;
-- opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration and clears
-  the suspension;
+- opens a `REVERT` recommendation ("make permanent"): applying it writes the gate back into configuration as a new agent
+  version. The suspension stays active for conversations on **older** versions, which have no gate of their own, and adds
+  nothing from the new version on (`suspension.permanentFromVersion`). Deploy the new version; once no conversation runs
+  on an older one, lift the suspension. The category's tier and evaluation follow the newest version again. Suspending the
+  category again covers every version.
+  When upgrading to the release that introduced this, update all nodes before anybody presses "Make permanent": a node
+  of the older release lifts the suspension at once. After such a press, or after a rollback, check the Oversight page and
+  suspend the category again if older versions are still in use;
 - **never expires**. `POST …/lift {note}` (administrators, or editors with `EDIT`; never approvers) lifts it and writes `autonomy.suspension.lifted`.
 
 Each node caches an agent's suspensions for `eddi.hitl.autonomy.suspension-cache-ttl` (default 15 s) and drops its own

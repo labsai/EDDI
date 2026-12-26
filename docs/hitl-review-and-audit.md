@@ -177,11 +177,12 @@ explanations of a change are useful.
 
 Regular-conversation approval cards gain two buttons that open modals (`views.open`):
 
-- **Edit & approve** on a TOOL_CALL card when the batch has exactly **one** call, not truncated, whose redacted
-  arguments fit Slack's 3000-character input, and the agent's effective `toolApprovals.allowArgumentAmendments` is not
-  `false` (every edit is an amendment, which that setting refuses). The modal shows the **redacted** arguments as JSON. On submit the edit
-  is merged server-side against the raw arguments: a value left as shown keeps its raw value (a redacted secret never
-  travels through Slack), a redacted value cannot be changed from Slack, and a new `<REDACTED>` marker is refused.
+- **Edit & approve** on a TOOL_CALL card when the batch has exactly **one** call, not truncated, that holds no redacted
+  value and whose arguments fit Slack's 3000-character input, and the agent's effective `toolApprovals.allowArgumentAmendments` is not
+  `false` (every edit is an amendment, which that setting refuses). The modal shows the arguments as JSON. A
+  call that holds a redacted value has no edit button, because the hidden value would be sent along with whatever is
+  changed beside it; the card says so and that the call can be edited in the Manager. Approve and Reject stay. The
+  server applies the same rule to a submitted edit and refuses a new `<REDACTED>` marker.
 - **Edit & approve** on a RULE card only when the agent allows answer edits, the integration opted in with
   `platformConfig.hitlShareRuleDrafts = "true"` (drafts reach Slack only with this flag — data minimisation), and the
   draft fits 3000 characters and holds no secret. Otherwise the card says to edit in the Manager.

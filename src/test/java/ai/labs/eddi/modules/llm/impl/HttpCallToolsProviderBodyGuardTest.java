@@ -106,6 +106,17 @@ class HttpCallToolsProviderBodyGuardTest {
         WorkflowTraversal.clearCache();
     }
 
+    @Test
+    void argumentsWithTrailingTextAreRefused() throws Exception {
+        ToolExecutor executor = executorForJsonBodyTool();
+        for (String arguments : List.of("{\"to\":\"bob\"} {\"to\":\"eve\"}", "{\"to\":\"bob\",\"to\":\"eve\"}")) {
+            String answer = executor.execute(ToolExecutionRequest.builder().id("c").name(TOOL_NAME).arguments(arguments).build(), "m");
+
+            assertTrue(answer.contains("not a valid JSON object"), answer);
+        }
+        verify(apiCallExecutor, never()).execute(any(), any(), any(), any());
+    }
+
     // =================================================================
     // The guard fires
     // =================================================================

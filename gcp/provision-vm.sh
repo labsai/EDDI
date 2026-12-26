@@ -627,15 +627,27 @@ fi
 
 # install.sh runs as root and installs everything else, so it is downloaded to a
 # file and, when the ref is a release tag, compared with that release's SHA256SUMS
-# before it runs (the release job lists install.sh there). A moved tag or a
+# before it runs (the release job lists install.sh there). The list itself must
+# carry the signature of the EDDI release workflow at that tag, checked with a
+# pinned cosign, which stays installed so that install.sh and "eddi update" check
+# it too. A moved tag or a
 # replaced file is refused, and so is a release whose SHA256SUMS cannot be fetched
 # or does not list install.sh, unless EDDI_ALLOW_UNVERIFIED_INSTALLER=true was set
-# when the VM was provisioned. A branch is verified by TLS only, with a warning.
+# when the VM was provisioned. That setting is for what a release never had: from
+# 6.6.0 on every release has a signed list, so a missing list or signature stops the
+# script regardless. A branch is verified by TLS only, with a warning.
 ALLOW_UNVERIFIED_INSTALLER="${p_allow_unverified}"
 INSTALL_DIR=\$(mktemp -d /root/eddi-install.XXXXXX)
 trap 'rm -rf "\${INSTALL_DIR}"' EXIT
 INSTALL_SH="\${INSTALL_DIR}/install.sh"
 curl -fsSL "https://raw.githubusercontent.com/labsai/EDDI/\${EDDI_BRANCH}/install.sh" -o "\${INSTALL_SH}"
+_signed_release() {
+  [[ "\$(printf '%s\n' 6.6.0 "\${EDDI_BRANCH%%-*}" | sort -V | head -n 1)" == "6.6.0" ]]
+}
+_cannot_check_signature() {
+  echo "ERROR: \$1, so install.sh cannot be verified. Not running it. Reboot the VM to retry." >&2
+  exit 1
+}
 _unverified_installer() {
   if [[ "\${ALLOW_UNVERIFIED_INSTALLER}" == "true" ]]; then
     echo "WARNING: \$1; install.sh is verified by TLS only (EDDI_ALLOW_UNVERIFIED_INSTALLER=true)." >&2
@@ -645,9 +657,45 @@ _unverified_installer() {
     exit 1
   fi
 }
+# From https://github.com/sigstore/cosign/releases; move version and both hashes together.
+COSIGN_VERSION="3.1.7"
+_install_cosign() {
+  local arch sha
+  command -v cosign &>/dev/null && return 0
+  case "\$(uname -m)" in
+    x86_64) arch=amd64 sha=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe ;;
+    aarch64) arch=arm64 sha=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977 ;;
+    *) return 1 ;;
+  esac
+  curl -fsSL --max-time 300 "https://github.com/sigstore/cosign/releases/download/v\${COSIGN_VERSION}/cosign-linux-\${arch}" \\
+    -o "\${INSTALL_DIR}/cosign" || return 1
+  echo "\${sha}  \${INSTALL_DIR}/cosign" | sha256sum -c --status - || return 1
+  install -m 0755 "\${INSTALL_DIR}/cosign" /usr/local/bin/cosign
+}
+# Stops unless the list is signed; only a release from before 6.6.0 has no signature.
+_check_sums_signature() {
+  local bundle="\${INSTALL_DIR}/SHA256SUMS.sigstore.json"
+  if ! curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS.sigstore.json" -o "\${bundle}" || [[ ! -s "\${bundle}" ]]; then
+    if _signed_release; then
+      _cannot_check_signature "the signature of the SHA256SUMS of release \${EDDI_BRANCH} could not be downloaded"
+    else
+      echo "WARNING: release \${EDDI_BRANCH} predates signed checksums; its SHA256SUMS is used unsigned." >&2
+    fi
+  elif ! _install_cosign; then
+    _cannot_check_signature "cosign \${COSIGN_VERSION}, which checks the signature of the SHA256SUMS, could not be installed"
+  elif cosign verify-blob --bundle "\${bundle}" \\
+      --certificate-identity "https://github.com/labsai/EDDI/.github/workflows/ci.yml@refs/tags/\${EDDI_BRANCH}" \\
+      --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "\${SUMS_FILE}" >/dev/null; then
+    echo "The SHA256SUMS signature of release \${EDDI_BRANCH} is valid."
+  else
+    echo "ERROR: the SHA256SUMS of release \${EDDI_BRANCH} is not signed by the EDDI release workflow at that tag. Not running install.sh." >&2
+    exit 1
+  fi
+}
 if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; then
   SUMS_FILE="\${INSTALL_DIR}/SHA256SUMS"
   if curl -fsSL --max-time 30 "https://github.com/labsai/EDDI/releases/download/\${EDDI_BRANCH}/SHA256SUMS" -o "\${SUMS_FILE}" && [[ -s "\${SUMS_FILE}" ]]; then
+    _check_sums_signature
     EXPECTED_SHA=\$(awk '\$2 == "install.sh" || \$2 == "*install.sh" { print \$1; exit }' "\${SUMS_FILE}")
     if [[ -z "\${EXPECTED_SHA}" ]]; then
       _unverified_installer "install.sh is not listed in the SHA256SUMS of release \${EDDI_BRANCH}"
@@ -659,12 +707,17 @@ if [[ "\${EDDI_BRANCH}" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\$ ]]; the
       fi
       echo "install.sh matches the SHA256SUMS of release \${EDDI_BRANCH}."
     fi
+  elif _signed_release; then
+    _cannot_check_signature "the SHA256SUMS of release \${EDDI_BRANCH} could not be downloaded"
   else
     _unverified_installer "release \${EDDI_BRANCH} has no downloadable SHA256SUMS"
   fi
 else
   echo "WARNING: '\${EDDI_BRANCH}' is not a release; install.sh is verified by TLS only." >&2
 fi
+# Also after a branch or an old release, which need no cosign themselves: a later
+# "eddi update" to a signed release checks the signature only when cosign is there.
+_install_cosign || echo "WARNING: cosign could not be installed; 'eddi update' will not check release signatures until it is. Every boot tries again." >&2
 bash "\${INSTALL_SH}" ${p_flags}
 rm -rf "\${INSTALL_DIR}"
 trap - EXIT
@@ -1256,7 +1309,8 @@ create_vm() {
 # ── Wait for EDDI health ──────────────────────────────────────────────────────
 
 wait_for_eddi() {
-  [[ "$NO_WAIT" == "true" ]] && return 0
+  SETUP_STATE="ready"
+  if [[ "$NO_WAIT" == "true" ]]; then SETUP_STATE="started"; return 0; fi
 
   step "Waiting for EDDI to become healthy"
 
@@ -1310,6 +1364,7 @@ wait_for_eddi() {
   echo ""
   echo ""
   warn "EDDI didn't respond within ${max_wait}s."
+  SETUP_STATE="unready"
   echo ""
   echo "  The VM is still running — EDDI or Keycloak may still be starting."
   echo "  Check the install log:"
@@ -1325,7 +1380,11 @@ print_success() {
   local kc_domain="auth.${ip_dashes}.sslip.io"
 
   echo ""
-  echo -e "${GREEN}${BOLD}─── Setup Complete! ──────────────────────────────────────────────${RESET}"
+  case "${SETUP_STATE:-ready}" in
+    ready)   echo -e "${GREEN}${BOLD}─── Setup Complete! ──────────────────────────────────────────────${RESET}" ;;
+    started) echo -e "${BOLD}─── VM created; it is still installing EDDI ──────────────────────${RESET}" ;;
+    *)       echo -e "${YELLOW}${BOLD}─── VM created, but EDDI does not answer yet ─────────────────────${RESET}" ;;
+  esac
   echo ""
   echo -e "  ${BOLD}VM Name${RESET}      ${VM_NAME}"
   echo -e "  ${BOLD}External IP${RESET}  ${CYAN}${EXTERNAL_IP}${RESET}"
@@ -1507,6 +1566,9 @@ cmd_create() {
   create_vm
   wait_for_eddi
   print_success
+  if [[ "$SETUP_STATE" == "unready" ]]; then
+    fail "EDDI did not answer from here in time. The VM exists: follow the install with '$(basename "$0") logs ${VM_NAME}' and check it with '$(basename "$0") status ${VM_NAME}'. Do not run create again for it."
+  fi
 }
 
 # ── Command: delete ───────────────────────────────────────────────────────────

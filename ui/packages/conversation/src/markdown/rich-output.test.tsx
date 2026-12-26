@@ -10,6 +10,7 @@ const renderMermaid = vi.hoisted(() => vi.fn<(source: string, dark: boolean) => 
 vi.mock("./rich-mermaid", () => ({ renderMermaid }));
 
 import { codeLanguage, MarkdownContent } from "./Markdown";
+import { DiagramRefusedError } from "./mermaid-guard";
 
 afterEach(() => {
   renderMermaid.mockReset();
@@ -56,6 +57,20 @@ describe("mermaid", () => {
     await waitFor(() => expect(renderMermaid).toHaveBeenCalled());
     expect(screen.queryByTestId("mermaid-diagram")).toBeNull();
     expect(screen.getByText(/graph TD/)).toBeInTheDocument();
+  });
+
+  it("says why a refused diagram is shown as its source, and nothing for one that does not parse", async () => {
+    renderMermaid.mockRejectedValue(new DiagramRefusedError("a picture node"));
+    const refused = render(<MarkdownContent enableCodeHighlight={false}>{diagram}</MarkdownContent>);
+    expect(await screen.findByTestId("mermaid-diagram-refused")).toHaveTextContent(/shown as its source/);
+    expect(screen.getByText(/graph TD/)).toBeInTheDocument();
+    refused.unmount();
+
+    renderMermaid.mockReset().mockRejectedValue(new Error("Parse error"));
+    render(<MarkdownContent enableCodeHighlight={false}>{diagram}</MarkdownContent>);
+    await waitFor(() => expect(renderMermaid).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId("mermaid-diagram-refused")).toBeNull();
   });
 
   it("is never asked for an ordinary code block", async () => {

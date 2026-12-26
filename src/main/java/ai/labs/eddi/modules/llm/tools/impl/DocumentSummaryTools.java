@@ -76,7 +76,8 @@ public class DocumentSummaryTools {
      */
     public static final String KEY_SUMMARIES_PREFIX = "documents:summaries:";
 
-    private static final Pattern UNIT = Pattern.compile("u[0-9]+(?:\\.[0-9]+)*");
+    // Possessive, so a long run of parts is matched in a loop, not by recursion.
+    private static final Pattern UNIT = Pattern.compile("u[0-9]++(?:\\.[0-9]++)*+");
 
     /**
      * The most characters of a partial summary one answer carries, as much as one

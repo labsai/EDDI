@@ -125,4 +125,92 @@ describe("ModelPricesPage", () => {
     expect(screen.getByTestId("model-prices-floor")).toBeInTheDocument();
     expect(screen.getByTestId("model-prices-empty")).toBeInTheDocument();
   });
+
+  describe("importing a file", () => {
+    const importFile = (content: unknown) =>
+      fireEvent.change(screen.getByTestId("model-prices-import-file"), {
+        target: { files: [new File([JSON.stringify(content)], "prices.json", { type: "application/json" })] },
+      });
+    const entry = { provider: "mistral", model: "m", inputPricePer1M: 1 };
+
+    beforeEach(async () => {
+      resetModelPriceMock({ unpricedPolicy: "REFUSE" });
+      renderPage("/manage/model-prices", <ModelPricesPage />);
+      await screen.findByTestId("model-prices-page");
+    });
+
+    it("keeps the policy when the file holds only prices", async () => {
+      importFile({ entries: [entry] });
+      await waitFor(() => expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull();
+    });
+
+    it("shows a looser policy before it is saved, and puts the old one back in one click", async () => {
+      importFile({ unpricedPolicy: "ALLOW", entries: [entry] });
+      const notice = await screen.findByTestId("model-prices-policy-loosened");
+      expect(notice).toHaveTextContent(/REFUSE.*ALLOW/);
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("ALLOW");
+      fireEvent.click(screen.getByTestId("model-prices-policy-keep"));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull();
+      expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
+    });
+
+    it("measures the file against the policy in force when it has been read", async () => {
+      fireEvent.change(screen.getByTestId("model-prices-policy-select"), { target: { value: "ALLOW" } });
+      let finishReading: (text: string) => void = () => {};
+      const slow = new File([], "prices.json");
+      slow.text = () => new Promise((resolve) => (finishReading = resolve));
+      fireEvent.change(screen.getByTestId("model-prices-import-file"), { target: { files: [slow] } });
+      fireEvent.change(screen.getByTestId("model-prices-policy-select"), { target: { value: "REFUSE" } });
+      finishReading(JSON.stringify({ unpricedPolicy: "ALLOW", entries: [entry] }));
+      expect(await screen.findByTestId("model-prices-policy-loosened")).toHaveTextContent(/REFUSE.*ALLOW/);
+    });
+
+    describe("while a save is running", () => {
+      let answer = () => {};
+      const saveSlowly = () => {
+        const wait = new Promise<void>((resolve) => (answer = resolve));
+        server.use(
+          http.put("*/administration/model-prices", async ({ request }) => {
+            const body = (await request.json()) as object;
+            await wait;
+            return HttpResponse.json({ ...body, revision: 2 });
+          }),
+        );
+        fireEvent.click(screen.getByTestId("model-prices-save"));
+      };
+
+      it("drops the warning once the policy is saved, and keeps the entry edited meanwhile", async () => {
+        importFile({ unpricedPolicy: "ALLOW", entries: [entry, { ...entry, model: "n" }] });
+        await screen.findByTestId("model-prices-policy-loosened");
+        saveSlowly();
+        fireEvent.click(screen.getAllByTestId("model-prices-delete")[0]!);
+        answer();
+        await waitFor(() => expect(screen.queryByTestId("model-prices-policy-loosened")).toBeNull());
+        expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1);
+        expect(screen.getByTestId("model-prices-dirty")).toBeInTheDocument();
+      });
+
+      it("keeps the warning for a policy imported meanwhile, which is not saved yet", async () => {
+        importFile({ entries: [entry] });
+        await waitFor(() => expect(screen.getAllByTestId("model-prices-row")).toHaveLength(1));
+        saveSlowly();
+        importFile({ unpricedPolicy: "ALLOW", entries: [entry] });
+        await screen.findByTestId("model-prices-policy-loosened");
+        answer();
+        await waitFor(() => expect(screen.getByTestId("model-prices-save")).toBeEnabled());
+        expect(screen.getByTestId("model-prices-policy-loosened")).toHaveTextContent(/REFUSE.*ALLOW/);
+      });
+    });
+
+    it("changes nothing when the file names an unknown policy", async () => {
+      importFile({ unpricedPolicy: "FOO", entries: [entry] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByTestId("model-prices-policy-select")).toHaveValue("REFUSE");
+      expect(screen.getAllByTestId("model-prices-row")).toHaveLength(2);
+      expect(screen.queryByTestId("model-prices-dirty")).toBeNull();
+    });
+  });
 });

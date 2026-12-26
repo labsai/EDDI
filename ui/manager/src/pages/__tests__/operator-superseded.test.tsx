@@ -122,7 +122,7 @@ describe("OperatorPage — superseded operator banner", () => {
   /**
    * Whether the replaced agent is retired is the page's call, made from the trust
    * checks: a verified operator is retired as always; one that failed them is
-   * left exactly as it is, because the id came from an editor-writable variable
+   * left exactly as it is, because the id may name an agent nobody set up as an operator
    * and the replacement must not become the way to delete somebody's agent.
    */
   it("asks the activation to retire a verified predecessor", async () => {

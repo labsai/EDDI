@@ -72,6 +72,10 @@ public final class SlackHitlEditModal {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Why the card of a call with a masked value offers no edit. */
+    private static final String REDACTED_CALL_HINT = "This call holds a redacted value, so it can be approved or rejected here and edited in "
+            + "the Manager's approval inbox.";
+
     private SlackHitlEditModal() {
     }
 
@@ -104,6 +108,11 @@ public final class SlackHitlEditModal {
                 // appears for a modal that would not open
                 String raw = shownArguments(calls.get(0));
                 String shown = pretty(raw);
+                // a masked value would be sent with whatever is changed beside it, so such a
+                // call is edited where the whole of it can be judged
+                if (raw != null && raw.contains(SecretRedactionFilter.REDACTED) && !raw.equals(calls.get(0).getArgumentsRaw())) {
+                    return new CardEdits(false, true, REDACTED_CALL_HINT);
+                }
                 // arguments that are not a JSON object (a model's malformed call) would open
                 // a modal whose every submission the merge refuses
                 if (shown != null && shown.length() <= SLACK_INPUT_MAX && isJsonObjectOrBlank(raw)) {
@@ -128,12 +137,9 @@ public final class SlackHitlEditModal {
         return new CardEdits(true, true, null);
     }
 
-    /**
-     * The arguments a modal shows: the redacted arguments, re-redacted through the
-     * current filter.
-     */
+    /** The arguments a modal shows: what the card itself lists. */
     static String shownArguments(PendingToolCallBatch.PendingToolCall call) {
-        return call != null ? SecretRedactionFilter.redact(call.getArgumentsRedacted()) : null;
+        return HitlToolCallPreview.shownArguments(call);
     }
 
     // === private_metadata ===

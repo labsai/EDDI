@@ -1428,6 +1428,9 @@ public final class SecretRedactionFilter {
                     i += 2;
                 } else if (c == '"') {
                     return i + 1;
+                } else if (c == '\r' || c == '\n') {
+                    // A header value has no line break: an unclosed quote ends with its line.
+                    return i;
                 } else {
                     i++;
                 }
@@ -1446,6 +1449,11 @@ public final class SecretRedactionFilter {
                 boolean pair = text.charAt(i) == '\\' && i + 1 < length;
                 char raw = pair ? text.charAt(i + 1) : text.charAt(i);
                 int step = pair ? 2 : 1;
+                if (!pair && raw == '"') {
+                    // Inside a JSON string every quote is escaped, so a bare one ends the
+                    // string that carries the header. What follows is another field.
+                    return i;
+                }
                 if (rawEscaped) {
                     rawEscaped = false;
                 } else if (pair && raw == '\\') {

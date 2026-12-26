@@ -17,6 +17,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -53,9 +54,15 @@ public class RestModelPriceCatalog implements IRestModelPriceCatalog {
     }
 
     @Override
-    public Response replaceCatalog(String ifMatch, ModelPriceCatalog catalog) {
+    public Response replaceCatalog(String ifMatch, ModelPriceCatalogUpdate catalog) {
         if (catalog == null) {
             return error(ModelPriceCatalogException.INVALID, Map.of("error", "A catalog document is required."));
+        }
+        List<String> missing = catalog.missingFields();
+        if (!missing.isEmpty()) {
+            return error(ModelPriceCatalogException.INVALID, Map.of("error", "A PUT replaces the whole price catalog, so every field is "
+                    + "required; missing: " + String.join(", ", missing) + ". To keep a value, send the one "
+                    + "GET /administration/model-prices returns.", "violations", missing.stream().map(field -> field + " is missing").toList()));
         }
         long expected = catalog.revision();
         if (ifMatch != null && !ifMatch.isBlank()) {
@@ -66,7 +73,7 @@ public class RestModelPriceCatalog implements IRestModelPriceCatalog {
             }
         }
         try {
-            ModelPriceCatalog stored = service.replace(expected, catalog, user());
+            ModelPriceCatalog stored = service.replace(expected, catalog.toCatalog(), user());
             return Response.ok(stored, MediaType.APPLICATION_JSON_TYPE).tag(String.valueOf(stored.revision())).build();
         } catch (ModelPriceCatalogException e) {
             Map<String, Object> body = new LinkedHashMap<>();

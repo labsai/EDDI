@@ -13,13 +13,20 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.NamespaceResolver;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 
+import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +35,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -244,7 +253,7 @@ class ToolArgumentBodyEscaperTest {
     @Test
     void aGuardExistsOnlyWhereThereIsSomethingToGuard() {
         assertNull(ToolArgumentBodyEscaper.guard(call("{requestBody}", "application/json"), Set.of("requestBody"), Map.of()));
-        assertNull(ToolArgumentBodyEscaper.guard(call("a={a}", "application/x-www-form-urlencoded"), Set.of("a"), Map.of()));
+        assertNull(ToolArgumentBodyEscaper.guard(call("a={a}", "text/plain"), Set.of("a"), Map.of()));
         assertNull(ToolArgumentBodyEscaper.guard(call("{\"a\":\"{a}\"}", "application/json"), Set.of(), Map.of()));
         ApiCall optedOut = call("{\"a\":\"{a}\"}", "application/json");
         optedOut.setEscapeToolArguments(false);
@@ -514,13 +523,15 @@ class ToolArgumentBodyEscaperTest {
         return data;
     }
 
+    /** On the engine agents run on, which is stricter than a plain Qute one. */
     private static ToolArgumentBodyEscaper.Renderer jsonRender() {
-        Engine engine = Engine.builder().addDefaults()
+        Engine source = Engine.builder().addDefaults()
                 .addNamespaceResolver(NamespaceResolver.builder("json")
                         .resolve(ctx -> ctx.evaluate(ctx.getParams().getFirst())
                                 .thenApply(v -> "deserialize".equals(ctx.getName()) ? fromJson(v) : toJson(v)))
                         .build())
                 .build();
+        Engine engine = RuntimeTemplateEngineFactory.build(source, RuntimeTemplateEngineFactory.Settings.defaults());
         return (template, data) -> engine.parse(template).data(data).render();
     }
 
@@ -824,5 +835,431 @@ class ToolArgumentBodyEscaperTest {
             used.add(m.group(1));
         }
         assertEquals(new TreeSet<>(ToolArgumentBodyEscaper.REFUSAL_REASONS), used);
+    }
+
+    // ------------------------------------------------ form, XML, nested JSON
+
+    private static String rendered(String contentType, String body, String name, Object value) throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, contentType), Set.of(name), Map.of());
+        var data = new HashMap<String, Object>(Map.of(name, value));
+        if (guard == null || !guard.guardsBody()) {
+            return RENDER.render(body, data);
+        }
+        guard.validate(data);
+        return guard.renderBody(data, jsonRender());
+    }
+
+    /** The pairs a form receiver reads, in order. */
+    private static List<Map.Entry<String, String>> formPairs(String body) {
+        var pairs = new ArrayList<Map.Entry<String, String>>();
+        for (String pair : body.split("&")) {
+            String[] parts = pair.split("=", 2);
+            pairs.add(Map.entry(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
+                    URLDecoder.decode(parts.length > 1 ? parts[1] : "", StandardCharsets.UTF_8)));
+        }
+        return pairs;
+    }
+
+    private static Element xml(String body) throws Exception {
+        return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(new InputSource(new StringReader(body))).getDocumentElement();
+    }
+
+    private static final String FORM_TYPE = "application/x-www-form-urlencoded; charset=utf-8";
+    private static final String FORM_BODY = "q={q}&role=user";
+    private static final String XML_TEXT = "<r><q>{q}</q><role>user</role></r>";
+    private static final String XML_ATTRIBUTE = "<r q=\"{q}\" role=\"user\"/>";
+    private static final String NESTED_JSON = "{\"payload\":\"{\\\"q\\\":\\\"{q}\\\",\\\"role\\\":\\\"user\\\"}\"}";
+
+    @Test
+    void formArgumentCannotAddAPair() throws Exception {
+        String value = "a&role=admin";
+        assertEquals(List.of(Map.entry("q", value), Map.entry("role", "user")), formPairs(rendered(FORM_TYPE, FORM_BODY, "q", value)));
+    }
+
+    @Test
+    void xmlArgumentCannotAddAnElementOrAttribute() throws Exception {
+        String element = "</q><role>admin</role><q>";
+        var text = xml(rendered("application/xml", XML_TEXT, "q", element));
+        assertEquals(2, text.getChildNodes().getLength());
+        assertEquals(element, text.getFirstChild().getTextContent());
+
+        String attribute = "\" role=\"admin\" z=\"";
+        var attributes = xml(rendered("application/soap+xml", XML_ATTRIBUTE, "q", attribute));
+        assertEquals(2, attributes.getAttributes().getLength());
+        assertEquals(attribute, attributes.getAttribute("q"));
+        assertEquals("user", attributes.getAttribute("role"));
+    }
+
+    @Test
+    void ordinaryTextArrivesIntactInFormAndXml() throws Exception {
+        for (String value : List.of("Tom & Jerry", "50% off", "a+b = c", "O'Neil said \"hi\"", "1 < 2 > 0", "line one\nline two\ttab\r\nend",
+                "Grüße 日本 😀", "${vars:x} {y}", "https://a.example/?b=c&d=e#f", "")) {
+            assertEquals(List.of(Map.entry("q", value), Map.entry("role", "user")), formPairs(rendered(FORM_TYPE, FORM_BODY, "q", value)));
+            assertEquals(value, xml(rendered("text/xml", XML_TEXT, "q", value)).getFirstChild().getTextContent());
+            assertEquals(value, xml(rendered("application/xml", XML_ATTRIBUTE, "q", value)).getAttribute("q"));
+        }
+    }
+
+    @Test
+    void anArgumentNeverWritesAReferenceIntoAFormOrXmlBody() throws Exception {
+        assertFalse(rendered(FORM_TYPE, FORM_BODY, "q", "${vault:k}").contains("${"));
+        assertFalse(rendered("application/xml", "<r>${q}</r>", "q", "{vault:k}").contains("{vault:"));
+    }
+
+    @Test
+    void plainArgumentUnchangedInFormBody() throws Exception {
+        assertEquals("q=lunch-2026_a.b~c&role=user", rendered(FORM_TYPE, FORM_BODY, "q", "lunch-2026_a.b~c"));
+        assertEquals("q=5&role=user", rendered(FORM_TYPE, FORM_BODY, "q", 5));
+        assertEquals("a&b=c", rendered(FORM_TYPE, "{q}", "q", "a&b=c"), "a whole-body variable is the model's own document");
+    }
+
+    @Test
+    void nestedValuesInAFormAreEncodedToo() throws Exception {
+        String body = "{#for t in q}t={t}&{/for}role=user";
+        assertEquals("t=a%26role%3Dadmin&t=b&role=user", rendered(FORM_TYPE, body, "q", List.of("a&role=admin", "b")));
+
+        String json = formPairs(rendered(FORM_TYPE, "payload={json:serialize(q)}&role=user", "q", Map.of("k", "a \"b\" & c"))).get(0).getValue();
+        assertEquals("a \"b\" & c", JSON.readTree(json).get("k").asText());
+    }
+
+    @Test
+    void xmlRefusesWhatItCannotCarry() {
+        var refused = assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/xml", XML_TEXT, "q", "a" + (char) 1));
+        assertTrue(refused.getMessage().contains("'q'"), refused.getMessage());
+    }
+
+    @Test
+    void jsonInsideAStringKeepsItsStructure() throws Exception {
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/json", NESTED_JSON, "q", "a\",\"role\":\"admin\",\"z\":\""));
+        String bare = "{\"payload\":\"{\\\"n\\\":{q},\\\"role\\\":\\\"user\\\"}\"}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("application/json", bare, "q", "5,\"role\":\"admin\""));
+
+        for (String value : List.of("lunch", "Tom & Jerry", "50% off", "a: b, c")) {
+            var inner = JSON.readTree(JSON.readTree(rendered("application/json", NESTED_JSON, "q", value)).get("payload").asText());
+            assertEquals(value, inner.get("q").asText());
+            assertEquals("user", inner.get("role").asText());
+        }
+        assertEquals(5, JSON.readTree(JSON.readTree(rendered("application/json", bare, "q", "5")).get("payload").asText()).get("n").asInt());
+        // An argument that is itself the document stays the model's own.
+        assertEquals("{\"a\":[1]}", JSON.readTree(rendered("application/json", "{\"p\":\"{q}\"}", "q", "{\"a\":[1]}")).get("p").asText());
+    }
+
+    @Test
+    void multipartArgumentCannotEndItsPart() throws Exception {
+        String type = "multipart/form-data; boundary=XyZ";
+        String body = "--XyZ\r\nContent-Disposition: form-data; name=\"{n}\"\r\n\r\n{q}\r\n--XyZ--\r\n";
+        assertTrue(rendered(type, body.replace("{n}", "a"), "q", "two\nlines & \"quotes\"").contains("two\nlines & \"quotes\""));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(type, body.replace("{n}", "a"), "q", "x\r\n--XyZ\r\nContent-Disposition: form-data; name=\"role\"\r\n\r\nadmin"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> rendered(type, body.replace("{q}", "v"), "n", "a\r\nX: y"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered("multipart/form-data", body.replace("{n}", "a"), "q", "two\nlines"));
+    }
+
+    @Test
+    void optOutSendsRaw() {
+        for (String type : List.of(FORM_TYPE, "application/xml", "application/json")) {
+            var call = call(FORM_BODY, type);
+            call.setEscapeToolArguments(false);
+            assertNull(ToolArgumentBodyEscaper.guard(call, Set.of("q"), Map.of()));
+        }
+    }
+
+    @Test
+    void theContentTypeHeaderDecidesTheKind() {
+        var call = call(FORM_BODY, null);
+        call.getRequest().getHeaders().put("Content-Type", "application/x-www-form-urlencoded");
+        assertEquals(ToolArgumentBodyEscaper.BodyKind.FORM, ToolArgumentBodyEscaper.bodyKind(call.getRequest()));
+        assertEquals(ToolArgumentBodyEscaper.BodyKind.OTHER, ToolArgumentBodyEscaper.bodyKind(call(FORM_BODY, "text/plain").getRequest()));
+    }
+
+    @Test
+    void itemsOfAForEachAreEncodedInAFormToo() throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call("t={item}&role=user", FORM_TYPE), Set.of("items"), Map.of())
+                .forIteration("items", "item");
+        assertEquals("t=a%26role%3Dadmin&role=user",
+                guard.renderBody(new HashMap<>(Map.of("items", List.of("a&role=admin"), "item", "a&role=admin")), RENDER));
+    }
+
+    private static final String MULTIPART = "multipart/form-data; boundary=XyZ";
+
+    private static String part(String header, String content) {
+        return "--XyZ\r\nContent-Disposition: form-data; " + header + "\r\n\r\n" + content + "\r\n--XyZ--\r\n";
+    }
+
+    /** {@code content} is a file's text; its name stands in the header. */
+    private static void assertPlacesOfAFile(String body, Function<Map<String, Object>, Object> argument) throws Exception {
+        String sent = rendered(MULTIPART, body, "file", argument.apply(Map.of("name", "a.txt", "content", "one\ntwo \"x\"")));
+        assertTrue(sent.contains("filename=\"a.txt\"") && sent.contains("\r\n\r\none\ntwo \"x\""), sent);
+        for (String name : List.of("a\"; filename=\"b", "a\r\nX-Role: admin")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                    () -> rendered(MULTIPART, body, "file", argument.apply(Map.of("name", name, "content", "x"))), body);
+        }
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(MULTIPART, body, "file", argument.apply(Map.of("name", "a", "content", "x\r\n--XyZ\r\n"))), body);
+    }
+
+    @Test
+    void onlyWhatAPartHeaderPrintsIsHeldToTheHeaderRule() throws Exception {
+        for (String body : List.of(part("filename=\"{file.name}\"", "{file.content}"),
+                part("filename=\"{data:file.name}\"", "{file.content}"),
+                part("filename=\"{file.name ?: 'x'}\"", "{file.content}"),
+                part("name=\"f\"{#if file.name}; filename=\"{file.name}\"{/if}", "{file.content}"),
+                "{#let f=file}" + part("filename=\"{f.name}\"", "{f.content}") + "{/let}",
+                "{#let n=file.name c=file.content}" + part("filename=\"{n}\"", "{c}") + "{/let}",
+                "{#with file}" + part("filename=\"{name}\"", "{content}") + "{/with}",
+                "{#if file}" + part("filename=\"{file.name}\"", "{file.content}") + "{/if}")) {
+            assertPlacesOfAFile(body, file -> file);
+        }
+        String loop = part("filename=\"{f.name}\"", "{f.content}").replace("--XyZ--\r\n", "");
+        assertPlacesOfAFile("{#for f in file}" + loop + "{/for}--XyZ--", List::of);
+        assertPlacesOfAFile("{#for f in file}\r\n" + loop + "{/for}--XyZ--", List::of);
+        assertPlacesOfAFile("{#each file}" + loop.replace("{f.", "{it.") + "{/each}--XyZ--", List::of);
+        assertPlacesOfAFile("{#for f in file.items}" + loop + "{/for}--XyZ--", file -> Map.of("items", List.of(file)));
+        assertPlacesOfAFile(loop.replace("{f.", "{file[0].") + "--XyZ--", List::of);
+    }
+
+    @Test
+    void aHeaderReadThatCannotBeFollowedHoldsTheWholeArgument() {
+        Object file = Map.of("name", "a", "content", "one\ntwo");
+        for (String header : List.of("filename=\"{file.get('name')}\"", "{#for e in file}{e.key}={e.value}{/for}",
+                "{#for v in file.values}{v}{/for}", "filename=\"{str:concat(file.name, 'x')}\"", "{#let v=file.values}{#for x in v}{x}{/for}{/let}",
+                "{#for k in data:keys}{k}{/for}")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                    () -> rendered(MULTIPART, part(header, "{file.content}"), "file", file), header);
+        }
+        // The empty line stands in one branch only: what follows may still be a header.
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(MULTIPART, "--XyZ\r\nA: b\r\n{#if x??}\r\nx{#else}C: {file.content}{/if}", "file", file));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(MULTIPART, part("name=\"{json:serialize(file)}\"", "x"), "file", file));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> rendered(MULTIPART, "{#let f=file}" + part("name=\"{json:serialize(f)}\"", "x") + "{/let}", "file", Map.of("a", "b")));
+    }
+
+    @Test
+    void aSerializedLocalVariableIsNotTheArgumentOfTheSameName() throws Exception {
+        for (String body : List.of("v={#let q='fixed'}{json:serialize(q)}{/let}", "v={#let o=q}{#let q='fixed'}{json:serialize(q)}{/let}{/let}")) {
+            assertEquals("\"fixed\"", formPairs(rendered(FORM_TYPE, body, "q", "changed")).getFirst().getValue(), body);
+        }
+        assertEquals("\"changed\"",
+                formPairs(rendered(FORM_TYPE, "v={#let q='fixed'}{json:serialize(data:q)}{/let}", "q", "changed")).getFirst().getValue());
+        assertEquals("{json:serialize(q)}", rendered(FORM_TYPE, "{|{json:serialize(q)}|}{#if q}{/if}", "q", "x"));
+        assertEquals("after \"a\"", formPairs(rendered(FORM_TYPE, "v=after {#let q='x'}{/let}{json:serialize(q)}", "q", "a")).getFirst().getValue());
+    }
+
+    @Test
+    void anObjectsOwnPropertyWinsInsideWith() throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call("v={#with own}{json:serialize(q)}{/with}", FORM_TYPE), Set.of("q"), Map.of());
+        assertEquals("v=\"fixed\"",
+                guard.renderBody(new HashMap<>(Map.of("q", "a\"b", "own", Map.of("q", "fixed"))), jsonRender()));
+        assertEquals("\"a\\\"b\"",
+                formPairs(guard.renderBody(new HashMap<>(Map.of("q", "a\"b", "own", Map.of("z", 1))), jsonRender())).getFirst().getValue());
+    }
+
+    @Test
+    void anArgumentSerializedByAnotherNameIsEscapedOnceAndWhole() throws Exception {
+        String hostile = "a\",\"admin\":\"1&b=2";
+        for (String open : List.of("{#let v=q}|v|{/let}", "{#for v in q}|v|{/for}", "{#each q}|it|{/each}", "{#with q}|k|{/with}",
+                "{#let q=q}|q|{/let}", "|q.k|", "|q[0]|", "|data:q.k|", "{#for e in q}|e.value|{/for}")) {
+            String[] parts = open.split("\\|");
+            boolean list = open.contains("#for v") || open.contains("#each") || open.contains("[0]");
+            boolean map = open.contains("k|") || open.contains("e.value");
+            Object value = list ? List.of(hostile) : map ? Map.of("k", hostile) : hostile;
+            String read = "{json:serialize(" + parts[1] + ")}";
+            String inner = parts[0] + "{" + '"' + "x" + '"' + ":" + read + "}" + (parts.length > 2 ? parts[2] : "");
+
+            var pairs = formPairs(rendered(FORM_TYPE, "p=" + inner + "&role=user", "q", value));
+            assertEquals(2, pairs.size(), open);
+            assertEquals(JSON.readTree(toJson(Map.of("x", hostile))), JSON.readTree(pairs.getFirst().getValue()), open);
+
+            var root = xml(rendered("application/xml", "<r>" + inner + "</r>", "q", value));
+            assertEquals(JSON.readTree(toJson(Map.of("x", hostile))), JSON.readTree(root.getTextContent()), open);
+        }
+        assertEquals("{\"k\":[\"a \\\"b\\\"\",5]}", formPairs(rendered(FORM_TYPE, "p={#let v=q}{json:serialize(v)}{/let}", "q",
+                Map.of("k", List.of("a \"b\"", 5)))).getFirst().getValue());
+    }
+
+    private static final String FILE_PART = "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{file.name}\"\r\n\r\n{file.content}\r\n";
+    private static final String TEXT_PART = "--XyZ\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\ntext";
+
+    /**
+     * Sends {@code body} with a file whose name and content are given, beside
+     * {@code other} data.
+     */
+    private static String withFile(String body, String name, String content, Map<String, Object> other) throws Exception {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, MULTIPART), Set.of("file"), Map.of());
+        Map<String, Object> file = Map.of("name", name, "content", content);
+        var data = new HashMap<>(other);
+        data.put("file", Map.of("name", name, "content", content, "items", List.of(file, file)));
+        return guard.renderBody(data, jsonRender());
+    }
+
+    @Test
+    void everyAlternativeOfASectionStartsWhereTheSectionDoes() throws Exception {
+        for (String body : List.of("{#if other??}" + TEXT_PART + "{#else}" + FILE_PART + "{/if}",
+                "{#if other??}" + TEXT_PART + "{#else if third??}" + TEXT_PART + "{#else}" + FILE_PART + "{/if}",
+                "{#if other??}" + TEXT_PART + "{#else if file.name}" + FILE_PART + "{/if}",
+                "{#when kind}{#is 'a'}" + TEXT_PART + "{#is 'b'}" + FILE_PART + "{/when}",
+                "{#when kind}\r\n{#is 'a'}" + TEXT_PART + "{#else}" + FILE_PART + "{/when}",
+                "{#for x in none.orEmpty}" + TEXT_PART + "{#else}" + FILE_PART + "{/for}",
+                "{#if other??}" + TEXT_PART + "\r\n{/if}" + FILE_PART,
+                "{#if other??}{#if third??}" + TEXT_PART + "{/if}{#else}" + FILE_PART + "{/if}",
+                "{#for f in file.items}" + FILE_PART.replace("{file.", "{f.") + "{/for}",
+                "{#if other??}text\r\n{/if}{missing}" + FILE_PART)) {
+            Map<String, Object> other = Map.of("kind", "b");
+            String sent = withFile(body, "a.txt", "one\r\ntwo \"x\"", other);
+            assertTrue(sent.contains("filename=\"a.txt\"\r\n\r\none\r\ntwo \"x\""), body + "\n" + sent);
+            for (String name : List.of("a\"\r\nX-Role: \"admin", "a\"; x=\"")) {
+                assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(body, name, "x", other), body);
+            }
+        }
+    }
+
+    @Test
+    void afterASectionTheStricterEndCounts() throws Exception {
+        String header = "--XyZ\r\nContent-Disposition: form-data; name=\"f\"";
+        for (String open : List.of("{#if other??}" + header + "{#else}text{/if}", "{#if other??}text{#else}" + header + "{/if}",
+                header + "\r\n{#if other??}\r\n{/if}X-Name: ", header + "{#if other??}\r\n\r\n{#else if third??}\r\n\r\n{/if}",
+                "{#if third??}text{#else if other??}" + header + "{/if}", "{#when kind}{#is 'a'}" + header + "{#else}text{/when}",
+                "{#for x in none.orEmpty}" + header + "{/for}", "{#for x in none.orEmpty}text{#else}" + header + "{/for}")) {
+            assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                    () -> withFile(open + "{file.name}\r\n\r\nx", "a\r\nX-Role: admin", "x", Map.of("kind", "b")), open);
+            assertTrue(withFile(open + "{file.name}\r\n\r\n{file.content}", "a.txt", "one\r\ntwo", Map.of("kind", "b")).contains("one\r\ntwo"),
+                    open);
+        }
+        // Every alternative ends its headers: what follows is content.
+        assertTrue(
+                withFile(header + "{#if other??}\r\n\r\na{#else}\r\n\r\nb{/if}{file.content}", "a", "one\r\ntwo", Map.of()).contains("one\r\ntwo"));
+        assertTrue(withFile(header + "\r\n\r\n{file.name} -- {file.content}", "a", "one\r\ntwo", Map.of()).contains("a -- one\r\ntwo"));
+        // An empty first value leaves the dashes at the start of the line.
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class,
+                () -> withFile(header + "\r\n\r\n{file.name}--{file.content}", "", "XyZ\r\nX-Role: admin", Map.of()));
+    }
+
+    private static void assertRefused(String type, String body, Map<String, Object> arguments) {
+        var guard = ToolArgumentBodyEscaper.guard(call(body, type), arguments.keySet(), Map.of());
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> guard.renderBody(new HashMap<>(arguments), jsonRender()),
+                body + arguments);
+    }
+
+    private static void assertSent(String expected, String type, String body, Map<String, Object> arguments, Map<String, Object> other)
+            throws Exception {
+        var data = new HashMap<>(other);
+        data.putAll(arguments);
+        assertEquals(expected, ToolArgumentBodyEscaper.guard(call(body, type), arguments.keySet(), Map.of()).renderBody(data, jsonRender()));
+    }
+
+    @Test
+    void ordinaryDashesInContentAreSentAsTheyAre() throws Exception {
+        String markdown = "---\ntitle: \"x\"\n---\n\n-- a\n--- | ---\n--";
+        String pem = "-----BEGIN CERTIFICATE-----\r\nMIIB\r\n-----END CERTIFICATE-----\r\n";
+        for (String boundary : List.of("XyZ", "----WebKitFormBoundary7MA4", "-----")) {
+            String type = "multipart/form-data; boundary=" + boundary;
+            String upload = ("--XyZ\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n{note}\r\n" + FILE_PART.replace("file.name", "name")
+                    .replace("file.content", "content") + "--XyZ--\r\n").replace("XyZ", boundary);
+            for (String content : boundary.equals("-----") ? List.of(markdown) : List.of(markdown, pem, "-", "--", "")) {
+                assertSent(upload.replace("{note}", content).replace("{name}", "a.txt").replace("{content}", content), type, upload,
+                        Map.of("note", content, "name", "a.txt", "content", content), Map.of());
+            }
+        }
+        for (String before : List.of("--note\r\n", "---\r\n", "-----BEGIN X-----\r\n", "{|--note|}\r\n")) {
+            String body = part("name=\"f\"", before + "{q}\r\n--\r\n{q}");
+            assertSent(body.replace("{q}", markdown).replace("{|", "").replace("|}", ""), MULTIPART, body, Map.of("q", markdown), Map.of());
+        }
+    }
+
+    @Test
+    void aValueTakesNoPartInADelimiter() throws Exception {
+        String header = "XyZ\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nx";
+        for (String value : List.of("-", "a\r\n-", "a-")) {
+            assertRefused(MULTIPART, part("name=\"a\"", "{q}-" + header), Map.of("q", value));
+        }
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}" + header), Map.of("q", "a\n--"));
+        assertRefused(MULTIPART, part("name=\"a\"", "--{q}"), Map.of("q", "XyZ"));
+        assertRefused(MULTIPART, part("name=\"a\"", "--X{q}Z"), Map.of("q", "y"));
+        assertRefused(MULTIPART, part("name=\"a\"", "-{q}-XyZ"), Map.of("q", ""));
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}{r}"), Map.of("q", "--Xy", "r", "Z\r\nX-Role: admin"));
+        assertRefused(MULTIPART, part("name=\"a\"", "{#for v in q}{v}{/for}"), Map.of("q", List.of("--", "XyZ")));
+        assertRefused(MULTIPART, part("name=\"a\"", "{q}"), Map.of("q", "a\uFDD0b"));
+        // The delimiter is the template's; the value before it only ends the line.
+        for (String value : List.of("", "a\r\n", "a")) {
+            String body = "--XyZ\r\n\r\n{q}--XyZ\r\nX-Name: {n}\r\n\r\nx";
+            assertRefused(MULTIPART, body, Map.of("q", value, "n", "a\r\nX-Role: admin"));
+            assertSent(body.replace("{q}", value).replace("{n}", "b"), MULTIPART, body, Map.of("q", value, "n", "b"), Map.of());
+        }
+    }
+
+    @Test
+    void longRunsOfDashesAreJudgedInBoundedTime() {
+        String type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4";
+        String dashes = "-".repeat(400_000);
+        String own = "------WebKitFormBoundary7MA4\r\n".repeat(10_000);
+        String body = "{q}\r\n{own}";
+        assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> assertSent(dashes + "\r\n" + own, type, body, Map.of("q", dashes), Map.of("own", own)));
+    }
+
+    @Test
+    void aDelimiterFromTheAgentsOwnDataIsKept() throws Exception {
+        for (String delimiter : List.of("--{own.b}", "{own.d}")) {
+            String body = delimiter + "\r\nX-Name: a\r\n\r\n{q}\r\n" + delimiter + "--";
+            assertSent("--XyZ\r\nX-Name: a\r\n\r\none\ntwo\r\n--XyZ--", MULTIPART, body, Map.of("q", "one\ntwo"),
+                    Map.of("own", Map.of("b", "XyZ", "d", "--XyZ")));
+        }
+        assertRefused(MULTIPART, "--{own.b}\r\nX-Name: {q}\r\n\r\nx", Map.of("q", "a\r\nX-Role: admin"));
+    }
+
+    @Test
+    void withoutTheBoundaryEveryLineOfDashesCounts() throws Exception {
+        for (String type : List.of("multipart/form-data", "multipart/form-data; boundary={own.b}", "multipart/form-data; boundary=\"${vars:b}\"")) {
+            assertRefused(type, "--b\r\nX-Name: {q}\r\n\r\nx", Map.of("q", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n--note {q}", Map.of("q", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n{q}-b\r\nX-Name: {n}", Map.of("q", "-", "n", "a\"b"));
+            assertRefused(type, "--b\r\n\r\n{q}b\r\nX-Name: {n}", Map.of("q", "--", "n", "a\"b"));
+            String body = "--b\r\nX-Name: f\r\n\r\n{q}\r\n--b--";
+            for (String value : List.of("a -- \"b\"", "-5", "a--", "")) {
+                assertSent(body.replace("{q}", value), type, body, Map.of("q", value), Map.of());
+            }
+        }
+        var templated = call("--{own.b}\r\nX-Name: {q}\r\n\r\nx", MULTIPART);
+        templated.getRequest().getHeaders().put("Content-Type", "multipart/form-data; boundary={own.b}");
+        assertEquals("--", ToolArgumentBodyEscaper.partDelimiter(templated.getRequest()));
+    }
+
+    @Test
+    void bodiesWithoutPartsAreNotMarked() throws Exception {
+        assertEquals("<r><!-- a -->--x</r>", rendered("application/xml", "<r><!-- a -->--{q}</r>", "q", "x"));
+        assertEquals("--a=x", rendered(FORM_TYPE, "--a={q}", "q", "x"));
+    }
+
+    @Test
+    void aLaterPassOfALoopCanStartInAHeader() throws Exception {
+        String loop = "{#for f in file.items}; filename=\"{f.name}\"\r\n\r\n{f.content}\r\n--XyZ\r\nContent-Disposition: form-data; name=\"f\"{/for}";
+        assertTrue(withFile(loop, "a.txt", "one\r\ntwo", Map.of()).contains("one\r\ntwo"));
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(loop, "a\"; x=\"", "x", Map.of()));
+
+        String byDashes = "{#for f in file.items}-XyZ\r\nX-Name: {f.name}\r\n\r\nx\r\n-{/for}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(byDashes, "a\"; x=\"", "x", Map.of()));
+
+        String serialized = "{#for f in file.items}\"{json:serialize(f)}\"\r\n--XyZ\r\nX-Name: {/for}";
+        assertThrows(ToolArgumentBodyEscaper.ArgumentRefusedException.class, () -> withFile(serialized, "a", "x", Map.of()));
+    }
+
+    @Test
+    void manyNestedLoopsAreReadInBoundedTime() {
+        var body = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            body.append("{#for a").append(i).append(" in file}-\r\n");
+        }
+        body.append("{file.name}");
+        for (int i = 0; i < 40; i++) {
+            body.append("-{/for}\r");
+        }
+        var read = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new EncodedBodyTemplate(body.toString(), Set.of("file"), "--"));
+        assertEquals(body.toString(), read.template());
     }
 }

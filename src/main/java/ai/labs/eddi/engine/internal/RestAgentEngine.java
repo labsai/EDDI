@@ -38,7 +38,9 @@ import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
@@ -1420,14 +1422,15 @@ public class RestAgentEngine implements IRestAgentEngine {
             callView.put("toolName", call.getToolName());
             callView.put("source", call.getSource());
             // ONLY the redacted, capped value is ever surfaced here — never
-            // call.getArgumentsRaw(). Re-redacted through the CURRENT filter at
+            // call.getArgumentsRaw() itself. Redacted through the CURRENT filter at
             // serve time: argumentsRedacted was computed once, at pause time, so a
             // pause stored before a filter improvement (e.g. the underscored
             // sk-ant fix) would otherwise keep serving its old, leaky redaction.
-            callView.put("arguments", SecretRedactionFilter.redact(call.getArgumentsRedacted()));
+            callView.put("arguments", HitlToolCallPreview.shownArguments(call));
             // A pause written before argsTruncated covered the shown copy is judged again
             // here, so its approver is told the call will not run (as the resume does).
             callView.put("argsTruncated", HitlToolCallPreview.argsTruncated(call));
+            callView.put("argsNotShownReason", HitlToolCallPreview.notShownReason(call));
             callView.put("gateReason", call.getGateReason());
             // A call a mandatory, argument-aware rule gated: why it is asked and whose
             // decision it needs. Server-built text only; absent for every other call.
@@ -1485,10 +1488,10 @@ public class RestAgentEngine implements IRestAgentEngine {
         // the preview was redacted once, at gate time, with the filter of that
         // day. The method stays literal — a fixed verb, never user data.
         view.put("method", preview.getMethod());
-        view.put("uri", SecretRedactionFilter.redact(preview.getUri()));
+        view.put("uri", UriRedactor.redactUri(preview.getUri()));
         view.put("queryParams", redactValues(preview.getQueryParams()));
         view.put("headers", redactValues(preview.getHeaders()));
-        view.put("body", SecretRedactionFilter.redact(preview.getBody()));
+        view.put("body", JsonArgumentRedactor.redactBody(preview.getBody()));
         view.put("bodyTruncated", preview.isBodyTruncated());
         return view;
     }

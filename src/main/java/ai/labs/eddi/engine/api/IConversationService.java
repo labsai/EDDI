@@ -875,6 +875,8 @@ public interface IConversationService {
      * ({@code approval-status?detail=full}), possibly without the pending batch's
      * resume-only fields, which that view strips anyway — see
      * {@code IConversationMemoryStore#loadConversationMemorySnapshotForApprover}.
+     * It holds the raw tool arguments: serve it only through
+     * {@code ConversationMemoryUtilities#sanitizePendingToolCallsForApprover}.
      * Never persist or resume from it.
      *
      * @throws ResourceStoreException

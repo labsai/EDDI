@@ -38,9 +38,9 @@ interface OperatorStatusPanelProps {
   /**
    * Whether the registered agent passed the trust checks (`useOperatorTrust`).
    * When it did not, this panel will not probe, undeploy or delete it:
-   * `platform.operator` is editor-writable, so the id may name an agent nobody
-   * provisioned as an operator, and acting on it from here would do so on an
-   * editor's say-so. Reconfigure stays (it provisions a new agent and leaves this
+   * the id in `platform.operator` may name an agent nobody provisioned as an
+   * operator (see `operator-trust.ts`), and acting on it from here could destroy
+   * somebody's agent. Reconfigure stays (it provisions a new agent and leaves this
    * one in place) and Delete becomes Unregister, which drops the config only.
    */
   verified: boolean;

@@ -4,10 +4,10 @@
  */
 package ai.labs.eddi.engine.hitl.context;
 
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
-import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -20,13 +20,13 @@ import java.util.Map;
  * Builds the {@code hitl} and {@code call} roots of the approval-context
  * template data from the paused conversation.
  * <p>
- * <b>Raw tool arguments are never read.</b> A call exposes {@code arguments} —
- * the redacted, size-capped text stored when the batch was built (its
- * {@code argumentsRedacted} field) — re-redacted through the <em>current</em>
- * {@link SecretRedactionFilter}, as {@code approval-status} does at serve time.
- * {@code args} is that same text parsed as JSON (empty when it is not JSON).
- * Every string handed to a template is capped at {@value #MAX_STRING_CHARS}
- * characters, so the render input is bounded whatever a model wrote.
+ * <b>Raw tool arguments are never exposed.</b> A call exposes {@code arguments}
+ * — the redacted, size-capped copy every approval surface shows
+ * ({@link HitlToolCallPreview#shownArguments}), made with the <em>current</em>
+ * redaction rules, as {@code approval-status} does at serve time. {@code args}
+ * is that same text parsed as JSON (empty when it is not JSON). Every string
+ * handed to a template is capped at {@value #MAX_STRING_CHARS} characters, so
+ * the render input is bounded whatever a model wrote.
  */
 public final class ApprovalContextTemplateData {
 
@@ -90,8 +90,8 @@ public final class ApprovalContextTemplateData {
         map.put("source", capString(call.getSource()));
         map.put("gateReason", capString(call.getGateReason()));
         map.put("matchedRule", capString(call.getMatchedRule()));
-        // The ONLY argument field read: redacted at build time, re-redacted now.
-        String redacted = SecretRedactionFilter.redact(call.getArgumentsRedacted());
+        // What every other approval surface shows, never the raw arguments.
+        String redacted = HitlToolCallPreview.shownArguments(call);
         map.put("arguments", capString(redacted));
         map.put("args", parseArgs(redacted));
         return map;

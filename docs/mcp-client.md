@@ -174,7 +174,12 @@ and in the agent's `mcpcalls` config:
 * The MCP server binary **still executes**, and it still speaks to EDDI over a
   network channel. Container separation **bounds the blast radius**; it removes
   neither process-execution nor supply-chain risk. A malicious
-  `npx some-mcp-server` is still malicious — just contained.
+  `npx some-mcp-server` is still malicious.
+* The network between the two works **in both directions**: the sidecar can call EDDI's REST
+  API, and the quick-start EDDI asks nobody to sign in. Without authentication, run only MCP
+  servers you trust as much as EDDI itself. For any other server, turn authentication on by
+  adding the Keycloak overlay:
+  `docker compose -f docker-compose.yml -f docker-compose.auth.yml -f docker-compose.mcp-sidecar.yml up`.
 * What it does remove is *EDDI's* exposure: the EDDI process gains no
   code-execution surface, its runtime image gains no interpreter, and there is no
   process lifecycle code (spawn, reap, restart-on-crash, drain on shutdown) in the

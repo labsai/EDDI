@@ -72,7 +72,7 @@ class OversightStoreSerializationTest {
                 Map.of("toolApprovals", Map.of("exempt", List.of("p"))), List.of("Add 'p' to exempt"), false, null, null, null, null, null,
                 null);
         var suspension = new Suspension(true, "p", NOW, Suspension.Trigger.REASON_CODE, "s1", "FALSE_CLAIM", "system:audit-sample", null,
-                null, null);
+                null, null, null);
         AutonomyState state = AutonomyState.initial("agent-1", "tool:p").withRecommendation(recommendation).withSuspension(suspension)
                 .withEvidenceResetAt(NOW).withVersion(7);
 

@@ -164,7 +164,8 @@ public class OversightGdprParticipant implements IGdprParticipant {
         Suspension s = state.suspension();
         if (s != null && (userId.equals(s.suspendedBy()) || userId.equals(s.liftedBy()))) {
             next = next.withSuspension(new Suspension(s.active(), s.pattern(), s.since(), s.trigger(), s.triggerRef(), s.reasonCode(),
-                    swap(s.suspendedBy(), userId, pseudonym), swap(s.liftedBy(), userId, pseudonym), s.liftedAt(), s.liftNote()));
+                    swap(s.suspendedBy(), userId, pseudonym), swap(s.liftedBy(), userId, pseudonym), s.liftedAt(), s.liftNote(),
+                    s.permanentFromVersion()));
         }
         return next;
     }
