@@ -1,3 +1,4 @@
 Knows why a member agent has no personal library, personal memories or linked
-accounts in a group discussion that another person takes part in, and that
-check-backs stop after followUp.maxChainLength in a row until the user writes.
+accounts in a group discussion that another person takes part in or may be asked
+about, why handed-over work stops and other teams' numbers are missing there, and
+that check-backs stop after followUp.maxChainLength in a row until the user writes.

@@ -1078,9 +1078,11 @@ const BODY_TEAM_BUDGETS = `Team budgets (a monthly dollar cap per standing team)
   without a message from the user; the user's next message starts afresh.
 - "The agent lost its library / memory / linked account when a second person
   joined the discussion": by design. In a group discussion with a HUMAN member
-  other than its starter, member agents (and agents they hand work to) use
-  nothing that is the starter's own; shared files and group memories still
-  work. Docs "group-conversations" → "Discussions other people take part in".`;
+  other than its starter, or with a \`facilitator.escalateTo\` or tie-break
+  decider who is not the starter, member agents (and agents they hand work to)
+  use nothing that is the starter's own; shared files and group memories still
+  work. Work handed over from it does not continue by itself, and
+  \`read_team_scorecard\` shows only its own group. Docs "group-conversations" → "Discussions other people take part in".`;
 
 /**
  * HITL oversight — gated on {@link grantsOversightReads}.
