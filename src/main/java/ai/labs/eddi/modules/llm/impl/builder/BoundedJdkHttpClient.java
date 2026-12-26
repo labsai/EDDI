@@ -199,16 +199,24 @@ public final class BoundedJdkHttpClient {
             this.requestGuard = requestGuard;
         }
 
+        private void requireAllowed(URI uri) {
+            try {
+                requestGuard.accept(uri);
+            } catch (IllegalArgumentException e) {
+                throw new RequestNotSentException(e);
+            }
+        }
+
         @Override
         public <T> HttpResponse<T> send(HttpRequest request, BodyHandler<T> handler) throws IOException, InterruptedException {
-            requestGuard.accept(request.uri());
+            requireAllowed(request.uri());
             return delegate.send(request, capped(handler, maxBytes));
         }
 
         @Override
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, BodyHandler<T> handler) {
             try {
-                requestGuard.accept(request.uri());
+                requireAllowed(request.uri());
             } catch (RuntimeException e) {
                 return CompletableFuture.failedFuture(e);
             }
@@ -219,7 +227,7 @@ public final class BoundedJdkHttpClient {
         public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, BodyHandler<T> handler,
                                                                 PushPromiseHandler<T> pushPromiseHandler) {
             try {
-                requestGuard.accept(request.uri());
+                requireAllowed(request.uri());
             } catch (RuntimeException e) {
                 return CompletableFuture.failedFuture(e);
             }

@@ -35,6 +35,7 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
 import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
+import ai.labs.eddi.modules.llm.impl.builder.RequestNotSentException;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
@@ -1091,13 +1092,15 @@ public class DocumentModalityBridge {
     /**
      * Whether a failed request is known not to be billed: the provider refused it
      * (bad request, credentials, unknown model, rate or quota limit), or no
-     * connection was made. Anything else may have been billed.
+     * connection was made, or the destination check stopped it. Anything else may
+     * have been billed.
      */
     static boolean neverBilled(Throwable failure) {
         Throwable cause = failure;
         for (int depth = 0; cause != null && depth < 20; cause = cause.getCause(), depth++) {
             if (cause instanceof ConnectException || cause instanceof UnknownHostException || cause instanceof UnresolvedAddressException
-                    || cause instanceof NoRouteToHostException || cause instanceof HttpConnectTimeoutException) {
+                    || cause instanceof NoRouteToHostException || cause instanceof HttpConnectTimeoutException
+                    || cause instanceof RequestNotSentException) {
                 return true;
             }
         }
