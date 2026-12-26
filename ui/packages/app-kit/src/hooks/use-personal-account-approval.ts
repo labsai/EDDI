@@ -1,3 +1,5 @@
+import i18n from "i18next";
+import { toast } from "sonner";
 import { create } from "zustand";
 
 /**
@@ -26,30 +28,16 @@ export type PersonalAccountDecision =
   | { kind: "cancel" };
 
 interface PendingPersonalAccountRequest extends PersonalAccountRequest {
-  resolve: (decision: PersonalAccountDecision) => void;
+  resolve: (decision: PersonalAccountDecision | null) => void;
 }
 
 interface PersonalAccountDialogState {
   pending: PendingPersonalAccountRequest | null;
-  /** How many dialog hosts are mounted. With none, asking would wait forever. */
-  hosts: number;
-  registerHost(): () => void;
   answer(decision: PersonalAccountDecision): void;
 }
 
 export const usePersonalAccountDialogStore = create<PersonalAccountDialogState>((set, get) => ({
   pending: null,
-  hosts: 0,
-  registerHost: () => {
-    set((s) => ({ hosts: s.hosts + 1 }));
-    return () => {
-      const hosts = Math.max(0, get().hosts - 1);
-      // Nobody is left to answer: the deploy ends cancelled instead of hanging.
-      const orphaned = hosts === 0 ? get().pending : null;
-      set({ hosts, ...(orphaned ? { pending: null } : {}) });
-      orphaned?.resolve({ kind: "cancel" });
-    };
-  },
   answer: (decision) => {
     const pending = get().pending;
     if (!pending) return;
@@ -94,12 +82,47 @@ export function rememberDeployedUnapproved(agentId: string, version: number): vo
  * mounted (nobody could answer) or when this exact version was already
  * answered "deploy" in this session. A second request while one is open cancels
  * the first: the newer one is what the person just asked for.
+ *
+ * This module is loaded only when a deployment has something to ask, so the
+ * host cannot subscribe to its store up front. The request is announced with a
+ * DOM event instead; a mounted host claims it and then loads the dialog, which
+ * reads the store.
  */
 export function requestPersonalAccountDecision(request: PersonalAccountRequest): Promise<PersonalAccountDecision | null> {
+  if (wasDeployedUnapproved(request.agentId, request.version)) return Promise.resolve(null);
   const store = usePersonalAccountDialogStore.getState();
-  if (store.hosts === 0 || wasDeployedUnapproved(request.agentId, request.version)) return Promise.resolve(null);
   store.pending?.resolve({ kind: "cancel" });
-  return new Promise<PersonalAccountDecision>((resolve) => {
+  return new Promise<PersonalAccountDecision | null>((resolve) => {
     usePersonalAccountDialogStore.setState({ pending: { ...request, resolve } });
+    const announced: PersonalAccountAsk = { claimed: false };
+    window.dispatchEvent(new CustomEvent(PERSONAL_ACCOUNT_ASK_EVENT, { detail: announced }));
+    if (!announced.claimed) {
+      usePersonalAccountDialogStore.setState({ pending: null });
+      resolve(null);
+    }
   });
+}
+
+/** The event a request is announced with; a host sets `claimed` while handling it. */
+export const PERSONAL_ACCOUNT_ASK_EVENT = "eddi:personal-account-ask";
+export interface PersonalAccountAsk {
+  claimed: boolean;
+}
+
+/**
+ * Called by the host when nobody can answer an open question any more: it is
+ * unmounting, or (`loadFailed`) the dialog could not be loaded. The deploy ends
+ * cancelled instead of waiting for ever; a failed load is said.
+ */
+export function cancelPendingPersonalAccountRequest(loadFailed = false): void {
+  if (!usePersonalAccountDialogStore.getState().pending) return;
+  usePersonalAccountDialogStore.getState().answer({ kind: "cancel" });
+  if (loadFailed) {
+    toast.error(
+      i18n.t(
+        "personalAccounts.loadFailed",
+        "The approval question could not be loaded, so nothing was deployed. Reload the page and try again.",
+      ),
+    );
+  }
 }

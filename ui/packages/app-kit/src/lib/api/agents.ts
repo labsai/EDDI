@@ -348,9 +348,6 @@ export interface DeployResult {
   warnings?: string[];
 }
 
-/** Stable code of the notice "this agent acts with people's own accounts and is not approved yet". */
-export const PERSONAL_ACCOUNTS_NEED_APPROVAL = "PERSONAL_ACCOUNTS_NEED_APPROVAL";
-
 /** Something a deployment would run into, said before it is started. */
 export interface DeploymentNotice {
   /** Stable code, e.g. `DEPLOY_NOT_PERMITTED`, `PERSONAL_ACCOUNTS_NEED_APPROVAL`. */
@@ -815,22 +812,6 @@ export function preflightDeploy(
 ): Promise<DeploymentPreflight> {
   return api.get<DeploymentPreflight>(
     `/administration/${seg(environment)}/deploy/${seg(agentId)}/preflight?version=${version}`
-  );
-}
-
-/** What approving this agent version to act with people's own accounts would vouch for. Read-only. */
-export function getPersonalAccountUse(agentId: string, version: number): Promise<PersonalAccountUse> {
-  return api.get<PersonalAccountUse>(`/agentstore/agents/${seg(agentId)}/personal-accounts?version=${version}`);
-}
-
-/**
- * Approve this agent version to act with people's own accounts. Saves a new,
- * approved version (named in the answer) and deploys nothing. Needs an author
- * role; never called without the person's explicit confirmation.
- */
-export function approvePersonalAccountUse(agentId: string, version: number): Promise<PersonalAccountApproval> {
-  return api.post<PersonalAccountApproval>(
-    `/agentstore/agents/${seg(agentId)}/personal-accounts/approval?version=${version}`
   );
 }
 

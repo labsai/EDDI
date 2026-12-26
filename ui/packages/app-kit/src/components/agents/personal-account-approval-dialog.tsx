@@ -12,8 +12,15 @@ import {
   type PersonalAccountDecision,
   type PersonalAccountRequest,
 } from "../../hooks/use-personal-account-approval";
-import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/agents";
+import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/personal-accounts";
 import { getErrorMessage } from "../../lib/api-client";
+
+/** The dialog bound to the pending request; what the host renders once a question was asked. */
+export function PersonalAccountApprovalPrompt() {
+  const pending = usePersonalAccountDialogStore((s) => s.pending);
+  const answer = usePersonalAccountDialogStore((s) => s.answer);
+  return <PersonalAccountApprovalDialog request={pending} onDecision={answer} />;
+}
 
 interface PersonalAccountApprovalDialogProps {
   /** `null` closes the dialog. */
@@ -29,8 +36,8 @@ interface PersonalAccountApprovalDialogProps {
  * and whether the agent also forwards people's sign-in token — and approves
  * with an explicit click; the approved version is then offered for deployment.
  * Anyone else gets the explanation and a request to copy for an administrator.
- * Both may deploy the version as it is: it then works for the person who built
- * it only. Approving is never automatic.
+ * Both may deploy the version as it is: a linked account then works for the
+ * person who built it only. Approving is never automatic.
  */
 export function PersonalAccountApprovalDialog({ request, onDecision }: PersonalAccountApprovalDialogProps) {
   const { t } = useTranslation();
@@ -46,7 +53,7 @@ export function PersonalAccountApprovalDialog({ request, onDecision }: PersonalA
           if (busy) return;
           onDecision({ kind: "cancel" });
         }}
-        title={t("personalAccounts.title", "This agent acts with people's own accounts")}
+        title={t("personalAccounts.title", "This agent uses people's own accounts")}
         maxWidth="max-w-lg"
         testId="personal-account-dialog"
       >
@@ -122,11 +129,11 @@ function PersonalAccountBody({
       connections: (use.data?.connections ?? []).join(", ") || "-",
       link,
       defaultValue:
-        "Please approve the agent \"{{agent}}\" ({{agentId}}, version {{version}}) to act with people's own accounts. It uses these connections: {{connections}}. Open it in the Manager and deploy it, or call POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}. {{link}}",
+        "Please approve agent \"{{agent}}\" ({{agentId}}, version {{version}}) to use people's own accounts ({{connections}}): {{link}} or POST /agentstore/agents/{{agentId}}/personal-accounts/approval?version={{version}}",
     });
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(t("personalAccounts.copied", "Request copied. Send it to an administrator."));
+      toast.success(t("grantRequired.copied", "Request copied — send it to an administrator"));
     } catch {
       toast.error(t("common.copyFailed", "Failed to copy to clipboard"));
     }
@@ -142,13 +149,13 @@ function PersonalAccountBody({
               agent: agentLabel,
               version: approvedVersion,
               defaultValue:
-                "\"{{agent}}\" is approved as version {{version}}. It acts with people's own accounts once that version is deployed.",
+                "\"{{agent}}\" is approved as version {{version}}. Deploy that version to put it into effect.",
             })}
           </span>
         </p>
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => finish({ kind: "cancel" })} data-testid="personal-account-later">
-            {t("personalAccounts.deployLater", "Not now")}
+            {t("common.cancel", "Cancel")}
           </Button>
           <Button
             onClick={() => finish({ kind: "approved", approvedVersion })}
@@ -168,7 +175,7 @@ function PersonalAccountBody({
         {t("personalAccounts.intro", {
           agent: agentLabel,
           defaultValue:
-            "\"{{agent}}\" uses connections that carry the account of whoever chats with it. Until an administrator has approved this version, those calls work only for the person who saved the agent and its workflows, so it can be built and tried out. For everybody else they are refused, because whoever builds an agent decides where the answers go.",
+            "\"{{agent}}\" uses connections that carry the account of whoever chats with it. Until an administrator approves this version, a linked account works only for the person who saved the agent and its workflows. Everyone else is refused, because the builder decides where the answers go.",
         })}
       </p>
 
@@ -181,7 +188,7 @@ function PersonalAccountBody({
         {use.isLoading && (
           <p className="flex items-center gap-2 text-muted-foreground" role="status">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            {t("personalAccounts.loading", "Reading what this version uses…")}
+            {t("common.loading", "Loading...")}
           </p>
         )}
         {use.isError && (
@@ -201,7 +208,7 @@ function PersonalAccountBody({
             </ul>
             {use.data.notSavedByAnAuthor.length > 0 && (
               <>
-                <p>{t("personalAccounts.unapprovedParts", "Parts nobody with an author role has saved:")}</p>
+                <p>{t("personalAccounts.unapprovedParts", "Parts no author role has saved:")}</p>
                 <ul className="list-disc ps-4" data-testid="personal-account-parts">
                   {use.data.notSavedByAnAuthor.map((part) => (
                     <li key={part}>{part}</li>
@@ -215,7 +222,7 @@ function PersonalAccountBody({
                 <span>
                   {t(
                     "personalAccounts.signInToken",
-                    "This agent also forwards the sign-in token of whoever chats with it. The same approval releases that token, so check where each of those calls sends it.",
+                    "It also forwards the sign-in token of whoever chats with it. The same approval releases that token: check where each call sends it.",
                   )}
                 </span>
               </p>
@@ -229,12 +236,12 @@ function PersonalAccountBody({
           <p className="text-xs text-muted-foreground">
             {t(
               "personalAccounts.nonAdmin",
-              "Only an administrator can approve this. Ask one, then deploy the approved version. You can deploy it now for your own testing.",
+              "Only an administrator can approve this. You can deploy it now for your own testing.",
             )}
           </p>
           <Button variant="outline" size="sm" onClick={handleCopy} data-testid="personal-account-copy">
             <Copy className="me-2 h-3.5 w-3.5" aria-hidden="true" />
-            {t("personalAccounts.copyRequest", "Copy request for an administrator")}
+            {t("grantRequired.copyRequest", "Copy request for an admin")}
           </Button>
         </div>
       )}

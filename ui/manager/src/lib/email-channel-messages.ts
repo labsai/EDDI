@@ -254,7 +254,7 @@ export function channelWarningMessage(code: string, t: TFunction): string {
     case "slack-workspace-unconfirmed":
       return t(
         "channels.warning.slackWorkspaceUnconfirmed",
-        "Saved, but this Slack integration cannot receive messages yet: it names no workspace, and Slack did not accept its bot token, so the workspace could not be read from it. Enter the workspace ID (it starts with T), or correct the bot token, and save again.",
+        "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Enter the workspace ID (it starts with T) or correct the token, and save again.",
       );
     case "email.open-trigger":
       return t(

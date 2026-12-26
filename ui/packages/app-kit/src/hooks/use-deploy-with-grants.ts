@@ -1,11 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
-import { toast } from "sonner";
 import {
   deployAgentAndWait,
   preflightDeploy,
-  PERSONAL_ACCOUNTS_NEED_APPROVAL,
   VAULT_GRANT_MISSING,
   type DeployResult,
   type DeploymentFailure,
@@ -16,7 +14,6 @@ import {
 import { getErrorMessage } from "../lib/api-client";
 import { mapWithConcurrency } from "../lib/concurrency";
 import { agentDeploymentQueries, chatKeys } from "../lib/query-keys";
-import { requestPersonalAccountDecision, wasDeployedUnapproved } from "./use-personal-account-approval";
 
 /* ─── The grant decision, shared with the one mounted dialog ─── */
 
@@ -232,10 +229,12 @@ export async function runDeployWithGrants(options: DeployWithGrantsOptions): Pro
     options.agentId,
     options.version,
   ).catch(() => null);
+  // Notices are rare, so what they lead to is loaded only when there is one.
+  const notices = preflight?.notices?.length ? await import("../lib/deploy-notices") : null;
   // Refused for sure: said now, with its next step, rather than after a deploy
   // that can only fail (and before asking for a key that would not help).
-  const blocked = blockingNotice(base, preflight);
-  if (blocked) return blocked;
+  const blocked = notices?.blockingMessage(preflight!.notices!);
+  if (blocked) return refused(base, blocked);
   if (preflight && preflight.checked && preflight.enforcement !== "OFF" && preflight.grantIssues.length > 0) {
     const decision = await requestGrantDecision({
       ...base,
@@ -245,31 +244,21 @@ export async function runDeployWithGrants(options: DeployWithGrantsOptions): Pro
     });
     if (decision === "cancel") return { kind: "cancelled" };
   }
-  const approval = preflight?.notices?.find((notice) => notice.code === PERSONAL_ACCOUNTS_NEED_APPROVAL);
-  if (!approval) return deployAndSettle(base, options.signal);
-
-  // Asked once per version: an answer given for exactly this version stands.
-  const answeredBefore = wasDeployedUnapproved(base.agentId, base.version);
-  const decision = await requestPersonalAccountDecision({ ...base, message: approval.message });
-  if (decision?.kind === "cancel") return { kind: "cancelled" };
-  if (decision?.kind === "approved") {
-    // The approval saved a new version; that one is what gets deployed.
-    return deployAndSettle({ ...base, version: decision.approvedVersion }, options.signal);
-  }
-  const outcome = await deployAndSettle(base, options.signal);
-  // Said in the dialog (now, or earlier for this same version): the deploy's own
-  // warning would only repeat it. With no dialog to say it, the warning stays.
-  if ((decision !== null || answeredBefore) && outcome.kind === "deployed" && outcome.result.warnings) {
-    outcome.result.warnings = outcome.result.warnings.filter((warning) => warning !== approval.message);
+  if (!notices) return deployAndSettle(base, options.signal);
+  // An agent that acts with people's own accounts and is not approved yet: asked
+  // here, where the deployment is started.
+  const verdict = await notices.settleNotices(base, preflight!.notices!);
+  if (verdict.kind === "cancel") return { kind: "cancelled" };
+  if (verdict.kind === "blocked") return refused(base, verdict.message);
+  const outcome = await deployAndSettle({ ...base, version: verdict.version }, options.signal);
+  if (verdict.said && outcome.kind === "deployed" && outcome.result.warnings) {
+    outcome.result.warnings = outcome.result.warnings.filter((warning) => warning !== verdict.said);
   }
   return outcome;
 }
 
-/** The outcome for a deploy the preflight says would be refused, or `null` when nothing blocks it. */
-function blockingNotice(base: DeployBase, preflight: DeploymentPreflight | null): DeployWithGrantsOutcome | null {
-  const blocking = (preflight?.notices ?? []).filter((notice) => notice.blocking);
-  if (blocking.length === 0) return null;
-  const message = blocking.map((notice) => notice.message).join("\n\n");
+/** The outcome of a deploy that was not started because it would be refused. */
+function refused(base: DeployBase, message: string): DeployWithGrantsOutcome {
   return {
     kind: "failed",
     result: { status: "ERROR", agentId: base.agentId, version: base.version, environment: base.environment, error: message },
@@ -277,16 +266,11 @@ function blockingNotice(base: DeployBase, preflight: DeploymentPreflight | null)
   };
 }
 
-/**
- * Show what a deployment went through with. One toast per sentence, kept until
- * dismissed: each names a next step, and a toast that leaves by itself takes
- * the step with it.
- */
+/** Show what a deployment went through with; the toasts are loaded only when there is something to show. */
 export function toastDeployWarnings(outcome: DeployWithGrantsOutcome): void {
-  if (outcome.kind !== "deployed") return;
-  for (const warning of outcome.result.warnings ?? []) {
-    toast.warning(warning, { id: `deploy-warning-${warning.slice(0, 80)}`, duration: Infinity, closeButton: true });
-  }
+  if (outcome.kind !== "deployed" || !outcome.result.warnings?.length) return;
+  const result = outcome.result;
+  void import("../lib/deploy-notices").then((module) => module.toastDeployWarnings(result));
 }
 
 type DeployBase = Pick<GrantRequest, "agentId" | "agentName" | "version" | "environment" | "offerAllowAll">;
@@ -434,8 +418,9 @@ export async function runDeployManyWithGrants(options: DeployManyOptions): Promi
     // Left the page (or the caller gave up): deploy nothing more.
     if (options.signal?.aborted) return { target, outcome: { kind: "cancelled" } };
     try {
-      const blocked = blockingNotice(baseOf(target), preflights[targets.indexOf(target)] ?? null);
-      if (blocked) return { target, outcome: blocked };
+      const found = preflights[targets.indexOf(target)]?.notices;
+      const blocked = found?.length ? (await import("../lib/deploy-notices")).blockingMessage(found) : null;
+      if (blocked) return { target, outcome: refused(baseOf(target), blocked) };
       return { target, outcome: await deployAndSettle(baseOf(target), options.signal, askOneAtATime) };
     } catch (err) {
       const message = getErrorMessage(err);
