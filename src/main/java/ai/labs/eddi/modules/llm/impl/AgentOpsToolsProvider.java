@@ -160,7 +160,7 @@ class AgentOpsToolsProvider implements ToolSourceProvider {
                     .withChainDepth(FollowUpTools.chainDepthOf(memory)),
                     AgentOpsConfig.followUpOf(config),
                     scheduleStore, clock)
-                    .refuseBookingWhen(() -> TeamLibraryEnvironment.sharedNow(teamEnvironment(), memory)));
+                    .refuseBookingWhen(() -> readByOtherPeople(memory)));
         }
         if (tools.isEmpty()) {
             return ToolContribution.empty();

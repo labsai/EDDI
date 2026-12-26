@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.hitl.oversight.analytics.ApprovalAnalyticsService;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -27,6 +28,7 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.AgentOpsScope;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -233,6 +235,32 @@ class AgentOpsToolsProviderTest {
         assertFalse(scope.contains("studio"), "an overseen team");
         assertFalse(scope.contains("extra"), "one the designer listed");
         assertTrue(scope.onlyOwnGroup());
+    }
+
+    private String listedCheckBacks(AgentOpsToolsProvider provider) {
+        var tools = provider.contribute(ctx(task(true), List.of("schedule_followup"), GC_ID));
+        return tools.executors().get("list_followups").execute(ToolExecutionRequest.builder().id("1").name("list_followups").arguments("{}").build(),
+                null);
+    }
+
+    /**
+     * Shared as recorded when the turn started, or as it is now: either limits what
+     * is listed.
+     */
+    @Test
+    void checkBacksAreLimitedForATurnRecordedAsShared_andForOneSharedNow() {
+        turnOf("groupConversationId");
+        var humans = new ArrayList<>(List.of("alice"));
+        var provider = providerWithRoster(() -> humans);
+        assertFalse(listedCheckBacks(provider).contains("not shown here"), "only the starter reads it");
+
+        var step = memory.getCurrentStep();
+        doReturn(new Data<>(DiscussionAudience.KEY_SHARED, true)).when(step).getData(DiscussionAudience.KEY_SHARED);
+        assertTrue(listedCheckBacks(provider).contains("not shown here"), "the turn began while others read");
+
+        doReturn(new Data<>(DiscussionAudience.KEY_SHARED, false)).when(step).getData(DiscussionAudience.KEY_SHARED);
+        humans.add("bob");
+        assertTrue(listedCheckBacks(provider).contains("not shown here"), "bob joined while the turn runs");
     }
 
     @Test

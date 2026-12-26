@@ -537,6 +537,74 @@ class FollowUpToolsTest {
     }
 
     @Test
+    void whileOthersReadTheDiscussion_onlyThisConversationsCheckBacksAreListedAndCancelled() throws Exception {
+        var privately = new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "private-conv", false, List.of()), null, store, CLOCK);
+        privately.scheduleFollowup(SOON, "ask about the salary", null);
+        privately.scheduleFollowup(SOON, "private too", "agent");
+        // Booked while the discussion was still the starter's alone.
+        tools(null, true).scheduleFollowup(SOON, "check the vote", "agent");
+        var shared = tools(null, true).refuseBookingWhen(() -> true);
+
+        JsonNode listed = parse(shared.listFollowups());
+
+        assertEquals(1, listed.get("followups").size(), listed.toString());
+        assertEquals("check the vote", listed.get("followups").get(0).get("message").asText());
+        assertTrue(listed.get("note").asText().contains("not shown here"), listed.toString());
+        assertEquals(parse(shared.cancelFollowup("no-such-id")), parse(shared.cancelFollowup("sched-1")), "answers like an unknown id");
+        assertFalse(parse(shared.cancelFollowup("sched-2")).has("cancelled"));
+        verify(store, never()).deleteSchedule(anyString());
+        assertTrue(parse(shared.cancelFollowup("sched-3")).get("cancelled").asBoolean());
+    }
+
+    @Test
+    void whileOthersReadTheDiscussion_theNoteIsThereWithNothingLeftOut() throws Exception {
+        var shared = tools(null, true).refuseBookingWhen(() -> true);
+
+        assertTrue(parse(shared.listFollowups()).has("note"), "its presence must not say whether something was left out");
+    }
+
+    @Test
+    void inTheUsersOwnConversation_everyCheckBackIsListedAndCancellable() throws Exception {
+        tools(null, true).scheduleFollowup(SOON, "booked elsewhere", "agent");
+        var own = new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "conv-2", false, List.of()), null, store, CLOCK)
+                .refuseBookingWhen(() -> false);
+
+        JsonNode listed = parse(own.listFollowups());
+
+        assertEquals(1, listed.get("followups").size());
+        assertFalse(listed.has("note"));
+        assertTrue(parse(own.cancelFollowup("sched-1")).get("cancelled").asBoolean());
+    }
+
+    /** One booked before the booking conversation was kept. */
+    @Test
+    void whileOthersReadTheDiscussion_aCheckBackOfUnknownOriginIsLeftOut() throws Exception {
+        tools(null, true).scheduleFollowup(SOON, "older", "agent");
+        stored.get(0).getMetadata().remove(FollowUpTools.METADATA_BOOKED_IN);
+
+        assertEquals(0, parse(tools(null, true).refuseBookingWhen(() -> true).listFollowups()).get("followups").size());
+    }
+
+    @Test
+    void theBookingConversationIsNeverTakenFromARequest() {
+        ScheduleConfiguration plain = new ScheduleConfiguration();
+        plain.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_BOOKED_IN, "conv-1")));
+        FollowUpTools.stripCheckBackMarkers(plain);
+        assertFalse(plain.getMetadata().containsKey(FollowUpTools.METADATA_BOOKED_IN));
+
+        ScheduleConfiguration older = new ScheduleConfiguration();
+        older.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE)));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_BOOKED_IN, "conv-1")));
+        FollowUpTools.carryCheckBackMarkers(older, body);
+        assertFalse(body.getMetadata().containsKey(FollowUpTools.METADATA_BOOKED_IN));
+
+        older.getMetadata().put(FollowUpTools.METADATA_BOOKED_IN, "private-conv");
+        FollowUpTools.carryCheckBackMarkers(older, body);
+        assertEquals("private-conv", body.getMetadata().get(FollowUpTools.METADATA_BOOKED_IN));
+    }
+
+    @Test
     void cancelDeletesOnlyTheNamedOwnCheckBack() throws Exception {
         tools().scheduleFollowup(SOON, "mine", null);
 

@@ -141,7 +141,11 @@ its nested sub-groups, where every member turn carries it). None of them is a wa
 
 **In a group discussion with other people** (a HUMAN member who is not the starter, or work handed over from
 such a discussion) nothing is booked: a check-back would run later as the person who started the discussion, on
-what somebody else said there. The agent is told so and can suggest booking it in a private chat.
+what somebody else said there. The agent is told so and can suggest booking it in a private chat. `list_followups`
+and `cancel_followup` cover only check-backs booked from this same conversation there: the notes of the others were
+written in the user's own chats. The list says that there may be others which are not shown, and the id of such a one
+answers like an unknown one. The booking conversation is kept as `metadata.bookedInConversationId`; a check-back with
+target `agent` that was booked before this was recorded is left out there too.
 
 A check-back runs as the user who booked it and never carries administrator rights; the fire re-checks that user's
 access to the agent like any schedule. Schedules carry `metadata.followupType = agent_followup`; an agent lists and

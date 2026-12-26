@@ -74,6 +74,12 @@ public class FollowUpTools {
     static final String METADATA_BOOKED_BY = "bookedByAgentId";
     static final String METADATA_CONVERSATION = "conversationId";
     /**
+     * {@code metadata.bookedInConversationId}: the conversation whose turn booked
+     * the check-back, whatever its target. Not {@link #METADATA_CONVERSATION},
+     * which says that the check-back continues that conversation.
+     */
+    static final String METADATA_BOOKED_IN = "bookedInConversationId";
+    /**
      * {@code metadata.followupTarget}: the target the check-back was booked with,
      * {@value #TARGET_CONVERSATION} or {@value #TARGET_AGENT}. Written by the
      * booking and carried over by every update, like the other markers.
@@ -214,7 +220,8 @@ public class FollowUpTools {
      * does not continue a stored check-back, so no API caller can declare a
      * schedule to be one.
      */
-    private static final List<String> BOOKING_MARKERS = List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_DEPTH);
+    private static final List<String> BOOKING_MARKERS = List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_BOOKED_IN,
+            METADATA_DEPTH);
 
     /**
      * Removes the check-back markers ({@code followupType}, {@code followupTarget},
@@ -262,7 +269,7 @@ public class FollowUpTools {
             return;
         }
         Map<String, Object> metadata = updated.getMetadata() != null ? new LinkedHashMap<>(updated.getMetadata()) : new LinkedHashMap<>();
-        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_CONVERSATION, METADATA_DEPTH,
+        for (String key : List.of(METADATA_TYPE_KEY, METADATA_TARGET, METADATA_BOOKED_BY, METADATA_BOOKED_IN, METADATA_CONVERSATION, METADATA_DEPTH,
                 TurnOrigin.CONTEXT_KEY, TurnToolCeiling.CONTEXT_KEY)) {
             if (storedMetadata.containsKey(key)) {
                 metadata.put(key, storedMetadata.get(key));
@@ -323,9 +330,10 @@ public class FollowUpTools {
     private BooleanSupplier sharedDiscussion = () -> false;
 
     /**
-     * Asked on every booking: whether somebody other than the booking user reads
-     * what this turn produces ({@code DiscussionAudience}); nothing is booked then.
-     * Listing and cancelling stay available.
+     * Asked on every call: whether somebody other than the booking user reads what
+     * this turn produces ({@code DiscussionAudience}). Nothing is booked then, and
+     * only what this conversation booked is listed or cancelled
+     * ({@link #reachable}).
      */
     public FollowUpTools refuseBookingWhen(BooleanSupplier sharedDiscussion) {
         this.sharedDiscussion = sharedDiscussion != null ? sharedDiscussion : () -> false;
@@ -428,6 +436,9 @@ public class FollowUpTools {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put(METADATA_TYPE_KEY, METADATA_TYPE_VALUE);
             metadata.put(METADATA_BOOKED_BY, booker.agentId());
+            if (!isBlank(booker.conversationId())) {
+                metadata.put(METADATA_BOOKED_IN, booker.conversationId());
+            }
             metadata.put(METADATA_DEPTH, booker.chainDepth() + 1);
             // A check-back booked by a mail-started turn stays tainted when it fires,
             // in a new conversation too (email plan v3 §5.3).
@@ -493,8 +504,9 @@ public class FollowUpTools {
     @Tool(name = LIST_TOOL, value = "List the check-backs you have booked that are still waiting to fire.")
     public String listFollowups() {
         try {
+            boolean shared = sharedDiscussion.getAsBoolean();
             List<Map<String, Object>> rows = new ArrayList<>();
-            for (ScheduleConfiguration schedule : pending()) {
+            for (ScheduleConfiguration schedule : reachable(shared)) {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("followupId", schedule.getId());
                 row.put("at", schedule.getNextFire() != null ? schedule.getNextFire().toString() : schedule.getOneTimeAt());
@@ -502,7 +514,15 @@ public class FollowUpTools {
                 row.put("message", schedule.getMessage());
                 rows.add(row);
             }
-            return json(Map.of("followups", rows, "maxPending", limits.effectiveMaxPending()));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("followups", rows);
+            out.put("maxPending", limits.effectiveMaxPending());
+            if (shared) {
+                // Said whether there are any or not: the answer is read by the others too.
+                out.put("note", "Other people take part in this discussion, so only check-backs booked from this conversation are listed. "
+                        + "There may be others, which are not shown here; the person who booked them can ask you in a private chat.");
+            }
+            return json(out);
         } catch (Exception e) {
             return refused("Your check-backs cannot be read right now.");
         }
@@ -515,8 +535,10 @@ public class FollowUpTools {
         }
         try {
             // Only the caller's own, by looking in the caller's own list: an id that
-            // exists but belongs to someone else answers like one that does not.
-            ScheduleConfiguration own = pending().stream().filter(s -> followupId.strip().equals(s.getId())).findFirst().orElse(null);
+            // exists but belongs to someone else answers like one that does not. So does
+            // one the list leaves out in a shared discussion.
+            ScheduleConfiguration own = reachable(sharedDiscussion.getAsBoolean()).stream().filter(s -> followupId.strip().equals(s.getId()))
+                    .findFirst().orElse(null);
             if (own == null) {
                 return refused("No waiting check-back of yours has that id.");
             }
@@ -526,6 +548,24 @@ public class FollowUpTools {
             LOGGER.warnf("Check-back cancel failed for agent %s: %s", LogSanitizer.sanitize(booker.agentId()), LogSanitizer.sanitize(e.getMessage()));
             return refused("The check-back could not be cancelled right now.");
         }
+    }
+
+    /**
+     * What this turn may list and cancel: every waiting check-back of the user's
+     * with this agent, and while other people read the discussion only those booked
+     * from this very conversation. The notes of the others were written in chats
+     * that are the user's alone. One booked before {@link #METADATA_BOOKED_IN} was
+     * kept is left out unless it continues this conversation.
+     */
+    private List<ScheduleConfiguration> reachable(boolean shared) throws Exception {
+        if (!shared) {
+            return pending();
+        }
+        String here = booker.conversationId();
+        return isBlank(here)
+                ? List.of()
+                : pending().stream().filter(schedule -> here.equals(schedule.getMetadata().get(METADATA_BOOKED_IN))
+                        || here.equals(schedule.getMetadata().get(METADATA_CONVERSATION))).toList();
     }
 
     /**
