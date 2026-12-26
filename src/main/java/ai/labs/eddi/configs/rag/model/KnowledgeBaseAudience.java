@@ -68,6 +68,11 @@ public final class KnowledgeBaseAudience {
         return config != null && userId != null && !userId.isBlank() && beingErased(userId).equals(config.getOwner());
     }
 
+    /** Whether an erasure of its owner began here and has not finished. */
+    public static boolean isBeingErased(RagConfiguration config) {
+        return isOwnerOnly(config) && config.getOwner() != null && config.getOwner().startsWith(BEING_ERASED_PREFIX);
+    }
+
     /**
      * The person an {@link #OWNER} knowledge base belongs to, also while their
      * erasure is under way; {@code null} when it names nobody.

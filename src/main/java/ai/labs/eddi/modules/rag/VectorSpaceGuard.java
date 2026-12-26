@@ -447,7 +447,7 @@ public class VectorSpaceGuard {
     public void requireNoRemovalOwed(String ragConfigId) {
         boolean owed;
         try {
-            owed = stateStore.pendingCleanups(ragConfigId).stream().anyMatch(IIngestionStateStore.PendingCleanup::isWholeKnowledgeBase);
+            owed = stateStore.pendingCleanups(ragConfigId).stream().anyMatch(cleanup -> cleanup.isWholeKnowledgeBase() || cleanup.isByHand());
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not read the removals knowledge base %s is owed", LogSanitizer.sanitize(ragConfigId));
             throw new RemovalOwedException("Whether an earlier erasure of this knowledge base still owes a removal could not be read, so "

@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -237,6 +239,46 @@ class RestRagStoreSpaceMembershipTest {
             verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
             verify(ragStore).deleteAllPermanently(KB);
             assertEquals(1, warnings(response).size(), "said once, not once per stage");
+            assertTrue(warnings(response).get(0).contains("repeat this delete") && warnings(response).get(0).contains("permanent=true"),
+                    warnings(response).get(0));
+            var order = inOrder(sources, ragStore);
+            order.verify(sources).linkOwedRemovalsTo(KB, "alice");
+            order.verify(sources).oweRemovalByHand(KB, stored);
+            order.verify(ragStore).deleteAllPermanently(KB);
+        }
+
+        @Test
+        @DisplayName("what is left must be on record before a permanent delete goes on")
+        void unrecordedVectorsKeepTheConfiguration() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+            doThrow(new IllegalStateException("database down")).when(sources).oweRemovalByHand(KB, stored);
+
+            assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+
+            verify(ragStore, never()).deleteAllPermanently(any());
+        }
+
+        @Test
+        @DisplayName("repeating the permanent delete settles what an earlier one had to leave, for a caller who may open the store")
+        void repeatedPermanentDeleteSettles() throws Exception {
+            RagConfiguration left = pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}");
+            names(FOREIGN_TENANT);
+            gone();
+            when(sources.settleOwedByHand(eq(KB), any())).thenAnswer(inv -> {
+                Predicate<RagConfiguration> mayOpen = inv.getArgument(1);
+                return mayOpen.test(left) ? List.of() : List.of(new StillByHand(left, false));
+            });
+
+            assertEquals(1, warnings(rest.deleteRag(KB, 1, true, false)).size(), "still no member");
+
+            when(accessGuard.isAdmin()).thenReturn(true);
+            Response byAdministrator = rest.deleteRag(KB, 1, true, false);
+
+            assertEquals(200, byAdministrator.getStatus());
+            assertEquals(List.of(), warnings(byAdministrator));
         }
 
         @Test
