@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -113,7 +114,8 @@ class SpaceResourcesTest {
         void memberStoresSecret() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
+            when(vault.getStoredMetadata(reference))
+                    .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
 
             var response = sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", List.of("*")));
 
@@ -132,7 +134,7 @@ class SpaceResourcesTest {
         void createNeedsAllowedHosts() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(
                             new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*"), List.of("api.openai.com")));
 
@@ -141,7 +143,7 @@ class SpaceResourcesTest {
             assertTrue(refused.getMessage().contains("allowedHosts"), refused.getMessage());
             verify(vault, never()).store(any(), anyString(), any(), any(), any());
 
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(
                             new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*"), List.of("api.openai.com")));
             var response = sut.storeSecret(ENGINEERING, "openai",
@@ -156,13 +158,32 @@ class SpaceResourcesTest {
         void createWithAnyHost() throws Exception {
             String tenant = SpaceTenants.tenantFor(ENGINEERING);
             var reference = new SecretReference(tenant, "openai");
-            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
+            when(vault.getStoredMetadata(reference)).thenThrow(new ISecretProvider.SecretNotFoundException("absent"))
                     .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("*")));
 
             var response = sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("sk-test", "key", List.of("*"), List.of("*")));
 
             verify(vault).store(reference, "sk-test", "key", List.of("*"), List.of());
             assertEquals(List.of(), ((IRestSpaceResources.SpaceSecret) response.getEntity()).allowedHosts());
+        }
+
+        @Test
+        @DisplayName("a new value can be stored while the secret's grant awaits confirmation, and the answer says it is still not used")
+        void storeWhileTheGrantAwaitsConfirmation() throws Exception {
+            String tenant = SpaceTenants.tenantFor(ENGINEERING);
+            var reference = new SecretReference(tenant, "openai");
+            when(vault.getMetadata(reference)).thenThrow(new ISecretProvider.GrantIntegrityException("cannot be verified"));
+            when(vault.getStoredMetadata(reference))
+                    .thenReturn(new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("agent-a")));
+            when(vault.isGrantUnverified(reference)).thenReturn(true, false);
+            var write = new IRestSpaceResources.SecretWrite("sk-new", "key", null);
+
+            var response = sut.storeSecret(ENGINEERING, "openai", write);
+
+            verify(vault).store(reference, "sk-new", "key", null, null);
+            assertEquals(200, response.getStatus());
+            assertTrue(String.valueOf(response.getHeaderString("X-Eddi-Warnings")).contains("confirms its allowed agents"));
+            assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
         }
 
         @Test

@@ -158,7 +158,12 @@ public class RestSpaceResources implements IRestSpaceResources {
             // downstream — the same reason RestSecretStore always invalidates.
             secretResolver.invalidateCache(reference);
             LOGGER.infof("Space secret stored: %s/%s by '%s'", sanitize(tenant), sanitize(keyName), sanitize(accessGuard.currentPrincipal()));
-            var ok = Response.ok(toSecret(secretProvider.getMetadata(reference)));
+            // As stored: storing a value works also while the grant awaits confirmation.
+            var ok = Response.ok(toSecret(secretProvider.getStoredMetadata(reference)));
+            if (createWarning == null && secretProvider.isGrantUnverified(reference)) {
+                createWarning = "The value was stored, but this secret is not used until an administrator confirms its allowed agents and "
+                        + "hosts, or you store it again with both lists.";
+            }
             if (createWarning != null) {
                 // One header line: the message is built from ids and references, never a
                 // value, and carries no line breaks.
@@ -278,7 +283,7 @@ public class RestSpaceResources implements IRestSpaceResources {
 
     private boolean exists(SecretReference reference) throws ISecretProvider.SecretProviderException {
         try {
-            secretProvider.getMetadata(reference);
+            secretProvider.getStoredMetadata(reference);
             return true;
         } catch (ISecretProvider.SecretNotFoundException e) {
             return false;

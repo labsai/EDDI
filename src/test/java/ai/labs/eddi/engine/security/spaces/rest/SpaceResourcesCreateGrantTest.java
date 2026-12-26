@@ -85,7 +85,7 @@ class SpaceResourcesCreateGrantTest {
 
         vault = mock(ISecretProvider.class);
         when(vault.isAvailable()).thenReturn(true);
-        when(vault.getMetadata(REFERENCE)).thenThrow(new ISecretProvider.SecretNotFoundException("absent")).thenReturn(
+        when(vault.getStoredMetadata(REFERENCE)).thenThrow(new ISecretProvider.SecretNotFoundException("absent")).thenReturn(
                 new SecretMetadata(TENANT, "openai", Instant.EPOCH, null, null, null, "key", List.of("ownAgent"), List.of("api.openai.com")));
 
         checker = mock(VaultGrantChecker.class);

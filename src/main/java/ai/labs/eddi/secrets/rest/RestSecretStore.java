@@ -598,6 +598,10 @@ public class RestSecretStore implements IRestSecretStore {
                     .build();
         } catch (ISecretProvider.GrantConflictException e) {
             return grantConflictResponse(ref, e.getCurrentAllowedAgents());
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            // Adding to lists nobody has confirmed would confirm them on the way.
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(Map.of("error", e.getMessage(), "conflict", "grantUnverified", "reference", ref.toReferenceString())).build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to add an agent to the grant of secret: " + sanitize(tenantId) + "/" + sanitize(keyName), e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to update secret grant")).build();
