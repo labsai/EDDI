@@ -124,7 +124,9 @@ class ModelDestinationsTest {
 
         Map<String, String> direct = Map.of("endpoint", "https://a.example.com", "nonAzureApiKey", "key", "deploymentName", "d");
         Object client = RealModelBuilders.all().get("azure-openai").get().build(direct);
-        assertTrue(holds(client, URI.create(destinations.targetOf("azure-openai", direct).address()).getHost()));
+        // That class of the SDK has OpenAI's address as a constant.
+        assertTrue(holds(client, "NonAzureOpenAIClientImpl"));
+        assertEquals("https://api.openai.com/v1", destinations.targetOf("azure-openai", direct).address());
         assertFalse(holds(client, "a.example.com"));
     }
 
@@ -183,6 +185,7 @@ class ModelDestinationsTest {
                     push(open, Array.get(next, i));
                 }
             } else if (!next.getClass().getName().startsWith("java.")) {
+                texts.accept(next.getClass().getName());
                 for (Class<?> type = next.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
                     for (Field field : type.getDeclaredFields()) {
                         if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) {
