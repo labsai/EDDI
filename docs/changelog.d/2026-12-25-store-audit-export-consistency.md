@@ -11,17 +11,20 @@
 - **Conversation logs and approval details** show compiled prompts and audit data only to people who may see
   the agent's configuration. The user of the conversation and an approver without that right get the rest.
 - **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
-  The refusal says how many agents are allowed and in use, and what to do. One exception, in a cluster: while the
-  shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted.
+  The refusal says how many agents are allowed and in use, and what to do. Two exceptions: in a cluster, while the
+  shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
+  and a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
   the deployment was already signing. It counts as tampering. The Manager explains it.
 - **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
   in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
-  erasure is not undone by it, and the export lists the test runs a person cancelled, too.
+  erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
+  was closed for another reason before it ended (new field `cancelledBy` on a run).
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
   and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
   Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
-- **A sync or import refuses a new workflow with a hidden credential** before it creates any of its resources.
+- **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it
+  names, before it creates any of its resources.
 - **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
   that only the newest 10,000 audit entries are included.
 - Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.
