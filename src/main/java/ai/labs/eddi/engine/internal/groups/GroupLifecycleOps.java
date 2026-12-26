@@ -49,6 +49,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
@@ -68,7 +69,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -456,7 +456,6 @@ public class GroupLifecycleOps {
                 // the discussion is not continued once other people do.
                 inputData.setHistoryAudience(Set.of(groupConversationId));
 
-                CompletableFuture<String> responseFuture = new CompletableFuture<>();
                 final GroupConversation followUpGc = gc;
                 final String costKey = resolvedAgentId;
                 // The member's pipeline failed (conversation ERROR, no output): the
@@ -472,106 +471,128 @@ public class GroupLifecycleOps {
                 // the chatting user's credentials only when an author saved the group.
                 boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
                 final String memberAgentId = resolvedAgentId;
-                // Replaced below when its history is refused.
-                final String[] memberConversationId = {privateConvId};
-                Callable<Void> ask = () -> {
-                    CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
-                        conversationService.say(DEFAULT_ENV, memberAgentId, memberConversationId[0], true, true, null, inputData, false,
-                                new ConversationResponseHandler() {
-                                    @Override
-                                    public void onComplete(SimpleConversationMemorySnapshot snapshot) {
-                                        // The turn was processed: only now are the shared files delivered.
-                                        GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId[0], pendingMarks);
-                                        book(snapshot);
-                                        if (followUpGc.getEmailApprovalGate() != null && snapshot != null
-                                                && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
-                                            gatedPause[0] = snapshot;
-                                            responseFuture.complete(null);
-                                            return;
-                                        }
-                                        String response = groupConversationService.extractResponse(snapshot);
-                                        if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
-                                            memberErrored[0] = true;
-                                            response = null;
-                                        }
-                                        responseFuture.complete(response);
-                                    }
-
-                                    @Override
-                                    public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
-                                        // The snapshot is the persisted state: its output is an earlier
-                                        // turn's, never an answer to this question.
-                                        book(snapshot);
-                                        memberSkipped[0] = true;
-                                        responseFuture.complete(null);
-                                    }
-
-                                    // The same bookkeeping as a phase turn (MemberTurnExecutor): the
-                                    // tracking propagation is the only writer of createdAgentIds,
-                                    // which close/delete cleanup undeploys from, and the cost harvest
-                                    // keeps totalCost — and so the ceiling — honest.
-                                    private void book(SimpleConversationMemorySnapshot snapshot) {
-                                        propagateDynamicAgentTracking(snapshot, followUpGc);
-                                        GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
-                                        // F6: the follow-up's spend goes to the team like a phase turn's.
-                                        groupConversationService.chargeTeamBudget(followUpGc);
-                                    }
-                                });
-                        return null;
-                    });
-                    return null;
-                };
-                try {
-                    try {
-                        ask.call();
-                    } catch (IConversationService.ConversationHistoryAudienceException e) {
-                        // Its start can run a model too: under the same credential rule.
-                        final String refusedConversationId = memberConversationId[0];
-                        memberConversationId[0] = CallerIdentityContext.withCredentialsWithheldIf(withhold,
-                                () -> groupConversationService.replaceFollowUpConversation(followUpGc, memberAgentId, displayName,
-                                        refusedConversationId, context, pendingMarks));
-                        inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
-                        ask.call();
-                    }
-                } catch (Exception e) {
-                    throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
-                }
-
                 int timeoutSeconds = groupConversationService.resolveAgentTimeoutSeconds(gc);
-                String response;
-                try {
-                    response = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
-                    // Stop the member's turn, as a timed-out phase turn is stopped
-                    // (MemberTurnExecutor.stopTimedOutAttempt). Left running, it kept
-                    // calling the model, and its spend and the agents it created landed
-                    // on this follow-up's copy of the discussion after that copy was
-                    // stored for the last time, so they never reached the stored one.
+                String askedConversationId = privateConvId;
+                String response = null;
+                int refusedHistories = 0;
+                boolean asked = false;
+                while (!asked) {
+                    // Per attempt, so that an attempt never answers for another.
+                    final String conversationId = askedConversationId;
+                    final CompletableFuture<String> responseFuture = new CompletableFuture<>();
+                    final boolean[] historyRefused = {false};
+                    memberSkipped[0] = false;
                     try {
-                        conversationService.cancelConversation(memberConversationId[0], ControlSignal.CANCEL_GRACEFUL, "system:group");
-                    } catch (Exception cancelFailure) {
-                        LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
-                                LogSanitizer.sanitize(cancelFailure.getMessage()));
+                        CallerIdentityContext.withCredentialsWithheldIf(withhold, () -> {
+                            conversationService.say(DEFAULT_ENV, memberAgentId, conversationId, true, true, null, inputData, false,
+                                    new ConversationResponseHandler() {
+                                        @Override
+                                        public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                                            // The turn was processed: only now are the shared files delivered.
+                                            GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, conversationId, pendingMarks);
+                                            book(snapshot);
+                                            if (followUpGc.getEmailApprovalGate() != null && snapshot != null
+                                                    && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                                                gatedPause[0] = snapshot;
+                                                responseFuture.complete(null);
+                                                return;
+                                            }
+                                            String response = groupConversationService.extractResponse(snapshot);
+                                            if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
+                                                memberErrored[0] = true;
+                                                response = null;
+                                            }
+                                            responseFuture.complete(response);
+                                        }
+
+                                        @Override
+                                        public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                                            // The snapshot is the persisted state: its output is an earlier
+                                            // turn's, never an answer to this question.
+                                            book(snapshot);
+                                            memberSkipped[0] = true;
+                                            // Somebody joined while the question was queued: asked again
+                                            // below, on the thread that carries the credential rule.
+                                            historyRefused[0] = snapshot != null && snapshot.getError() != null
+                                                    && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code());
+                                            responseFuture.complete(null);
+                                        }
+
+                                        // The same bookkeeping as a phase turn (MemberTurnExecutor): the
+                                        // tracking propagation is the only writer of createdAgentIds,
+                                        // which close/delete cleanup undeploys from, and the cost harvest
+                                        // keeps totalCost — and so the ceiling — honest.
+                                        private void book(SimpleConversationMemorySnapshot snapshot) {
+                                            propagateDynamicAgentTracking(snapshot, followUpGc);
+                                            GroupCostLedger.accumulateMemberCost(followUpGc, costKey, snapshot);
+                                            // F6: the follow-up's spend goes to the team like a phase turn's.
+                                            groupConversationService.chargeTeamBudget(followUpGc);
+                                        }
+                                    });
+                            return null;
+                        });
+                    } catch (IConversationService.ConversationHistoryAudienceException e) {
+                        historyRefused[0] = true;
+                        responseFuture.complete(null);
+                    } catch (Exception e) {
+                        throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
                     }
-                    // The stop is cooperative: give the turn a short, bounded time to settle, so
-                    // that the spend and the created agents its callback adds to this copy are
-                    // there when it is written below. A turn that outlasts the wait is not
-                    // covered: its late spend is lost to the stored discussion.
+
                     try {
-                        responseFuture.get(Math.max(1, Math.min(MemberTurnExecutor.RETRY_DRAIN_SECONDS, timeoutSeconds)), TimeUnit.SECONDS);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                    } catch (ExecutionException | TimeoutException stillRunning) {
-                        LOGGER.debugf("The timed-out follow-up turn of %s had not stopped when its discussion was stored",
-                                LogSanitizer.sanitize(resolvedAgentId));
+                        response = responseFuture.get(timeoutSeconds, TimeUnit.SECONDS);
+                    } catch (TimeoutException e) {
+                        // Stop the member's turn, as a timed-out phase turn is stopped
+                        // (MemberTurnExecutor.stopTimedOutAttempt). Left running, it kept
+                        // calling the model, and its spend and the agents it created landed
+                        // on this follow-up's copy of the discussion after that copy was
+                        // stored for the last time, so they never reached the stored one.
+                        try {
+                            conversationService.cancelConversation(conversationId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+                        } catch (Exception cancelFailure) {
+                            LOGGER.debugf("Could not cancel the timed-out follow-up turn of %s: %s", LogSanitizer.sanitize(resolvedAgentId),
+                                    LogSanitizer.sanitize(cancelFailure.getMessage()));
+                        }
+                        // The stop is cooperative: give the turn a short, bounded time to settle, so
+                        // that the spend and the created agents its callback adds to this copy are
+                        // there when it is written below. A turn that outlasts the wait is not
+                        // covered: its late spend is lost to the stored discussion.
+                        try {
+                            responseFuture.get(Math.max(1, Math.min(MemberTurnExecutor.RETRY_DRAIN_SECONDS, timeoutSeconds)), TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        } catch (ExecutionException | TimeoutException stillRunning) {
+                            LOGGER.debugf("The timed-out follow-up turn of %s had not stopped when its discussion was stored",
+                                    LogSanitizer.sanitize(resolvedAgentId));
+                        }
+                        throw new GroupTimeoutException("Follow-up timed out for agent '%s'".formatted(resolvedAgentId), e);
+                    } catch (ExecutionException | InterruptedException e) {
+                        if (e instanceof InterruptedException) {
+                            Thread.currentThread().interrupt();
+                        }
+                        throw new GroupExecutionException("Follow-up failed for agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
                     }
-                    throw new GroupTimeoutException("Follow-up timed out for agent '%s'".formatted(resolvedAgentId), e);
-                } catch (ExecutionException | InterruptedException e) {
-                    if (e instanceof InterruptedException) {
-                        Thread.currentThread().interrupt();
+                    asked = !historyRefused[0];
+                    if (!asked) {
+                        // As a phase turn: a fresh conversation, a bounded number of times, and
+                        // none for a discussion that was ended or deleted in the meantime.
+                        if (refusedHistories++ >= MemberTurnExecutor.MAX_REFUSED_HISTORIES
+                                || groupConversationService.discussionEnded(gc.getId())) {
+                            var refused = new IConversationService.ConversationHistoryAudienceException(conversationId);
+                            throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, refused.getMessage()),
+                                    refused);
+                        }
+                        try {
+                            // Its start can run a model too: under the same credential rule.
+                            askedConversationId = CallerIdentityContext.withCredentialsWithheldIf(withhold,
+                                    () -> groupConversationService.replaceFollowUpConversation(followUpGc, memberAgentId, displayName,
+                                            conversationId, context, pendingMarks));
+                        } catch (Exception e) {
+                            throw new GroupExecutionException("Failed to call agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
+                        }
+                        inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
                     }
-                    throw new GroupExecutionException("Follow-up failed for agent '%s': %s".formatted(resolvedAgentId, e.getMessage()), e);
                 }
+                final String answeringConversationId = askedConversationId;
                 if (memberErrored[0]) {
                     throw new GroupExecutionException(
                             "Follow-up failed for agent '%s': its conversation ended in ERROR without an answer".formatted(resolvedAgentId));
@@ -589,7 +610,7 @@ public class GroupLifecycleOps {
                     // answer the member gives without the tool is the follow-up's (signed).
                     TranscriptEntry toolless = CallerIdentityContext.withCredentialsWithheldIf(withhold,
                             () -> groupConversationService.rejectGatedFollowUpPause(followUpGc, memberAgentId, displayName,
-                                    memberConversationId[0], gatedPause[0], timeoutSeconds));
+                                    answeringConversationId, gatedPause[0], timeoutSeconds));
                     if (toolless == null) {
                         throw new GroupExecutionException(
                                 "Follow-up failed for agent '%s': it asked for an approval, which a discussion under the email approval gate refuses, and gave no answer without it"

@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.Convers
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot.SimpleConversationStep;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -1501,6 +1502,104 @@ class GroupLifecycleOpsTest {
         assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
 
         assertEquals(Boolean.TRUE, withheld.get());
+    }
+
+    /** The follow-up's turn on {@code conversationId} waits and is not run. */
+    private void skippedInTheQueue(String conversationId, String errorCode) throws Exception {
+        var skipped = new SimpleConversationMemorySnapshot();
+        skipped.setConversationId(conversationId);
+        skipped.setConversationState(ConversationState.READY);
+        skipped.setError(new TurnError(errorCode, false, null, "not run"));
+        doAnswer(inv -> {
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onSkipped(skipped);
+            return null;
+        }).when(followUpConversationService).say(any(), any(), eq(conversationId), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * Somebody joins while the question waits in the queue: as when it is refused
+     * at once.
+     */
+    @Test
+    void followUp_refusedWhileQueued_isAskedInAFreshConversationUnderTheSameCredentialRule() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.releasesCallerTokensOutsideLeg(any())).thenReturn(false);
+        var withheld = new AtomicReference<Boolean>();
+        when(followUpFacade.replaceFollowUpConversation(eq(gc), eq(AGENT_A), eq("Agent A"), eq("member-conv"), any(), any()))
+                .thenAnswer(inv -> {
+                    withheld.set(CallerIdentityContext.isCredentialsWithheld());
+                    return "fresh-conv";
+                });
+        skippedInTheQueue("member-conv", TurnError.HISTORY_NOT_FOR_AUDIENCE);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("fresh-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        ops.followUpWithMember("gc-1", AGENT_A, "one more?");
+
+        assertEquals("the answer", gc.getTranscript().getLast().content());
+        assertEquals(Boolean.TRUE, withheld.get());
+    }
+
+    /** Refused at once and in the queue count together. */
+    @Test
+    void followUp_refusedEveryTime_failsAfterTwoFreshConversationsAndSaysWhy() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.replaceFollowUpConversation(any(), any(), any(), any(), any(), any())).thenReturn("fresh-1", "fresh-2", "fresh-3");
+        doThrow(new IConversationService.ConversationHistoryAudienceException("member-conv"))
+                .when(followUpConversationService).say(any(), any(), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+        skippedInTheQueue("fresh-1", TurnError.HISTORY_NOT_FOR_AUDIENCE);
+        skippedInTheQueue("fresh-2", TurnError.HISTORY_NOT_FOR_AUDIENCE);
+
+        var failure = assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertTrue(failure.getMessage().contains("may not read"), failure.getMessage());
+        verify(followUpFacade, times(MemberTurnExecutor.MAX_REFUSED_HISTORIES)).replaceFollowUpConversation(any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void followUp_refusedWhileQueued_startsNothingForADiscussionThatIsGone() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.discussionEnded("gc-1")).thenReturn(true);
+        skippedInTheQueue("member-conv", TurnError.HISTORY_NOT_FOR_AUDIENCE);
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        verify(followUpFacade, never()).replaceFollowUpConversation(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void followUp_skippedForAnotherReason_keepsItsConversationAndMessage() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        skippedInTheQueue("member-conv", "something_else");
+
+        var failure = assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertTrue(failure.getMessage().contains("busy or paused"), failure.getMessage());
+        verify(followUpFacade, never()).replaceFollowUpConversation(any(), any(), any(), any(), any(), any());
+    }
+
+    /** The timeout stops the attempt that is running, not the refused one. */
+    @Test
+    void followUp_timingOutInTheFreshConversation_stopsThatOne() throws Exception {
+        var gc = completedGc();
+        var ops = followUpOps(gc);
+        when(followUpFacade.resolveAgentTimeoutSeconds(any())).thenReturn(1);
+        when(followUpFacade.replaceFollowUpConversation(any(), any(), any(), any(), any(), any())).thenReturn("fresh-conv");
+        skippedInTheQueue("member-conv", TurnError.HISTORY_NOT_FOR_AUDIENCE);
+
+        assertThrows(IGroupConversationService.GroupTimeoutException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        verify(followUpConversationService).cancelConversation("fresh-conv", ControlSignal.CANCEL_GRACEFUL, "system:group");
+        verify(followUpConversationService, never()).cancelConversation(eq("member-conv"), any(), any());
     }
 
     /** A conversation a member no longer uses is not somebody to ask. */
