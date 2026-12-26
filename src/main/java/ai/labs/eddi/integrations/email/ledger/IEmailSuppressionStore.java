@@ -37,6 +37,9 @@ import java.util.Objects;
  */
 public interface IEmailSuppressionStore {
 
+    /** The {@link Suppression#reason()} of an address somebody stopped by hand. */
+    String REASON_MANUAL = "manual";
+
     /**
      * One suppressed address.
      *

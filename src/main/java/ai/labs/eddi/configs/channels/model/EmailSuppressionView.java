@@ -27,4 +27,13 @@ public record EmailSuppressionView(String addressHash, String domain, String rea
      */
     public record ClearRequest(String address) {
     }
+
+    /**
+     * The body of {@code POST …/email-suppressions}: the address to stop mail to.
+     * With {@code logRowId}, a reply in the mail log, only when an unproven
+     * delivery report on that reply names that address and nobody has decided about
+     * it yet.
+     */
+    public record SuppressRequest(String logRowId, String address) {
+    }
 }

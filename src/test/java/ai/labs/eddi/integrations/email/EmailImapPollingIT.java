@@ -207,7 +207,7 @@ class EmailImapPollingIT {
         assertFalse(second.failed(), second.message());
         assertEquals(1, turns.size());
         assertTrue(turns.get(0).getInput().contains("Invoice 4711"));
-        LedgerEntry row = ledger.findByMessage(ID, Direction.IN, mail.messageId()).orElseThrow();
+        LedgerEntry row = ledger.mail(ID, mail.messageId()).orElseThrow();
         assertEquals(State.TURN_SUBMITTED, row.state());
         StoredMessage stored = inbox().get(1);
         Flags flags = stored.getFlags();

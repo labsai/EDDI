@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.channels.rest;
 
+import java.util.Optional;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
@@ -210,6 +211,21 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
+    @DisplayName("mail to an address is stopped by the address, or as a mail log row reports it; a row with nothing to confirm about it is a 404")
+    void suppress() throws Exception {
+        when(channelStore.read(ID, 1)).thenReturn(email(Map.of()));
+        when(support.suppress(ID, "row-1", "alice@example.com")).thenReturn(Optional.of("alice@example.com"));
+        when(support.suppress(ID, "row-2", "alice@example.com")).thenReturn(Optional.empty());
+
+        var stopped = sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", "alice@example.com"));
+
+        assertEquals("example.com", stopped.domain());
+        assertEquals(IEmailSuppressionStore.hash("alice@example.com"), stopped.addressHash());
+        assertThrows(NotFoundException.class,
+                () -> sut.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-2", "alice@example.com")));
+    }
+
+    @Test
     @DisplayName("a channel that is not an email integration has no suppression list")
     void suppressionsOnlyForEmail() throws Exception {
         var slack = email(Map.of());
@@ -229,10 +245,13 @@ class RestChannelIntegrationStoreEmailTest {
                 "SEND: relay answered 401 for Authorization: Bearer hunter2secretTokenValue0123456789", Instant.parse("2026-11-17T10:00:00Z"),
                 Instant.parse("2026-11-17T10:00:01Z"), Instant.parse("2026-12-17T10:00:00Z"));
 
-        EmailLogView view = RestChannelIntegrationStore.logView(row);
+        EmailLogView view = RestChannelIntegrationStore.logView(row,
+                List.of(new IEmailMessageLedger.ReplyRecipient("row-2", ID, null, "carol@example.com", IEmailMessageLedger.RecipientRole.CC,
+                        row.createdAt(), row.expiresAt(), "5.1.1")));
 
         assertFalse(view.reason().contains("hunter2secret"), view.reason());
         assertEquals("SEND", view.reasonCategory());
+        assertEquals(List.of(new EmailLogView.Undelivered("carol@example.com", "5.1.1")), view.undelivered());
     }
 
     @Test
@@ -342,7 +361,7 @@ class RestChannelIntegrationStoreEmailTest {
     }
 
     @Test
-    @DisplayName("mail log: edit access is checked first; a caller without it reads nothing")
+    @DisplayName("mail log: edit access is checked first; a caller without it reads and stops nothing")
     void mailLogNeedsEditAccess() throws Exception {
         ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
         doThrow(new ForbiddenException("no")).when(guard).requireAccess(eq(ID), eq(AccessLevel.EDIT), any());
@@ -355,6 +374,8 @@ class RestChannelIntegrationStoreEmailTest {
 
         assertThrows(ForbiddenException.class, () -> guarded.readEmailLog(ID, null, null, null, null, null, null, null, null));
         assertThrows(ForbiddenException.class, () -> guarded.lookupEmailLog(ID, new EmailLogView.LookupRequest("<m@x.example>")));
+        assertThrows(ForbiddenException.class, () -> guarded.suppressEmailAddress(ID, new EmailSuppressionView.SuppressRequest("row-1", null)));
+        verify(support, never()).suppress(any(), any(), any());
         verify(support, never()).mailLog(any(), any());
         verify(support, never()).lookup(any(), any());
         verify(support, never()).lookup(any(), any());

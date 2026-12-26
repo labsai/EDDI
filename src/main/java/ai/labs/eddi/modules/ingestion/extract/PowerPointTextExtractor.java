@@ -152,6 +152,7 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
         // levels above it until exactly that element ends.
         int depth = 0;
         int hiddenAtDepth = 0;
+        boolean tinyRun = false;
         try (OpenXmlPackage.Part reader = OpenXmlPackage.readerFor(slideXml)) {
             XMLStreamReader xml = reader.reader();
             while (xml.hasNext() && text.length() < limits.maxCharacters()) {
@@ -170,11 +171,13 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                                 hiddenAtDepth = Math.max(depth - 2, 1);
                             }
                         }
+                        case "r", "fld" -> tinyRun = false;
+                        case "rPr" -> tinyRun = visibleOnly && isTiny(OpenXmlPackage.attribute(xml, "sz"));
                         case "t" -> {
                             String run = xml.getElementText();
                             // getElementText consumed the end of the element too.
                             depth--;
-                            if (hiddenAtDepth == 0) {
+                            if (hiddenAtDepth == 0 && !tinyRun) {
                                 paragraph.append(run);
                             }
                         }
@@ -215,6 +218,22 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
      */
     private static boolean isFalse(String value) {
         return value != null && (value.trim().equals("0") || value.trim().equalsIgnoreCase("false"));
+    }
+
+    /**
+     * A run's {@code sz} is in hundredths of a point; one point is what no reader
+     * can read.
+     */
+    private static boolean isTiny(String hundredths) {
+        if (hundredths == null) {
+            return false;
+        }
+        try {
+            int size = Integer.parseInt(hundredths.trim());
+            return size > 0 && size <= 100;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static void appendLine(StringBuilder text, String line) {

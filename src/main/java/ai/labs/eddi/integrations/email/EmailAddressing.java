@@ -14,19 +14,23 @@ import ai.labs.eddi.engine.mail.MentionExtractor.MentionHit;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.RecipientRole;
 
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Whether a mail <em>addresses</em> the integration (email v2 plan §7.2) — what
  * {@code actWhen: addressed} runs on. A mail is addressed when any of:
  * <ol>
  * <li><b>Reply to EDDI</b>: its {@code In-Reply-To} (that header only, not
- * {@code References}) is the Message-ID of a reply this integration sent.</li>
+ * {@code References}) is the Message-ID of a reply this integration sent to
+ * this sender, directly or as a copy.</li>
  * <li><b>Mention</b>: the sender's own text mentions a target's handle
  * ({@code MentionExtractor}).</li>
  * <li><b>EDDI in To, newly</b>: one of the integration's own addresses is in
@@ -130,7 +134,8 @@ public final class EmailAddressing {
     public static Addressing evaluate(String integrationId, InboundMail mail, OwnAddresses own, IEmailMessageLedger ledger,
                                       List<MentionHit> mentions) {
         String parent = mail.inReplyTo();
-        if (parent != null && ledger.findByMessage(integrationId, Direction.OUT, parent).filter(row -> row.kind() == Kind.REPLY).isPresent()) {
+        if (parent != null && ledger.findByMessage(integrationId, Direction.OUT, parent)
+                .filter(row -> row.kind() == Kind.REPLY && wasSentTo(row, mail.from(), ledger)).isPresent()) {
             return new Addressing(true, Why.REPLY_TO_EDDI);
         }
         if (mentions != null && !mentions.isEmpty()) {
@@ -140,10 +145,40 @@ public final class EmailAddressing {
             if (parent == null) {
                 return new Addressing(true, Why.TO_THREAD_START);
             }
-            if (ledger.findByMessage(integrationId, Direction.IN, parent).isEmpty()) {
+            if (!known(integrationId, parent, ledger)) {
                 return new Addressing(true, Why.TO_NEW);
             }
         }
         return new Addressing(false, Why.NONE);
+    }
+
+    /** Whether {@code reply} went to {@code sender}, directly or as a copy. */
+    private static boolean wasSentTo(LedgerEntry reply, MailAddress sender, IEmailMessageLedger ledger) {
+        String address = sender == null ? null : AddressNormalizer.tryNormalize(sender.address()).orElse(null);
+        return address != null && (address.equals(reply.recipient()) || ledger.findReplyRecipients(reply.id()).stream()
+                .anyMatch(copy -> address.equals(copy.address()) && copy.role() != RecipientRole.BOUNCED));
+    }
+
+    /**
+     * Whether a mail names this integration in its {@code To} or {@code Cc}: one of
+     * its own addresses, or one of its {@code acceptedRecipients}.
+     *
+     * @param mail
+     *            the signed view, so a recipient the signature does not cover does
+     *            not count
+     */
+    public static boolean namesIntegration(InboundMail mail, OwnAddresses own, List<String> acceptedRecipients) {
+        return Stream.concat(mail.to().stream(), mail.cc().stream()).anyMatch(recipient -> own.contains(recipient)
+                || recipient != null && AddressNormalizer.tryNormalize(recipient.address()).filter(acceptedRecipients::contains).isPresent());
+    }
+
+    /**
+     * Whether the integration received the mail {@code messageId} before. A mail
+     * that only names that id counts once its sender was accepted: it ran, or was
+     * left alone as not addressed.
+     */
+    private static boolean known(String integrationId, String messageId, IEmailMessageLedger ledger) {
+        return ledger.findByMessage(integrationId, Direction.IN, messageId).isPresent()
+                || ledger.hasAcceptedMail(integrationId, messageId);
     }
 }

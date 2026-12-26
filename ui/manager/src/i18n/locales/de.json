@@ -6624,6 +6624,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "Turns pro Tag, alle Absender",
+    "maxTurnsPerDayHint": "Weitere E-Mails warten im Postfach auf den nächsten UTC-Tag, und die Verantwortlichen werden informiert. 0 bedeutet kein Limit. Leer: 1000 im Konversationsmodus ohne Allowlist, sonst kein Limit.",
+    "requireSignedRecipient": "Nur E-Mails, die an dieses Postfach geschrieben wurden",
+    "requireSignedRecipientHint": "Ein: Eine E-Mail läuft nur, wenn das vom Absender signierte An oder Cc dieses Postfach, einen seiner Aliasse oder eine Adresse unten nennt. Lassen Sie es aus, wenn E-Mails per Bcc oder über eine nicht genannte Liste ankommen. Aus: Solche E-Mails laufen, aber ohne die zusätzlichen Rechte einer Absenderrolle.",
+    "acceptedRecipients": "Weitere Adressen, die hier zustellen",
+    "acceptedRecipientsHint": "Durch Kommas getrennt: Verteiler oder Weiterleitungsadressen, deren E-Mails in diesem Postfach landen. Sie zählen in An und Cc wie dieses Postfach.",
+    "trustedBounceDomains": "Vertrauenswürdige Domains für Zustellberichte",
+    "trustedBounceDomainsHint": "Durch Kommas getrennt, zum Beispiel die Domain eines Mail-Relays. Zustellberichten der Domain des Empfängers, dieses Postfachs und seines SMTP-Anbieters wird immer geglaubt.",
     "modeNote": "Trigger-Modus: E-Mails starten Agenten-Turns; es wird nie eine Antwort gesendet.",
     "openTriggerWarning": "Jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und E-Mails ohne gültige DKIM/DMARC-Ausrichtung werden verarbeitet. Fügen Sie erlaubte Absender hinzu oder verlangen Sie Authentifizierung.",
     "connection": "Verbindung",
@@ -6672,6 +6680,10 @@
     "noteExchange": "Exchange Online: Verwenden Sie eine OAUTH2_CLIENT_CREDENTIALS-Verbindung mit dem Scope https://outlook.office365.com/.default und der Allowlist imaps://outlook.office365.com, und gewähren Sie dem Service Principal der App nur Zugriff auf dieses Postfach (Add-MailboxPermission). Die Berechtigung IMAP.AccessAsApp allein schränkt nicht ein, welche Postfächer die App öffnen kann; die Berechtigung pro Postfach ist die Einschränkung. Andere Hosts: eine BASIC-Verbindung mit App-Passwort.",
     "noteToolApprovals": "E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe. Wenn der Zielagent Tools hat, die etwas verändern, verlangen Sie dafür eine Freigabe (hitlConfig.toolApprovals).",
     "problem": {
+      "maxTurnsPerDay": "Das Tageslimit muss eine ganze Zahl von 0 bis 1000000 sein.",
+      "acceptedRecipientsInvalid": "Höchstens 50 Einträge, jeweils eine einfache E-Mail-Adresse.",
+      "trustedBounceDomainsInvalid": "Höchstens 20 Einträge, jeweils ein Domainname wie relay.example.com.",
+      "signedRecipientNeedsAuthentication": "\"Nur E-Mails, die an dieses Postfach geschrieben wurden\" braucht die Absenderauthentifizierung: Schalten Sie diese zuerst ein.",
       "connectionRequired": "Nennen Sie die Verbindung, die die Zugangsdaten des Postfachs enthält.",
       "connectionReference": "Geben Sie nur den Namen der Verbindung ein, keine ${…}-Referenz.",
       "hostRequired": "Geben Sie den Hostnamen des IMAP-Servers ein.",
@@ -6731,6 +6743,7 @@
       "canarySameMailbox": "Das Kanarien-Postfach muss ein anderes sein: eines, das die App nicht lesen dürfen soll."
     },
     "warning": {
+      "openWithoutDailyLimit": "Gespeichert, aber jeder Absender kann Konversationen beginnen, und nichts begrenzt die Kosten pro Tag. Legen Sie Turns pro Tag oder ein Tagesbudget fest, oder nennen Sie die erlaubten Absender.",
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
       "toolsWithoutApprovals": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat Tools ohne Tool-Freigaben. E-Mail-Inhalt ist nicht vertrauenswürdige Eingabe: Fügen Sie hitlConfig.toolApprovals für Tools hinzu, die etwas verändern.",
       "aiDisclosureDisabled": "Gespeichert, aber Antworten sagen nicht mehr, dass eine KI sie geschrieben hat. Transparenzregeln wie der EU AI Act erwarten, dass Menschen wissen, dass sie mit einer KI sprechen.",
@@ -7483,6 +7496,19 @@
     "registerPartial": "Registrierung in {{failed}} von {{total}} Servern fehlgeschlagen"
   },
   "emailLog": {
+    "stopMail": "E-Mails an diese Adresse stoppen",
+    "stopMailDone": "E-Mails an diese Adresse sind gestoppt. Ein Administrator kann sie wieder erlauben, indem er die Sperre aufhebt.",
+    "stopMailDecided": "Es wurde nichts gestoppt: Darüber wurde bereits entschieden. Das Protokoll wurde aktualisiert.",
+    "stopMailFailed": "E-Mails an diese Adresse konnten nicht gestoppt werden.",
+    "why": {
+      "tooComplex": "Die Formatierung der E-Mail ist zu komplex, um versteckten von sichtbarem Text zu unterscheiden; sie wurde nicht gelesen. Bitten Sie den Absender, sie als reinen Text erneut zu senden.",
+      "bounceUnverifiedReport": "Ein Zustellbericht meldet, dass eine Antwort nicht zugestellt werden konnte, aber nichts belegt, wer den Bericht geschrieben hat. E-Mails an diese Adresse gehen weiter. Um sie zu stoppen, suchen Sie die Antwort in diesem Protokoll und wählen Sie \"E-Mails an diese Adresse stoppen\".",
+      "bounceUnverifiedReply": "Ein Zustellbericht meldet, dass diese E-Mail nicht zugestellt werden konnte, aber nichts belegt, wer den Bericht geschrieben hat. E-Mails an diese Adresse gehen weiter, bis Sie sie stoppen.",
+      "notARecipient": "Das vom Absender signierte An und Cc nennt dieses Postfach nicht. Kam die E-Mail über einen Verteiler oder eine Weiterleitung, tragen Sie diese Adresse unter \"Weitere Adressen, die hier zustellen\" ein.",
+      "dailyLimit": "Das Tageslimit für alle Absender zusammen ist erreicht. Die E-Mail wartet und läuft am nächsten UTC-Tag, oder früher, wenn Sie das Limit erhöhen.",
+      "throttled": "Dieser Absender hat sein Tageslimit erreicht. Die E-Mail wartet und läuft am nächsten UTC-Tag.",
+      "roleWithheld": "Lief ohne die zusätzlichen Rechte der Rolle {{role}}: Das vom Absender signierte An und Cc nennt dieses Postfach nicht. Kam die E-Mail über einen Verteiler oder eine Weiterleitung, tragen Sie diese Adresse unter \"Weitere Adressen, die hier zustellen\" ein."
+    },
     "title": "Mail-Protokoll",
     "description": "Jede Mail, die diese Integration innerhalb der Aufbewahrungsfrist des Protokolls (30 Tage, sofern das Deployment sie nicht geändert hat) empfangen oder gesendet hat, und warum eine Mail nicht bearbeitet wurde. Das Mail-Protokoll speichert weder Betreff noch Text.",
     "lookupLabel": "Message-ID nachschlagen",

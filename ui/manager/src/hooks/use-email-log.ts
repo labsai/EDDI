@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { useInfiniteQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
-import { getEmailLog, lookupEmailLog, type EmailLogFilters } from "@/lib/api/email-log";
+import { getEmailLog, lookupEmailLog, stopEmailToReportedAddress, type EmailLogFilters } from "@/lib/api/email-log";
 
 /** Every cached page of one integration's mail log, under any filter. */
 export function emailLogKey(id: string) {
@@ -88,16 +88,41 @@ export function useEmailLog(id: string, filters: EmailLogFilters, enabled = true
 }
 
 /**
- * Looks one Message-ID up in an integration's mail log. Silent: the component
- * shows a miss and any other failure inline, so no global error toast. Its 403
- * denies the whole log, handled here so it applies even when the lookup is no
- * longer mounted.
+ * Looks one Message-ID up in an integration's mail log; null looks nothing up. A
+ * query under {@link emailLogKey}, so whatever refreshes the log refreshes the
+ * result shown as well. Silent: the component shows a miss and any other failure
+ * inline, so no global error toast. Its 403 denies the whole log, handled here so
+ * it applies even when the lookup is no longer mounted.
  */
-export function useEmailLogLookup(id: string) {
+export function useEmailLogLookup(id: string, messageId: string | null) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: [...emailLogKey(id), "lookup", messageId] as const,
+    queryFn: async () => {
+      try {
+        return await lookupEmailLog(id, messageId ?? "");
+      } catch (error) {
+        if (isApiError(error) && error.status === 403) markEmailLogDenied(queryClient, id, error);
+        throw error;
+      }
+    },
+    enabled: !!id && !!messageId,
+    // Asked for by hand, so always answered from the ledger as it is now.
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    meta: { silent: true },
+  });
+}
+
+/** Confirms what an unproven delivery report says about one recipient: that address gets no more mail. */
+export function useStopEmailToReportedAddress(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (messageId: string) => lookupEmailLog(id, messageId),
+    mutationFn: ({ logRowId, address }: { logRowId: string; address: string }) => stopEmailToReportedAddress(id, logRowId, address),
     meta: { silent: true },
+    // Also after a failure: a 404 means somebody else decided it, and the row is stale.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: emailLogKey(id) }),
     onError: (error) => {
       if (isApiError(error) && error.status === 403) markEmailLogDenied(queryClient, id, error);
     },

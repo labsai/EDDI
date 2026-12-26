@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /** The runtime role of a mail (email plan v3 §9): only ever a narrowing. */
 @DisplayName("EmailSenderRoleResolver")
@@ -129,5 +130,35 @@ class EmailSenderRoleResolverTest {
         var resolved = EmailSenderRoleResolver.resolve(CONTROL, "cfo@company.com", true, 50);
         assertNull(resolved.toolCeiling());
         assertTrue(resolved.allowsTarget(target("panel", ChannelTarget.TargetType.GROUP)));
+    }
+
+    @Test
+    @DisplayName("without its extra rights a role keeps its own restrictions, takes the default role's and never sends out")
+    void withoutExtraRights() {
+        var control = new EmailControl(List.of(new SenderRole("owner", List.of("*@company.com"))),
+                Map.of("owner", new RolePolicy(List.of("support", "finance"), null, null, true, 30), "default",
+                        new RolePolicy(List.of("support", "sales"), List.of("kb_search"), "everyTurn", null, 40)));
+        var owner = EmailSenderRoleResolver.resolve(control, "bob@company.com", true, 50);
+        assertTrue(owner.sendOut());
+
+        var plain = EmailSenderRoleResolver.withoutExtraRights(control, owner, 50);
+
+        assertEquals("default", plain.role());
+        assertEquals(Set.of("support"), plain.targets());
+        assertEquals(Set.of("kb_search"), plain.toolCeiling());
+        assertEquals(30, plain.maxTurnsPerSenderPerDay());
+        assertEquals(ChannelTarget.ApprovalPolicy.EVERY_TURN, plain.approvalPolicy());
+        assertFalse(plain.sendOut());
+    }
+
+    @Test
+    @DisplayName("a role that grants nothing beyond the default comes back as it is")
+    void withoutExtraRightsKeepsPlainRoles() {
+        for (String sender : List.of("ann@customer-a.com", "bob@company.com", "cfo@company.com", "eve@else.com")) {
+            var role = EmailSenderRoleResolver.resolve(CONTROL, sender, true, 50);
+            assertSame(role, EmailSenderRoleResolver.withoutExtraRights(CONTROL, role, 50), sender);
+        }
+        var none = EmailSenderRoleResolver.resolve(null, "x@y.com", true, 50);
+        assertSame(none, EmailSenderRoleResolver.withoutExtraRights(null, none, 50));
     }
 }

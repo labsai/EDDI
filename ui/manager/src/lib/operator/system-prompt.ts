@@ -1956,7 +1956,9 @@ your tool schemas do not cover it, not as a routine first step:
   maxRepliesPerThreadPerHour, a mail loop; one address
   never mailed = a permanent bounce put it on the
   suppression list (/channelstore/channels/<id>/email-suppressions; you have
-  no tool for it). A Google Workspace mailbox uses an
+  no tool for it); still mailed after a bounce = BOUNCE_UNVERIFIED in the mail
+  log: an admin clicks "Stop mail to this address" there. daily_limit =
+  maxTurnsPerDay; role_withheld, not_a_recipient: docs. A Google Workspace mailbox uses an
   OAUTH2_AUTHORIZATION_CODE connection bound MAILBOX, linked by an eddi-admin
   ("Link mailbox", signing in AS the mailbox); email.mailbox-not-linked or
   NOT_CONNECTED means link it again (GET /connections/{name}/mailbox-grants).
@@ -2266,11 +2268,3 @@ export function safetyPreambleForScope(scope: OperatorScope, productName?: strin
 export function buildOperatorSystemPrompt(body: string, scope: OperatorScope, productName?: string): string {
   return escapeQuteLiterals(`${safetyPreambleForScope(scope, productName)}\n\n---\n\n${body.trim()}`);
 }
-
-/** Suggested opening questions, shown on the operator screen. */
-export const OPERATOR_STARTER_PROMPTS: readonly string[] = [
-  "operator.starters.whatsDeployed",
-  "operator.starters.recentConversations",
-  "operator.starters.healthCheck",
-  "operator.starters.diagnoseAgent",
-] as const;

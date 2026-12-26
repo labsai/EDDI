@@ -51,6 +51,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
+import ai.labs.eddi.integrations.email.reply.EmailReplyThread;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -196,7 +197,7 @@ class EmailInboundProcessorTest {
     }
 
     LedgerEntry row(EmailTestMail mail) {
-        return ledger.findByMessage(INTEGRATION, Direction.IN, mail.messageId()).orElseThrow();
+        return ledger.mail(INTEGRATION, mail.messageId()).orElseThrow();
     }
 
     static SimpleConversationMemorySnapshot snapshot(ConversationState state, double cost) {
@@ -204,6 +205,198 @@ class EmailInboundProcessorTest {
         snapshot.setConversationState(state);
         snapshot.setConversationCost(cost);
         return snapshot;
+    }
+
+    @Nested
+    @DisplayName("a Message-ID belongs to the mail that is proven to carry it")
+    class MessageIdOwnership {
+        final EmailTestMail genuine = EmailTestMail.mail();
+        final EmailTestMail copy = EmailTestMail.mail().messageId(genuine.messageId()).body("Something else");
+        final MailAuthentication pass = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "supplier.com");
+        final MailAuthentication fail = new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+        final MailAuthentication temporary = new MailAuthentication(MailAuthentication.Verdict.FAIL, null, null, true, List.of());
+
+        private Disposition process(MailAuthentication as, EmailTestMail.Polled polled, Instant now) {
+            verdict = as;
+            return processor.process(context(Map.of("requireAuthentication", "true")), polled, now);
+        }
+
+        @Test
+        @DisplayName("an unproven mail that arrives first is refused on a row of its own; the genuine one with that id runs")
+        void unprovenCopyFirst() {
+            assertEquals(Disposition.SETTLED, process(fail, copy.polled(1), Instant.now()));
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(2), Instant.now()));
+
+            assertEquals(1, inputs.size());
+            assertTrue(inputs.get(0).getInput().contains("Please find the invoice attached."));
+            assertEquals(State.TURN_SUBMITTED, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow().state());
+            LedgerEntry refused = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).stream()
+                    .filter(r -> r.state() == State.REFUSED).findFirst().orElseThrow();
+            assertEquals("unauthenticated:fail", refused.lastError());
+            assertEquals(genuine.messageId(), refused.wireMessageId(), "the mail log still names the id");
+        }
+
+        @Test
+        @DisplayName("the other order ends the same: the genuine mail runs, and the unproven copy is refused on a row of its own")
+        void genuineFirst() {
+            process(pass, genuine.polled(1), Instant.now());
+            LedgerEntry ran = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            assertEquals(Disposition.SETTLED, process(fail, copy.polled(2), Instant.now()));
+            EmailTestMail.Polled again = copy.polled(2);
+            assertEquals(Disposition.SETTLED, process(fail, again, Instant.now()));
+            assertEquals(0, again.fetches.get(), "settled from its row");
+
+            assertEquals(1, inputs.size());
+            List<LedgerEntry> rows = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10);
+            assertEquals(2, rows.size());
+            assertEquals(ran, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow(), "the genuine row is left alone");
+            LedgerEntry refused = rows.stream().filter(r -> !r.id().equals(ran.id())).findFirst().orElseThrow();
+            assertEquals(State.REFUSED, refused.state());
+            assertEquals("unauthenticated:fail", refused.lastError());
+            assertEquals(genuine.messageId(), refused.wireMessageId());
+        }
+
+        @Test
+        @DisplayName("an unproven copy of a mail that ran is not held for review either; the same bytes again are a duplicate")
+        void copyIsNotHeld() {
+            var configuration = integration(Map.of("requireAuthentication", "true"));
+            configuration.setEmailControl(new EmailControl(null, new EmailControl.OnRefused("review", "review", null), null));
+            var reviewing = new IntegrationContext(INTEGRATION, configuration, EmailChannelSettings.from(configuration), Set.of());
+            EmailTestMail.Polled first = genuine.polled(1);
+            verdict = pass;
+            processor.process(reviewing, first, Instant.now());
+            verdict = fail;
+            assertEquals(Disposition.HELD, processor.process(reviewing, EmailTestMail.mail().polled(9), Instant.now()), "review is on");
+            assertEquals(Disposition.SETTLED, processor.process(reviewing, copy.polled(2), Instant.now()));
+            EmailTestMail.Polled moved = new EmailTestMail.Polled(3, first.raw, genuine.messageId(), Instant.now(), false);
+            assertEquals(Disposition.SETTLED, processor.process(reviewing, moved, Instant.now()));
+
+            assertEquals(1, inputs.size());
+            assertEquals(2, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).size());
+        }
+
+        @Test
+        @DisplayName("any number of unproven copies leaves a bounded number of rows")
+        void copiesAreBounded() {
+            process(pass, genuine.polled(1), Instant.now());
+            for (int i = 0; i < 40; i++) {
+                EmailTestMail one = EmailTestMail.mail().messageId(genuine.messageId()).body("Copy " + i);
+                assertEquals(Disposition.SETTLED, process(fail, one.polled(10 + i), Instant.now()));
+            }
+
+            assertEquals(1, inputs.size());
+            assertEquals(EmailInboundProcessor.MAX_UNPROVEN_COPIES, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 100).size());
+        }
+
+        @Test
+        @DisplayName("copies that arrive first are bounded as well, and the genuine mail behind them still runs")
+        void earlyCopiesAreBounded() {
+            for (int i = 0; i < 40; i++) {
+                EmailTestMail one = EmailTestMail.mail().messageId(genuine.messageId()).body("Copy " + i);
+                if (i % 4 == 0) {
+                    EmailTestMail.Polled huge = one.polled(10 + i);
+                    huge.reportedSize = 1L << 40;
+                    assertEquals(Disposition.SETTLED, process(fail, huge, Instant.now()));
+                } else {
+                    assertEquals(Disposition.SETTLED, process(fail, one.polled(10 + i), Instant.now()));
+                }
+            }
+            assertEquals(EmailInboundProcessor.MAX_UNPROVEN_COPIES, ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 100).size());
+
+            Instant arrived = Instant.now();
+            assertEquals(Disposition.DEFERRED, process(temporary, genuine.polled(60), arrived), "not judged yet, so not dropped");
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(60), arrived.plus(Duration.ofMinutes(6))));
+
+            assertEquals(1, inputs.size());
+            assertEquals(State.TURN_SUBMITTED, ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a mail proven to come from somebody else does not stand in for it either; both run, each once")
+        void anotherSendersMailFirst() {
+            EmailTestMail other = EmailTestMail.mail().from("mallory@elsewhere.com").messageId(genuine.messageId());
+            process(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "elsewhere.com"), other.polled(1), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+
+            assertEquals(2, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a mail that could not be read does not stand in for the one that can")
+        void unreadableFirst() {
+            EmailTestMail.Polled huge = copy.polled(1);
+            huge.reportedSize = 1L << 40;
+            EmailTestMail.Polled gone = copy.polled(2);
+            gone.failFetch = MailboxException.Category.GONE;
+            process(fail, huge, Instant.now());
+            process(fail, gone, Instant.now());
+            process(pass, genuine.polled(3), Instant.now());
+
+            assertEquals(1, inputs.size());
+            EmailTestMail.Polled again = copy.polled(1);
+            assertEquals(Disposition.SETTLED, process(fail, again, Instant.now()));
+            assertEquals(0, again.fetches.get(), "settled from its row");
+        }
+
+        @Test
+        @DisplayName("a temporary failure keeps its arrival time and costs no download while it waits; once proven the mail owns the id")
+        void temporaryThenProven() {
+            Instant arrived = Instant.now();
+            EmailTestMail.Polled polled = genuine.polled(1);
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived));
+            LedgerEntry waiting = ledger.mail(INTEGRATION, genuine.messageId()).orElseThrow();
+            assertTrue(ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).isEmpty());
+            assertEquals(Disposition.DEFERRED, process(temporary, polled, arrived.plusSeconds(60)));
+            assertEquals(1, polled.fetches.get());
+
+            assertEquals(Disposition.SETTLED, process(pass, polled, arrived.plus(Duration.ofMinutes(6))));
+
+            LedgerEntry ran = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            assertEquals(waiting.id(), ran.id());
+            assertEquals(arrived, ran.createdAt());
+            assertEquals(1, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a temporary failure that lasts is refused at the end of the window counted from the arrival")
+        void temporaryToTheEnd() {
+            Instant arrived = Instant.now();
+            process(temporary, genuine.polled(1), arrived);
+            assertEquals(Disposition.SETTLED, process(temporary, genuine.polled(1), arrived.plus(Duration.ofDays(3))));
+            assertEquals(State.REFUSED, ledger.mail(INTEGRATION, genuine.messageId()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a row an earlier version keyed on the Message-ID of an unproven mail does not settle the genuine one")
+        void olderRows() {
+            Instant now = Instant.now();
+            ledger.put(new LedgerEntry("row-1", INTEGRATION, Kind.TRIGGER, Direction.IN, genuine.messageId(), null, "imap:INBOX:1:1",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, genuine.messageId()), "alice@supplier.com", State.REFUSED, 0, null, null, null,
+                    "unauthenticated:none", now, now, now.plus(Duration.ofDays(30))));
+            EmailTestMail.Polled seen = copy.polled(1);
+            assertEquals(Disposition.SETTLED, process(fail, seen, now));
+            assertEquals(0, seen.fetches.get(), "the mail that row is about is known by its place");
+
+            process(pass, genuine.polled(2), now);
+            assertEquals(1, inputs.size());
+        }
+
+        @Test
+        @DisplayName("a mail whose row is keyed otherwise is found again in its conversation by that key, never by another mail's id")
+        void stepOfAMailKeyedOtherwise() {
+            process(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "elsewhere.com"),
+                    EmailTestMail.mail().from("mallory@elsewhere.com").messageId(genuine.messageId()).polled(1), Instant.now());
+            process(pass, genuine.polled(2), Instant.now());
+            LedgerEntry first = ledger.findByMessage(INTEGRATION, Direction.IN, genuine.messageId()).orElseThrow();
+            LedgerEntry second = ledger.findByClaimedMessageId(INTEGRATION, genuine.messageId(), 10).stream()
+                    .filter(r -> !r.id().equals(first.id())).findFirst().orElseThrow();
+            List<Map<String, Object>> outputs = inputs.stream()
+                    .map(input -> Map.<String, Object>of("context", Map.of("mail", input.getContext().get("mail").getValue()))).toList();
+
+            assertEquals(0, EmailReplyThread.mailStep(outputs, first.messageId()));
+            assertEquals(1, EmailReplyThread.mailStep(outputs, second.messageId()));
+        }
     }
 
     @Nested
@@ -270,14 +463,15 @@ class EmailInboundProcessorTest {
         }
 
         @Test
-        @DisplayName("the same mail polled again is settled without a second turn, and without a second download")
+        @DisplayName("the same mail polled again is settled without a second turn, and without a second download; so is a copy of it elsewhere")
         void duplicate() throws Exception {
             EmailTestMail mail = EmailTestMail.mail();
             processor.process(context(Map.of()), mail.polled(1), Instant.now());
-            EmailTestMail.Polled again = mail.polled(2);
+            EmailTestMail.Polled again = mail.polled(1);
 
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), again, Instant.now()));
             assertEquals(0, again.fetches.get());
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(2), Instant.now()));
             verify(conversations, times(1)).startConversation(any(), anyString(), anyString(), any());
         }
 
@@ -757,6 +951,31 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("maxTurnsPerDay counts all senders together: the next mail waits without ending the batch, and the owners are told")
+        void allSenders() throws Exception {
+            var ctx = context(Map.of("maxTurnsPerDay", "2"));
+            Instant now = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(12));
+            processor.process(ctx, EmailTestMail.mail().polled(1), now);
+            assertFalse(processor.dailyTurnsUsedUp(ctx, now));
+            processor.process(ctx, EmailTestMail.mail().from("bob@supplier.com").polled(2), now);
+            assertTrue(processor.dailyTurnsUsedUp(ctx, now));
+            EmailTestMail third = EmailTestMail.mail().from("carol@supplier.com");
+
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, third.polled(3), now));
+
+            assertEquals(State.RECEIVED, row(third).state(), "it waits");
+            assertEquals("daily_limit", row(third).lastError());
+            EmailTestMail.Polled due = third.polled(3);
+            assertEquals(Disposition.DEFERRED, processor.process(ctx, due, now.plus(Duration.ofMinutes(16))));
+            assertEquals(0, due.fetches.get(), "it is not fetched again while the limit is reached");
+            verify(ownerNotifier, times(3)).notifyOnce(eq(INTEGRATION), any(), any(), eq(EmailOwnerNotifier.Reason.DAILY_TURNS), any());
+            assertEquals(2, inputs.size());
+
+            assertEquals(Disposition.SETTLED, processor.process(ctx, third.polled(3), now.plus(Duration.ofDays(1))));
+            assertEquals(3, inputs.size(), "it runs on the next day");
+        }
+
+        @Test
         @DisplayName("a spent daily cost budget stops the batch and leaves the mail for later")
         void dailyBudget() throws Exception {
             Instant now = Instant.now();
@@ -807,7 +1026,7 @@ class EmailInboundProcessorTest {
         }
 
         @Test
-        @DisplayName("another sender's mail with the Message-ID of a mail waiting for its retry neither runs nor enters that conversation")
+        @DisplayName("another sender's mail with the Message-ID of a mail waiting for its retry gets a row and a conversation of its own")
         void foreignMailWithAWaitingMessageIdIsNotTheWaitingMail() throws Exception {
             AtomicInteger says = new AtomicInteger();
             doAnswer(invocation -> {
@@ -826,12 +1045,13 @@ class EmailInboundProcessorTest {
             assertEquals("conv-1", row(mail).conversationId());
 
             EmailTestMail forged = EmailTestMail.mail().messageId(messageId).from("mallory@supplier.com");
-            assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), forged.polled(2), now.plus(Duration.ofMinutes(6))));
-            assertTrue(sayConversations.isEmpty(), "the foreign mail reached no conversation");
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), forged.polled(2), now.plus(Duration.ofMinutes(6))));
+            assertFalse(sayConversations.contains("conv-1"), "the foreign mail did not reach the waiting mail's conversation");
+            assertEquals(1, sayConversations.size());
             assertEquals(State.RECEIVED, row(mail).state());
 
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), now.plus(Duration.ofMinutes(7))));
-            assertEquals(List.of("conv-1"), sayConversations);
+            assertEquals("conv-1", sayConversations.getLast());
         }
 
         @Test
@@ -1822,6 +2042,76 @@ class EmailInboundProcessorTest {
             processor.process(ctx, mail.polled(1), Instant.now());
 
             assertEquals("blocked:role_without_policy", row(mail).lastError());
+        }
+
+        @Test
+        @DisplayName("a mail whose signed To and Cc do not name the mailbox runs without the role's extra rights, and its row says so")
+        void extraRightsNeedARecipient() throws Exception {
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            EmailTestMail elsewhere = EmailTestMail.mail().from(CFO).to("someone@elsewhere.example");
+            processor.process(withRoles(Map.of(), restricted), elsewhere.polled(1), Instant.now());
+            EmailTestMail here = EmailTestMail.mail().from(CFO).to("invoices@contoso.com");
+            processor.process(withRoles(Map.of(), restricted), here.polled(2), Instant.now());
+            EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+            processor.process(withRoles(Map.of("acceptedRecipients", "team@lists.example"), restricted), list.polled(3), Instant.now());
+
+            assertEquals("default", senderRoleOf(0));
+            assertEquals("role_withheld:exec", row(elsewhere).notice());
+            assertEquals("exec", senderRoleOf(1));
+            assertNull(row(here).notice());
+            assertEquals("exec", senderRoleOf(2));
+        }
+
+        @Test
+        @DisplayName("only a mail that runs says so: not one refused later, and not one whose attempt was given back")
+        void withheldRightsAreNotedWhenTheMailRuns() throws Exception {
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            EmailTestMail notAsked = EmailTestMail.mail().from(CFO).to("someone@elsewhere.example");
+            processor.process(withRoles(Map.of("actWhen", "addressed"), restricted), notAsked.polled(1), Instant.now());
+            assertEquals("not_addressed", row(notAsked).lastError());
+            assertNull(row(notAsked).notice());
+
+            when(conversations.startConversation(any(), anyString(), anyString(), any())).thenThrow(new QuotaExceededException("tenant over quota"))
+                    .thenAnswer(invocation -> new IConversationService.ConversationResult("conv-retry", null));
+            EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+            Instant now = Instant.now();
+            processor.process(withRoles(Map.of(), restricted), list.polled(2), now);
+            assertEquals("quota", row(list).lastError());
+            assertNull(row(list).notice());
+        }
+
+        @Test
+        @DisplayName("each attempt decides anew: a notice of an earlier attempt is dropped once the rights are no longer withheld, any other stays")
+        void noticeIsDecidedPerAttempt() {
+            Instant now = Instant.now();
+            var restricted = Map.of("default", new RolePolicy(List.of("intake"), List.of("kb_search"), null, null, null));
+            for (String notice : List.of("role_withheld:exec", "something_else")) {
+                EmailTestMail list = EmailTestMail.mail().from(CFO).to("team@lists.example");
+                ledger.put(new LedgerEntry("row-" + notice, INTEGRATION, Kind.TRIGGER, Direction.IN, list.messageId(), null, "imap:INBOX:1:7",
+                        EmailInboundProcessor.inboundKey(INTEGRATION, list.messageId()), CFO, State.RECEIVED, 1, null, null, null, "quota", now, now,
+                        now.plus(Duration.ofDays(30))));
+                ledger.setNotice("row-" + notice, notice, now);
+
+                assertEquals(Disposition.SETTLED,
+                        processor.process(withRoles(Map.of("acceptedRecipients", "team@lists.example"), restricted), list.polled(7), now));
+
+                assertEquals(State.TURN_SUBMITTED, row(list).state());
+                assertEquals(notice.startsWith("role_withheld") ? null : notice, row(list).notice());
+            }
+        }
+
+        @Test
+        @DisplayName("requireSignedRecipient refuses such a mail; without it the mail runs as before")
+        void signedRecipientRequired() {
+            EmailTestMail refused = EmailTestMail.mail().to("someone@elsewhere.example");
+            processor.process(context(Map.of("requireSignedRecipient", "true")), refused.polled(1), Instant.now());
+            assertEquals(State.REFUSED, row(refused).state());
+            assertEquals("not_a_recipient", row(refused).lastError());
+
+            processor.process(context(Map.of("requireSignedRecipient", "true")), EmailTestMail.mail().to("invoices@contoso.com").polled(2),
+                    Instant.now());
+            processor.process(context(Map.of()), EmailTestMail.mail().to("someone@elsewhere.example").polled(3), Instant.now());
+            assertEquals(2, inputs.size());
         }
 
         @Test

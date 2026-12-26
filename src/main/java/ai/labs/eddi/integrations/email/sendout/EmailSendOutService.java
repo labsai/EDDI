@@ -228,8 +228,14 @@ public class EmailSendOutService {
                     + "nobody was asked. Only an administrator can add an address to that list.");
         }
         boolean repeated;
+        boolean copy;
         try {
-            if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
+            Stop stop = stopOf(grant.integrationId(), request.recipient());
+            if (stop == Stop.BY_HAND) {
+                return Decision.refused("Mail from this integration to the recipient was stopped by hand; nothing was sent and nobody was "
+                        + "asked. " + whereToLift(grant.integrationId()));
+            }
+            if (stop == Stop.BOUNCED) {
                 return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
                         + "sent.");
             }
@@ -239,6 +245,8 @@ public class EmailSendOutService {
                         + "was sent.");
             }
             repeated = sentByOtherRun(grant, request.recipient());
+            copy = settings.copyRequester() && !grant.requester().equals(request.recipient())
+                    && stopOf(grant.integrationId(), grant.requester()) == Stop.NONE;
         } catch (RuntimeException e) {
             return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
         }
@@ -252,8 +260,50 @@ public class EmailSendOutService {
             }
         }
         return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal,
-                settings.copyRequester() && !grant.requester().equals(request.recipient()),
-                repeated);
+                copy, repeated);
+    }
+
+    /** Whether, and why, no mail goes from an integration to an address. */
+    private enum Stop {
+        NONE, BOUNCED, BY_HAND
+    }
+
+    private Stop stopOf(String integrationId, String address) {
+        if (!suppressions.isSuppressed(integrationId, address)) {
+            return Stop.NONE;
+        }
+        return suppressions.findByAddress(address).stream()
+                .anyMatch(entry -> integrationId.equals(entry.integrationId()) && IEmailSuppressionStore.REASON_MANUAL.equals(entry.reason()))
+                        ? Stop.BY_HAND
+                        : Stop.BOUNCED;
+    }
+
+    private static String whereToLift(String integrationId) {
+        return "Somebody with edit access to the integration can lift that: POST /channelstore/channels/" + integrationId
+                + "/email-suppressions/clear with the address in the body.";
+    }
+
+    /**
+     * Why the requester gets no copy of a mail that is sent now, or null when
+     * nothing stands against one. Asked again at the send: what was checked, and
+     * shown to an approver, may have changed since.
+     */
+    private String copyRefusal(SendOutGrant.Grant grant, String recipient, EmailSendOut.Effective sendOut, boolean copyShown) {
+        if (!sendOut.copyRequester()) {
+            return copyShown ? "copies to the requester have been switched off since." : null;
+        }
+        if (grant.requester().equals(recipient)) {
+            return null;
+        }
+        try {
+            return switch (stopOf(grant.integrationId(), grant.requester())) {
+                case NONE -> null;
+                case BOUNCED -> "the requester is on this integration's suppression list (an earlier mail bounced).";
+                case BY_HAND -> "mail from this integration to the requester was stopped by hand. " + whereToLift(grant.integrationId());
+            };
+        } catch (RuntimeException e) {
+            return "whether mail to the requester is stopped could not be checked.";
+        }
     }
 
     /**
@@ -341,7 +391,7 @@ public class EmailSendOutService {
      * @return the tool result (JSON)
      */
     public String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision) {
-        return send(grant, agentId, conversationId, callId, decision, false);
+        return send(grant, agentId, conversationId, callId, decision, false, false);
     }
 
     /**
@@ -350,9 +400,11 @@ public class EmailSendOutService {
      * run of the inbound mail may have mailed the recipient. What that run did
      * under the same call id then does not stop this send. The approval is stored
      * with the paused call, so every attempt of the call is keyed alike and it
-     * sends at most once.
+     * sends at most once. {@code copyShown} when that person was shown a copy to
+     * the requester: the result then says if none is sent.
      */
-    String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision, boolean approvedRepeat) {
+    String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision, boolean approvedRepeat,
+                boolean copyShown) {
         Optional<EmailIntegrationDirectory.EmailIntegration> found = directory.find(grant.integrationId());
         if (found.isEmpty()) {
             return result("REFUSED", "The email integration no longer exists; nothing was sent.");
@@ -398,7 +450,8 @@ public class EmailSendOutService {
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
         // The decision says what may be copied; a copy switched off since is not sent.
-        String copy = decision.copyRequester() && sendOut.copyRequester() ? grant.requester() : null;
+        String copyRefusal = copyRefusal(grant, decision.recipient(), sendOut, copyShown);
+        String copy = (decision.copyRequester() || copyShown) && sendOut.copyRequester() && copyRefusal == null ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
             mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
@@ -468,7 +521,10 @@ public class EmailSendOutService {
             }
         }
         return result("SENT", copy == null
-                ? "The mail was sent."
+                ? copyRefusal == null
+                        ? "The mail was sent."
+                        : "The mail was sent, but without the requester's copy" + (copyShown ? " that the approver was shown" : "") + ": "
+                                + copyRefusal
                 : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
     }
 

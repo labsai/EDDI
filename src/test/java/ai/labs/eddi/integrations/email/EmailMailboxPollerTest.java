@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -113,6 +114,27 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("a poll that is full does not ask for another listing, so its progress is kept; with room left it lists on")
+    void noListingWithoutRoom() {
+        poller = new EmailMailboxPoller(directory, processor, state, transport, scheduler, mock(EmailOwnerNotifier.class), new SimpleMeterRegistry(),
+                2, Duration.ofMinutes(2));
+        initialise(0);
+        for (int uid = 1; uid <= 41; uid++) {
+            transport.add(uid, Instant.now()).processed = uid <= 38;
+        }
+        transport.failListingAfter = 40;
+
+        assertFalse(poller.poll(ID).failed());
+
+        assertEquals(List.of("ledger:39", "mark:39", "ledger:40", "mark:40"), events);
+        assertEquals(40, state.read(ID).orElseThrow().lastUid());
+
+        transport.failListingAfter = -1;
+        assertFalse(poller.poll(ID).failed());
+        assertEquals(41, state.read(ID).orElseThrow().lastUid());
+    }
+
+    @Test
     @DisplayName("STOP (a budget) ends the batch")
     void stopEndsBatch() {
         initialise(9);
@@ -123,6 +145,21 @@ class EmailMailboxPollerTest {
         poller.poll(ID);
 
         assertEquals(List.of("ledger:10"), events);
+    }
+
+    @Test
+    @DisplayName("while the daily limit of all senders is reached the mailbox is still read: what starts no turn is processed")
+    void dailyLimitWaits() {
+        initialise(9);
+        transport.add(10, Instant.now());
+        transport.add(11, Instant.now());
+        dispositions.put(10L, Disposition.DEFERRED);
+        when(processor.dailyTurnsUsedUp(any(), any())).thenReturn(true);
+
+        assertFalse(poller.poll(ID).failed());
+
+        assertEquals(List.of("ledger:10", "ledger:11", "mark:11"), events);
+        assertEquals(9, state.read(ID).orElseThrow().lastUid());
     }
 
     @Test
@@ -278,6 +315,8 @@ class EmailMailboxPollerTest {
         long uidNext = 1;
         int opened;
         MailboxException failure;
+        /** Listing what follows this UID fails; -1 for none. */
+        long failListingAfter = -1;
         final List<EmailTestMail.Polled> messages = new ArrayList<>();
         /**
          * What findByMessageId answers per Message-ID: a FoundMessage or a
@@ -314,7 +353,10 @@ class EmailMailboxPollerTest {
                 }
 
                 @Override
-                public List<MailboxMessage> messagesAfter(long lastUid, int max) {
+                public List<MailboxMessage> messagesAfter(long lastUid, int max) throws MailboxException {
+                    if (lastUid == failListingAfter) {
+                        throw new MailboxException(MailboxException.Category.CONNECTION, "listing failed", null);
+                    }
                     return messages.stream().filter(m -> m.uid() > lastUid).limit(max).map(m -> (MailboxMessage) m).toList();
                 }
 
@@ -450,6 +492,31 @@ class EmailMailboxPollerTest {
         transport.byMessageId.put("<rel@x.com>", new MailTransport.FoundMessage(held, now, "imap:EDDI/Held:1:7"));
         poller.poll(ID);
         verify(processor).process(any(), argThat(m -> m != null && "<rel@x.com>".equals(m.envelopeMessageId())), any());
+    }
+
+    @Test
+    @DisplayName("a handed-back mail runs only as itself: by its content or its place, never another mail with its Message-ID")
+    void resubmissionChecksTheMail() {
+        initialise(0);
+        Instant now = Instant.now();
+        byte[] own = EmailTestMail.mail().bytes();
+        byte[] other = EmailTestMail.mail().body("other").bytes();
+        var back = new LedgerEntry("row-own", ID, Kind.TRIGGER, Direction.IN, "sha256:key", "conv-1", "imap:INBOX:1:7", "in:own", "a@x.com",
+                State.RECEIVED, 1, now, null, null, "resubmit", now, now, now.plus(Duration.ofDays(30))).ofMail("<own@x.com>",
+                        new MailTransport.FoundMessage(own, now, "x").sha256());
+        when(processor.pendingResubmissions(eq(ID), any())).thenReturn(List.of(back));
+
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(other, now, "imap:INBOX:1:9"));
+        poller.poll(ID);
+        verify(processor).resubmissionLost(any(), eq(back), any());
+        verify(processor, never()).process(any(), argThat(m -> m != null && "<own@x.com>".equals(m.envelopeMessageId())), any());
+
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(own, now, "imap:Done:1:3"));
+        poller.poll(ID);
+        transport.byMessageId.put("<own@x.com>", new MailTransport.FoundMessage(other, now, "imap:INBOX:1:7"));
+        poller.poll(ID);
+        verify(processor, times(2)).process(any(), argThat(m -> m != null && "<own@x.com>".equals(m.envelopeMessageId())), any());
+        verify(processor).resubmissionLost(any(), any(), any());
     }
 
     @Test

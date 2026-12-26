@@ -44,11 +44,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 interface EmailMessageLedgerContract {
 
-    /** Every field a row may store — and no body, subject or MIME. */
+    /**
+     * Every field a row may store — and no body, subject or MIME.
+     * {@code claimedmessageid} is a syntax-checked Message-ID, {@code notice} a
+     * fixed code with the name of a configured role.
+     */
     Set<String> ALLOWED_FIELDS = Set.of("id", "integrationid", "kind", "direction", "messageid", "conversationid", "sourceref",
             "idempotencykey", "recipient", "state", "attempts", "nextattemptat", "claimtoken", "providerid", "lasterror", "createdat",
             "updatedat", "expiresat", "threadkey", "approvalstate", "contenthash", "signed", "authverdict", "review", "reviewstate", "heldat",
-            "requester");
+            "requester", "submittedat", "claimedmessageid", "notice");
 
     IEmailMessageLedger ledger();
 
@@ -512,8 +516,156 @@ interface EmailMessageLedgerContract {
         ledger().transition(done.id(), State.TURN_SUBMITTED, State.DONE, null, null, null, false, NOW);
         ledger().transition(refused.id(), State.RECEIVED, State.REFUSED, null, null, "loop", false, NOW);
 
-        assertEquals(2, ledger().countInboundTurns("int-1", "alice@example.com", dayStart));
+        assertEquals(3, ledger().countInboundTurns("int-1", "alice@example.com", dayStart), "a mail counts on the day it runs");
+        assertEquals(4, ledger().countInboundTurns("int-1", null, dayStart), "every sender of the integration");
+        assertEquals(0, ledger().countInboundTurns("int-1", "alice@example.com", NOW.plusSeconds(1)));
         assertEquals(1, ledger().findByRecipient("bob@example.com").size(), "an inbound row's sender is reached by erasure and export");
+    }
+
+    @Test
+    @DisplayName("the submission time is set on entering the turn, kept while it runs, and moves when the mail runs again")
+    default void submissionTime() {
+        LedgerEntry row = inbound("int-1", "<s1@example.com>", "alice@example.com", NOW.minus(Duration.ofDays(1)));
+        ledger().insertIfAbsent(row);
+        assertNull(ledger().findById(row.id()).orElseThrow().submittedAt());
+
+        ledger().transition(row.id(), State.RECEIVED, State.TURN_SUBMITTED, null, null, null, true, NOW);
+        ledger().transition(row.id(), State.TURN_SUBMITTED, State.TURN_SUBMITTED, "c", null, null, false, NOW.plusSeconds(5));
+        assertEquals(NOW, ledger().findById(row.id()).orElseThrow().submittedAt());
+
+        ledger().transition(row.id(), State.TURN_SUBMITTED, State.RECEIVED, null, NOW, "quota", false, NOW.plusSeconds(6));
+        ledger().transition(row.id(), State.RECEIVED, State.TURN_SUBMITTED, null, null, null, true, NOW.plusSeconds(60));
+        ledger().transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, null, false, NOW.plusSeconds(90));
+        assertEquals(NOW.plusSeconds(60), ledger().findById(row.id()).orElseThrow().submittedAt());
+    }
+
+    @Test
+    @DisplayName("a row submitted before the submission time was recorded counts by its creation")
+    default void oldRowsCountByCreation() {
+        LedgerEntry template = inbound("int-1", "<s2@example.com>", "alice@example.com", NOW);
+        LedgerEntry done = new LedgerEntry(template.id(), "int-1", Kind.TRIGGER, Direction.IN, template.messageId(), "c", template.sourceRef(),
+                template.idempotencyKey(), "alice@example.com", State.DONE, 1, null, null, null, null, NOW, NOW, template.expiresAt());
+        ledger().insertIfAbsent(done);
+
+        assertEquals(1, ledger().countInboundTurns("int-1", "alice@example.com", NOW));
+        assertEquals(0, ledger().countInboundTurns("int-1", "alice@example.com", NOW.plusSeconds(1)));
+    }
+
+    @Test
+    @DisplayName("a row keyed otherwise keeps the Message-ID its mail names, and is keyed on it once it is free and the row still waits")
+    default void claimedMessageId() {
+        String key = "sha256:" + "a".repeat(64);
+        LedgerEntry unproven = inbound("int-1", key, "alice@example.com", NOW).ofMail("<c1@example.com>", "a".repeat(64));
+        LedgerEntry second = inbound("int-1", "sha256:" + "b".repeat(64), "alice@example.com", NOW.plusSeconds(1)).ofMail("<c1@example.com>",
+                "b".repeat(64));
+        LedgerEntry elsewhere = inbound("int-2", "sha256:" + "c".repeat(64), "alice@example.com", NOW).ofMail("<c1@example.com>", "c".repeat(64));
+        for (LedgerEntry row : List.of(unproven, second, elsewhere)) {
+            assertTrue(ledger().insertIfAbsent(row));
+        }
+
+        assertTrue(ledger().findByMessage("int-1", Direction.IN, "<c1@example.com>").isEmpty());
+        assertEquals(List.of(second.id(), unproven.id()),
+                ledger().findByClaimedMessageId("int-1", "<c1@example.com>", 10).stream().map(LedgerEntry::id).toList());
+        LedgerEntry stored = ledger().findById(unproven.id()).orElseThrow();
+        assertEquals("<c1@example.com>", stored.wireMessageId());
+        assertEquals("a".repeat(64), stored.contentHash());
+
+        assertTrue(ledger().rekeyMessage(second.id(), "<c1@example.com>", NOW));
+        assertEquals(second.id(), ledger().findByMessage("int-1", Direction.IN, "<c1@example.com>").orElseThrow().id());
+        assertFalse(ledger().rekeyMessage(unproven.id(), "<c1@example.com>", NOW), "another row holds the id");
+        assertEquals(key, ledger().findById(unproven.id()).orElseThrow().messageId());
+
+        LedgerEntry finished = inbound("int-1", "sha256:" + "d".repeat(64), "alice@example.com", NOW).ofMail("<c2@example.com>", "d".repeat(64));
+        ledger().insertIfAbsent(finished);
+        ledger().transition(finished.id(), State.RECEIVED, State.REFUSED, null, null, "unauthenticated:none", false, NOW);
+        assertFalse(ledger().rekeyMessage(finished.id(), "<c2@example.com>", NOW), "a finished row keeps its key");
+    }
+
+    @Test
+    @DisplayName("whether a mail was accepted is asked of all that name its Message-ID, however many were refused since")
+    default void hasAcceptedMail() {
+        LedgerEntry[] accepted = {inbound("int-1", "sha256:ran", "alice@example.com", NOW).ofMail("<ran@example.com>", "a"),
+                inbound("int-1", "sha256:submitted", "alice@example.com", NOW).ofMail("<submitted@example.com>", "b"),
+                inbound("int-1", "sha256:copied", "alice@example.com", NOW).ofMail("<copied@example.com>", "c"),
+                inbound("int-1", "sha256:waiting", "alice@example.com", NOW).ofMail("<waiting@example.com>", "d")};
+        for (LedgerEntry row : accepted) {
+            ledger().insertIfAbsent(row);
+        }
+        ledger().transition(accepted[0].id(), State.RECEIVED, State.DONE, null, null, null, false, NOW);
+        ledger().transition(accepted[1].id(), State.RECEIVED, State.TURN_SUBMITTED, null, null, null, false, NOW);
+        ledger().transition(accepted[2].id(), State.RECEIVED, State.REFUSED, null, null, "not_addressed", false, NOW);
+        for (int i = 0; i < 25; i++) {
+            for (String id : List.of("<ran@example.com>", "<submitted@example.com>", "<copied@example.com>", "<refused@example.com>")) {
+                LedgerEntry refused = inbound("int-1", "sha256:" + i + id, "alice@example.com", NOW.plusSeconds(i + 1)).ofMail(id, "r" + i);
+                ledger().insertIfAbsent(refused);
+                ledger().transition(refused.id(), State.RECEIVED, State.REFUSED, null, null, "unauthenticated:fail", false, NOW);
+            }
+        }
+
+        assertTrue(ledger().hasAcceptedMail("int-1", "<ran@example.com>"));
+        assertTrue(ledger().hasAcceptedMail("int-1", "<submitted@example.com>"));
+        assertTrue(ledger().hasAcceptedMail("int-1", "<copied@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<refused@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<waiting@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-1", "<unknown@example.com>"));
+        assertFalse(ledger().hasAcceptedMail("int-2", "<ran@example.com>"), "another integration's mail");
+        assertEquals(20, ledger().findByClaimedMessageId("int-1", "<ran@example.com>", 20).stream().filter(r -> r.state() == State.REFUSED).count(),
+                "the mail log's lookup still shows the refused ones");
+    }
+
+    @Test
+    @DisplayName("a report nothing proves is noted once per recipient of a reply, whatever the row's state, until somebody decides")
+    default void pendingBounces() {
+        LedgerEntry sent = reply("int-1", "conv-7", "reply:pb1", "alice@example.com", State.SENT, NOW);
+        LedgerEntry other = reply("int-1", "conv-8", "reply:pb2", "dave@example.com", State.SENT, NOW.minusSeconds(1));
+        ledger().insertIfAbsent(sent);
+        ledger().insertIfAbsent(other);
+        ledger().addReplyRecipients(recipientsOf(sent, "alice@example.com", "bob@example.com", "carol@example.com"));
+        ledger().addReplyRecipients(recipientsOf(other, "dave@example.com"));
+        assertTrue(ledger().findPendingBounces(List.of(sent.id(), other.id())).isEmpty());
+        assertTrue(ledger().findPendingBounces(List.of()).isEmpty());
+
+        assertTrue(ledger().notePendingBounce(sent.id(), "bob@example.com", "5.1.1"));
+        assertFalse(ledger().notePendingBounce(sent.id(), "bob@example.com", "5.2.2"), "noted before");
+        assertTrue(ledger().notePendingBounce(sent.id(), "carol@example.com", "5.7.1" + "x".repeat(40)));
+        assertFalse(ledger().notePendingBounce(sent.id(), "eve@example.com", "5.1.1"), "no recipient of that reply");
+        assertTrue(ledger().notePendingBounce(other.id(), "dave@example.com", "5.1.1"));
+        ledger().transition(sent.id(), State.SENT, State.FAILED, null, null, "BOUNCED: 5.1.1", false, NOW);
+        ledger().markReplyRecipientBounced(sent.id(), "carol@example.com");
+
+        List<ReplyRecipient> pending = ledger().findPendingBounces(List.of(sent.id()));
+        assertEquals(List.of("bob@example.com", "carol@example.com"), pending.stream().map(ReplyRecipient::address).toList());
+        assertEquals("5.1.1", pending.get(0).pendingBounce());
+        assertEquals(IEmailMessageLedger.MAX_PENDING_BOUNCE, pending.get(1).pendingBounce().length());
+        assertEquals(3, ledger().findPendingBounces(List.of(sent.id(), other.id())).size());
+
+        assertTrue(ledger().clearPendingBounce(sent.id(), "bob@example.com"));
+        assertFalse(ledger().clearPendingBounce(sent.id(), "bob@example.com"));
+        assertEquals(List.of("carol@example.com"),
+                ledger().findPendingBounces(List.of(sent.id())).stream().map(ReplyRecipient::address).toList());
+
+        // A failed row that still waits for a decision is found by the reason too.
+        ledger().setNotice(sent.id(), "BOUNCE_UNVERIFIED", NOW);
+        ledger().transition(other.id(), State.SENT, State.SENT, null, null, "BOUNCE_UNVERIFIED: 5.1.1", false, NOW);
+        assertEquals(List.of(sent.id(), other.id()), ledger().findByIntegration("int-1", new IEmailMessageLedger.LedgerQuery(null, null, null,
+                "BOUNCE_UNVERIFIED", null, null, 10, null, false)).rows().stream().map(LedgerEntry::id).toList());
+        ledger().setNotice(sent.id(), null, NOW);
+        assertEquals(1, ledger().findByIntegration("int-1", new IEmailMessageLedger.LedgerQuery(null, null, null, "BOUNCE_UNVERIFIED", null, null,
+                10, null, false)).rows().size());
+    }
+
+    @Test
+    @DisplayName("a notice stays with the row until the mail is done")
+    default void noticeSurvivesTheOutcome() {
+        LedgerEntry row = inbound("int-1", "<n1@example.com>", "alice@example.com", NOW);
+        ledger().insertIfAbsent(row);
+        ledger().setNotice(row.id(), "role_withheld:" + "x".repeat(200), NOW);
+        ledger().transition(row.id(), State.RECEIVED, State.TURN_SUBMITTED, null, null, null, true, NOW);
+        ledger().transition(row.id(), State.TURN_SUBMITTED, State.DONE, null, null, null, false, NOW);
+
+        String notice = ledger().findById(row.id()).orElseThrow().notice();
+        assertTrue(notice.startsWith("role_withheld:"));
+        assertEquals(IEmailMessageLedger.MAX_NOTICE, notice.length());
     }
 
     @Test

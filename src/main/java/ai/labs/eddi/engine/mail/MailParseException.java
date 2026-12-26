@@ -29,6 +29,11 @@ public class MailParseException extends Exception {
         TOO_MANY_PARTS,
         /** More attachments than {@link MailLimits#maxAttachments()}. */
         TOO_MANY_ATTACHMENTS,
+        /**
+         * The HTML part's style blocks are too elaborate to tell hidden text from
+         * visible text in reasonable time.
+         */
+        TOO_COMPLEX,
         /** Not parseable as a message at all. */
         MALFORMED
     }

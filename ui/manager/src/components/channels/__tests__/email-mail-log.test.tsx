@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
 import { http, HttpResponse } from "msw";
 import { renderPage, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -63,6 +64,103 @@ describe("EmailMailLog", () => {
     await userEvent.selectOptions(screen.getByTestId("email-log-filter-reason"), "");
     expect(await screen.findByTestId("email-log-row-unfiltered")).toBeInTheDocument();
     expect(screen.queryByTestId("email-log-row-reason-only")).not.toBeInTheDocument();
+  });
+
+  it("explains the reasons an administrator can act on, and a withheld role", async () => {
+    const row = (id: string, extra: object) => ({ ...MOCK_EMAIL_LOG[0], id, ...extra });
+    server.use(
+      http.get("*/channelstore/channels/:id/email-log", () =>
+        HttpResponse.json({
+          rows: [
+            row("complex", { reason: "parse_error:TOO_COMPLEX", reasonCategory: "parse_error" }),
+            row("limit", { reason: "daily_limit", reasonCategory: "daily_limit" }),
+            row("role", { state: "DONE", reason: null, reasonCategory: null, notice: "role_withheld:owner" }),
+            row("plain", { reason: "blocked:blocklist", reasonCategory: "blocked" }),
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+
+    expect(await screen.findByTestId("email-log-why-complex")).toHaveTextContent("plain text");
+    expect(screen.getByTestId("email-log-why-limit")).toHaveTextContent("next UTC day");
+    expect(screen.getByTestId("email-log-notice-role")).toHaveTextContent("owner");
+    expect(screen.queryByTestId("email-log-why-plain")).not.toBeInTheDocument();
+  });
+
+  /** A reply whose `waiting` recipients an unproven report names; a decision about any other is a 404. */
+  function serveUndelivered(waiting: string[], state = "FAILED") {
+    const bodies: unknown[] = [];
+    const rows = () => [
+      {
+        ...MOCK_EMAIL_LOG[0],
+        id: "reply",
+        direction: "OUT",
+        kind: "REPLY",
+        state,
+        reason: "BOUNCED: 5.1.1",
+        reasonCategory: "BOUNCED",
+        undelivered: waiting.map((address) => ({ address, status: "5.1.1" })),
+      },
+    ];
+    server.use(
+      http.get("*/channelstore/channels/:id/email-log", () => HttpResponse.json({ rows: rows(), nextCursor: null })),
+      http.post("*/channelstore/channels/:id/email-log/lookup", () => HttpResponse.json(rows())),
+      http.post("*/channelstore/channels/:id/email-suppressions", async ({ request }) => {
+        const body = (await request.json()) as { address: string };
+        bodies.push(body);
+        const at = waiting.indexOf(body.address);
+        if (at < 0) return HttpResponse.json({ error: "gone" }, { status: 404 });
+        waiting.splice(at, 1);
+        return HttpResponse.json({ addressHash: "sha256:ab", domain: "example.com", reason: "suppressed", createdAt: null });
+      }),
+    );
+    return bodies;
+  }
+
+  it("offers one button per recipient an unproven report names, whatever the row's state, and stops only that one", async () => {
+    const bodies = serveUndelivered(["bob@example.com", "carol@example.com"]);
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+
+    const bob = await screen.findByTestId("email-log-stop-reply-bob@example.com");
+    expect(bob).toHaveAccessibleDescription("bob@example.com (5.1.1)");
+    expect(screen.getByTestId("email-log-why-reply")).toHaveTextContent("nothing proves who wrote the report");
+    await userEvent.click(bob);
+
+    await waitFor(() => expect(screen.queryByTestId("email-log-stop-reply-bob@example.com")).not.toBeInTheDocument());
+    expect(screen.getByTestId("email-log-stop-reply-carol@example.com")).toBeInTheDocument();
+    expect(bodies).toEqual([{ logRowId: "reply", address: "bob@example.com" }]);
+  });
+
+  it("says that nothing was stopped, and refreshes, when somebody decided it meanwhile", async () => {
+    const info = vi.spyOn(toast, "info");
+    const waiting = ["bob@example.com"];
+    serveUndelivered(waiting);
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+    const button = await screen.findByTestId("email-log-stop-reply-bob@example.com");
+    waiting.splice(0, 1, "carol@example.com");
+
+    await userEvent.click(button);
+
+    expect(await screen.findByTestId("email-log-stop-reply-carol@example.com")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-log-stop-reply-bob@example.com")).not.toBeInTheDocument();
+    await waitFor(() => expect(info).toHaveBeenCalledWith(expect.stringContaining("Nothing was stopped")));
+    expect(waiting).toEqual(["carol@example.com"]);
+  });
+
+  it("refreshes the looked-up message too once mail to its recipient is stopped", async () => {
+    serveUndelivered(["bob@example.com"]);
+    renderWithProviders(<EmailMailLog channelId="ch-email" />);
+    await screen.findByTestId("email-log-table");
+    await userEvent.type(screen.getByTestId("email-log-lookup-input"), "<reply@example.com>");
+    await userEvent.click(screen.getByTestId("email-log-lookup-btn"));
+    const result = await screen.findByTestId("email-log-lookup-result");
+
+    await userEvent.click(within(result).getByTestId("email-log-stop-reply-bob@example.com"));
+
+    await waitFor(() => expect(screen.queryAllByTestId("email-log-stop-reply-bob@example.com")).toHaveLength(0));
+    expect(screen.getByTestId("email-log-lookup-result")).toBeInTheDocument();
   });
 
   // ── Edit access withdrawn: one denial for the whole log ─────────────────────

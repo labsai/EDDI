@@ -52,6 +52,7 @@ import ai.labs.eddi.integrations.email.EmailHeldMailReview;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1026,6 +1027,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     @Override
+    public EmailSuppressionView suppressEmailAddress(String id, EmailSuppressionView.SuppressRequest request) {
+        requireEmailIntegrationForEdit(id);
+        String address = emailSupport().suppress(id, request == null ? null : request.logRowId(), request == null ? null : request.address())
+                .orElseThrow(() -> new NotFoundException("No unproven delivery report about that address waits for a decision on that mail log row. "
+                        + "Nothing was stopped. Reload the mail log: somebody may have decided it already."));
+        String hash = IEmailSuppressionStore.hash(address);
+        return new EmailSuppressionView(hash, IEmailSuppressionStore.domainOf(address), "suppressed", null);
+    }
+
+    @Override
     public Response clearEmailSuppression(String id, EmailSuppressionView.ClearRequest request) {
         requireEmailIntegrationForEdit(id);
         if (request == null || request.address() == null || request.address().isBlank()) {
@@ -1045,18 +1056,22 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
                 cursorParam(after), false);
         var page = emailSupport().mailLog(id, query);
-        return new EmailLogView.Page(page.rows().stream().map(RestChannelIntegrationStore::logView).toList(), page.nextCursor());
+        return new EmailLogView.Page(logViews(page.rows()), page.nextCursor());
     }
 
     @Override
     public List<EmailLogView> lookupEmailLog(String id, EmailLogView.LookupRequest request) {
         requireEmailIntegrationForEdit(id);
-        List<EmailLogView> rows = emailSupport().lookup(id, request == null ? null : request.messageId()).stream()
-                .map(RestChannelIntegrationStore::logView).toList();
+        List<EmailLogView> rows = logViews(emailSupport().lookup(id, request == null ? null : request.messageId()));
         if (rows.isEmpty()) {
             throw new NotFoundException("The mail log has no message with that Message-ID (rows are kept for the ledger's retention).");
         }
         return rows;
+    }
+
+    private List<EmailLogView> logViews(List<IEmailMessageLedger.LedgerEntry> rows) {
+        var pending = emailSupport().pendingBounces(rows);
+        return rows.stream().map(row -> logView(row, pending.getOrDefault(row.id(), List.of()))).toList();
     }
 
     /**
@@ -1067,11 +1082,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * The category is read from the stored text, whose prefix the redaction never
      * touches.
      */
-    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row) {
-        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.messageId(), row.state().name(),
+    static EmailLogView logView(IEmailMessageLedger.LedgerEntry row, List<IEmailMessageLedger.ReplyRecipient> pendingBounces) {
+        return new EmailLogView(row.id(), row.kind().name(), row.direction().name(), row.wireMessageId(), row.state().name(),
                 SecretRedactionFilter.redact(row.lastError()), IEmailMessageLedger.reasonCategory(row.lastError()), row.conversationId(),
                 row.recipient(), row.attempts(),
-                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString());
+                row.createdAt().toString(), row.updatedAt() == null ? null : row.updatedAt().toString(), row.notice(),
+                pendingBounces.stream().map(r -> new EmailLogView.Undelivered(r.address(), r.pendingBounce())).toList());
     }
 
     /**

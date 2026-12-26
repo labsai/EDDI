@@ -11,6 +11,7 @@ import org.jsoup.nodes.Node;
 import org.jsoup.select.NodeFilter;
 import org.jsoup.select.NodeTraversor;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -20,11 +21,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 
 /**
  * The {@code <style>}-block half of the mail hidden-content pass: elements a
- * {@code display:none}, {@code visibility:hidden} or {@code mso-hide:all} rule
- * hides.
+ * rule hides: {@code display:none}, {@code visibility:hidden},
+ * {@code mso-hide:all}, and what {@link HiddenContentFilter#hidesElement} reads
+ * in an inline style.
  * <p>
  * Two properties matter more than precision, because the style block is written
  * by whoever sent the mail:
@@ -39,8 +42,11 @@ import java.util.Set;
  * attribute filters by the attribute's presence; {@code :empty}, {@code :root}
  * and the {@code -child} positions exactly, other pseudo-classes ignored), and
  * an element that more than {@link #MAX_CANDIDATES} rules could apply to is
- * treated as hidden. Both can only remove more than a browser would hide, never
- * less.</li>
+ * treated as hidden, and conditions of one compound beyond
+ * {@link #MAX_STRUCTURAL} and {@link #MAX_ATTRIBUTES} are left out. All of
+ * these can only remove more than a browser would hide, never less. A document
+ * that still takes longer than {@link #MAX_MATCHING_TIME} is refused, not
+ * passed on unread.</li>
  * </ul>
  * Rules inside an at-block that holds on every screen are read as if written at
  * the top level, however deeply such blocks nest: {@code @layer},
@@ -70,6 +76,24 @@ final class HiddenStylesheetRules {
      */
     static final int MAX_CANDIDATES = 64;
 
+    /**
+     * How many different structural pseudo-classes of one compound are evaluated,
+     * and how many attribute names. Conditions beyond that are left out, so the
+     * rule matches more elements, never fewer. No stylesheet written for readers
+     * comes near either.
+     */
+    static final int MAX_STRUCTURAL = 8;
+    static final int MAX_ATTRIBUTES = 16;
+
+    /**
+     * How long matching one document against its style blocks may take. Ordinary
+     * mail needs a few milliseconds.
+     */
+    static final Duration MAX_MATCHING_TIME = Duration.ofSeconds(5);
+
+    /** The clock is read once per this many elements. */
+    private static final int ELEMENTS_PER_CLOCK_READ = 256;
+
     private static final Set<String> STATE_PSEUDO_CLASSES = Set.of("hover", "focus", "active", "visited", "focus-within",
             "focus-visible", "target", "checked", "link", "any-link");
 
@@ -79,9 +103,10 @@ final class HiddenStylesheetRules {
     /**
      * Where an element sits among its parent's element children: {@code index}
      * counts from 1, {@code total} is the number of element siblings including
-     * itself. Counted during the one traversal, so evaluating it is O(1).
+     * itself, {@code empty} is CSS {@code :empty}. Determined once during the one
+     * traversal, so evaluating them is O(1).
      */
-    record Position(int index, int total) {
+    record Position(int index, int total, boolean empty) {
     }
 
     /**
@@ -98,7 +123,7 @@ final class HiddenStylesheetRules {
             return switch (kind) {
                 case NTH -> isNth(position.index());
                 case NTH_LAST -> isNth(position.total() - position.index() + 1);
-                case EMPTY -> isEmpty(element);
+                case EMPTY -> position.empty();
                 case ROOT -> element.parent() == null || element.parent() instanceof Document;
             };
         }
@@ -109,16 +134,6 @@ final class HiddenStylesheetRules {
             }
             int offset = index - b;
             return offset % a == 0 && offset / a >= 0;
-        }
-
-        /** CSS {@code :empty}: no child nodes but comments. */
-        private static boolean isEmpty(Element element) {
-            for (Node child : element.childNodes()) {
-                if (!(child instanceof Comment)) {
-                    return false;
-                }
-            }
-            return true;
         }
     }
 
@@ -228,6 +243,18 @@ final class HiddenStylesheetRules {
 
     /** Removes the elements the document's own style blocks hide. */
     static int removeMatching(Document doc) {
+        return removeMatching(doc, System::nanoTime);
+    }
+
+    /**
+     * As {@link #removeMatching(Document)}, reading the time from {@code nanoTime}.
+     *
+     * @throws HiddenContentUndecidedException
+     *             when matching takes longer than {@link #MAX_MATCHING_TIME}. The
+     *             document is not returned as if nothing in it were hidden.
+     */
+    static int removeMatching(Document doc, LongSupplier nanoTime) {
+        long started = nanoTime.getAsLong();
         Index index = new Index();
         for (Element style : doc.select("style")) {
             readRules(style.data(), index);
@@ -240,10 +267,15 @@ final class HiddenStylesheetRules {
         // O(1), in document order. A hidden element is counted too, so its later
         // siblings keep their real positions.
         Map<Element, int[]> seen = new IdentityHashMap<>();
+        int[] visited = new int[1];
         NodeTraversor.filter(new NodeFilter() {
             @Override
             public FilterResult head(Node node, int depth) {
                 if (node instanceof Element element) {
+                    if (visited[0]++ % ELEMENTS_PER_CLOCK_READ == 0 && nanoTime.getAsLong() - started > MAX_MATCHING_TIME.toNanos()) {
+                        throw new HiddenContentUndecidedException("Matching the document against its style blocks took longer than "
+                                + MAX_MATCHING_TIME.toSeconds() + " seconds.");
+                    }
                     Position position = position(element, seen);
                     if (index.hides(element, position)) {
                         hidden.add(element);
@@ -265,13 +297,23 @@ final class HiddenStylesheetRules {
     private static Position position(Element element, Map<Element, int[]> seen) {
         Element parent = element.parent();
         if (parent == null) {
-            return new Position(1, 1);
+            return new Position(1, 1, isEmpty(element));
         }
         // The first child of a parent seen here is normally its first element child
         // (an O(1) lookup); only the traversal root may start mid-list.
         int[] count = seen.computeIfAbsent(parent, p -> new int[]{element.elementSiblingIndex()});
         count[0]++;
-        return new Position(count[0], parent.childrenSize());
+        return new Position(count[0], parent.childrenSize(), isEmpty(element));
+    }
+
+    /** CSS {@code :empty}: no child nodes but comments. */
+    private static boolean isEmpty(Element element) {
+        for (Node child : element.childNodes()) {
+            if (!(child instanceof Comment)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -514,8 +556,7 @@ final class HiddenStylesheetRules {
         String body = css.substring(i + 1, Math.max(i + 1, close - 1));
         // declarations() removes the comments itself, outside strings.
         Map<String, String> declarations = HiddenContentFilter.declarations(body);
-        if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
-                || "all".equals(declarations.get("mso-hide"))) {
+        if (hides(declarations)) {
             for (String selector : splitTopLevel(selectors.toString())) {
                 Compound compound = rightmostCompound(selector);
                 if (compound != null) {
@@ -524,6 +565,21 @@ final class HiddenStylesheetRules {
             }
         }
         return close;
+    }
+
+    /**
+     * Whether a rule hides what it matches. The ways other than {@code display},
+     * {@code visibility} and {@code mso-hide} are often only where an animation
+     * starts, so they do not count beside one. A zero font size is left alone: it
+     * is common on wrappers whose children set their own.
+     */
+    private static boolean hides(Map<String, String> declarations) {
+        if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
+                || "all".equals(declarations.get("mso-hide"))) {
+            return true;
+        }
+        return !declarations.containsKey("animation") && !declarations.containsKey("animation-name")
+                && !declarations.containsKey("transition") && HiddenContentFilter.hidesElement(declarations);
     }
 
     private static String stripComments(String css) {
@@ -606,7 +662,8 @@ final class HiddenStylesheetRules {
         String id = null;
         Set<String> classes = new LinkedHashSet<>();
         Set<String> attributes = new LinkedHashSet<>();
-        List<Structural> structural = new ArrayList<>();
+        // A set: a condition written twice is one condition.
+        Set<Structural> structural = new LinkedHashSet<>();
         int i = 0;
         if (compound.charAt(0) == '*') {
             i = 1;
@@ -634,7 +691,7 @@ final class HiddenStylesheetRules {
                 // which only widens the match.
                 int close = skipBalanced(compound, i, '[', ']');
                 String attribute = attributeName(compound.substring(i + 1, Math.max(i + 1, close - 1)));
-                if (attribute != null) {
+                if (attribute != null && attributes.size() < MAX_ATTRIBUTES) {
                     attributes.add(attribute);
                 }
                 i = close;
@@ -655,7 +712,11 @@ final class HiddenStylesheetRules {
                     i = close;
                 }
                 // Anything else is ignored: that widens the match, never narrows it.
-                structural.addAll(structural(pseudo, argument));
+                for (Structural condition : structural(pseudo, argument)) {
+                    if (structural.size() < MAX_STRUCTURAL) {
+                        structural.add(condition);
+                    }
+                }
             } else {
                 // Something this reader does not know: match more, not less.
                 i++;

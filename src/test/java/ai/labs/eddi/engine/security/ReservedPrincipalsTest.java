@@ -55,6 +55,8 @@ class ReservedPrincipalsTest {
             Map.entry("conversation:", "attachment lock key"),
             Map.entry("session:",
                     "Agent Health session row id in the erasure guard (HealthErasureWriter.SESSION_PREFIX), names a row, not a principal"),
+            Map.entry("confirmed:",
+                    "suppression reason of an address an administrator stopped (EmailReplySender.confirmBounce), never a principal"),
             Map.entry("outbox:", "spend outbox row id in the erasure guard (SpendErasureWriter.OUTBOX_PREFIX), names a charge, not a principal"),
             Map.entry("day:", "daily spend row id in the erasure guard (SpendErasureWriter.DAY_PREFIX), names a charge, not a principal"),
             Map.entry("health:",

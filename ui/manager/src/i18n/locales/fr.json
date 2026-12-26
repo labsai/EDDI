@@ -6680,6 +6680,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "Tours par jour, tous expéditeurs",
+    "maxTurnsPerDayHint": "Au-delà, les courriels attendent dans la boîte jusqu'au jour UTC suivant et les responsables sont prévenus. 0 signifie aucune limite. Vide : 1000 en mode conversation sans liste d'autorisation, sinon aucune limite.",
+    "requireSignedRecipient": "Uniquement les courriels écrits à cette boîte",
+    "requireSignedRecipientHint": "Activé : un courriel ne s'exécute que si le À ou Cc signé par son expéditeur nomme cette boîte, un de ses alias ou une adresse ci-dessous. Laissez désactivé si des courriels arrivent en Cci ou par une liste non indiquée. Désactivé : ces courriels s'exécutent, mais sans les droits supplémentaires d'un rôle d'expéditeur.",
+    "acceptedRecipients": "Autres adresses qui livrent ici",
+    "acceptedRecipientsHint": "Séparées par des virgules : listes de diffusion ou adresses de transfert dont les courriels arrivent dans cette boîte. Elles comptent comme cette boîte dans À et Cc.",
+    "trustedBounceDomains": "Domaines de confiance pour les rapports de remise",
+    "trustedBounceDomainsHint": "Séparés par des virgules, par exemple le domaine d'un relais de messagerie. Les rapports du domaine du destinataire, de celui de cette boîte et de son fournisseur SMTP sont toujours acceptés.",
     "modeNote": "Mode déclencheur : les e-mails lancent des tours de l'agent ; aucune réponse n'est jamais envoyée.",
     "openTriggerWarning": "N'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés, et les e-mails qui échouent à l'alignement DKIM/DMARC sont traités. Ajoutez des expéditeurs autorisés ou exigez l'authentification.",
     "connection": "Connexion",
@@ -6728,6 +6736,10 @@
     "noteExchange": "Exchange Online : utilisez une connexion OAUTH2_CLIENT_CREDENTIALS avec la portée https://outlook.office365.com/.default et la liste autorisée imaps://outlook.office365.com, et n'accordez au principal de service de l'application que l'accès à cette boîte (Add-MailboxPermission). La permission IMAP.AccessAsApp seule ne limite pas les boîtes que l'application peut ouvrir ; c'est la permission par boîte qui restreint. Autres hôtes : une connexion BASIC avec un mot de passe d'application.",
     "noteToolApprovals": "Le contenu des e-mails est une entrée non fiable. Si l'agent cible a des outils qui modifient des choses, exigez une approbation pour eux (hitlConfig.toolApprovals).",
     "problem": {
+      "maxTurnsPerDay": "La limite quotidienne doit être un nombre entier de 0 à 1000000.",
+      "acceptedRecipientsInvalid": "Au plus 50 entrées, chacune une adresse e-mail simple.",
+      "trustedBounceDomainsInvalid": "Au plus 20 entrées, chacune un nom de domaine comme relay.example.com.",
+      "signedRecipientNeedsAuthentication": "« Uniquement les courriels écrits à cette boîte » nécessite l'authentification de l'expéditeur : activez-la d'abord.",
       "connectionRequired": "Indiquez la connexion qui détient l'identifiant de la boîte.",
       "connectionReference": "Saisissez uniquement le nom de la connexion, pas une référence ${…}.",
       "hostRequired": "Saisissez le nom d'hôte du serveur IMAP.",
@@ -6787,6 +6799,7 @@
       "canarySameMailbox": "La boîte témoin doit être une autre boîte aux lettres : une que l'application ne doit pas pouvoir lire."
     },
     "warning": {
+      "openWithoutDailyLimit": "Enregistré, mais n'importe quel expéditeur peut démarrer des conversations et rien ne limite leur coût quotidien. Fixez des tours par jour ou un budget quotidien, ou nommez les expéditeurs autorisés.",
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
       "toolsWithoutApprovals": "Enregistré, mais un agent ciblé par cette intégration a des outils sans approbation d'outils. Le contenu des e-mails est une entrée non fiable : ajoutez hitlConfig.toolApprovals pour les outils qui modifient des choses.",
       "aiDisclosureDisabled": "Enregistré, mais les réponses n'indiquent plus qu'une IA les a rédigées. Les règles de transparence comme l'AI Act européen attendent que les gens sachent qu'ils parlent à une IA.",
@@ -7539,6 +7552,19 @@
     "registerPartial": "Échec de l'enregistrement dans {{failed}} serveurs sur {{total}}"
   },
   "emailLog": {
+    "stopMail": "Arrêter les courriels vers cette adresse",
+    "stopMailDone": "Les courriels vers cette adresse sont arrêtés. Un administrateur peut les autoriser de nouveau en levant la suppression.",
+    "stopMailDecided": "Rien n'a été arrêté : la décision était déjà prise. Le journal a été actualisé.",
+    "stopMailFailed": "Impossible d'arrêter les courriels vers cette adresse.",
+    "why": {
+      "tooComplex": "La mise en forme du courriel est trop complexe pour distinguer le texte masqué du texte visible ; il n'a pas été lu. Demandez à l'expéditeur de le renvoyer en texte brut.",
+      "bounceUnverifiedReport": "Un rapport de remise indique qu'une réponse n'a pas pu être remise, mais rien ne prouve qui l'a écrit. Les courriels vers cette adresse continuent. Pour les arrêter, trouvez la réponse dans ce journal et choisissez « Arrêter les courriels vers cette adresse ».",
+      "bounceUnverifiedReply": "Un rapport de remise indique que ce courriel n'a pas pu être remis, mais rien ne prouve qui l'a écrit. Les courriels vers cette adresse continuent jusqu'à ce que vous les arrêtiez.",
+      "notARecipient": "Le À et le Cc signés par l'expéditeur ne nomment pas cette boîte. S'il est arrivé par une liste ou une adresse de transfert, ajoutez-la sous « Autres adresses qui livrent ici ».",
+      "dailyLimit": "La limite quotidienne de tous les expéditeurs réunis est atteinte. Le courriel attend et s'exécute le jour UTC suivant, ou plus tôt si vous augmentez la limite.",
+      "throttled": "Cet expéditeur a atteint sa limite quotidienne. Le courriel attend et s'exécute le jour UTC suivant.",
+      "roleWithheld": "Exécuté sans les droits supplémentaires du rôle {{role}} : le À et le Cc signés par l'expéditeur ne nomment pas cette boîte. S'il est arrivé par une liste ou une adresse de transfert, ajoutez-la sous « Autres adresses qui livrent ici »."
+    },
     "title": "Journal des e-mails",
     "description": "Chaque e-mail reçu ou envoyé par cette intégration pendant la durée de conservation du journal (30 jours, sauf si le déploiement l'a modifiée), et pourquoi un e-mail n'a pas été traité. Le journal des e-mails n'enregistre ni les objets ni les corps.",
     "lookupLabel": "Rechercher un Message-ID",

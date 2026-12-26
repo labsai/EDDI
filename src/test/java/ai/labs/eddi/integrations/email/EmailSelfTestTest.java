@@ -313,8 +313,8 @@ class EmailSelfTestTest {
             assertEquals(Disposition.SETTLED, processor.process(context(), polled(mail, 1), now.plusSeconds(60)));
 
             verifyNoInteractions(conversations);
-            var inbound = ledger.findByIdempotencyKey(EmailInboundProcessor.inboundKey(INTEGRATION,
-                    ledger.findByIdempotencyKey("self-test:" + EmailSelfTest.hash(started.token())).orElseThrow().messageId())).orElseThrow();
+            var inbound = ledger.mail(INTEGRATION,
+                    ledger.findByIdempotencyKey("self-test:" + EmailSelfTest.hash(started.token())).orElseThrow().messageId()).orElseThrow();
             assertEquals(Direction.IN, inbound.direction());
             assertEquals(State.REFUSED, inbound.state());
             assertEquals(EmailSelfTest.SETTLED_REASON, inbound.lastError());
@@ -358,7 +358,7 @@ class EmailSelfTestTest {
             assertEquals(Disposition.SETTLED, processor.process(context(), replay.polled(2), now.plusSeconds(120)));
 
             verifyNoInteractions(conversations);
-            var row = ledger.findByMessage(INTEGRATION, Direction.IN, replay.messageId()).orElseThrow();
+            var row = ledger.mail(INTEGRATION, replay.messageId()).orElseThrow();
             assertEquals(State.REFUSED, row.state());
             assertEquals("loop:own_address", row.lastError());
         }
@@ -372,7 +372,7 @@ class EmailSelfTestTest {
             verifyNoInteractions(conversations);
             var test = ledger.findByIdempotencyKey("self-test:" + EmailSelfTest.hash(started.token())).orElseThrow();
             assertEquals(State.SENT, test.state(), "not closed by a late mail");
-            var inbound = ledger.findByMessage(INTEGRATION, Direction.IN, test.messageId()).orElseThrow();
+            var inbound = ledger.mail(INTEGRATION, test.messageId()).orElseThrow();
             assertTrue(inbound.lastError().startsWith("loop:"), inbound.lastError());
             var later = new EmailSelfTest(ledger, transport, dmarc, mock(MailDnsResolver.class), new SimpleMeterRegistry(), Duration.ofDays(30),
                     Clock.fixed(now.plus(EmailSelfTest.VALIDITY).plusSeconds(1), ZoneOffset.UTC));

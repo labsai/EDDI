@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,17 @@ class SendOutOverGraphTest {
         assertTrue(result.contains("the requester got a copy"), result);
         verify(graph).send(eq(SendOutTestSupport.INTEGRATION), any(), any(),
                 eq(List.of(SendOutTestSupport.JANE, SendOutTestSupport.REQUESTER)));
+        verifyNoMoreInteractions(graph);
+        verifyNoInteractions(imap);
+    }
+
+    @Test
+    void aStoppedRequesterIsNotInTheGraphSubmission() throws Exception {
+        overGraph();
+        support.suppressions.suppress(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "manual", Instant.now());
+        String result = send();
+        assertTrue(result.contains("SENT") && result.contains("without the requester's copy"), result);
+        verify(graph).send(eq(SendOutTestSupport.INTEGRATION), any(), any(), eq(SendOutTestSupport.JANE));
         verifyNoMoreInteractions(graph);
         verifyNoInteractions(imap);
     }

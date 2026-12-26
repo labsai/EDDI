@@ -6624,6 +6624,14 @@
     }
   },
   "emailChannel": {
+    "maxTurnsPerDay": "Turns per day, all senders",
+    "maxTurnsPerDayHint": "Mail beyond it waits in the mailbox for the next UTC day and the owners are told. 0 means no limit. Empty: 1000 in conversation mode without an allowlist, otherwise no limit.",
+    "requireSignedRecipient": "Only mail written to this mailbox",
+    "requireSignedRecipientHint": "On: a mail runs only when the To or Cc its sender signed names this mailbox, one of its aliases or an address below. Leave it off if mail reaches this mailbox by Bcc or through a list you have not named. Off: such mail runs, but without the extra rights of a sender role.",
+    "acceptedRecipients": "Other addresses that deliver here",
+    "acceptedRecipientsHint": "Comma-separated: mailing lists or forwarding addresses whose mail ends up in this mailbox. They count as this mailbox in To and Cc.",
+    "trustedBounceDomains": "Domains trusted for delivery reports",
+    "trustedBounceDomainsHint": "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider are always believed.",
     "modeNote": "Trigger mode: mail starts agent turns; no reply is ever sent.",
     "openTriggerWarning": "Anyone on the internet can make this agent run: there is no sender allowlist, and mail that fails DKIM/DMARC alignment is processed. Add allowed senders or require authentication.",
     "connection": "Connection",
@@ -6672,6 +6680,10 @@
     "noteExchange": "Exchange Online: use an OAUTH2_CLIENT_CREDENTIALS connection with scope https://outlook.office365.com/.default and allowlist imaps://outlook.office365.com, and grant the app's service principal access to this mailbox only (Add-MailboxPermission). The IMAP.AccessAsApp permission alone does not limit which mailboxes the app can open; the per-mailbox permission is the restriction. Other hosts: a BASIC connection with an app password.",
     "noteToolApprovals": "Mail content is untrusted input. If the target agent has tools that change things, require approval for them (hitlConfig.toolApprovals).",
     "problem": {
+      "maxTurnsPerDay": "The daily limit must be a whole number from 0 to 1000000.",
+      "acceptedRecipientsInvalid": "At most 50 entries, each a plain email address.",
+      "trustedBounceDomainsInvalid": "At most 20 entries, each a domain name such as relay.example.com.",
+      "signedRecipientNeedsAuthentication": "Only mail written to this mailbox needs sender authentication: switch that on first.",
       "connectionRequired": "Name the connection that holds the mailbox credential.",
       "connectionReference": "Enter the connection's name only, not a ${…} reference.",
       "hostRequired": "Enter the IMAP server's host name.",
@@ -6731,6 +6743,7 @@
       "canarySameMailbox": "The canary must be another mailbox: one the app must not be able to read."
     },
     "warning": {
+      "openWithoutDailyLimit": "Saved, but any sender can start conversations and nothing limits what that costs in a day. Set turns per day or a daily cost budget, or name the allowed senders.",
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
       "toolsWithoutApprovals": "Saved, but an agent this integration targets has tools and no tool approvals. Mail content is untrusted input: add hitlConfig.toolApprovals for tools that change things.",
       "aiDisclosureDisabled": "Saved, but replies no longer say that an AI wrote them. Transparency rules such as the EU AI Act expect people to know they are talking to an AI.",
@@ -7483,6 +7496,19 @@
     "registerPartial": "Registration failed in {{failed}} of {{total}} servers"
   },
   "emailLog": {
+    "stopMail": "Stop mail to this address",
+    "stopMailDone": "Mail to this address is stopped. An administrator can allow it again by clearing the suppression.",
+    "stopMailDecided": "Nothing was stopped: this was already decided. The log has been refreshed.",
+    "stopMailFailed": "Mail to this address could not be stopped.",
+    "why": {
+      "tooComplex": "The mail's formatting is too complex to tell hidden text from visible text, so it was not read. Ask the sender to send it again as plain text.",
+      "bounceUnverifiedReport": "A delivery report says a reply could not be delivered, but nothing proves who wrote the report. Mail to that address goes on. To stop it, find the reply in this log and choose \"Stop mail to this address\".",
+      "bounceUnverifiedReply": "A delivery report says this mail could not be delivered, but nothing proves who wrote the report. Mail to that address goes on until you stop it.",
+      "notARecipient": "The To and Cc its sender signed do not name this mailbox. If it reached you through a list or a forwarding address, add that address under \"Other addresses that deliver here\".",
+      "dailyLimit": "The daily limit for all senders together is reached. The mail waits and runs on the next UTC day, or sooner if you raise the limit.",
+      "throttled": "This sender reached their daily limit. The mail waits and runs on the next UTC day.",
+      "roleWithheld": "Ran without the extra rights of the role {{role}}: the To and Cc its sender signed do not name this mailbox. If it came through a list or a forwarding address, add that address under \"Other addresses that deliver here\"."
+    },
     "title": "Mail log",
     "description": "Every mail this integration received or sent within the log's retention (30 days unless the deployment changed it), and why a mail was not acted on. The mail log does not store subjects or bodies.",
     "lookupLabel": "Look up Message-ID",

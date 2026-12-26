@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -143,6 +144,41 @@ public final class EmailSenderRoleResolver {
             return new Resolved(role, Set.of(), Set.of(), integrationCap, "blocked:role_without_policy");
         }
         return narrowed(role, policy, policy == null ? null : ceiling(policy.tools()), integrationCap);
+    }
+
+    /**
+     * What {@code role} leaves when the mail does not show that it was meant for
+     * this integration: nothing beyond what any other authenticated sender has. The
+     * restrictions of the role and of the default role both apply, and send-out
+     * never does. A role that grants nothing extra comes back unchanged.
+     */
+    public static Resolved withoutExtraRights(EmailControl control, Resolved role, int integrationCap) {
+        if (control == null || !control.isActive() || role.refusal() != null || EmailSenderRoles.RESERVED_ROLES.contains(role.role())) {
+            return role;
+        }
+        RolePolicy policy = control.getRolePolicies() == null ? null : control.getRolePolicies().get(EmailSenderRoles.ROLE_DEFAULT);
+        Resolved base = narrowed(EmailSenderRoles.ROLE_DEFAULT, policy, policy == null ? null : ceiling(policy.tools()), integrationCap);
+        Set<String> targets = both(role.targets(), base.targets());
+        Set<String> tools = both(role.toolCeiling(), base.toolCeiling());
+        int cap = cap(role.maxTurnsPerSenderPerDay(), base.maxTurnsPerSenderPerDay());
+        ChannelTarget.ApprovalPolicy approval = role.approvalPolicy().ordinal() > base.approvalPolicy().ordinal()
+                ? role.approvalPolicy()
+                : base.approvalPolicy();
+        if (Objects.equals(targets, role.targets()) && Objects.equals(tools, role.toolCeiling()) && cap == role.maxTurnsPerSenderPerDay()
+                && approval == role.approvalPolicy() && !role.sendOut()) {
+            return role;
+        }
+        return new Resolved(EmailSenderRoles.ROLE_DEFAULT, targets, tools, cap, null, approval, false);
+    }
+
+    /** The names both sets allow, where {@code null} allows every one. */
+    private static Set<String> both(Set<String> one, Set<String> other) {
+        if (one == null || other == null) {
+            return one == null ? other : one;
+        }
+        Set<String> out = new LinkedHashSet<>(one);
+        out.retainAll(other);
+        return Set.copyOf(out);
     }
 
     private static Resolved narrowed(String role, RolePolicy policy, Set<String> toolCeiling, int integrationCap) {

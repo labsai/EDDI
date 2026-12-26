@@ -283,7 +283,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             if (row.direction() == IEmailMessageLedger.Direction.IN && row.kind() == IEmailMessageLedger.Kind.TRIGGER) {
                 int step = EmailReplyThread.mailStep(outputs, row.messageId());
                 Map<String, Object> mail = new LinkedHashMap<>();
-                mail.put("messageId", row.messageId());
+                mail.put("messageId", row.wireMessageId());
                 mail.put("receivedAt", row.createdAt().toString());
                 mail.put("input", step < 0 ? null : outputs.get(step).get("input"));
                 mails.add(mail);

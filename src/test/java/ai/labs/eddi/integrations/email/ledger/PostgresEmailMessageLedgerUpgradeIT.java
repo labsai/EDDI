@@ -67,6 +67,12 @@ class PostgresEmailMessageLedgerUpgradeIT extends PostgresTestBase {
         try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("DROP TABLE IF EXISTS " + PostgresEmailMessageLedger.TABLE);
             statement.execute(PRE_UPGRADE_TABLE);
+            statement.execute("DROP TABLE IF EXISTS email_reply_recipients");
+            statement.execute("CREATE TABLE email_reply_recipients (row_id VARCHAR(64) NOT NULL, integration_id VARCHAR(255) NOT NULL, "
+                    + "conversation_id VARCHAR(255), address VARCHAR(320) NOT NULL, role VARCHAR(8) NOT NULL, position INTEGER NOT NULL DEFAULT 0, "
+                    + "created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, PRIMARY KEY (row_id, address))");
+            statement.execute("INSERT INTO email_reply_recipients (row_id, integration_id, address, role, created_at, expires_at) VALUES "
+                    + "('old-1', 'int-1', 'alice@supplier.com', 'TO', now(), now() + interval '30 days')");
             Timestamp created = Timestamp.from(now.minus(Duration.ofMinutes(5)));
             Timestamp expires = Timestamp.from(now.plus(Duration.ofDays(30)));
             statement.execute("INSERT INTO email_message_ledger (id, integration_id, kind, direction, message_id, idempotency_key, recipient,"
@@ -83,6 +89,9 @@ class PostgresEmailMessageLedgerUpgradeIT extends PostgresTestBase {
                 "alice@supplier.com", State.SENT, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30)), "t-1")));
 
         assertNull(store.findById("old-1").orElseThrow().threadKey(), "a row written before the column has no key");
+        assertNull(store.findReplyRecipients("old-1").get(0).pendingBounce(), "nor does a recipient written before its column wait for anything");
+        assertTrue(store.notePendingBounce("old-1", "alice@supplier.com", "5.1.1"));
+        assertEquals(1, store.findPendingBounces(List.of("old-1")).size());
         assertEquals("t-1", store.findById("new-1").orElseThrow().threadKey());
         assertEquals(1, store.countByThreadSince("int-1", "t-1", Kind.REPLY, now.minus(Duration.ofHours(1))));
         assertEquals(1, launched.size(), "the schema setup hands the late index build to the launcher once");

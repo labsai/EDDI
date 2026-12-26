@@ -63,6 +63,9 @@ import java.util.function.BooleanSupplier;
  * <li><b>A JPEG's frame header</b>, which is what its decoder sizes the raster
  * from, must agree with the dictionary and pass the same checks — at full size
  * for an inline image, which PDFBox decodes without subsampling.</li>
+ * <li><b>Everything a JPEG decoder keeps besides the pixels</b>
+ * ({@link JpegCoefficients}) is bounded as well, for an image that is
+ * decoded.</li>
  * <li><b>Pass-through:</b> a stream whose only filter is {@code DCTDecode}, an
  * 8-bit baseline or progressive JPEG of one or three components in plain gray
  * or RGB, with no masks, {@code /Decode} array, decode parameters or stencil
@@ -219,6 +222,9 @@ public final class ImageNormalizer {
             if (passed != null) {
                 return passed;
             }
+            if (checked.coefficientBytes() > JpegCoefficients.MAX_BYTES) {
+                return new Refused(Reason.OVER_BUDGET);
+            }
             BufferedImage decoded = decoder.decode(placement, subsampling);
             PdfDecodeBudget.requireNotExceeded();
             requireBefore(deadline);
@@ -242,9 +248,10 @@ public final class ImageNormalizer {
      * doing so: refused, or the image's filters, declared size, JPEG frame header
      * (null when it is no JPEG) and subsampling.
      */
-    record Checked(Refused refused, List<String> filters, ImageDecodeGuard.Declared declared, JpegHeader header, int subsampling) {
+    record Checked(Refused refused, List<String> filters, ImageDecodeGuard.Declared declared, JpegHeader header, int subsampling,
+            long coefficientBytes) {
         static Checked refusedFor(Reason reason) {
-            return new Checked(new Refused(reason), List.of(), null, null, 1);
+            return new Checked(new Refused(reason), List.of(), null, null, 1, 0);
         }
     }
 
@@ -295,6 +302,7 @@ public final class ImageNormalizer {
             }
         }
         JpegHeader header = null;
+        long coefficientBytes = 0;
         Reason maskRefusal = checkJpegMasks(placement, bounds);
         if (maskRefusal != null) {
             return Checked.refusedFor(maskRefusal);
@@ -306,7 +314,8 @@ public final class ImageNormalizer {
             if (filters.indexOf("DCTDecode") != filters.size() - 1 || (inline && filters.size() > 1)) {
                 return Checked.refusedFor(Reason.UNSUPPORTED_FORMAT);
             }
-            header = JpegHeader.read(jpegHead(placement, filters));
+            byte[] head = jpegHead(placement, filters);
+            header = JpegHeader.read(head);
             if (header == null || header.components() < 1 || header.components() > 4) {
                 return Checked.refusedFor(Reason.UNDECODABLE);
             }
@@ -319,8 +328,9 @@ public final class ImageNormalizer {
             if (frameRefusal.isPresent()) {
                 return Checked.refusedFor(reason(frameRefusal.get()));
             }
+            coefficientBytes = JpegCoefficients.bytes(head, header.width(), header.height());
         }
-        return new Checked(null, filters, declared.get(), header, subsampling);
+        return new Checked(null, filters, declared.get(), header, subsampling, coefficientBytes);
     }
 
     private static Reason reason(Refusal refusal) {
@@ -452,10 +462,11 @@ public final class ImageNormalizer {
             if (maskDeclared.isEmpty()) {
                 return Reason.BAD_DIMENSIONS;
             }
-            JpegHeader header;
+            byte[] head;
             try (InputStream in = mask.createRawInputStream()) {
-                header = JpegHeader.read(in.readNBytes(MAX_JPEG_HEADER_BYTES));
+                head = in.readNBytes(MAX_JPEG_HEADER_BYTES);
             }
+            JpegHeader header = JpegHeader.read(head);
             if (header == null || header.components() < 1 || header.components() > 4) {
                 return Reason.UNDECODABLE;
             }
@@ -466,6 +477,9 @@ public final class ImageNormalizer {
             var refusal = ImageDecodeGuard.check(frame, limits.maxPixels(), PdfDecodeBudget.remaining(), 1);
             if (refusal.isPresent()) {
                 return reason(refusal.get());
+            }
+            if (JpegCoefficients.bytes(head, header.width(), header.height()) > JpegCoefficients.MAX_BYTES) {
+                return Reason.OVER_BUDGET;
             }
         }
         return null;
@@ -567,6 +581,10 @@ public final class ImageNormalizer {
                 reader.setInput(input, true, true);
                 long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
                 if (pixels <= 0 || pixels > maxPixels) {
+                    return Optional.empty();
+                }
+                if (format.equals("jpeg")
+                        && JpegCoefficients.bytes(image, reader.getWidth(0), reader.getHeight(0)) > JpegCoefficients.MAX_BYTES) {
                     return Optional.empty();
                 }
                 BufferedImage decoded = reader.read(0);
