@@ -77,11 +77,14 @@ public final class JsonArgumentRedactor {
     /** The words that make a name a credential's, without separators. */
     private static final List<String> CREDENTIAL_WORDS = List.of("apikey", "token", "secret", "password", "authorization");
 
-    /** What may follow such a word while the name still means the credential. */
-    private static final List<String> CREDENTIAL_ENDINGS = List.of("value", "key", "hash", "digest", "id", "code", "pin", "hint", "header",
-            "bearer", "jwt", "data", "content", "body", "text", "string", "str", "raw", "plain", "encoded", "encrypted", "base64", "b64",
-            "confirm", "confirmation", "confirmed", "repeat", "again", "verify", "old", "new", "current", "previous", "next", "primary",
-            "secondary", "backup", "default", "prod", "production", "staging", "dev", "test", "live", "sandbox");
+    /**
+     * What follows the last such word when the name is about something other than
+     * the credential: a token's address, a secret's name. A closed list, so that a
+     * name nobody thought of masks its value.
+     */
+    private static final Pattern ABOUT_SOMETHING_ELSE = Pattern.compile("s?(?:address|contract|symbol|standard|network|chain|decimal|amount|"
+            + "balance|supply|holder|owner|name|type|kind|count|limit|budget|usage|price|cost|length|policy|expiry|expiration|url|izer|less|ary|"
+            + "aries)s?+(?:address|name|type|symbol|count|limit|amount|\\d)*+");
 
     private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
 
@@ -181,39 +184,20 @@ public final class JsonArgumentRedactor {
     }
 
     /**
-     * Whether {@code value} is a credential because of its name: a credential word
-     * ends the name, or only words follow that still mean the credential itself.
-     * {@code tokenAddress} and {@code passwordless} are about something else,
-     * although {@link SecretRedactionFilter#isCredentialFieldName} takes them too.
+     * Whether {@code value} is a credential because of its name: the name holds a
+     * credential word, and what follows the last one does not say that it is about
+     * something else. {@code tokenAddress} and {@code passwordless} are, although
+     * {@link SecretRedactionFilter#isCredentialFieldName} takes them too.
      */
     private static boolean holdsCredential(String name, JsonNode value) {
         String plain = withoutSeparators(name);
-        return namesCredential(plain) && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
-    }
-
-    private static boolean namesCredential(String plain) {
-        int end = plain.length();
-        while (end > 0) {
-            if (wordBefore(plain, end, CREDENTIAL_WORDS) >= 0) {
-                return true;
-            }
-            int ending = wordBefore(plain, end, CREDENTIAL_ENDINGS);
-            end = ending < 0 && Character.isDigit(plain.charAt(end - 1)) ? end - 1 : ending;
+        int end = -1;
+        for (String word : CREDENTIAL_WORDS) {
+            int start = plain.lastIndexOf(word);
+            end = start < 0 ? end : Math.max(end, start + word.length());
         }
-        return false;
-    }
-
-    /** Where the word, or its plural, that ends at {@code end} starts; or -1. */
-    private static int wordBefore(String plain, int end, List<String> words) {
-        for (String word : words) {
-            if (plain.startsWith(word, end - word.length())) {
-                return end - word.length();
-            }
-            if (plain.charAt(end - 1) == 's' && plain.startsWith(word, end - 1 - word.length())) {
-                return end - 1 - word.length();
-            }
-        }
-        return -1;
+        return end >= 0 && !ABOUT_SOMETHING_ELSE.matcher(plain.substring(end)).matches()
+                && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
     }
 
     private static String withoutSeparators(String name) {

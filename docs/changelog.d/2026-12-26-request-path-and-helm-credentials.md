@@ -49,8 +49,8 @@
 
 ### What changed
 
-- An approver of a tool call now sees the values of arguments whose name only contains a credential word: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens`. They were shown as `<REDACTED>`.
-- A name still masks its value when a credential word ends it (`accessToken`, `api_key`, `tokens`), or when only words follow that still mean the credential (`tokenValue`, `passwordHash`, `secret_id`). Values that look like a secret by themselves stay masked under any name.
+- An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens`. They were shown as `<REDACTED>`.
+- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`). Values that look like a secret by themselves stay masked under any name.
 - This holds in every approval view, because all of them show the same copy, and in the redacted JSON bodies of API calls. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
 - `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
 - See [pauseDetails shape](../hitl.md#pausedetails-shape).
@@ -59,5 +59,5 @@
 
 ### Design decisions
 
-- The words that may follow are a closed list. `id` is on it, because in some products a token id or secret id is the credential.
+- The words that make a name be about something else (`address`, `name`, `type`, `count` and similar) are a closed list, so an unknown name masks its value. `id` is not on it, because in some products a token id or secret id is the credential.
 - The rule only takes masking away where the text filter would not mask either, so the redactor is still never weaker than that filter.

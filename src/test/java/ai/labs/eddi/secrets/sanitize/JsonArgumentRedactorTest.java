@@ -125,7 +125,8 @@ class JsonArgumentRedactorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"tokenAddress", "token_address", "token-symbol", "tokenizer", "passwordless", "secretary", "secretName",
+    @ValueSource(strings = {"tokenAddress", "token_address", "token-symbol", "tokenizer", "passwordless", "secretary", "secretName", "tokens_limit",
+            "tokenContractAddress", "tokenAddress2",
             "authorizationUrl"})
     @DisplayName("a name that only contains a credential word is shown, and so is everything below it")
     void namesAboutSomethingElseAreShown(String name) {
@@ -148,8 +149,9 @@ class JsonArgumentRedactorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"accessToken", "accesstoken", "api_key", "API-KEY", "apiKeys", "clientSecret", "tokens", "password", "Password2",
-            "tokenValue", "secretString", "secret_key", "passwordHash", "secret_id", "access_token_old", "password:", "Authorization"})
-    @DisplayName("a name the credential word ends, or that still means the credential, masks its value")
+            "tokenValue", "secretString", "secret_key", "passwordHash", "secret_id", "access_token_old", "password:", "Authorization",
+            "passwordAdmin", "tokenForGithub", "secretOfTheHouse", "tokenNamePassword", "secretaryToken", "tokenAddressKey"})
+    @DisplayName("a name with a credential word masks its value unless it clearly says that it is about something else")
     void credentialNamesStayMasked(String name) {
         for (String value : List.of("\"fixture-value-1\"", "1234567890")) {
             String redacted = JsonArgumentRedactor.redactArguments("{\"" + name + "\":" + value + "}");
