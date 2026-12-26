@@ -4,6 +4,7 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { Button } from "@eddi/ui";
 import {
   KeyRound,
   Plus,
@@ -752,15 +753,16 @@ export function SecretsPage() {
                               "The allowed agents or destinations of this secret were changed outside {{productName}}. It is not used until you confirm that what is shown here is right, or change it.",
                             )}
                           </span>
-                          <button
+                          <Button
                             type="button"
+                            size="sm"
                             onClick={() => handleAcceptGrant(s)}
                             disabled={acceptGrantMut.isPending}
-                            className="self-start rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+                            className="self-start"
                             data-testid={`confirm-grant-${s.keyName}`}
                           >
                             {t("secrets.confirmGrant", "Confirm as shown")}
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </td>

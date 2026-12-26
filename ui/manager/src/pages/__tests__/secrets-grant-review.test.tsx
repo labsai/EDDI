@@ -56,6 +56,9 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(screen.getByTestId("confirm-grant-changed-key"));
 
     await waitFor(() => expect(confirmed).toEqual(["default/changed-key"]));
+    // The administrator is told it worked, and not that anything went wrong.
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(expect.stringContaining("changed-key")));
+    expect(toastMock.error).not.toHaveBeenCalled();
     // What was on the row is what gets confirmed.
     expect(shown).toEqual({ allowedAgents: ["*"], allowedHosts: ["api.example.com"] });
     // The list is read again, and the notice is gone with the mark.
@@ -85,6 +88,9 @@ describe("SecretsPage — a secret whose access needs review", () => {
       expect(screen.getByTestId("allowed-hosts-changed-key")).toHaveTextContent("elsewhere.example.net"),
     );
     expect(screen.getByTestId("grant-unverified-changed-key")).toBeInTheDocument();
+    // And the administrator is told that nothing was confirmed.
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("was not confirmed")));
+    expect(toastMock.success).not.toHaveBeenCalled();
   });
 
   it("shows the vault's own instruction when no grant can be confirmed, instead of asking for another review", async () => {
@@ -102,5 +108,6 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(await screen.findByTestId("confirm-grant-changed-key"));
 
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining(wayBack)));
+    expect(toastMock.success).not.toHaveBeenCalled();
   });
 });
