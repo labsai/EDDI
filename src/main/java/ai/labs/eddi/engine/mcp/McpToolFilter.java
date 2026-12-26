@@ -8,15 +8,19 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.org.OrgNeutral;
 import io.quarkiverse.mcp.server.FilterContext;
+import io.quarkiverse.mcp.server.McpMethod;
 import io.quarkiverse.mcp.server.ToolFilter;
 import io.quarkiverse.mcp.server.ToolManager.ToolInfo;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
+import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Filters MCP tool visibility to only expose the intended EDDI MCP tools.
@@ -39,6 +43,20 @@ import java.util.function.BooleanSupplier;
  * library ({@code eddi.documents.library.allow-self-asserted=true}). Elsewhere
  * every call would answer the library's one "not found", so the five tools
  * would only cost every client prompt tokens.
+ * <p>
+ * <b>A listing shows a caller the tools of their own roles.</b> With
+ * authorization on, {@code tools/list} leaves out every tool whose tier
+ * ({@link McpToolTiers}) the caller's roles do not reach, so a client is not
+ * offered tools that would only answer {@code FORBIDDEN}. This narrows the list
+ * and nothing else: a {@code tools/call} is still judged here by name alone and
+ * then by the tool's own role gate, so calling a tool that was not listed
+ * answers {@code FORBIDDEN}, exactly as before, and a mistake in this filter
+ * cannot lock anybody out of a tool they may call. With authorization off every
+ * caller holds every tier and the listing is unchanged.
+ * <p>
+ * <b>This filter never throws.</b> The MCP server treats a filter that throws
+ * as one that said yes, for listing and for calling. A caller whose roles
+ * cannot be read is therefore shown no role-gated tool, instead of all of them.
  *
  * @author ginccc
  */
@@ -67,20 +85,35 @@ public class McpToolFilter implements ToolFilter {
      */
     private final BooleanSupplier libraryAvailable;
 
+    /** Whether a listing is narrowed to the caller's roles. */
+    private final boolean roleAwareListing;
+
+    /** The caller of the current request; consulted only for a listing. */
+    private final Supplier<SecurityIdentity> caller;
+
     /** Every whitelisted tool, the library tools included. Test seam. */
     public McpToolFilter() {
         this(() -> true);
     }
 
-    /** Test seam: library availability as given. */
+    /** Test seam: library availability as given, listings not narrowed. */
     McpToolFilter(BooleanSupplier libraryAvailable) {
+        this(libraryAvailable, false, () -> null);
+    }
+
+    /** Test seam: every part as given. */
+    McpToolFilter(BooleanSupplier libraryAvailable, boolean roleAwareListing, Supplier<SecurityIdentity> caller) {
         this.libraryAvailable = libraryAvailable;
+        this.roleAwareListing = roleAwareListing;
+        this.caller = caller;
     }
 
     @Inject
     public McpToolFilter(Instance<IAttachmentStore> attachmentStore, DocumentSettings documentSettings,
-            @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authEnabled) {
-        this(() -> libraryAvailable(attachmentStore.isResolvable(), authEnabled, documentSettings.libraryAllowSelfAsserted()));
+            @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authEnabled,
+            @ConfigProperty(name = "eddi.mcp.role-aware-tool-list", defaultValue = "true") boolean roleAwareToolList, SecurityIdentity identity) {
+        this(() -> libraryAvailable(attachmentStore.isResolvable(), authEnabled, documentSettings.libraryAllowSelfAsserted()),
+                authEnabled && roleAwareToolList, () -> identity);
     }
 
     /**
@@ -98,6 +131,34 @@ public class McpToolFilter implements ToolFilter {
         if (!MCP_TOOLS.contains(name)) {
             return false;
         }
-        return !McpDocumentLibraryTools.TOOLS.contains(name) || libraryAvailable.getAsBoolean();
+        if (McpDocumentLibraryTools.TOOLS.contains(name) && !libraryAvailable.getAsBoolean()) {
+            return false;
+        }
+        if (roleAwareListing && filterContext != null && filterContext.method() == McpMethod.TOOLS_LIST) {
+            return callerReaches(McpToolTiers.TIERS.get(name));
+        }
+        return true;
+    }
+
+    /**
+     * Whether the caller of this request holds one of {@code tier}'s roles. False
+     * whenever that cannot be established, and never an exception: see the class
+     * comment.
+     */
+    private boolean callerReaches(List<String> tier) {
+        try {
+            SecurityIdentity identity = caller.get();
+            if (tier == null || identity == null || identity.isAnonymous()) {
+                return false;
+            }
+            for (String role : tier) {
+                if (identity.hasRole(role)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 }

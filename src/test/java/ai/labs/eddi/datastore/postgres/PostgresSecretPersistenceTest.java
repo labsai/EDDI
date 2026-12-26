@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.persistence.PostgresSecretPersistence;
@@ -371,6 +372,204 @@ class PostgresSecretPersistenceTest extends PostgresTestBase {
         persistence.getMetaValue("test");
         // Second call should be a no-op
         assertDoesNotThrow(() -> persistence.getMetaValue("test2"));
+    }
+
+    // ─── Grant tags ─────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("grant tags")
+    class GrantTags {
+
+        private EncryptedSecret tagged(String key, List<String> agents, List<String> hosts) {
+            EncryptedSecret secret = createSecret("t1", key, "v1", "iv", "d1");
+            secret.setAllowedAgents(agents);
+            secret.setAllowedHosts(hosts);
+            secret.setAllowedAgentsTag("g1:agents");
+            secret.setAllowedHostsTag("g1:hosts");
+            return secret;
+        }
+
+        private EncryptedSecret row(String key) {
+            return persistence.findSecret("t1", key).orElseThrow();
+        }
+
+        @Test
+        @DisplayName("an insert and a create-if-absent store both tags, and they are read back")
+        void insertStoresTags() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+            assertTrue(persistence.insertSecretIfAbsent(tagged("k2", List.of("*"), null)));
+
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+            assertEquals("g1:agents", row("k2").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k2").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("a row written without tags reads back with none")
+        void untaggedRowHasNoTags() {
+            persistence.upsertSecret(createSecret("t1", "old", "v1", "iv", "d1"));
+
+            assertNull(row("old").getAllowedAgentsTag());
+            assertNull(row("old").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("an update that keeps the stored lists keeps their tags; one that restates a list replaces its tag only")
+        void updateKeepsOrReplacesWithTheList() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+
+            EncryptedSecret rotation = createSecret("t1", "k1", "v2", "iv2", "d1");
+            rotation.setAllowedAgents(null);
+            rotation.setAllowedHosts(null);
+            rotation.setAllowedAgentsTag("g1:must-not-land");
+            rotation.setAllowedHostsTag("g1:must-not-land");
+            assertTrue(persistence.updateSecretIfPresent(rotation));
+            assertEquals("v2", row("k1").getEncryptedValue());
+            assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            // The same through the upsert, whose insert branch must not fire here.
+            persistence.upsertSecret(rotation);
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            EncryptedSecret restated = createSecret("t1", "k1", "v3", "iv3", "d1");
+            restated.setAllowedAgents(List.of("agent-b"));
+            restated.setAllowedHosts(null);
+            restated.setAllowedAgentsTag("g1:agents-b");
+            restated.setAllowedHostsTag("g1:must-not-land");
+            assertTrue(persistence.updateSecretIfPresent(restated));
+            assertEquals(List.of("agent-b"), row("k1").getAllowedAgents());
+            assertEquals("g1:agents-b", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("each grant edit writes its list and that list's tag, and leaves the other tag alone")
+        void editsWriteTheirOwnTag() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
+
+            assertTrue(persistence.updateSecretGrant("t1", "k1", List.of("agent-b"), "d", "g1:agents-2"));
+            assertEquals("g1:agents-2", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-c"), null, "g1:agents-3"));
+            assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag());
+            assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-d"), null, "g1:agents-4"));
+            assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag(), "a refused edit writes no tag either");
+
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("eu.example.com"), "g1:hosts-2"));
+            assertEquals("g1:hosts-2", row("k1").getAllowedHostsTag());
+            assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag());
+        }
+
+        @Test
+        @DisplayName("binding a tag is guarded on the tag that was read: none, the same one, another one")
+        void bindIsGuardedOnTheTag() {
+            persistence.upsertSecret(createSecret("t1", "old", "v1", "iv", "d1"));
+
+            assertFalse(persistence.bindSecretGrantTag("t1", "old", VaultGrantBinding.Field.AGENTS, List.of("*"), "g1:stale", "g1:new"),
+                    "the row has no tag, so a read that saw one is stale");
+            assertTrue(persistence.bindSecretGrantTag("t1", "old", VaultGrantBinding.Field.AGENTS, List.of("*"), null, "g1:new"));
+            assertEquals("g1:new", row("old").getAllowedAgentsTag());
+            assertFalse(persistence.bindSecretGrantTag("t1", "old", VaultGrantBinding.Field.AGENTS, List.of("*"), null, "g1:other"),
+                    "tagged meanwhile: 'no tag' no longer holds");
+            assertTrue(persistence.bindSecretGrantTag("t1", "old", VaultGrantBinding.Field.AGENTS, List.of("*"), "g1:new", "g1:newer"));
+            assertEquals("g1:newer", row("old").getAllowedAgentsTag());
+            assertNull(row("old").getAllowedHostsTag(), "only the list that was named");
+            assertEquals("v1", row("old").getEncryptedValue());
+            assertFalse(persistence.bindSecretGrantTag("t1", "missing", VaultGrantBinding.Field.AGENTS, List.of("*"), null, "g1:x"));
+        }
+
+        @Test
+        @DisplayName("binding a tag is guarded on what the list means: order and duplicates do not matter, a different list does")
+        void bindIsGuardedOnTheList() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a", "agent-b"), List.of("api.example.com", "eu.example.com")));
+
+            assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, List.of("agent-a"), "g1:agents", "g1:x"));
+            assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, List.of("*"), "g1:agents", "g1:x"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, List.of("agent-b", "agent-a", "agent-b"),
+                    "g1:agents", "g1:agents-2"));
+
+            assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, List.of("api.example.com"), "g1:hosts", "g1:x"));
+            assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, null, "g1:hosts", "g1:x"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, List.of("eu.example.com", "api.example.com"),
+                    "g1:hosts", "g1:hosts-2"));
+            assertEquals("g1:agents-2", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:hosts-2", row("k1").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("an absent host list, an empty one and null are one list; so are the spellings of 'all agents'")
+        void openListsAreOneList() {
+            persistence.upsertSecret(createSecret("t1", "absent", "v1", "iv", "d1"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "absent", VaultGrantBinding.Field.HOSTS, List.of(), null, "g1:h"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "absent", VaultGrantBinding.Field.HOSTS, null, "g1:h", "g1:h2"));
+
+            persistence.upsertSecret(createSecret("t1", "empty", "v1", "iv", "d1"));
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "empty", List.of(), null));
+            assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.HOSTS, null, null, "g1:h"));
+            assertFalse(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.HOSTS, List.of("api.example.com"), "g1:h", "g1:x"));
+
+            // "*" as stored, matched by null, by empty and by a list that contains it.
+            assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, null, null, "g1:a"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, List.of(), "g1:a", "g1:a2"));
+            assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, List.of("*", "agent-a"), "g1:a2", "g1:a3"));
+            assertFalse(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.AGENTS, List.of("agent-a"), "g1:a3", "g1:x"));
+        }
+
+        @Test
+        @DisplayName("confirming a grant writes both tags or neither, guarded on both lists and both tags")
+        void confirmIsOneDecision() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a", "agent-b"), List.of("api.example.com", "eu.example.com")));
+            List<String> agents = List.of("agent-b", "agent-a");
+            List<String> hosts = List.of("eu.example.com", "api.example.com");
+
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", List.of("agent-a"), "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", null, "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(
+                    persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", List.of("api.example.com"), "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", null, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, null, "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertFalse(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", hosts, "g1:stale", "g1:h2"));
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag(), "a refused confirmation writes neither tag");
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            assertTrue(persistence.confirmSecretGrantTags("t1", "k1", agents, "g1:agents", "g1:a2", hosts, "g1:hosts", "g1:h2"));
+            assertEquals("g1:a2", row("k1").getAllowedAgentsTag());
+            assertEquals("g1:h2", row("k1").getAllowedHostsTag());
+
+            // All agents, any destination, no tag yet: the shape of a row from before the
+            // tags.
+            persistence.upsertSecret(createSecret("t1", "old", "v1", "iv", "d1"));
+            assertTrue(persistence.confirmSecretGrantTags("t1", "old", List.of("*"), null, "g1:a", null, null, "g1:h"));
+            assertEquals("g1:a", row("old").getAllowedAgentsTag());
+            assertEquals("g1:h", row("old").getAllowedHostsTag());
+            assertEquals("v1", row("old").getEncryptedValue());
+            assertFalse(persistence.confirmSecretGrantTags("t1", "missing", List.of("*"), null, "g1:a", null, null, "g1:h"));
+        }
+
+        @Test
+        @DisplayName("a conditional host edit is written only over the list that was read")
+        void hostEditIsConditional() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com", "eu.example.com")));
+
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("api.example.com"), List.of("x.example.com"), "g1:x"));
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("x.example.com"), "g1:x"));
+            assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("eu.example.com", "api.example.com"), List.of(), "g1:h2"));
+            assertEquals("g1:h2", row("k1").getAllowedHostsTag());
+            assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("us.example.com"), "g1:h3"));
+            assertEquals(List.of("us.example.com"), row("k1").getAllowedHosts());
+
+            persistence.upsertSecret(createSecret("t1", "absent", "v1", "iv", "d1"));
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "absent", List.of(), List.of("us.example.com"), "g1:h"));
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "missing", List.of(), List.of("us.example.com"), "g1:h"));
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────

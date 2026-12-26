@@ -1,0 +1,5 @@
+# Lines of the default operator instructions that revision note 2026-12-25-vault-binding-and-api-session-checks added. Generated; see history.txt.
+735120ba
+b7554f70
+ba991b49
+f803c957

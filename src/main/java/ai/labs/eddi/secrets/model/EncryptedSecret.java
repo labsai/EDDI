@@ -47,6 +47,15 @@ public class EncryptedSecret {
      * {@link ai.labs.eddi.secrets.VaultHostAllowlist}.
      */
     private List<String> allowedHosts;
+    /**
+     * The keyed tag of {@link #allowedAgents}, or null on a row written before tags
+     * existed. Stored and replaced together with the list, never on its own except
+     * to tag a list that has none. See
+     * {@link ai.labs.eddi.secrets.crypto.VaultGrantBinding}.
+     */
+    private String allowedAgentsTag;
+    /** The keyed tag of {@link #allowedHosts}; as {@link #allowedAgentsTag}. */
+    private String allowedHostsTag;
     private Instant createdAt;
     private Instant lastAccessedAt;
     /** When the secret value was last rotated (updated) */
@@ -162,6 +171,22 @@ public class EncryptedSecret {
 
     public void setAllowedHosts(List<String> allowedHosts) {
         this.allowedHosts = allowedHosts;
+    }
+
+    public String getAllowedAgentsTag() {
+        return allowedAgentsTag;
+    }
+
+    public void setAllowedAgentsTag(String allowedAgentsTag) {
+        this.allowedAgentsTag = allowedAgentsTag;
+    }
+
+    public String getAllowedHostsTag() {
+        return allowedHostsTag;
+    }
+
+    public void setAllowedHostsTag(String allowedHostsTag) {
+        this.allowedHostsTag = allowedHostsTag;
     }
 
     public Instant getCreatedAt() {

@@ -582,7 +582,10 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   needs \${vault:tenant/name}), or a secret sent to a host its allowedHosts does
   not list. That is the agent's configuration to fix, not a server fault; so
   are 403 \`secret_not_granted\` (a vault grant omits the agent) and 503
-  \`secret_changing\` (retry once; earlier calls of that turn may repeat). A 500
+  \`secret_changing\` (retry once; earlier calls of that turn may repeat). A
+  secret the Secrets page marks "Access needs review" is refused to every agent
+  until an admin confirms it there (docs/secrets-vault.md, "Grant lists are
+  tagged"). A 500
   is not classified by this: read the log line or error text before deciding
   which it is. \`"error": "agent_start_failed"\` (also 422, no conversation) is
   another failed start turn; its text is fixed, the cause is in the

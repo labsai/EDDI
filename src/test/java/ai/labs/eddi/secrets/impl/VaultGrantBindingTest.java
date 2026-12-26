@@ -1,0 +1,1026 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.secrets.impl;
+
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.ISecretProvider.GrantIntegrityException;
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding.Field;
+import ai.labs.eddi.secrets.crypto.VaultSaltManager;
+import ai.labs.eddi.secrets.model.EncryptedSecret;
+import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.persistence.PersistenceException;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.runtime.StartupEvent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/**
+ * A secret's grant lists ({@code allowedAgents}, {@code allowedHosts}) are
+ * believed only with their keyed tag. Each nested class is one row of the
+ * matrix that decides whether that can be rolled out: no path may make a secret
+ * unreadable for good, and after the upgrade window no list without a valid tag
+ * may be believed.
+ * <p>
+ * Real AES-GCM and HMAC over the in-memory store: every claim here is "this
+ * resolves" or "this is refused".
+ */
+class VaultGrantBindingTest {
+
+    private static final String MASTER = "master-key-one-1234567890";
+    private static final String TENANT = "acme";
+    private static final SecretReference KEY = new SecretReference(TENANT, "api-key");
+    private static final Instant START = Instant.parse("2026-12-25T08:00:00Z");
+    private static final Duration SETTLE = Duration.ofHours(24);
+
+    private InMemorySecretPersistence persistence;
+    private Instant now;
+    private VaultSecretProvider vault;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        persistence = new InMemorySecretPersistence();
+        now = START;
+        vault = node();
+        vault.store(KEY, "s3cret", "the key", List.of("agent-a"), List.of("api.example.com"));
+    }
+
+    /** A node of this version on the shared store. */
+    private VaultSecretProvider node() {
+        return node(MASTER);
+    }
+
+    private VaultSecretProvider node(String masterKey) {
+        var provider = new VaultSecretProvider(Optional.of(masterKey), persistence, new VaultSaltManager(persistence), new SimpleMeterRegistry(),
+                null);
+        provider.initMetrics();
+        provider.clock = () -> now;
+        provider.bindingSettlePeriod = SETTLE;
+        provider.onStartup(mock(StartupEvent.class));
+        return provider;
+    }
+
+    /**
+     * Refusals have started, with nothing having looked at the rows in between:
+     * twice the period has passed. (The usual way there, the last pass at the end
+     * of the period, tags what it finds; see {@link TheLastPass}.)
+     */
+    private void afterTheWindow() {
+        now = START.plus(SETTLE).plus(SETTLE).plusSeconds(1);
+    }
+
+    /** The period is over; the last pass has not run. */
+    private void afterThePeriod() {
+        now = START.plus(SETTLE).plusSeconds(1);
+    }
+
+    private EncryptedSecret row() {
+        return persistence.stored(TENANT, KEY.keyName());
+    }
+
+    private void assertRefused(VaultSecretProvider provider) {
+        GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> provider.resolve(KEY));
+        assertTrue(refused.getMessage().contains("/grant/accept"), "the refusal names the call that settles it: " + refused.getMessage());
+        assertThrows(GrantIntegrityException.class, () -> provider.getMetadata(KEY), "a decision by the grant is refused as well");
+    }
+
+    @Nested
+    @DisplayName("a row written by this version")
+    class NewRow {
+
+        @Test
+        @DisplayName("carries a tag for each list and resolves, inside and after the window")
+        void isTaggedAndResolves() throws Exception {
+            assertNotNull(row().getAllowedAgentsTag());
+            assertNotNull(row().getAllowedHostsTag());
+            assertNotEquals(row().getAllowedAgentsTag(), row().getAllowedHostsTag());
+
+            assertEquals("s3cret", vault.resolve(KEY));
+            afterTheWindow();
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("every legitimate write of a list keeps it verifiable: grant edit, guarded grant edit, host edit, value rotation")
+        void everyWriteKeepsTheTag() throws Exception {
+            afterTheWindow();
+
+            vault.updateGrant(KEY, List.of("agent-a", "agent-b"), null);
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            vault.updateGrant(KEY, List.of("agent-b"), "narrowed", List.of("agent-b", "agent-a"));
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            vault.updateAllowedHosts(KEY, List.of("api.example.com", "eu.example.com"));
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            vault.updateAllowedHosts(KEY, List.of());
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            // A rotation that restates nothing keeps both lists and both tags.
+            vault.store(KEY, "rotated", null, null, null);
+            assertEquals("rotated", vault.resolve(KEY));
+            assertEquals(List.of("agent-b"), vault.getMetadata(KEY).allowedAgents());
+
+            // A rotation that restates both replaces both, tags included.
+            vault.store(KEY, "rotated-again", null, List.of("*"), List.of("api.example.com"));
+            assertEquals("rotated-again", vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("the same lists on another key have other tags: a tag cannot be carried to another row")
+        void tagsAreBoundToTheRow() throws Exception {
+            SecretReference other = new SecretReference(TENANT, "other-key");
+            vault.store(other, "other", null, List.of("agent-a"), List.of("api.example.com"));
+            EncryptedSecret otherRow = persistence.stored(TENANT, "other-key");
+            assertNotEquals(row().getAllowedAgentsTag(), otherRow.getAllowedAgentsTag());
+
+            // A narrow key takes over the open list of another row, tag and all.
+            vault.store(new SecretReference(TENANT, "open-key"), "open", null, List.of("*"), List.of());
+            EncryptedSecret open = persistence.stored(TENANT, "open-key");
+            row().setAllowedHosts(open.getAllowedHosts());
+            row().setAllowedHostsTag(open.getAllowedHostsTag());
+            afterTheWindow();
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("key rotations leave the tags valid: a DEK rotation and a KEK rotation touch neither list nor tag")
+        void rotationsKeepTheTags() throws Exception {
+            String agentsTag = row().getAllowedAgentsTag();
+            String hostsTag = row().getAllowedHostsTag();
+
+            vault.rotateDek(TENANT);
+            String newMaster = "master-key-two-0987654321";
+            vault.rotateKek(MASTER, newMaster);
+            VaultSecretProvider restarted = node(newMaster);
+            afterTheWindow();
+
+            assertEquals(agentsTag, row().getAllowedAgentsTag());
+            assertEquals(hostsTag, row().getAllowedHostsTag());
+            assertEquals("s3cret", restarted.resolve(KEY));
+        }
+    }
+
+    @Nested
+    @DisplayName("a row from before the tags")
+    class OldRow {
+
+        @BeforeEach
+        void writtenBeforeTheTags() {
+            persistence.stripTags(TENANT, KEY.keyName());
+        }
+
+        @Test
+        @DisplayName("inside the window it resolves and is tagged, so it also resolves after the window")
+        void isTaggedOnRead() throws Exception {
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            assertNotNull(row().getAllowedAgentsTag());
+            assertNotNull(row().getAllowedHostsTag());
+            afterTheWindow();
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("the pass at startup tags it without anybody reading it")
+        void isTaggedByTheStartupPass() throws Exception {
+            var result = vault.migrateBindings();
+
+            assertEquals(1, result.grantsTagged());
+            assertEquals(List.of(), result.grantsRefused());
+            assertEquals(START.plus(SETTLE), result.grantWindowEnds());
+            afterTheWindow();
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(0, vault.migrateBindings().grantsTagged(), "the pass is idempotent");
+        }
+
+        @Test
+        @DisplayName("after the window, never read and never swept, it is refused, listed, and one call makes it usable again")
+        void afterTheWindowItNeedsConfirmation() throws Exception {
+            afterTheWindow();
+
+            assertRefused(vault);
+            assertEquals(Set.of(KEY.keyName()), vault.unverifiedGrantKeys(TENANT));
+            assertEquals(List.of(KEY), vault.migrateBindings().grantsRefused());
+            // The administrator can still look at it.
+            assertEquals(List.of("agent-a"), vault.getStoredMetadata(KEY).allowedAgents());
+
+            var accepted = vault.acceptStoredGrants(TENANT, KEY.keyName()).confirmed();
+
+            assertEquals(1, accepted.size());
+            assertEquals(List.of("api.example.com"), accepted.getFirst().allowedHosts());
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
+            assertEquals(List.of(), vault.acceptStoredGrants(null, null).confirmed(), "nothing is left to confirm");
+        }
+
+        @Test
+        @DisplayName("confirming what was shown confirms only that: a list that is no longer the one shown is refused, and nothing is tagged")
+        void confirmOnlyWhatWasShown() throws Exception {
+            afterTheWindow();
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertNull(row().getAllowedHostsTag());
+            assertRefused(vault);
+
+            // Shown as it is stored now, in another spelling of the same lists.
+            var current = new ISecretProvider.ShownGrant(List.of("agent-a", "agent-a"), List.of());
+            assertEquals(ISecretProvider.GrantAcceptance.ACCEPTED, vault.acceptStoredGrant(KEY, current));
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM, vault.acceptStoredGrant(KEY, current));
+            assertThrows(ISecretProvider.SecretNotFoundException.class, () -> vault.acceptStoredGrant(new SecretReference(TENANT, "no-such"), null));
+        }
+
+        @Test
+        @DisplayName("a list that changes between the comparison and the write is not confirmed unseen")
+        void confirmLosesToAConcurrentChange() throws Exception {
+            afterTheWindow();
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            persistence.beforeNextConfirm = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown));
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("confirming is one decision on both lists: if the other list changes meanwhile, neither tag is written")
+        void confirmCoversBothLists() throws Exception {
+            afterTheWindow();
+            // Only the agent list awaits confirmation; the host list is tagged.
+            vault.updateAllowedHosts(KEY, List.of("api.example.com"));
+            var shown = new ISecretProvider.ShownGrant(List.of("agent-a"), List.of("api.example.com"));
+            // A regular edit of the host list, with its own valid tag, lands after the
+            // comparison.
+            persistence.beforeNextConfirm = () -> {
+                try {
+                    node().updateAllowedHosts(KEY, List.of("elsewhere.example.net"));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+
+            assertEquals(ISecretProvider.GrantAcceptance.CHANGED, vault.acceptStoredGrant(KEY, shown),
+                    "the pair that was shown is not stored any more");
+            assertNull(row().getAllowedAgentsTag(), "the agent list was not confirmed on its own");
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("a pass that runs past the end of the window does not tag what it reads after it")
+        void passStopsTaggingWhenTheWindowCloses() throws Exception {
+            vault.store(new SecretReference(TENANT, "second"), "v", null, List.of("*"), null);
+            persistence.stripTags(TENANT, "second");
+            // The window closes while the first row is being tagged.
+            persistence.beforeNextBindTag = VaultGrantBindingTest.this::afterTheWindow;
+
+            var result = vault.migrateBindings();
+
+            assertEquals(1, result.grantsTagged());
+            assertEquals(1, result.grantsRefused().size(), "the row read after the deadline is refused, not tagged");
+        }
+
+        @Test
+        @DisplayName("a host edit that names the list it was loaded as does not put back a host removed meanwhile")
+        void hostEditIsConditional() throws Exception {
+            vault.resolve(KEY);
+            vault.updateAllowedHosts(KEY, List.of("api.example.com", "old.example.com"));
+            // Somebody narrows the list; an editor that loaded the wider one saves it back.
+            node().updateAllowedHosts(KEY, List.of("api.example.com"));
+
+            var conflict = assertThrows(ISecretProvider.HostsConflictException.class,
+                    () -> vault.updateAllowedHosts(KEY, List.of("api.example.com", "old.example.com"),
+                            List.of("old.example.com", "api.example.com")));
+
+            assertEquals(List.of("api.example.com"), conflict.getCurrentAllowedHosts());
+            assertEquals(List.of("api.example.com"), vault.getStoredMetadata(KEY).allowedHosts());
+            // With the list as it is now, the write goes through and is tagged.
+            vault.updateAllowedHosts(KEY, List.of("api.example.com", "eu.example.com"), List.of("api.example.com"));
+            afterTheWindow();
+            assertEquals(List.of("api.example.com", "eu.example.com"), vault.getMetadata(KEY).allowedHosts());
+        }
+
+        @Test
+        @DisplayName("after the window, replacing both lists through the normal edits repairs it too")
+        void editingRepairs() throws Exception {
+            afterTheWindow();
+
+            vault.updateGrant(KEY, List.of("agent-a"), null);
+            assertRefused(vault); // the host list is still not believed
+            vault.updateAllowedHosts(KEY, List.of("api.example.com"));
+
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("a grant edit that lands while the row is being tagged wins, and its own tag verifies")
+        void concurrentEditWins() throws Exception {
+            persistence.beforeNextBindTag = () -> {
+                try {
+                    node().updateGrant(KEY, List.of("agent-z"), null);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+
+            vault.resolve(KEY);
+            afterTheWindow();
+
+            assertEquals(List.of("agent-z"), vault.getMetadata(KEY).allowedAgents());
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("a row whose tagging lost its race is not reported as tagged or accepted, and stays refused")
+        void lostRaceIsNotReported() throws Exception {
+            // Inside the window: something that writes no tags changes the list between
+            // the pass's read and its guarded write.
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-x"));
+            assertEquals(0, vault.migrateBindings().grantsTagged(), "the agent list was not the one the tag was made for");
+
+            afterTheWindow();
+            persistence.stored(TENANT, KEY.keyName()).setAllowedHostsTag(null);
+            persistence.beforeNextConfirm = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-y"));
+
+            var result = vault.acceptStoredGrants(null, null);
+            assertEquals(List.of(), result.confirmed(), "the administrator did not see agent-y");
+            // And it is said: the call did not settle this secret.
+            assertEquals(List.of(KEY.keyName()), result.unresolved().stream().map(metadata -> metadata.keyName()).toList());
+            assertEquals(List.of("agent-y"), result.unresolved().getFirst().allowedAgents());
+            assertThrows(GrantIntegrityException.class, () -> vault.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("under enforce there is no window: it is refused at once")
+        void enforceHasNoWindow() {
+            vault.grantBinding = "enforce";
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("with the check off it resolves whenever")
+        void offChecksNothing() throws Exception {
+            vault.grantBinding = "off";
+            afterTheWindow();
+
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
+        }
+    }
+
+    @Nested
+    @DisplayName("a list changed without its tag")
+    class ChangedOutsideEddi {
+
+        @Test
+        @DisplayName("a cleared host list, which would mean 'any destination', is refused after the window")
+        void clearedHostsAreRefused() {
+            afterTheWindow();
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("a widened agent list is refused after the window, and so is one with an entry added")
+        void widenedAgentsAreRefused() {
+            afterTheWindow();
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("*"));
+            assertRefused(vault);
+
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-x"));
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("a removed tag is refused after the window: 'no tag' is not 'an old row' any more")
+        void strippedTagIsRefused() {
+            afterTheWindow();
+            row().setAllowedHostsTag(null);
+            row().setAllowedHosts(List.of());
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("the same list in another spelling still verifies: order, duplicates, and the spellings of 'everyone'")
+        void spellingDoesNotMatter() throws Exception {
+            vault.updateGrant(KEY, List.of("agent-a", "agent-b"), null);
+            afterTheWindow();
+
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-b", "agent-a", "agent-b"));
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            vault.updateGrant(KEY, List.of("*"), null);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, null);
+            assertEquals("s3cret", vault.resolve(KEY));
+            vault.updateAllowedHosts(KEY, List.of());
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+    }
+
+    @Nested
+    @DisplayName("the end of the period")
+    class TheLastPass {
+
+        @Test
+        @DisplayName("a grant an old node edited late, on a secret nobody read, is tagged by the last pass instead of being refused")
+        void coldEditIsTaggedByTheLastPass() throws Exception {
+            vault.migrateBindings();
+            now = START.plus(SETTLE).minusSeconds(60);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, List.of("api.example.com", "eu.example.com"));
+            afterThePeriod();
+
+            var last = vault.migrateBindings();
+
+            assertEquals(1, last.grantsTagged());
+            assertEquals(List.of(), last.grantsRefused());
+            assertNull(last.nextPassDue(), "nothing is owed any more");
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals(List.of("api.example.com", "eu.example.com"), vault.getMetadata(KEY).allowedHosts());
+        }
+
+        @Test
+        @DisplayName("nothing is refused between the end of the period and the last pass, and such a read asks for the pass")
+        void nothingIsRefusedBeforeTheLastPass() throws Exception {
+            int[] asked = new int[1];
+            vault.onLastPassOwed(() -> asked[0]++);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-b"));
+            afterThePeriod();
+
+            assertFalse(vault.isGrantUnverified(KEY), "the listing agrees with the read");
+            assertEquals("s3cret", vault.resolve(KEY));
+
+            assertTrue(asked[0] > 0);
+            assertNull(vault.migrateBindings().grantWindowEnds(), "that pass was the last one");
+        }
+
+        @Test
+        @DisplayName("once the last pass is recorded every node refuses a list without a valid tag, at once")
+        void afterTheLastPassEveryNodeRefuses() throws Exception {
+            VaultSecretProvider second = node();
+            second.resolve(KEY);
+            afterThePeriod();
+            // The second node has decided "still accepted" once already.
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-b"));
+            assertEquals("s3cret", second.resolve(KEY));
+
+            vault.migrateBindings();
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertRefused(second);
+            assertRefused(vault);
+            assertTrue(second.isGrantUnverified(KEY));
+        }
+
+        @Test
+        @DisplayName("a start after the deadline runs the last pass, when the record is not there yet")
+        void aLateStartRunsTheLastPass() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            now = START.plus(SETTLE).plus(Duration.ofHours(5));
+
+            var result = node().migrateBindings();
+
+            assertEquals(1, result.grantsTagged());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+            assertNull(result.grantWindowEnds(), "nothing is owed for the grant lists any more");
+        }
+
+        @Test
+        @DisplayName("a pass that began before the period ended, or left a row untagged, is not the last pass and is owed again")
+        void anUnfinishedPassRecordsNothing() throws Exception {
+            now = START.plus(SETTLE).minusSeconds(1);
+            assertEquals(START.plus(SETTLE), vault.migrateBindings().nextPassDue());
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+
+            afterThePeriod();
+            persistence.stripTags(TENANT, KEY.keyName());
+            // Something that writes no tags changes the list under the pass.
+            persistence.beforeNextBindTag = () -> persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-x"));
+
+            var unfinished = vault.migrateBindings();
+
+            assertEquals(0, unfinished.grantsTagged());
+            assertEquals(START.plus(SETTLE), unfinished.nextPassDue(), "due and not done: it is repeated");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+
+            assertNull(vault.migrateBindings().grantWindowEnds());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+        }
+
+        @Test
+        @DisplayName("the pass is claimed by one node for ten minutes: another stands back, the holder may repeat, and a stale claim is taken over")
+        void oneNodeAtATimeTakesTheLastPass() {
+            VaultSecretProvider second = node();
+            afterThePeriod();
+
+            assertTrue(vault.claimLastPass());
+            assertFalse(second.claimLastPass(), "another node holds it");
+            now = now.plus(Duration.ofMinutes(5));
+            assertTrue(vault.claimLastPass(), "the holder's own repeat is not turned away");
+            assertFalse(second.claimLastPass());
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.lastPass(),
+                    "and it can tell without walking the rows that the pass is still owed");
+
+            now = now.plus(Duration.ofMinutes(11));
+            assertTrue(second.claimLastPass(), "a claim nobody renewed is taken over");
+            assertFalse(vault.claimLastPass());
+        }
+
+        @Test
+        @DisplayName("while the records cannot be read a read is refused, but whoever runs the pass is told 'unknown', never 'nothing owed'")
+        void anUnreadableRecordIsUnknownToTheWorkerAndClosedToARead() throws Exception {
+            VaultSecretProvider second = node();
+            second.resolve(KEY);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, List.of("api.example.com", "eu.example.com"));
+            afterThePeriod();
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.grantListsLastPass());
+
+            persistence.metaReadFailure = new PersistenceException("store unreachable");
+
+            assertEquals(VaultSecretProvider.LastPass.UNKNOWN, second.grantListsLastPass());
+            assertEquals(VaultSecretProvider.LastPass.UNKNOWN, second.lastPass());
+            assertThrows(ISecretProvider.SecretProviderException.class, () -> second.resolve(KEY), "the read decision stays closed");
+
+            persistence.metaReadFailure = null;
+            assertEquals(VaultSecretProvider.LastPass.OWED, second.grantListsLastPass(), "and the pass is still owed when the store is back");
+            var last = second.migrateBindings();
+            assertEquals(1, last.grantsTagged());
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, last.grantLists());
+            assertEquals("s3cret", second.resolve(KEY));
+        }
+
+        @Test
+        @DisplayName("a row the last pass refused only because the record could not be read leaves the pass unfinished, and the repeat tags it")
+        void aRowRefusedOnAnUnreadableRecordLeavesThePassUnfinished() throws Exception {
+            SecretReference second = new SecretReference(TENANT, "second");
+            vault.store(second, "v", null, List.of("*"), null);
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.stripTags(TENANT, second.keyName());
+            afterThePeriod();
+            // The record of the last pass cannot be read for a moment, while the pass
+            // is between its first and its second row; then the store is back.
+            persistence.beforeNextBindTag = () -> persistence.failNextMetaReadOf = VaultGrantGuard.FINAL_META_KEY;
+
+            var unfinished = vault.migrateBindings();
+
+            assertEquals(1, unfinished.grantsTagged());
+            assertEquals(1, unfinished.grantsRefused().size(), "the read decision for that row stayed closed");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "but the pass did not end the window over it");
+            assertEquals(VaultSecretProvider.LastPass.OWED, unfinished.grantLists());
+
+            var repeat = vault.migrateBindings();
+
+            assertEquals(1, repeat.grantsTagged());
+            assertEquals(List.of(), repeat.grantsRefused());
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+        }
+
+        @Test
+        @DisplayName("a row the pass refuses because the last pass is really recorded stays refused, and nothing is owed")
+        void aRowRefusedOnARecordedLastPassStaysRefused() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            persistence.stripTags(TENANT, KEY.keyName());
+
+            var later = node().migrateBindings();
+
+            assertEquals(1, later.grantsRefused().size());
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, later.grantLists());
+        }
+
+        @Test
+        @DisplayName("what is not owed is said from the records or the clock: enforce, a recorded last pass, twice the period")
+        void notOwedIsStoredOrComputed() throws Exception {
+            assertEquals(VaultSecretProvider.LastPass.OWED, vault.grantListsLastPass(), "the period is running");
+            afterThePeriod();
+            vault.migrateBindings();
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, node().grantListsLastPass(), "recorded");
+
+            persistence.meta.remove(VaultGrantGuard.FINAL_META_KEY);
+            afterTheWindow();
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, node().grantListsLastPass(), "twice the period has passed");
+
+            VaultSecretProvider enforcing = node();
+            enforcing.grantBinding = "enforce";
+            now = START;
+            assertEquals(VaultSecretProvider.LastPass.NOT_OWED, enforcing.grantListsLastPass());
+        }
+
+        @Test
+        @DisplayName("under enforce nothing waits for a last pass")
+        void enforceDoesNotWait() {
+            persistence.stripTags(TENANT, KEY.keyName());
+            afterThePeriod();
+            vault.grantBinding = "enforce";
+
+            assertRefused(vault);
+        }
+
+        @Test
+        @DisplayName("taking the record of the last pass away, or damaging it, never brings acceptance back after twice the period")
+        void theRecordOfTheLastPassCannotBeUsedToReopen() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            String recorded = persistence.meta.get(VaultGrantGuard.FINAL_META_KEY);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+            assertRefused(node());
+
+            // Damaged: counts as recorded.
+            persistence.meta.put(VaultGrantGuard.FINAL_META_KEY, "v1|0|forged");
+            assertRefused(node());
+
+            // Removed after twice the period: the pass is not owed any more.
+            persistence.meta.remove(VaultGrantGuard.FINAL_META_KEY);
+            afterTheWindow();
+            VaultSecretProvider later = node();
+            assertRefused(later);
+            assertEquals(1, later.migrateBindings().grantsRefused().size(), "and the pass lists it instead of tagging it");
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+            assertNotNull(recorded);
+        }
+
+        @Test
+        @DisplayName("without the last pass, twice the period is where acceptance ends")
+        void theLastPassIsOwedForOneMorePeriodOnly() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            now = START.plus(SETTLE).plus(SETTLE).minusSeconds(1);
+            assertFalse(vault.isGrantUnverified(KEY));
+
+            afterTheWindow();
+
+            assertRefused(vault);
+        }
+    }
+
+    @Nested
+    @DisplayName("confirming every stored grant at once")
+    class BulkConfirmation {
+
+        private final SecretReference other = new SecretReference(TENANT, "second");
+
+        @BeforeEach
+        void twoSecretsNeedConfirming() throws Exception {
+            vault.store(other, "v", null, List.of("agent-b"), List.of("b.example.com"));
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.stripTags(TENANT, other.keyName());
+            afterTheWindow();
+        }
+
+        @Test
+        @DisplayName("the answer names each grant as it was confirmed, also when a list is changed right after its confirmation")
+        void theAnswerIsWhatWasConfirmed() throws Exception {
+            // Something that writes no tags changes the first confirmed secret's
+            // hosts while the call is still going through the others.
+            String[] changed = new String[1];
+            persistence.afterNextConfirm = () -> {
+                changed[0] = persistence.secrets.values().stream().filter(row -> row.getAllowedAgentsTag() != null).findFirst().orElseThrow()
+                        .getKeyName();
+                persistence.writeListWithoutTag(TENANT, changed[0], Field.HOSTS, List.of("elsewhere.example.net"));
+            };
+
+            var result = vault.acceptStoredGrants(null, null);
+
+            assertEquals(2, result.confirmed().size());
+            assertFalse(result.interrupted());
+            var first = result.confirmed().stream().filter(metadata -> metadata.keyName().equals(changed[0])).findFirst().orElseThrow();
+            assertFalse(first.allowedHosts().contains("elsewhere.example.net"), "the answer is the record of what was confirmed");
+            assertTrue(vault.isGrantUnverified(new SecretReference(TENANT, changed[0])), "and the later change is not covered by it");
+        }
+
+        @Test
+        @DisplayName("a call that fails part-way still says what it had confirmed; the repeat confirms the rest and lists only that")
+        void anInterruptedCallNamesWhatItConfirmed() throws Exception {
+            persistence.afterNextConfirm = () -> persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            var interrupted = vault.acceptStoredGrants(null, null);
+
+            assertTrue(interrupted.interrupted());
+            assertEquals(1, interrupted.confirmed().size());
+            String done = interrupted.confirmed().getFirst().keyName();
+            assertFalse(vault.isGrantUnverified(new SecretReference(TENANT, done)));
+
+            var repeat = vault.acceptStoredGrants(null, null);
+
+            assertFalse(repeat.interrupted());
+            assertEquals(1, repeat.confirmed().size());
+            assertNotEquals(done, repeat.confirmed().getFirst().keyName());
+            assertEquals(Set.of(), vault.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("a call that fails before it confirmed anything fails as a whole")
+        void aCallThatConfirmedNothingFails() {
+            persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            assertThrows(ISecretProvider.SecretProviderException.class, () -> vault.acceptStoredGrants(null, null));
+        }
+    }
+
+    @Nested
+    @DisplayName("a cluster with nodes of the previous version")
+    class MixedCluster {
+
+        @Test
+        @DisplayName("inside the window an old node's grant edit is accepted and tagged, and holds after the window")
+        void oldNodeEditIsAccepted() throws Exception {
+            // The old node writes the list and knows nothing of the tag.
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-a", "agent-b"));
+
+            assertEquals("s3cret", vault.resolve(KEY));
+            afterTheWindow();
+            assertEquals(List.of("agent-a", "agent-b"), vault.getMetadata(KEY).allowedAgents());
+        }
+
+        @Test
+        @DisplayName("a secret an old node creates inside the window is tagged by the next read")
+        void oldNodeCreateIsAccepted() throws Exception {
+            vault.store(new SecretReference(TENANT, "from-old-node"), "v", null, List.of("*"), null);
+            persistence.stripTags(TENANT, "from-old-node");
+
+            assertEquals("v", vault.resolve(new SecretReference(TENANT, "from-old-node")));
+            afterTheWindow();
+            assertEquals("v", vault.resolve(new SecretReference(TENANT, "from-old-node")));
+        }
+
+        @Test
+        @DisplayName("a second node of this version shares the first node's window instead of opening its own")
+        void theWindowIsTheDeploymentsNotTheNodes() throws Exception {
+            now = START.plus(Duration.ofHours(23));
+            VaultSecretProvider second = node();
+            persistence.stripTags(TENANT, KEY.keyName());
+            now = START.plus(Duration.ofHours(49));
+
+            assertRefused(second);
+        }
+
+        @Test
+        @DisplayName("an old node still editing after the window makes the secret need confirmation; the edit is not lost")
+        void oldNodeAfterTheWindow() throws Exception {
+            afterTheWindow();
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.AGENTS, List.of("agent-b"));
+
+            assertRefused(vault);
+            vault.acceptStoredGrants(TENANT, KEY.keyName());
+
+            assertEquals(List.of("agent-b"), vault.getMetadata(KEY).allowedAgents());
+        }
+    }
+
+    @Nested
+    @DisplayName("the record of when tagging began")
+    class Record {
+
+        @Test
+        @DisplayName("removing it does not open a new window while tagged rows exist")
+        void removedRecordDoesNotReopen() {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertRefused(node());
+        }
+
+        @Test
+        @DisplayName("a record written without the key is not believed, and does not open a window either")
+        void forgedRecordIsNotBelieved() {
+            afterTheWindow();
+            persistence.meta.put(VaultGrantGuard.META_KEY, "v1|" + now.toEpochMilli() + "|forged");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            assertRefused(node());
+        }
+
+        @Test
+        @DisplayName("removing the record and the tag key together does not open a new window either: the rows still carry tags")
+        void removedRecordAndKeyDoNotReopen() throws Exception {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.meta.remove("vault-checksum-key");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            VaultSecretProvider restarted = node();
+
+            assertThrows(GrantIntegrityException.class, () -> restarted.resolve(KEY));
+            assertThrows(GrantIntegrityException.class, () -> restarted.getMetadata(KEY));
+            assertEquals(Set.of(KEY.keyName()), restarted.unverifiedGrantKeys(TENANT));
+        }
+
+        @Test
+        @DisplayName("removing the record and damaging the tag key refuses a tagged row, and says how to get back")
+        void removedRecordAndDamagedKeyRefuse() throws Exception {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.meta.put("vault-checksum-key", "not-a-wrapped-key");
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            VaultSecretProvider restarted = node();
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> restarted.resolve(KEY));
+            assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+            // The administrator's views keep working, and mark the secret.
+            assertEquals(List.of("agent-a"), restarted.getStoredMetadata(KEY).allowedAgents());
+            assertEquals(Set.of(KEY.keyName()), restarted.unverifiedGrantKeys(TENANT));
+            assertTrue(restarted.isGrantUnverified(KEY));
+            GrantIntegrityException notAccepted = assertThrows(GrantIntegrityException.class,
+                    () -> restarted.acceptStoredGrants(TENANT, KEY.keyName()));
+            assertTrue(notAccepted.getMessage().contains("adopt-master-key"), notAccepted.getMessage());
+        }
+
+        @Test
+        @DisplayName("a running node notices a store put back from before the upgrade and tags it, without a restart")
+        void restoredOlderStoreIsMigratedAgain() throws Exception {
+            afterTheWindow();
+            // The whole store as it was before the upgrade: no record, no tags.
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.stripTags(TENANT, KEY.keyName());
+
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertNotNull(row().getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("with the record and every tag removed the store looks not yet upgraded; only enforce refuses that")
+        void everythingRemovedLooksLikeAFirstUpgrade() throws Exception {
+            afterTheWindow();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+            VaultSecretProvider enforcing = node();
+            enforcing.grantBinding = "enforce";
+            assertRefused(enforcing);
+
+            // The documented limit of a record kept in the same database.
+            assertEquals("s3cret", node().resolve(KEY));
+        }
+    }
+
+    @Nested
+    @DisplayName("a restored copy")
+    class RestoredCopy {
+
+        @Test
+        @DisplayName("secrets from before the tags put into an upgraded store are refused, and one call accepts them all")
+        void olderSecretsIntoNewerStore() throws Exception {
+            vault.store(new SecretReference("other-tenant", "k"), "v2", null, List.of("*"), null);
+            afterTheWindow();
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.stripTags("other-tenant", "k");
+
+            assertRefused(vault);
+
+            var all = vault.acceptStoredGrants(null, null);
+            assertEquals(2, all.confirmed().size());
+            assertEquals(List.of(), all.unresolved());
+            assertEquals("s3cret", vault.resolve(KEY));
+            assertEquals("v2", vault.resolve(new SecretReference("other-tenant", "k")));
+        }
+
+        @Test
+        @DisplayName("an older state of the same row, list and tag together, still verifies: a tag is not a version")
+        void olderStateOfTheSameRow() throws Exception {
+            List<String> oldHosts = row().getAllowedHosts();
+            String oldTag = row().getAllowedHostsTag();
+            vault.updateAllowedHosts(KEY, List.of("eu.example.com"));
+            afterTheWindow();
+
+            row().setAllowedHosts(oldHosts);
+            row().setAllowedHostsTag(oldTag);
+
+            assertEquals("s3cret", vault.resolve(KEY));
+        }
+    }
+
+    @Nested
+    @DisplayName("a store that cannot keep the record")
+    class NoMetadata {
+
+        /** A node that has started but not yet looked at the record. */
+        private VaultSecretProvider nodeOnAStoreThatLostItsMetadata() {
+            VaultSecretProvider fresh = node();
+            persistence.meta.remove(VaultGrantGuard.META_KEY);
+            persistence.noMetadata = true;
+            return fresh;
+        }
+
+        @Test
+        @DisplayName("under enforce a store that cannot keep the record hands nothing out unverified")
+        void enforceRefusesWithoutMetadata() throws Exception {
+            VaultSecretProvider fresh = nodeOnAStoreThatLostItsMetadata();
+            fresh.grantBinding = "enforce";
+
+            GrantIntegrityException refused = assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
+            assertTrue(refused.getMessage().contains("adopt-master-key"), refused.getMessage());
+        }
+
+        @Test
+        @DisplayName("without a record or a key, a row that carries tags is not passed as 'never tagged'")
+        void taggedRowIsNotPassedAsUntagged() throws Exception {
+            persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+            VaultSecretProvider fresh = nodeOnAStoreThatLostItsMetadata();
+
+            assertThrows(GrantIntegrityException.class, () -> fresh.resolve(KEY));
+            assertTrue(fresh.isGrantUnverified(KEY));
+        }
+
+        @Test
+        @DisplayName("an existing secret keeps resolving: where nothing can be recorded, nothing is refused")
+        void resolvesWithoutACheck() throws Exception {
+            persistence.stripTags(TENANT, KEY.keyName());
+            persistence.noMetadata = true;
+            afterTheWindow();
+
+            assertDoesNotThrow(() -> vault.resolve(KEY));
+            assertNull(row().getAllowedHostsTag());
+        }
+    }
+
+    @Nested
+    @DisplayName("a replaced tag key")
+    class ReplacedKey {
+
+        @Test
+        @DisplayName("adopting a master key after the old one was lost tags every list anew instead of leaving all of them refused")
+        void adoptionRetags() throws Exception {
+            afterThePeriod();
+            vault.migrateBindings();
+            assertNotNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY));
+            afterTheWindow();
+            String before = row().getAllowedAgentsTag();
+            VaultSecretProvider other = node("another-master-key-5544332211");
+
+            var adoption = other.adoptCurrentMasterKey();
+
+            assertTrue(adoption.checksumKeyReset());
+            assertNotEquals(before, row().getAllowedAgentsTag());
+            assertNull(persistence.meta.get(VaultGrantGuard.FINAL_META_KEY), "the new window gets a last pass of its own");
+            now = now.plus(SETTLE).plusSeconds(1);
+            assertFalse(other.unverifiedGrantKeys(TENANT).contains(KEY.keyName()));
+            assertFalse(adoption.grantsNeedConfirmation());
+        }
+
+        @Test
+        @DisplayName("an adoption whose re-tagging stops part-way says that grants are still to be confirmed, and keeps what it tagged")
+        void anInterruptedAdoptionSaysWhatIsOpen() throws Exception {
+            vault.store(new SecretReference(TENANT, "second"), "v", null, List.of("agent-b"), null);
+            afterTheWindow();
+            VaultSecretProvider other = node("another-master-key-5544332211");
+            other.grantBinding = "enforce";
+            persistence.afterNextConfirm = () -> persistence.beforeNextConfirm = () -> {
+                throw new PersistenceException("store unreachable");
+            };
+
+            var adoption = other.adoptCurrentMasterKey();
+
+            assertTrue(adoption.checksumKeyReset(), "the adoption itself went through");
+            assertTrue(adoption.grantsNeedConfirmation());
+            assertEquals(1, other.unverifiedGrantKeys(TENANT).size(), "one was tagged and stays tagged; the other still needs confirming");
+
+            var confirmed = other.acceptStoredGrants(null, null);
+            assertEquals(1, confirmed.confirmed().size());
+            assertFalse(confirmed.interrupted(), "the bulk call's own answer is as before");
+            assertEquals(Set.of(), other.unverifiedGrantKeys(TENANT));
+        }
+    }
+
+    @Test
+    @DisplayName("a refusal is a provider failure like any other to callers that do not know the new type")
+    void refusalIsAProviderException() {
+        afterTheWindow();
+        persistence.writeListWithoutTag(TENANT, KEY.keyName(), Field.HOSTS, null);
+
+        assertThrows(ISecretProvider.SecretProviderException.class, () -> vault.resolveWithMetadata(KEY, metadata -> {
+            throw new AssertionError("the grant must not be shown to a check before it is verified");
+        }));
+    }
+}

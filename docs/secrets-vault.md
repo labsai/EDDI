@@ -547,6 +547,89 @@ curl -X PUT "$EDDI/secretstore/secrets/default/openai-key/grant" \
 - **Returned in the metadata** (`GET …/{tenantId}/{keyName}`, the list endpoint, the grant response, and a space's secret list) as `allowedHosts`. The Manager's Secrets page shows a restricted secret's hosts under its agent grant and edits them in the **Access** dialog, which sends the list only when it changed (removing every host sends `[]`).
 - **Secrets that are still open are named at startup.** Every secret vaulted before the setup wizard started setting `allowedHosts` — and any an admin stored without it — may still be sent anywhere. Nothing narrows them automatically (only you know which host a key belongs to, and a wrong guess breaks a working agent). Instead, when the vault is enabled, `UnrestrictedSecretsCheck` scans the current version of every LLM, MCP-calls, RAG, httpcalls, parser and channel configuration for `${vault:…}` references after boot and logs **one** `[SECURITY]` WARN listing each referenced secret without `allowedHosts` as `tenant/key`, the configurations that use it, and the `PUT …/grant` call above. The list endpoint (`GET /secretstore/secrets/{tenantId}`) carries the same information per entry: `unrestrictedDestination: true` when `allowedHosts` is empty (live), and `referencedBy`, the configurations the last complete scan found (absent until one has finished — also after a scan that could not read every configuration, which says so in a second `[SECURITY]` WARN rather than report a shorter list as complete). The scan does not follow `${vars:…}` or `${connection:…}` indirection and reads current configuration versions only.
 
+### Grant lists are tagged
+
+`allowedAgents` and `allowedHosts` both read "no limit" when they are empty, and they
+are ordinary columns that a grant edit rewrites without touching the value. So each
+list is stored with a keyed tag (HMAC-SHA256 under a key only a node with the master
+key can derive, over the tenant, the key name and the list). A list that changes
+without its tag — directly in the database, or by restoring another copy of the
+secrets — is noticed, and **the secret is not handed out** until an administrator has
+looked at the grant and confirmed it. Value rotations, DEK rotations and KEK rotations
+leave the tags valid.
+
+- **What you see.** `GET /secretstore/secrets/{tenantId}` marks the secret
+  `grantUnverified: true`, the Manager's Secrets page shows "Access needs review" on
+  its row, and the startup log names every such secret in one `[SECURITY]` line. An
+  agent that uses it fails as it does for a secret that cannot be read.
+- **How to settle it.** Check the allowed agents and hosts shown. If they are right,
+  confirm them: the **Confirm as shown** button on the row, or
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/accept` with the two lists you
+  looked at as the body (`{"allowedAgents": […], "allowedHosts": […]}`). The grant is
+  confirmed only if those are still the stored lists; if they changed meanwhile the
+  answer is `409` with the lists as they are now and nothing is confirmed. If the lists
+  are not right, change them with `PUT …/grant` as usual. Send `expectedAllowedHosts`
+  (the host list you loaded) with `allowedHosts` and the hosts are written only if the
+  stored list is still that one (`409` with the current list otherwise), as
+  `expectedAllowedAgents` does for the agents. A save confirms **the lists
+  it carries and no other**: a request that sends only `allowedAgents` leaves a changed
+  `allowedHosts` awaiting confirmation, and the answer says so (`grantUnverified` and a
+  note naming the call). The Manager's access dialog shows both lists and sends both
+  for such a secret, so one save there settles it. After restoring the secrets from
+  another copy, `POST /secretstore/secrets/admin/accept-stored-grants` confirms every
+  secret in one call and returns, under `accepted`, each secret it confirmed with the
+  two lists exactly as it confirmed them (taken when the confirmation was written, so
+  a list changed a moment later does not show up there; such a secret is marked for
+  review again), and separately the secrets it could not confirm because a list
+  changed while it ran (`unresolved`): those are still not handed out and need
+  confirming one by one. Each secret is confirmed on its own. If the call fails
+  part-way it answers `500` and still lists under `accepted` what it had confirmed
+  by then; repeat it for the rest. A repeat lists only what it confirms itself, so
+  keep the first answer: it is the only one that names those secrets. If an answer
+  is lost altogether (the connection dropped), the server log has one `[SECURITY]`
+  line per confirmed secret with both lists, and `GET /secretstore/secrets/{tenantId}`
+  shows every grant as it now stands. A confirmation is one decision on both lists: either the
+  stored pair is the pair that was reviewed and both are confirmed, or neither is.
+- **If the tag key itself is unusable** (the vault metadata value `vault-checksum-key`
+  is damaged, missing, or does not open with the node's master key), tagged secrets are
+  refused, the listing still works and marks them, and the confirm calls answer `409`
+  with what to do: `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`
+  replaces the key and tags every grant as it is stored. Under `enforce` nothing is
+  handed out without a verified tag, so this also applies to a store that keeps no
+  vault metadata.
+- **Upgrading.** Nothing to run. The first node that starts with this check records
+  when it did, and for `eddi.vault.binding-settle-period` (24 hours by default, set it
+  longer if a rolling upgrade takes longer) a list that has no valid tag yet is
+  accepted, tagged and logged — that covers every existing secret and every grant
+  edit a node of the previous version still makes while the cluster is mixed. Every
+  start also tags what is left, so secrets nobody uses are tagged too.
+  The end of the period does not refuse anything by itself. When it ends, **one last
+  pass** runs over every secret (on one node of a cluster; a node that starts after
+  the deadline runs it at its start) and tags what an older node still edited late in
+  the period, including secrets nobody has read since. When that pass has finished it
+  records so, and from that record on a list without a valid tag is refused. A pass
+  that could not finish (the database was unreachable, a list changed under it) records
+  nothing and is repeated; until it has finished, such a list keeps being accepted.
+  The pass is owed for one more period at most: a deployment that reaches twice the
+  period without it (it was switched off the whole time) refuses from then on, and
+  the secrets concerned need confirming.
+  If you roll back to the previous version, edit grants there, and upgrade again
+  after the last pass, those secrets need confirming.
+- **`eddi.vault.grant-binding`**: `auto` (default, as described), `enforce` (checked,
+  and no upgrade window is ever opened), `off` (tags are written, nothing is checked).
+  The record of when the window opened lives in the same database as the secrets.
+  Removing it while any secret carries a tag does not open a new window, with or
+  without the tag key (that is refused and logged), but somebody who can write the
+  database could remove the record *and* every tag, which looks like a deployment
+  that has not been upgraded. The record of the last pass lives there too: taking it
+  away, or putting an earlier copy of the vault metadata back, makes the pass look
+  owed again, but only until twice the period has passed since the window opened,
+  because that instant comes from the signed record and cannot be moved. `enforce`
+  closes both: it never waits for a window or a pass. Set it once the upgrade has
+  settled.
+- **What a tag does not show.** That a list is the newest one. An older list put back
+  together with its own older tag still verifies.
+
 ### Required on a create
 
 `allowedAgents` limits which agents may reference a secret, but any editor can write a configuration that sends a referenced secret to a URL of their choosing, so a secret created without `allowedHosts` went wherever the next configuration edit pointed it (security review 2026-10-17, H1). Under `eddi.vault.grant-enforcement=enforce` a **create** — through `PUT /secretstore/secrets/{tenantId}/{keyName}` or a space's `PUT /spacestore/secrets/{key}` — therefore has to say where the secret may go, the same way it already has to say which agents may use it:
@@ -606,18 +689,43 @@ grant's context is its connection name, its principal and `access`/`refresh`.
 *Migration — nothing to run.* Grants sealed before this keep opening: the bound
 form is tried first and the unbound one only if it fails, exactly as for secrets.
 Every grant **written** from this release on (a new link, every token refresh) is
-bound, and the next `POST /{tenantId}/rotate-dek` re-seals every remaining one in the
-bound form. Until a grant has been rewritten or swept, it can still be opened
-unbound — run a DEK rotation if you want that window closed now.
+bound. **Every start** re-seals what is left, in the background and on the generation
+each value is on: named secrets nobody has read yet, and every OAuth grant still
+holding an unbound token. A `POST /{tenantId}/rotate-dek` does the same.
 
-*Retiring the fallback.* Every attempt that needed the unbound form, secret or sealed
-data, is counted in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name `eddi.vault.legacy.unbound.opened.count`) — a cumulative counter,
-and one that is refused once the fallback is off still counts. `rotate-dek` itself opens
-legacy rows, so it raises the counter; take a baseline after the rotation has finished
-on every tenant, and once the counter's rate stays at zero over your observation period, set `eddi.vault.accept-unbound-legacy-data=false`
-(default `true`): the fallback is then gone for good, and an unbound value fails like
-any other tampered ciphertext instead of opening. Turn it back on, rotate and turn it
-off again if a value was missed.
+*The fallback retires itself.* A start that finds nothing unbound left records that in
+the vault's metadata (signed, so it cannot be moved in time). For
+`eddi.vault.binding-settle-period` (24 hours by default) from then, an unbound value
+that still shows up is accepted, because a node of an older version may still be
+writing. When the period ends, **one last pass** runs (the same one as for the grant
+tags) and re-seals what such a node wrote late, including values nobody has read
+since. Once that pass has found nothing unbound left it records so, and from that
+record on an unbound value is no longer opened: it fails like any other ciphertext
+that does not authenticate. A last pass that could not finish, or still found a value
+it could not re-seal, records nothing and is repeated a few times and at every start;
+until it has finished, unbound values keep opening. The startup log says when the
+last pass is due. Reading an unbound value never changes these records.
+
+`eddi.vault.accept-unbound-legacy-data` is **unset** by default, which means "follow
+that record". An explicit value wins:
+
+- `true` always opens unbound values, and keeps re-sealing them. This is how a copy
+  restored from before the binding is brought back: set it, restart (the start
+  re-seals everything), remove it again.
+- `false` never opens them, whatever the database says. The record lives in the same
+  database as the data, so somebody who can write the database can remove it and
+  unbound values are accepted again until a clean start and the last pass a period after it; `false` is the one
+  state that cannot be undone from the database. Set it once the startup log has
+  reported that every sealed value is bound.
+
+A read or a DEK rotation that needed the unbound form, secret or sealed data, is counted
+in `eddi_vault_legacy_unbound_opened_count_total` (Micrometer name
+`eddi.vault.legacy.unbound.opened.count`), refused ones included. The pass at each
+start is not counted there: it reports what it re-sealed, and what it could not confirm
+as bound, in the startup log. A row the database did not deliver or did not store counts
+as not confirmed, so an interrupted pass never starts the countdown. A named secret that
+the current keys cannot open at all does not count: no pass can re-seal it, and reading
+it fails in either form.
 
 **One generation per row.** A grant stores both tokens under a single `dekId`. They
 are now sealed in one call (`sealAll`), against one active-DEK lookup. Sealed one
@@ -932,6 +1040,8 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | -------- | ---------------------------- | ------------------------------------------------------ |
 | `PUT`    | `/{tenantId}/{keyName}`      | Store a secret (JSON body: `{"value": …, "description": …, "allowedAgents": …, "allowedHosts": …}`). A create under `enforce` must carry `allowedAgents` and `allowedHosts` |
 | `PUT`    | `/{tenantId}/{keyName}/grant` | Replace `allowedAgents` (and optionally the description and `allowedHosts`) **without** the value — see [Changing a grant](#changing-a-grant-without-the-secrets-value) and [Destination allow-list](#destination-allow-list-allowedhosts). `?dryRun=true` previews the impact without writing |
+| `POST`   | `/{tenantId}/{keyName}/grant/accept` | Confirm the `allowedAgents` and `allowedHosts` of a secret the listing marks `grantUnverified`. Body (optional): the two lists you reviewed; `409` with the current lists if they are no longer the stored ones — see [Grant lists are tagged](#grant-lists-are-tagged) |
+| `POST`   | `/admin/accept-stored-grants` | Confirm the stored grant of every secret that needs it, in every tenant, and return them — for after a restore |
 | `POST`   | `/{tenantId}/{keyName}/grant/agents/{agentId}` | Add one agent to `allowedAgents`, atomically and idempotently; never changes a `*` grant — see [Adding one agent](#adding-one-agent-to-a-grant). `?dryRun=true` previews |
 | `DELETE` | `/{tenantId}/{keyName}`      | Delete a secret                                        |
 | `GET`    | `/{tenantId}/{keyName}`      | Get secret **metadata only** (never returns plaintext) |
@@ -942,7 +1052,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 | `POST`   | `/{tenantId}/reset?confirm=true` | Delete **ALL** secrets and the DEK for a tenant — destructive; use when the master key changed and the old key is unavailable. Without `confirm=true` it is a `400` and nothing is deleted |
 | `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset |
 
-> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination` and `referencedBy`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
+> **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination`, `referencedBy` and, on a secret whose grant awaits confirmation, `grantUnverified`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
 
 ### Key names for agent authors
 
@@ -1218,7 +1328,9 @@ automatically.
 
 When the previous master key is **gone for good**:
 
-1. Start EDDI with the new `EDDI_VAULT_MASTER_KEY`.
+1. Stop every replica that still runs with the previous key, then start EDDI with the new
+   `EDDI_VAULT_MASTER_KEY` on all of them. A replica left on the previous key can write
+   grant tags the others refuse, until the grants are confirmed again (step 2).
 2. `POST /secretstore/secrets/admin/adopt-master-key?confirm=true`. This does the
    following:
    - re-announces the check value with the configured key;
@@ -1231,6 +1343,13 @@ When the previous master key is **gone for good**:
      conversation deletes then fail closed until it is resolved as
      [The tombstone key](gdpr-compliance.md#the-tombstone-key) describes, and the
      answer's `message` says so;
+   - when the keyed-checksum key was discarded, tags the grant lists of every secret
+     anew as they are stored (their tags were made with that key). If that does not
+     reach every secret, the answer carries `grantsNeedConfirmation: true` and says so
+     in `message`: confirm them with `POST /secretstore/secrets/admin/accept-stored-grants`.
+     Until then a secret it did not reach is refused when grants are enforced; in the
+     default `auto` mode the adoption opens a new acceptance window, in which the first
+     read accepts the lists as they are stored;
    - answers with `tenantsNeedingReset`, the tenants whose DEKs the key cannot open.
 3. `POST /secretstore/secrets/{tenantId}/reset?confirm=true` for each of them, then store the
    secrets again.
@@ -1302,7 +1421,9 @@ The vault emits metrics under the `eddi.vault.*` namespace for Grafana/Prometheu
 | `eddi.vault.errors.count`    | Counter | Total error count (persistence + crypto)   |
 | `eddi.vault.resolve.duration`| Timer   | Duration of resolve operations             |
 | `eddi.vault.store.duration`  | Timer   | Duration of store operations               |
-| `eddi.vault.legacy.unbound.opened.count` | Counter | Values that opened only through the no-AAD legacy fallback — see [Retiring the fallback](#envelope-encryption) |
+| `eddi.vault.legacy.unbound.opened.count` | Counter | Values that opened only through the no-AAD legacy fallback — see [Envelope encryption](#envelope-encryption) |
+| `eddi.vault.grant.binding.tagged.count` | Counter | Secrets whose grant lists were given their tags after the fact (existing rows during the upgrade window, or an administrator's confirmation) |
+| `eddi.vault.grant.binding.refused.count` | Counter | Reads refused because a grant list has no valid tag — see [Grant lists are tagged](#grant-lists-are-tagged) |
 | `eddi.vault.reseal.failures` | Counter | Rows a DEK-rotation sweep could not open, tagged `participant` (`connection-grants` for OAuth grants) |
 
 ## Manager — Secrets Admin Page

@@ -285,9 +285,15 @@ public interface IConnectionGrantStore {
      *            the version the row was read at. A refresh that landed in between
      *            has already sealed its tokens with the current DEK, so losing this
      *            guard means the work is done, not that it must be forced through
+     * @param expectedAccessTokenIv
+     *            the access-token IV the row was read with (null when it held no
+     *            access token). The version alone does not name one link: a
+     *            disconnect followed by a new link starts the version again, and a
+     *            re-seal computed from the old link must not land on the new one.
+     *            The IV is random per sealing, so it differs per link
      * @return whether the write landed
      */
-    boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion);
+    boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv);
 
     /**
      * Counts the tenant's grants in one status. No production code calls this yet;

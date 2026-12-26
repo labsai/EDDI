@@ -10,6 +10,7 @@ import ai.labs.eddi.secrets.model.SecretReference;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -540,6 +541,127 @@ public interface ISecretProvider {
         }
     }
 
+    /**
+     * The metadata of a secret exactly as it is stored, without the check
+     * {@link #getMetadata} makes on its grant.
+     * <p>
+     * For showing a secret to an administrator, who has to be able to look at a
+     * grant in order to repair it. <b>Never for an access decision</b>: use
+     * {@link #getMetadata} or {@link #resolveWithMetadata} for those.
+     */
+    default SecretMetadata getStoredMetadata(SecretReference reference) throws SecretNotFoundException, SecretProviderException {
+        return getMetadata(reference);
+    }
+
+    /**
+     * The key names of {@code tenantId} whose grant is not believed and which are
+     * therefore not handed out until an administrator confirms them — see
+     * {@link GrantIntegrityException}. Empty when the provider makes no such check.
+     */
+    default Set<String> unverifiedGrantKeys(String tenantId) throws SecretProviderException {
+        return Set.of();
+    }
+
+    /**
+     * Whether this one secret is in the state {@link #unverifiedGrantKeys}
+     * describes. Never throws for a secret that cannot be checked: that is
+     * {@code true}.
+     */
+    default boolean isGrantUnverified(SecretReference reference) {
+        return false;
+    }
+
+    /**
+     * An administrator's confirmation that grants are right as they are stored: the
+     * secrets named become usable again with exactly the stored
+     * {@code allowedAgents} and {@code allowedHosts}.
+     *
+     * @param tenantId
+     *            the tenant, or {@code null} for every tenant
+     * @param keyName
+     *            one key of {@code tenantId}, or {@code null} for all of its keys
+     * @return the secrets whose grant was confirmed by this call, and those that
+     *         needed it and could not be confirmed because a list changed while the
+     *         call ran
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
+     */
+    default StoredGrantConfirmations acceptStoredGrants(String tenantId, String keyName) throws SecretProviderException {
+        return new StoredGrantConfirmations(List.of(), List.of());
+    }
+
+    /**
+     * What a confirmation of several stored grants did.
+     *
+     * @param confirmed
+     *            the secrets whose grant was confirmed by this call, each with the
+     *            two lists exactly as they were confirmed (taken at the write, not
+     *            read again afterwards)
+     * @param unresolved
+     *            the secrets that needed confirming and were not: a list changed
+     *            while the call ran. They are still not handed out
+     * @param interrupted
+     *            whether the call stopped on a failure after it had confirmed
+     *            {@code confirmed}: secrets it did not reach still need confirming
+     */
+    record StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved, boolean interrupted) {
+
+        /** A call that went through. */
+        public StoredGrantConfirmations(List<SecretMetadata> confirmed, List<SecretMetadata> unresolved) {
+            this(confirmed, unresolved, false);
+        }
+    }
+
+    /**
+     * {@link #updateAllowedHosts(SecretReference, List)} guarded on the host list
+     * the caller last saw.
+     *
+     * @param expectedAllowedHosts
+     *            the list the caller read, compared as a set with absent and empty
+     *            equal; {@code null} applies the update unconditionally
+     * @throws HostsConflictException
+     *             if the host list is no longer {@code expectedAllowedHosts};
+     *             nothing was written
+     */
+    default SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+            throws SecretNotFoundException, SecretProviderException {
+        return updateAllowedHosts(reference, allowedHosts);
+    }
+
+    /** What an administrator was shown when confirming one secret's grant. */
+    record ShownGrant(List<String> allowedAgents, List<String> allowedHosts) {
+    }
+
+    /** The outcome of {@link #acceptStoredGrant}. */
+    enum GrantAcceptance {
+        /** The stored grant was confirmed and the secret is handed out again. */
+        ACCEPTED,
+        /** The grant was verified already; nothing was done. */
+        NOTHING_TO_CONFIRM,
+        /**
+         * The stored lists are not, or no longer, the ones shown; nothing was
+         * confirmed.
+         */
+        CHANGED
+    }
+
+    /**
+     * An administrator's confirmation of one secret's grant.
+     *
+     * @param shown
+     *            the lists the administrator looked at, or {@code null} to confirm
+     *            whatever is stored. When given, the grant is confirmed only if the
+     *            stored lists still mean the same (an absent agent list means all
+     *            agents, an absent host list means any destination)
+     * @throws GrantIntegrityException
+     *             when no grant can be confirmed at all right now, with the way
+     *             back
+     */
+    default GrantAcceptance acceptStoredGrant(SecretReference reference, ShownGrant shown) throws SecretNotFoundException, SecretProviderException {
+        return GrantAcceptance.NOTHING_TO_CONFIRM;
+    }
+
     // === Exception types ===
 
     class SecretNotFoundException extends Exception {
@@ -555,6 +677,35 @@ public interface ISecretProvider {
 
         public SecretProviderException(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * A secret's grant — who may use it, or where it may be sent — is stored in a
+     * state this deployment did not write, so it is not believed and the secret is
+     * not handed out. The message is written for an administrator and names the
+     * call that confirms the stored grant.
+     */
+    class GrantIntegrityException extends SecretProviderException {
+        public GrantIntegrityException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * A conditional host-list update found the list already changed by somebody
+     * else. Carries the list as it now stands.
+     */
+    class HostsConflictException extends SecretProviderException {
+        private final List<String> currentAllowedHosts;
+
+        public HostsConflictException(String message, List<String> currentAllowedHosts) {
+            super(message);
+            this.currentAllowedHosts = currentAllowedHosts == null ? List.of() : List.copyOf(currentAllowedHosts);
+        }
+
+        public List<String> getCurrentAllowedHosts() {
+            return currentAllowedHosts;
         }
     }
 

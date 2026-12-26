@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.persistence;
 
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import jakarta.enterprise.inject.Instance;
@@ -300,8 +301,11 @@ class PostgresSecretPersistenceUnitTest {
         verify(preparedStatement).setString(1, "encVal");
         verify(preparedStatement).setBoolean(7, false); // allowed_agents kept as stored
         verify(preparedStatement).setString(8, null);
-        verify(preparedStatement).setString(13, "tenant-1");
-        verify(preparedStatement).setString(14, "api-key");
+        // A grant that is kept keeps its tag: the same flag guards both columns.
+        verify(preparedStatement).setBoolean(13, false);
+        assertTrue(statement.contains("allowed_agents_tag = CASE WHEN ? THEN ? ELSE allowed_agents_tag END"), statement);
+        verify(preparedStatement).setString(17, "tenant-1");
+        verify(preparedStatement).setString(18, "api-key");
     }
 
     @Test
@@ -339,7 +343,7 @@ class PostgresSecretPersistenceUnitTest {
     void updateSecretGrant_setsExactlyTheTwoGrantColumns_andNeverInserts() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(persistence.updateSecretGrant("tenant-1", "key-1", List.of("agent-a"), "desc"));
+        assertTrue(persistence.updateSecretGrant("tenant-1", "key-1", List.of("agent-a"), "desc", "g1:agents-tag"));
 
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
@@ -358,7 +362,7 @@ class PostgresSecretPersistenceUnitTest {
     void updateSecretGrant_noRow_returnsFalse() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(0);
 
-        assertFalse(persistence.updateSecretGrant("tenant-1", "missing", List.of("*"), null));
+        assertFalse(persistence.updateSecretGrant("tenant-1", "missing", List.of("*"), null, "g1:agents-tag"));
     }
 
     // ─── touchLastAccessed ───
@@ -573,20 +577,29 @@ class PostgresSecretPersistenceUnitTest {
         persistence.upsertSecret(secret);
 
         // The CASE guards in the ON CONFLICT branch: false keeps the stored column.
-        verify(preparedStatement).setBoolean(13, false);
-        verify(preparedStatement).setBoolean(14, false);
-        // allowedHosts not supplied either: kept on conflict.
         verify(preparedStatement).setBoolean(15, false);
+        verify(preparedStatement).setBoolean(16, false);
+        // allowedHosts not supplied either: kept on conflict.
+        verify(preparedStatement).setBoolean(17, false);
+        // And a list that is kept keeps its tag.
+        verify(preparedStatement).setBoolean(18, false);
+        verify(preparedStatement).setBoolean(19, false);
     }
 
     @Test
     void upsertSecret_suppliedGrantAndDescription_areWritten() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        persistence.upsertSecret(createTestSecret());
+        EncryptedSecret secret = createTestSecret();
+        secret.setAllowedAgentsTag("g1:agents-tag");
 
-        verify(preparedStatement).setBoolean(13, true);
-        verify(preparedStatement).setBoolean(14, true);
+        persistence.upsertSecret(secret);
+
+        verify(preparedStatement).setBoolean(15, true);
+        verify(preparedStatement).setBoolean(16, true);
+        // The supplied grant brings its tag: stored on insert, replaced on conflict.
+        verify(preparedStatement).setString(13, "g1:agents-tag");
+        verify(preparedStatement).setBoolean(18, true);
     }
 
     @Test
@@ -598,7 +611,7 @@ class PostgresSecretPersistenceUnitTest {
         persistence.upsertSecret(secret);
 
         verify(preparedStatement).setString(9, "[\"api.openai.com\"]");
-        verify(preparedStatement).setBoolean(15, true);
+        verify(preparedStatement).setBoolean(17, true);
     }
 
     @Test
@@ -617,15 +630,50 @@ class PostgresSecretPersistenceUnitTest {
     void updateSecretGrantIfUnchanged_preconditionIsSetEqualityInTheWhereClause() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
-        assertTrue(persistence.updateSecretGrantIfUnchanged("tenant-1", "api-key", List.of("a", "b"), List.of("a"), null));
+        assertTrue(persistence.updateSecretGrantIfUnchanged("tenant-1", "api-key", List.of("a", "b"), List.of("a"), null, "g1:agents-tag"));
 
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
         assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("allowed_agents @> ?::jsonb AND allowed_agents <@ ?::jsonb")),
                 sql.getAllValues().toString());
-        verify(preparedStatement).setString(5, "[\"a\",\"b\"]");
+        verify(preparedStatement).setString(6, "[\"a\",\"b\"]");
+        verify(preparedStatement).setString(3, "g1:agents-tag");
         // A null description must keep the stored one, in the same statement.
         assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("description = COALESCE(?, description)")), sql.getAllValues().toString());
+    }
+
+    @Test
+    void bindSecretGrantTag_writesOnlyTheTag_guardedOnTheListAndTheTagThatWereRead() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        assertTrue(persistence.bindSecretGrantTag("tenant-1", "api-key", VaultGrantBinding.Field.AGENTS, List.of("a", "b"), null, "g1:new"));
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String statement = sql.getAllValues().getLast();
+        assertTrue(statement.startsWith("UPDATE secret_vault_secrets SET allowed_agents_tag = ? WHERE"), statement);
+        assertTrue(statement.contains("allowed_agents_tag IS NOT DISTINCT FROM ?"), statement);
+        assertTrue(statement.contains("allowed_agents @> ?::jsonb AND allowed_agents <@ ?::jsonb"), statement);
+        for (String column : List.of("encrypted_value", "dek_id", "checksum", "allowed_hosts", "INSERT")) {
+            assertFalse(statement.contains(column), () -> "binding a tag must not name " + column + ": " + statement);
+        }
+        verify(preparedStatement).setString(1, "g1:new");
+        verify(preparedStatement).setString(4, null);
+        verify(preparedStatement).setString(5, "[\"a\",\"b\"]");
+    }
+
+    @Test
+    void bindSecretGrantTag_anOpenHostListMatchesAbsentAndEmpty() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(0);
+
+        assertFalse(persistence.bindSecretGrantTag("tenant-1", "api-key", VaultGrantBinding.Field.HOSTS, null, "g1:old", "g1:new"));
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        String statement = sql.getAllValues().getLast();
+        assertTrue(statement.contains("SET allowed_hosts_tag = ?"), statement);
+        assertTrue(statement.contains("allowed_hosts IS NULL") && statement.contains("allowed_hosts = '[]'::jsonb"), statement);
+        verify(preparedStatement).setString(4, "g1:old");
     }
 
     @Test

@@ -5,12 +5,15 @@
 package ai.labs.eddi.integrations.openai;
 
 import ai.labs.eddi.engine.org.OrgJobs;
+import io.quarkus.runtime.LaunchMode;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
+
+import java.util.Optional;
 
 /**
  * Refuses to start when the OpenAI-compatible surface would be exposed without
@@ -31,6 +34,15 @@ import org.jboss.logging.Logger;
  * {@code http-policy}. Every shared-key request then fails OIDC token
  * verification with a {@code 401} before the adapter runs. Not a startup
  * failure: nothing is exposed, it just cannot work.
+ * <p>
+ * And it judges the shared key itself ({@link OpenAiApiKeyStrength}). In key
+ * mode that value is the only credential of {@code /v1}, so on a deployment
+ * that has authorization on, a production start is refused for a key that is a
+ * published example or too easy to guess, unless
+ * {@code eddi.openai-compat.allow-weak-api-key=true} — the same rule, and the
+ * same way out, as for a weak vault master key. Where authorization is off the
+ * key decides nothing (everything is open there by choice), so such a key is a
+ * warning only, and the demo stack keeps starting with one command.
  *
  * @since 6.1.0
  */
@@ -43,16 +55,30 @@ public class OpenAiStartupGuard {
     private final boolean authorizationEnabled;
     private final boolean oidcEnabled;
     private final OpenAiPermitModeAuthMechanism permitModeMechanism;
+    private final boolean allowWeakApiKey;
 
     @Inject
     public OpenAiStartupGuard(OpenAiCompatConfig config,
             @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authorizationEnabled,
             @ConfigProperty(name = "quarkus.oidc.tenant-enabled", defaultValue = "true") boolean oidcEnabled,
-            OpenAiPermitModeAuthMechanism permitModeMechanism) {
+            OpenAiPermitModeAuthMechanism permitModeMechanism,
+            @ConfigProperty(name = "eddi.openai-compat.allow-weak-api-key", defaultValue = "false") boolean allowWeakApiKey) {
         this.config = config;
         this.authorizationEnabled = authorizationEnabled;
         this.oidcEnabled = oidcEnabled;
         this.permitModeMechanism = permitModeMechanism;
+        this.allowWeakApiKey = allowWeakApiKey;
+    }
+
+    /** Test seam: a weak key is not excused. */
+    OpenAiStartupGuard(OpenAiCompatConfig config, boolean authorizationEnabled, boolean oidcEnabled,
+            OpenAiPermitModeAuthMechanism permitModeMechanism) {
+        this(config, authorizationEnabled, oidcEnabled, permitModeMechanism, false);
+    }
+
+    /** The launch mode; a seam, because a unit test has no Quarkus to ask. */
+    LaunchMode launchMode() {
+        return LaunchMode.current();
     }
 
     void onStart(@Observes StartupEvent event) {
@@ -73,6 +99,8 @@ public class OpenAiStartupGuard {
                       * set eddi.openai-compat.http-policy=authenticated (validate OIDC tokens), or
                       * set eddi.openai-compat.enabled=false             (turn the surface off).""");
         }
+
+        requireUsableApiKey();
 
         if (!config.isOidcMode() && config.isTrustUserHeaders()) {
             LOGGER.infof("OpenAI-compatible API enabled on /v1 (api-key auth). "
@@ -97,6 +125,37 @@ public class OpenAiStartupGuard {
             LOGGER.warnf("eddi.openai-compat.allow-anonymous=true — every caller without a resolvable "
                     + "identity shares one conversation (and its memory) per agent and chat. "
                     + "This is intended for single-user deployments only.");
+        }
+    }
+
+    /**
+     * Refuses, or warns about, a shared key that protects nothing. Only in key
+     * mode: under {@code http-policy=authenticated} the key is not used at all.
+     */
+    private void requireUsableApiKey() {
+        if (config.isOidcMode() || !config.hasApiKey()) {
+            return;
+        }
+        Optional<String> weakness = OpenAiApiKeyStrength.weakness(config.getApiKey());
+        if (weakness.isEmpty()) {
+            return;
+        }
+        String fix = "Set eddi.openai-compat.api-key (EDDI_OPENAI_COMPAT_API_KEY) to a long random value, for example the output of "
+                + "`openssl rand -hex 32`, and give the same value to the client.";
+        boolean production = launchMode() == LaunchMode.NORMAL;
+        if (authorizationEnabled && production && !allowWeakApiKey) {
+            throw new IllegalStateException("The OpenAI-compatible API (/v1) cannot start: " + weakness.get() + ". That key is the only "
+                    + "credential of /v1, and this deployment has authorization on, so whoever presents it starts conversations"
+                    + (config.isTrustUserHeaders() ? " as any user they name" : "") + ". " + fix + " To start once on the current key in "
+                    + "order to replace it, set eddi.openai-compat.allow-weak-api-key=true and remove it afterwards.");
+        }
+        if (authorizationEnabled) {
+            LOGGER.warnf("[SECURITY] %s. %s%s", weakness.get(), fix, production
+                    ? " Starting anyway because eddi.openai-compat.allow-weak-api-key=true; remove it once the key is replaced."
+                    : " Tolerated outside production mode; a production start would be refused.");
+        } else {
+            LOGGER.warnf("[SECURITY] %s. This deployment runs without authorization, so the key decides nothing here; with "
+                    + "authorization on, a production start is refused for it. %s", weakness.get(), fix);
         }
     }
 

@@ -20,6 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * The defect: DEK rotation re-sealed the vault's secret collection and nothing
@@ -94,6 +101,89 @@ class ConnectionGrantResealerTest {
 
     private ConnectionGrant stored(String connectionName, String principal) {
         return store.find(TENANT, connectionName, principal).orElseThrow();
+    }
+
+    /**
+     * Stands in for the vault's binding pass: a ciphertext starting with
+     * {@code unbound:} is one sealed before context binding and comes back bound on
+     * the same generation; anything else is bound already and comes back as the
+     * very same instance.
+     */
+    private static Resealer bind() {
+        return (sealed, context) -> {
+            if (sealed == null || sealed.ciphertext() == null || !sealed.ciphertext().startsWith("unbound:")) {
+                return sealed;
+            }
+            if (sealed.ciphertext().contains("corrupt")) {
+                throw new IllegalStateException("cannot be opened");
+            }
+            return new SealedValue("bound:" + sealed.ciphertext().substring("unbound:".length()), "iv-bound", sealed.dekId());
+        };
+    }
+
+    @Test
+    @DisplayName("the binding pass rewrites only grants that hold an unbound token, on the generation they are on")
+    void bindsUnboundTokensInPlace() {
+        // The store does not bump a version on this write, so writes are counted.
+        store = spy(new InMemoryConnectionGrantStore());
+        resealer = new ConnectionGrantResealer(store, meterRegistry);
+        ConnectionGrant unbound = grant("jira", "alice", GEN_1, true);
+        unbound.setEncryptedAccessToken("unbound:access-alice");
+        unbound.setEncryptedRefreshToken("unbound:refresh-alice");
+        store.upsert(unbound);
+        store.upsert(grant("drive", "bob", GEN_1, true));
+
+        assertEquals(0, resealer.rebindAll(TENANT, bind()));
+
+        var alice = stored("jira", "alice");
+        assertEquals("bound:access-alice", alice.getEncryptedAccessToken());
+        assertEquals("bound:refresh-alice", alice.getEncryptedRefreshToken());
+        assertEquals("iv-bound", alice.getAccessTokenIv());
+        assertEquals(GEN_1, alice.getDekId(), "binding is not a rotation");
+        verify(store, times(1)).updateSealedTokens(any(), anyLong(), any());
+        verify(store, never()).updateSealedTokens(argThat(grant -> "bob".equals(grant.getPrincipal())), anyLong(), any());
+        assertEquals(0, resealer.rebindAll(TENANT, bind()), "a second pass has nothing to do");
+        verify(store, times(1)).updateSealedTokens(any(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("an account disconnected and linked again under the binding pass keeps the new link's tokens")
+    void bindingPassDoesNotWriteOverANewLink() {
+        // Between the pass's read and its write the user disconnects and links the
+        // account again. The new row is at the version the old one had.
+        raceDuringSweep(1, () -> {
+            store.delete(TENANT, "jira", "alice");
+            ConnectionGrant relinked = grant("jira", "alice", GEN_2, true);
+            relinked.setAccessTokenIv("iv-relinked");
+            store.upsert(relinked);
+        });
+        ConnectionGrant unbound = grant("jira", "alice", GEN_1, true);
+        unbound.setEncryptedAccessToken("unbound:access-alice");
+        unbound.setEncryptedRefreshToken("unbound:refresh-alice");
+        store.upsert(unbound);
+
+        assertEquals(0, resealer.rebindAll(TENANT, bind()), "the new link is bound already: nothing is left");
+
+        ConnectionGrant now = stored("jira", "alice");
+        assertEquals(GEN_2 + ":access-alice", now.getEncryptedAccessToken());
+        assertEquals("iv-relinked", now.getAccessTokenIv());
+        assertEquals(GEN_2, now.getDekId());
+    }
+
+    @Test
+    @DisplayName("a grant the binding pass cannot open is counted and the rest of the tenant goes on")
+    void bindingPassSkipsWhatItCannotOpen() {
+        ConnectionGrant corrupt = grant("jira", "alice", GEN_1, false);
+        corrupt.setEncryptedAccessToken("unbound:corrupt");
+        store.upsert(corrupt);
+        ConnectionGrant unbound = grant("drive", "bob", GEN_1, false);
+        unbound.setEncryptedAccessToken("unbound:access-bob");
+        store.upsert(unbound);
+
+        assertEquals(1, resealer.rebindAll(TENANT, bind()));
+
+        assertEquals("unbound:corrupt", stored("jira", "alice").getEncryptedAccessToken());
+        assertEquals("bound:access-bob", stored("drive", "bob").getEncryptedAccessToken());
     }
 
     @Test
@@ -310,12 +400,12 @@ class ConnectionGrantResealerTest {
         }
 
         @Override
-        public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
+        public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv) {
             if (remaining > 0) {
                 remaining--;
                 interference.run();
             }
-            return super.updateSealedTokens(grant, expectedVersion);
+            return super.updateSealedTokens(grant, expectedVersion, expectedAccessTokenIv);
         }
     }
 }

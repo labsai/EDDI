@@ -27,15 +27,23 @@ import java.util.List;
  *            completed. A secret that is both unrestricted and referenced is
  *            the H1 residual of the 2026-10-17 security review — narrow it with
  *            {@code PUT …/{keyName}/grant}
+ * @param grantUnverified
+ *            {@code true} when the stored {@code allowedAgents} or
+ *            {@code allowedHosts} did not come from this deployment (changed in
+ *            the database, restored from another copy), so the secret is not
+ *            handed out until an administrator has looked at the two lists
+ *            above and confirmed them with {@code POST
+ *            …/{keyName}/grant/accept}. Absent otherwise
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record SecretListing(String tenantId, String keyName, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant createdAt,
         @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastAccessedAt, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastRotatedAt,
-        String description, List<String> allowedAgents, List<String> allowedHosts, boolean unrestrictedDestination, List<String> referencedBy) {
+        String description, List<String> allowedAgents, List<String> allowedHosts, boolean unrestrictedDestination, List<String> referencedBy,
+        Boolean grantUnverified) {
 
-    static SecretListing of(SecretMetadata metadata, List<String> referencedBy) {
+    static SecretListing of(SecretMetadata metadata, List<String> referencedBy, boolean grantUnverified) {
         return new SecretListing(metadata.tenantId(), metadata.keyName(), metadata.createdAt(), metadata.lastAccessedAt(), metadata.lastRotatedAt(),
                 metadata.description(), metadata.allowedAgents(), metadata.allowedHosts(), !SecretMetadata.restrictsHosts(metadata.allowedHosts()),
-                referencedBy);
+                referencedBy, grantUnverified ? Boolean.TRUE : null);
     }
 }

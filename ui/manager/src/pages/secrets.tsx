@@ -4,6 +4,7 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { useOnboarding } from "@/hooks/use-onboarding";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { Button } from "@eddi/ui";
 import {
   KeyRound,
   Plus,
@@ -34,6 +35,7 @@ import {
   useVaultHealth,
   useRotateSecret,
   useRotateDek,
+  useAcceptStoredGrant,
   useRotateKek,
   useResetTenant,
 } from "@eddi/app-kit/hooks/use-secrets";
@@ -117,6 +119,7 @@ export function SecretsPage() {
   const deleteMut = useDeleteSecret();
   const rotateMut = useRotateSecret();
   const rotateDekMut = useRotateDek();
+  const acceptGrantMut = useAcceptStoredGrant();
   const rotateKekMut = useRotateKek();
   const resetTenantMut = useResetTenant();
 
@@ -333,6 +336,44 @@ export function SecretsPage() {
       },
     );
   }, [deleteTarget, deleteMut, t, secretsErrorMessage]);
+
+  /* A secret whose allowed agents or hosts were changed outside EDDI is not
+     handed out until an administrator confirms what the row shows. */
+  const handleAcceptGrant = useCallback(
+    (secret: SecretMetadata) => {
+      const keyName = secret.keyName;
+      acceptGrantMut.mutate(
+        // The lists of the row, so only what is on screen gets confirmed.
+        {
+          tenantId,
+          keyName,
+          allowedAgents: secret.allowedAgents ?? [],
+          allowedHosts: secret.allowedHosts ?? [],
+        },
+        {
+          onSuccess: (outcome) => {
+            if (outcome === "changed") {
+              toast.error(
+                t("secrets.confirmGrantChanged", {
+                  key: keyName,
+                  defaultValue: `The access of "${keyName}" was changed in the meantime and was not confirmed. The row now shows what is stored: check it again.`,
+                }),
+              );
+              return;
+            }
+            toast.success(
+              t("secrets.confirmGrantSuccess", {
+                key: keyName,
+                defaultValue: `Access to "${keyName}" confirmed`,
+              }),
+            );
+          },
+          onError: (err) => toast.error(secretsErrorMessage(err)),
+        },
+      );
+    },
+    [acceptGrantMut, tenantId, t, secretsErrorMessage],
+  );
 
   /* ─── Key-lifecycle handlers ─── */
   const handleRotateDek = useCallback(() => {
@@ -691,6 +732,37 @@ export function SecretsPage() {
                               {host}
                             </span>
                           ))}
+                        </div>
+                      )}
+                      {/* The lists above did not come from EDDI (a database
+                          change, a restored copy). Said on the row, with the one
+                          step that settles it, instead of first by a failing agent. */}
+                      {s.grantUnverified && (
+                        <div
+                          className="mt-1.5 flex max-w-72 flex-col gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs text-foreground"
+                          role="alert"
+                          data-testid={`grant-unverified-${s.keyName}`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+                            {t("secrets.grantUnverified", "Access needs review")}
+                          </span>
+                          <span className="whitespace-normal text-muted-foreground">
+                            {t(
+                              "secrets.grantUnverifiedHint",
+                              "The allowed agents or destinations of this secret were changed outside {{productName}}. It is not used until you confirm that what is shown here is right, or change it.",
+                            )}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => handleAcceptGrant(s)}
+                            disabled={acceptGrantMut.isPending}
+                            className="self-start"
+                            data-testid={`confirm-grant-${s.keyName}`}
+                          >
+                            {t("secrets.confirmGrant", "Confirm as shown")}
+                          </Button>
                         </div>
                       )}
                     </td>
