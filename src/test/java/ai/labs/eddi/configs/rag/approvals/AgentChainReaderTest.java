@@ -1,0 +1,355 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.rag.approvals;
+
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.parser.model.ParserConfiguration;
+import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Changeable;
+import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Destination;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rules.model.RuleSetConfiguration;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@DisplayName("What an agent version amounts to")
+class AgentChainReaderTest {
+
+    private static final String RULES = "111111111111111111111111";
+    private static final String PARSER = "222222222222222222222222";
+    private static final String DICTIONARY = "333333333333333333333333";
+
+    private final ChainFixture chain = new ChainFixture();
+
+    /** Everything one version further, with the same content. */
+    private void newVersionOfEverything() {
+        chain.put(LLM, 2, llm(parameters()));
+        chain.put(API, 2, apiCalls("https://api.example.com"));
+        chain.put(KB, 2, personal());
+        chain.put(WORKFLOW, 2, workflow(2, 2, 2));
+        chain.put(AGENT, 2, agent(2));
+    }
+
+    private List<ChainPart> changes() {
+        AgentChainDigest before = chain.reader.read(AGENT, 1).digest();
+        return chain.reader.read(AGENT, 2).digest()
+                .changesSince(new KnowledgeBaseApproval(KB, "alice", AGENT, 1, before.total(), before.encodedParts(), null));
+    }
+
+    @Test
+    void newVersionsWithTheSameContentAreTheSame() {
+        newVersionOfEverything();
+        assertEquals(chain.digest(1), chain.digest(2));
+        assertEquals(List.of(), changes());
+        assertTrue(chain.digest(1).startsWith(AgentChainReader.SCHEME));
+    }
+
+    @Test
+    void whatTheStoresWriteAndWhatOnlyDescribesTheAgentDoesNotCount() {
+        newVersionOfEverything();
+        AgentConfiguration agent = agent(2);
+        agent.setCallerTokenAuthor(true);
+        agent.setSavedBy("somebody");
+        agent.setCompatibilityGeneration(7);
+        agent.setIdentity(new AgentConfiguration.AgentIdentity());
+        agent.setDescription("Now with a description");
+        chain.put(AGENT, 2, agent);
+        WorkflowConfiguration workflow = workflow(2, 2, 2);
+        workflow.setCallerTokenAuthor(false);
+        workflow.setSavedBy("somebody");
+        chain.put(WORKFLOW, 2, workflow);
+
+        assertEquals(chain.digest(1), chain.digest(2));
+    }
+
+    @Test
+    void theOwnersOwnChangesOfTheKnowledgeBaseDoNotCount() {
+        newVersionOfEverything();
+        RagConfiguration changed = personal();
+        changed.setMaxResults(3);
+        chain.put(KB, 2, changed);
+        assertEquals(chain.digest(1), chain.digest(2));
+    }
+
+    @Test
+    void eachKindOfChangeCountsAndIsNamed() {
+        Map<String, List<ChainPart>> expected = new LinkedHashMap<>();
+        expected.put("systemMessage", List.of(ChainPart.PROMPT));
+        expected.put("modelName", List.of(ChainPart.MODEL));
+        expected.put("baseUrl", List.of(ChainPart.MODEL_ADDRESS));
+        expected.put("temperature", List.of(ChainPart.MODEL_SETTINGS));
+        expected.forEach((parameter, parts) -> {
+            newVersionOfEverything();
+            chain.put(LLM, 2, llmWith(parameter, "changed"));
+            assertNotEquals(chain.digest(1), chain.digest(2), parameter);
+            assertEquals(parts, changes(), parameter);
+        });
+
+        newVersionOfEverything();
+        chain.put(API, 2, apiCalls("https://elsewhere.example.com"));
+        assertEquals(List.of(ChainPart.TOOLS), changes());
+
+        newVersionOfEverything();
+        LlmConfiguration tools = llm(parameters());
+        tools.tasks().getFirst().setEnableBuiltInTools(true);
+        chain.put(LLM, 2, tools);
+        assertEquals(List.of(ChainPart.TOOLS), changes());
+
+        newVersionOfEverything();
+        LlmConfiguration provider = llm(parameters());
+        provider.tasks().getFirst().setType("anthropic");
+        chain.put(LLM, 2, provider);
+        assertEquals(List.of(ChainPart.MODEL), changes());
+
+        newVersionOfEverything();
+        AgentConfiguration agent = agent(2);
+        agent.setA2aEnabled(true);
+        chain.put(AGENT, 2, agent);
+        assertEquals(List.of(ChainPart.AGENT_SETTINGS), changes());
+    }
+
+    @Test
+    void aStepMoreOrAnotherOrderCounts() {
+        newVersionOfEverything();
+        chain.put(RULES, 1, new RuleSetConfiguration());
+        WorkflowConfiguration more = workflow(2, 2, 2);
+        more.getWorkflowSteps().add(step("ai.labs.rules", uri("ai.labs.rules", RULES, 1)));
+        chain.put(WORKFLOW, 2, more);
+        assertEquals(List.of(ChainPart.WORKFLOW_STEPS, ChainPart.STEP_CONTENT), changes());
+
+        newVersionOfEverything();
+        WorkflowConfiguration reversed = workflow(2, 2, 2);
+        reversed.setWorkflowSteps(reversed.getWorkflowSteps().reversed());
+        chain.put(WORKFLOW, 2, reversed);
+        assertNotEquals(chain.digest(1), chain.digest(2));
+    }
+
+    @Test
+    @DisplayName("a dictionary that only a parser names counts too")
+    void whatADocumentNamesCounts() {
+        chain.put(DICTIONARY, 1, Map.of("words", List.of("a")));
+        chain.put(DICTIONARY, 2, Map.of("words", List.of("b")));
+        for (int version = 1; version <= 2; version++) {
+            ParserConfiguration parser = new ParserConfiguration();
+            parser.setExtensions(Map.of("dictionaries", List.of(Map.of("type", "eddi://ai.labs.parser.dictionaries.regular", "config",
+                    Map.of("uri", uri("ai.labs.regulardictionary", DICTIONARY, version).toString())))));
+            chain.put(PARSER, version, parser);
+            WorkflowConfiguration workflow = workflow(1, 1, 1);
+            workflow.getWorkflowSteps().add(step("ai.labs.parser", uri("ai.labs.parser", PARSER, version)));
+            chain.put(WORKFLOW, version, workflow);
+            chain.put(AGENT, version, agent(version));
+        }
+        assertNotEquals(chain.digest(1), chain.digest(2));
+        assertEquals(List.of(ChainPart.STEP_CONTENT), changes());
+    }
+
+    @Test
+    @DisplayName("a parser that names itself is read once")
+    void referencesInACircleEnd() {
+        ParserConfiguration parser = new ParserConfiguration();
+        parser.setConfig(Map.of("uri", uri("ai.labs.parser", PARSER, 1).toString()));
+        chain.put(PARSER, 1, parser);
+        WorkflowConfiguration workflow = workflow(1, 1, 1);
+        workflow.getWorkflowSteps().add(step("ai.labs.parser", uri("ai.labs.parser", PARSER, 1)));
+        chain.put(WORKFLOW, 1, workflow);
+        assertEquals(chain.digest(1), chain.digest(1));
+    }
+
+    @Test
+    void aChangeOfAStoredVersionCounts() {
+        String before = chain.digest(1);
+        chain.put(LLM, 1, llmWith("baseUrl", "https://elsewhere.example.com"));
+        assertNotEquals(before, chain.digest(1));
+    }
+
+    @Test
+    @DisplayName("a reference without a version means the current one, and is never the same as one with it")
+    void aReferenceWithoutAVersionFollowsTheCurrentOne() {
+        String withVersion = chain.digest(1);
+        chain.put(WORKFLOW, 1, workflow(0, 1, 1));
+        String before = chain.digest(1);
+        assertNotEquals(withVersion, before);
+        var obstacle = chain.reader.read(AGENT, 1).obstacle();
+        assertEquals(Changeable.NEWEST_VERSION, obstacle.why());
+        assertEquals(WORKFLOW, obstacle.where().id());
+        assertTrue(obstacle.setting().contains(LLM));
+        chain.put(LLM, 2, llmWith("baseUrl", "https://elsewhere.example.com"));
+        assertNotEquals(before, chain.digest(1));
+    }
+
+    @Test
+    @DisplayName("the order of keys and the spelling of numbers is the database's, not a change")
+    void storageFormIsNoChange() {
+        newVersionOfEverything();
+        for (int version = 1; version <= 2; version++) {
+            WorkflowConfiguration workflow = workflow(version, version, version);
+            Map<String, Object> config = version == 1 ? new LinkedHashMap<>() : new HashMap<>();
+            config.put("z", version == 1 ? (Object) 1 : (Object) 1.0);
+            config.put("a", true);
+            workflow.getWorkflowSteps().getFirst().getConfig().put("extra", config);
+            chain.put(WORKFLOW, version, workflow);
+        }
+        assertEquals(chain.digest(1), chain.digest(2));
+    }
+
+    @Test
+    @DisplayName("the personal knowledge base itself may be named without a version: only its owner changes it")
+    void thePersonalKnowledgeBaseWithoutAVersion() {
+        String withVersion = chain.digest(1);
+        chain.put(WORKFLOW, 1, workflow(1, 1, 0));
+        assertEquals(withVersion, chain.digest(1));
+        assertNull(chain.reader.read(AGENT, 1).obstacle());
+    }
+
+    /** Stands in for a configuration class before and after a release. */
+    static class Before {
+        public int limit = 5;
+    }
+
+    static class After {
+        public int limit = 5;
+        public boolean addedLater = true;
+        public List<String> alsoAdded;
+    }
+
+    @Test
+    void aSettingALaterReleaseAddsIsNoChangeUntilItIsUsed() {
+        newVersionOfEverything();
+        chain.put(API, 1, new Before());
+        chain.put(API, 2, new After());
+        assertEquals(chain.digest(1), chain.digest(2));
+
+        After used = new After();
+        used.addedLater = false;
+        chain.put(API, 2, used);
+        assertNotEquals(chain.digest(1), chain.digest(2));
+
+        After zero = new After();
+        zero.limit = 0;
+        chain.put(API, 2, zero);
+        assertNotEquals(chain.digest(1), chain.digest(2));
+
+        After empty = new After();
+        empty.alsoAdded = List.of();
+        chain.put(API, 2, empty);
+        assertNotEquals(chain.digest(1), chain.digest(2));
+    }
+
+    @Test
+    void aPartThatCannotBeReadGivesNoAnswer() {
+        chain.documents.remove(API + "#1");
+        assertTrue(assertThrows(ChainUnreadableException.class, () -> chain.digest(1)).getMessage().contains(API));
+        chain.put(API, 1, new IllegalStateException("down"));
+        assertThrows(ChainUnreadableException.class, () -> chain.digest(1));
+        chain.put(API, 1, apiCalls("https://api.example.com"));
+        chain.digest(1);
+        chain.documents.remove(WORKFLOW + "#1");
+        assertThrows(ChainUnreadableException.class, () -> chain.digest(1));
+        assertThrows(ChainUnreadableException.class, () -> chain.digest(9));
+    }
+
+    @Test
+    void whatCouldChangeLaterStandsInTheWay() {
+        assertNull(chain.reader.read(AGENT, 1).obstacle());
+
+        for (String changing : List.of("{vars.tone}", "${vars:tone}", "{snippets.tone}")) {
+            chain.put(LLM, 1, llmWith("systemMessage", "Be " + changing));
+            var obstacle = chain.reader.read(AGENT, 1).obstacle();
+            assertEquals(Changeable.VARIABLE_OR_SNIPPET, obstacle.why(), changing);
+            assertEquals(LLM, obstacle.where().id());
+        }
+
+        chain.put(LLM, 1, llmWith("baseUrl", "https://{properties.host}/v1"));
+        assertEquals("baseUrl", chain.reader.read(AGENT, 1).obstacle().setting());
+
+        chain.put(LLM, 1, llm(parameters()));
+        chain.put(API, 1, apiCalls("https://{context.host}"));
+        var obstacle = chain.reader.read(AGENT, 1).obstacle();
+        assertEquals(Changeable.FILLED_IN, obstacle.why());
+        assertEquals("targetServerUrl", obstacle.setting());
+        assertEquals(API, obstacle.where().id());
+    }
+
+    @Test
+    @DisplayName("a call whose path may name the server is held to the same rule; an ordinary placeholder is not")
+    void aPathThatNamesTheServer() {
+        for (String path : List.of("http{context.rest}", "https://{context.host}/a", "https://api.example.com{context.a}/b")) {
+            chain.put(API, 1, callTo(path));
+            assertEquals("path", chain.reader.read(AGENT, 1).obstacle().setting(), path);
+        }
+        for (String path : List.of("/users/{context.id}", "{context.path}", "users/{context.id}", "https://other.example.com/users/{context.id}")) {
+            chain.put(API, 1, callTo(path));
+            assertNull(chain.reader.read(AGENT, 1).obstacle(), path);
+        }
+        assertTrue(chain.reader.read(AGENT, 1).destinations().contains(new Destination("API", null, "other.example.com")));
+    }
+
+    private static Object callTo(String path) {
+        return Map.of("targetServerUrl", "https://api.example.com", "httpCalls", List.of(Map.of("name", "a", "request", Map.of("path", path))));
+    }
+
+    @Test
+    void aCascadeStepsModelIsHeldToTheSameRule() {
+        LlmConfiguration llm = llm(parameters());
+        var step = new LlmConfiguration.CascadeStep();
+        step.setType("openai");
+        step.setParameters(Map.of("baseUrl", "{context.url}"));
+        var cascade = new LlmConfiguration.ModelCascadeConfig();
+        cascade.setSteps(List.of(step));
+        llm.tasks().getFirst().setModelCascade(cascade);
+        chain.put(LLM, 1, llm);
+        assertEquals("baseUrl", chain.reader.read(AGENT, 1).obstacle().setting());
+    }
+
+    @Test
+    void aGuardrailsRegularExpressionIsNotFilledIn() {
+        LlmConfiguration llm = llm(parameters());
+        var guardrail = new LlmConfiguration.GuardrailConfig();
+        guardrail.setType("regex");
+        guardrail.setParameters(Map.of("expr", "[0-9]{4}"));
+        llm.tasks().getFirst().setInputGuardrails(List.of(guardrail));
+        chain.put(LLM, 1, llm);
+        assertNull(chain.reader.read(AGENT, 1).obstacle());
+    }
+
+    @Test
+    void namesWhereTheTextCanGoWithoutCredentials() {
+        chain.put(API, 1, apiCalls("https://user:secret@api.example.com:8443/v2?key=secret"));
+        var read = chain.reader.read(AGENT, 1);
+        assertEquals(Set.of(new Destination("MODEL", "openai / small", "models.example.com"), new Destination("API", null, "api.example.com:8443")),
+                Set.copyOf(read.destinations()));
+        assertEquals(Set.of(KB), read.personalKnowledgeBases());
+    }
+
+    @Test
+    void anotherSharedKnowledgeBaseCountsByContent() {
+        newVersionOfEverything();
+        for (int version = 1; version <= 2; version++) {
+            RagConfiguration shared = new RagConfiguration();
+            shared.setName("shared " + version);
+            chain.put(OTHER_KB, version, shared);
+            WorkflowConfiguration workflow = workflow(version, version, version);
+            workflow.getWorkflowSteps().add(step("ai.labs.rag", URI.create(uri("ai.labs.rag", OTHER_KB, version).toString())));
+            chain.put(WORKFLOW, version, workflow);
+        }
+        assertEquals(List.of(ChainPart.KNOWLEDGE_BASES), changes());
+        assertEquals(Set.of(KB), chain.reader.read(AGENT, 1).personalKnowledgeBases());
+    }
+}

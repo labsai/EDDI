@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.approvals.IKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApproval;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -44,6 +46,8 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
 
     private static final String RAG_DESCRIPTOR_TYPE = "ai.labs.rag";
     private static final int PAGE_SIZE = 500;
+    /** One click each: nobody reaches it. */
+    private static final int MAX_EXPORTED_APPROVALS = 100_000;
 
     private final IRagStore ragStore;
     private final IDocumentDescriptorStore descriptorStore;
@@ -57,6 +61,14 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         this.sources = sources;
     }
 
+    /** Null when built by hand, where a person has approved nothing. */
+    private IKnowledgeBaseApprovalStore approvals;
+
+    @Inject
+    void useApprovals(IKnowledgeBaseApprovalStore approvalStore) {
+        this.approvals = approvalStore;
+    }
+
     @Override
     public String name() {
         return "personalKnowledgeBases";
@@ -65,6 +77,11 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     @Override
     public long erase(String userId) throws Exception {
         long erased = 0;
+        if (approvals != null) {
+            // By person, not by knowledge base: the row names them, and one of a
+            // knowledge base that is long gone would be found by nothing else.
+            approvals.deleteByOwner(userId);
+        }
         List<String> failed = new ArrayList<>();
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             try {
@@ -85,6 +102,10 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             } catch (Exception e) {
                 failed.add(owned.getKey() + " (" + e.getClass().getSimpleName() + ")");
             }
+        }
+        if (approvals != null) {
+            // Again: until its knowledge base was held, the person could still approve.
+            approvals.deleteByOwner(userId);
         }
         if (!failed.isEmpty()) {
             throw new IllegalStateException("Personal knowledge bases not fully erased: " + String.join(", ", failed));
@@ -138,14 +159,36 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
     @Override
     public Object export(String userId) throws Exception {
         List<Map<String, Object>> held = new ArrayList<>();
+        Map<String, List<Map<String, Object>>> approved = approvedBy(userId);
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("knowledgeBaseId", owned.getKey());
             entry.put("name", owned.getValue().getName());
             entry.put("sources", owned.getValue().getSources());
+            List<Map<String, Object>> agents = approved.remove(owned.getKey());
+            if (agents != null) {
+                entry.put("approvedAgents", agents);
+            }
             held.add(entry);
         }
+        approved.forEach((id, agents) -> held.add(new LinkedHashMap<>(Map.of("knowledgeBaseId", id, "approvedAgents", agents))));
         return held.isEmpty() ? null : held;
+    }
+
+    /** The agent versions the person approved, per knowledge base. */
+    private Map<String, List<Map<String, Object>>> approvedBy(String userId) {
+        Map<String, List<Map<String, Object>>> approved = new LinkedHashMap<>();
+        if (approvals == null) {
+            return approved;
+        }
+        for (KnowledgeBaseApproval approval : approvals.findByOwner(userId, MAX_EXPORTED_APPROVALS)) {
+            Map<String, Object> agent = new LinkedHashMap<>();
+            agent.put("agentId", approval.agentId());
+            agent.put("agentVersion", approval.agentVersion());
+            agent.put("approvedAt", String.valueOf(approval.approvedAt()));
+            approved.computeIfAbsent(approval.ragId(), id -> new ArrayList<>()).add(agent);
+        }
+        return approved;
     }
 
     /** Deleted ones included: their last version still names the person. */

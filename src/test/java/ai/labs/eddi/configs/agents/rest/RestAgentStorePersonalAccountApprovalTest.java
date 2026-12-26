@@ -11,12 +11,14 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
@@ -272,5 +274,19 @@ class RestAgentStorePersonalAccountApprovalTest {
     @DisplayName("the preview answers what the approval would vouch for")
     void previewReadsTheAssessment() {
         assertTrue(rest.readPersonalAccountUse(AGENT, 3).needsApproval());
+    }
+
+    @Test
+    @DisplayName("a save says which personal knowledge base the saved version is not approved for")
+    void saveNamesUnapprovedKnowledgeBases() throws Exception {
+        rest.knowledgeBaseApprovals = mock(KnowledgeBaseApprovals.class);
+        when(rest.knowledgeBaseApprovals.notices(AGENT, 4))
+                .thenReturn(List.of(new DeploymentPreflight.Notice(KnowledgeBaseApprovals.NEEDS_APPROVAL, false, "Approve it.")));
+
+        Response saved = rest.updateAgent(AGENT, 3, agent, false);
+
+        assertEquals(KnowledgeBaseApprovals.NEEDS_APPROVAL, saved.getHeaderString("X-Eddi-Warnings"));
+        assertEquals(Map.of("warnings", List.of("Approve it.")), saved.getEntity());
+        assertTrue(saved.getLocation().toString().endsWith("version=4"));
     }
 }

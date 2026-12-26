@@ -1,0 +1,515 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.rag.approvals;
+
+import ai.labs.eddi.configs.IRestVersionInfo;
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.approvals.AgentChainReader.AgentChain;
+import ai.labs.eddi.configs.rag.approvals.AgentChainReader.Obstacle;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview.AgentApproval;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview.State;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.ReferringVersions;
+import ai.labs.eddi.engine.model.DeploymentPreflight;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.utils.RestUtilities;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Provider;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.ServiceUnavailableException;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Which agents may answer from a knowledge base with audience {@code OWNER}.
+ *
+ * <p>
+ * Such a knowledge base answers its owner only. But the agent decides what
+ * happens to the text: which model reads it, which tools are offered next to
+ * it. Whoever may edit the agent, or a workflow it runs, decides that. So its
+ * owner looks at an agent once and approves it, and is asked again only when
+ * the agent does something else: an approval holds for every version of the
+ * agent whose {@linkplain AgentChainReader content} is the approved one.
+ *
+ * <p>
+ * Nothing approves by itself, and only the owner can. What cannot be read is
+ * not approved.
+ */
+@ApplicationScoped
+public class KnowledgeBaseApprovals {
+
+    /** Code of the notice a deployment, a save and a preflight carry. */
+    public static final String NEEDS_APPROVAL = "KNOWLEDGE_BASE_NEEDS_APPROVAL";
+
+    /** Counter of the checks made while answering, by {@code result}. */
+    static final String CHECKS = "eddi.rag.approval.checks";
+
+    /** Agents listed for one knowledge base. */
+    static final int MAX_LISTED = 50;
+    /** Versions of a knowledge base and of its workflows followed to the agents. */
+    private static final int MAX_FOLLOWED = 1_000;
+    private static final String WORKFLOW_URI = "eddi://ai.labs.workflow/workflowstore/workflows/";
+
+    private static final Logger LOGGER = Logger.getLogger(KnowledgeBaseApprovals.class);
+
+    private final IKnowledgeBaseApprovalStore store;
+    private final AgentChainReader chains;
+    private final IRagStore ragStore;
+    private final KnowledgeBaseOwnerGuard ownerGuard;
+    private final IDocumentDescriptorStore descriptorStore;
+    private final Provider<IWorkflowStore> workflowStore;
+    private final Provider<IAgentStore> agentStore;
+    private final Provider<IDeploymentStore> deploymentStore;
+    private final ResourceAccessGuard accessGuard;
+    private final MeterRegistry meterRegistry;
+
+    private record AgentVersion(String agentId, int version) {
+    }
+
+    /**
+     * What agent versions amount to. A version cannot change; a document written
+     * directly to the database can, which is noticed when an entry expires. One
+     * that names something without a version is told apart in its digest and never
+     * approved. Approvals are not kept here: they are read each time.
+     */
+    private final Cache<AgentVersion, AgentChain> known = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+
+    @Inject
+    public KnowledgeBaseApprovals(IKnowledgeBaseApprovalStore store, AgentChainReader chains, IRagStore ragStore, KnowledgeBaseOwnerGuard ownerGuard,
+            IDocumentDescriptorStore descriptorStore, Provider<IWorkflowStore> workflowStore, Provider<IAgentStore> agentStore,
+            Provider<IDeploymentStore> deploymentStore, ResourceAccessGuard accessGuard, MeterRegistry meterRegistry) {
+        this.store = store;
+        this.chains = chains;
+        this.ragStore = ragStore;
+        this.ownerGuard = ownerGuard;
+        this.descriptorStore = descriptorStore;
+        this.workflowStore = workflowStore;
+        this.agentStore = agentStore;
+        this.deploymentStore = deploymentStore;
+        this.accessGuard = accessGuard;
+        this.meterRegistry = meterRegistry;
+    }
+
+    /**
+     * Whether {@code ownerUserId} approved what this agent version does for their
+     * knowledge base.
+     *
+     * @throws RuntimeException
+     *             when that cannot be told; the caller must not search then
+     */
+    public boolean isApproved(String ragId, String ownerUserId, String agentId, Integer agentVersion) {
+        if (ragId == null || ownerUserId == null || ownerUserId.isBlank() || agentId == null || agentVersion == null) {
+            return false;
+        }
+        String result = "unreadable";
+        try {
+            boolean approved = store.isApproved(ragId, ownerUserId, agentId, chainOf(agentId, agentVersion).digest().total());
+            result = approved ? "approved" : "not_approved";
+            return approved;
+        } finally {
+            meterRegistry.counter(CHECKS, "result", result).increment();
+        }
+    }
+
+    /** Failures are not kept: the next question tries again. */
+    private AgentChain chainOf(String agentId, int version) {
+        return known.get(new AgentVersion(agentId, version), key -> chains.read(key.agentId(), key.version()));
+    }
+
+    /**
+     * Records the caller's approval.
+     *
+     * @throws jakarta.ws.rs.ForbiddenException
+     *             unless the caller is the owner
+     * @throws BadRequestException
+     *             when this version cannot be approved as it is
+     */
+    public AgentApproval approve(String ragId, String agentId, Integer agentVersion) {
+        RagConfiguration knowledgeBase = personal(ragId, false);
+        ownerGuard.requireMayApprove(knowledgeBase);
+        if (agentVersion == null || agentVersion < 1) {
+            throw new BadRequestException("Name the version of the agent to approve: agentVersion=1, for example.");
+        }
+        accessGuard.requireAccess(agentId, AccessLevel.VIEW, "agent");
+        AgentChain chain;
+        try {
+            // Read now: what is approved is what is there, not what was a moment ago.
+            chain = chains.read(agentId, agentVersion);
+        } catch (ChainUnreadableException e) {
+            throw refusal(agentId, agentVersion, e);
+        }
+        if (!chain.personalKnowledgeBases().contains(ragId)) {
+            throw new BadRequestException("Version " + agentVersion + " of this agent does not use this knowledge base, so there is nothing to "
+                    + "approve. Check the agent and its version.");
+        }
+        if (chain.obstacle() != null) {
+            throw new BadRequestException(problemOf(chain.obstacle()));
+        }
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        store.approve(new KnowledgeBaseApproval(ragId, knowledgeBase.getOwner(), agentId, agentVersion, chain.digest().total(),
+                chain.digest().encodedParts(), now));
+        known.put(new AgentVersion(agentId, agentVersion), chain);
+        return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(),
+                chain.destinations(), null);
+    }
+
+    /**
+     * Takes an approval back; it no longer counts from the next question on. For
+     * the owner and for an administrator.
+     *
+     * @param agentVersion
+     *            the version that may no longer answer: every approval that covers
+     *            it goes. Null takes back every approval of the agent
+     */
+    public void revoke(String ragId, String agentId, Integer agentVersion) {
+        RagConfiguration knowledgeBase = personal(ragId, true);
+        if (!accessGuard.isAdmin()) {
+            ownerGuard.requireOwner(knowledgeBase);
+        }
+        String owner = knowledgeBase.getOwner();
+        if (owner == null) {
+            return;
+        }
+        if (agentVersion == null) {
+            store.revokeAgent(ragId, owner, agentId);
+            return;
+        }
+        Set<String> digests = new HashSet<>();
+        AgentChain remembered = known.getIfPresent(new AgentVersion(agentId, agentVersion));
+        if (remembered != null) {
+            digests.add(remembered.digest().total());
+        }
+        try {
+            digests.add(chains.read(agentId, agentVersion).digest().total());
+        } catch (ChainUnreadableException e) {
+            // Which of the approvals cover this version cannot be told, so none stays.
+            LOGGER.infof("Every approval of agent %s for knowledge base %s is taken back: %s", sanitize(agentId), sanitize(ragId),
+                    sanitize(e.getMessage()));
+            store.revokeAgent(ragId, owner, agentId);
+            return;
+        }
+        for (String digest : digests) {
+            store.revoke(ragId, owner, agentId, agentVersion, digest);
+        }
+    }
+
+    /** For a knowledge base that is deleted for good. */
+    public void forgetKnowledgeBase(String ragId) {
+        store.deleteByKnowledgeBase(ragId);
+    }
+
+    /**
+     * The current and the deployed agent versions that use a knowledge base, and
+     * the agents approved for it that no longer do. For its owner, and for an
+     * administrator, who may take an approval back and has to see it for that.
+     */
+    public ApprovalOverview overview(String ragId) throws IResourceStore.ResourceStoreException {
+        RagConfiguration knowledgeBase = personal(ragId, true);
+        if (!accessGuard.isAdmin()) {
+            ownerGuard.requireOwner(knowledgeBase);
+        }
+        String owner = knowledgeBase.getOwner();
+        List<KnowledgeBaseApproval> approvals = owner == null ? List.of() : store.findByKnowledgeBase(ragId, owner, MAX_FOLLOWED);
+        Set<AgentVersion> deployed = deployedVersions();
+        Users users = usersOf(ragId, deployed);
+
+        List<AgentApproval> listed = new ArrayList<>();
+        Set<String> hidden = new HashSet<>();
+        Set<String> using = new HashSet<>();
+        boolean more = users.more();
+        for (Map.Entry<AgentVersion, Boolean> user : users.versions().entrySet()) {
+            AgentVersion agent = user.getKey();
+            using.add(agent.agentId());
+            boolean mayOpen = accessGuard.hasAccess(agent.agentId(), AccessLevel.VIEW);
+            // One that is approved stays visible: the approval is theirs to take back.
+            if (!mayOpen && approvals.stream().noneMatch(approval -> approval.agentId().equals(agent.agentId()))) {
+                hidden.add(agent.agentId());
+            } else if (listed.size() >= MAX_LISTED) {
+                more = true;
+            } else {
+                AgentApproval described = describe(ragId, agent, user.getValue(), deployed.contains(agent), approvals);
+                listed.add(mayOpen ? described : described.withoutDetails());
+            }
+        }
+        Set<String> gone = new HashSet<>();
+        for (KnowledgeBaseApproval approval : approvals) {
+            if (using.contains(approval.agentId()) || !gone.add(approval.agentId())) {
+                continue;
+            }
+            if (listed.size() >= MAX_LISTED) {
+                more = true;
+                break;
+            }
+            boolean mayName = accessGuard.hasAccess(approval.agentId(), AccessLevel.VIEW);
+            listed.add(new AgentApproval(approval.agentId(), mayName ? nameOf(approval.agentId()) : null, approval.agentVersion(), false, false,
+                    State.UNUSED, approval.agentVersion(), approval.approvedAt(), List.of(), List.of(), null));
+        }
+        listed.sort(Comparator.comparing((AgentApproval entry) -> switch (entry.state()) {
+            case CHANGED -> 0;
+            case WAITING -> 1;
+            case APPROVED -> 2;
+            case UNUSED -> 3;
+        }).thenComparing(entry -> !entry.current()).thenComparing(entry -> entry.name() == null ? entry.agentId() : entry.name()));
+        return new ApprovalOverview(listed, hidden.size(), more, ownerGuard.isOwner(knowledgeBase));
+    }
+
+    private AgentApproval describe(String ragId, AgentVersion agent, boolean current, boolean deployed, List<KnowledgeBaseApproval> approvals) {
+        List<KnowledgeBaseApproval> own = approvals.stream().filter(approval -> approval.agentId().equals(agent.agentId())).toList();
+        KnowledgeBaseApproval last = own.isEmpty() ? null : own.getFirst();
+        String name = nameOf(agent.agentId());
+        AgentChain chain;
+        try {
+            chain = chainOf(agent.agentId(), agent.version());
+        } catch (ChainUnreadableException e) {
+            LOGGER.debugf("Agent %s v%d cannot be judged for knowledge base %s: %s", sanitize(agent.agentId()), agent.version(), sanitize(ragId),
+                    sanitize(e.getMessage()));
+            return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
+                    last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(), List.of(), List.of(), unreadable(e));
+        }
+        String digest = chain.digest().total();
+        KnowledgeBaseApproval covering = own.stream().filter(approval -> digest.equals(approval.digest())).findFirst().orElse(null);
+        if (covering != null) {
+            return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, State.APPROVED, covering.agentVersion(),
+                    covering.approvedAt(), List.of(), chain.destinations(), null);
+        }
+        return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
+                last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(),
+                last == null ? List.of() : chain.digest().changesSince(last), chain.destinations(),
+                chain.obstacle() == null ? null : problemOf(chain.obstacle()));
+    }
+
+    /**
+     * What whoever saves or deploys this agent version should know: the personal
+     * knowledge bases it names and is not approved for. Never fails; what cannot be
+     * told here is not searched in the conversation, which says so.
+     */
+    public List<DeploymentPreflight.Notice> notices(String agentId, Integer version) {
+        if (agentId == null || version == null) {
+            return List.of();
+        }
+        List<DeploymentPreflight.Notice> notices = new ArrayList<>();
+        try {
+            AgentChain chain = chainOf(agentId, version);
+            for (String ragId : chain.personalKnowledgeBases()) {
+                RagConfiguration knowledgeBase = ragStore.readNewestIncludingDeleted(ragId);
+                if (knowledgeBase == null || knowledgeBase.getOwner() == null
+                        || store.isApproved(ragId, knowledgeBase.getOwner(), agentId, chain.digest().total())) {
+                    continue;
+                }
+                notices.add(noticeFor(ragId, knowledgeBase, agentId, version, chain.obstacle()));
+            }
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.debugf("Could not tell which personal knowledge bases agent %s v%s uses: %s", sanitize(agentId), version,
+                    sanitize(e.getMessage()));
+        }
+        return notices;
+    }
+
+    private DeploymentPreflight.Notice noticeFor(String ragId, RagConfiguration knowledgeBase, String agentId, int version, Obstacle obstacle) {
+        boolean mine = ownerGuard.isOwner(knowledgeBase);
+        String name = (mine || accessGuard.hasAccess(ragId, AccessLevel.VIEW)) && knowledgeBase.getName() != null ? knowledgeBase.getName() : ragId;
+        String message;
+        if (mine) {
+            message = "Your personal knowledge base '" + name + "' is not searched by version " + version + " of this agent until you approve it, "
+                    + "because the agent decides which model and which tools receive what is found. "
+                    + (obstacle == null ? "Look at what the agent does, then approve it here or in the knowledge base." : problemOf(obstacle));
+        } else {
+            message = "This agent uses the personal knowledge base '" + name + "', which belongs to somebody else. It is searched only when its "
+                    + "owner chats, and only after its owner has approved version " + version + " of this agent. "
+                    + (obstacle == null
+                            ? "Ask its owner to approve it: in the Manager under the knowledge base, or with " + requestFor(ragId, agentId, version)
+                                    + "."
+                            : problemOf(obstacle))
+                    + " Everything else in the agent works.";
+        }
+        return new DeploymentPreflight.Notice(NEEDS_APPROVAL, false, message,
+                new DeploymentPreflight.PersonalKnowledgeBase(ragId, name, mine, obstacle == null));
+    }
+
+    /** The request that approves a version, for a message. */
+    public static String requestFor(String ragId, String agentId, Integer version) {
+        return "PUT /ragstore/rags/" + ragId + "/approvals/" + agentId + "?agentVersion=" + version;
+    }
+
+    /** What keeps a version from being approved, and what to do about it. */
+    private String problemOf(Obstacle obstacle) {
+        String where = describe(obstacle.where());
+        return switch (obstacle.why()) {
+            case VARIABLE_OR_SNIPPET -> "This agent version uses global variables or prompt snippets in " + where
+                    + ", which others can change without a new version. Write the values out, then approve the new version.";
+            case FILLED_IN -> "This agent version fills in '" + obstacle.setting() + "' in " + where + " during the conversation, so where the "
+                    + "text goes can change from one question to the next. Write the value out, then approve the new version.";
+            case NEWEST_VERSION -> "This agent version names " + obstacle.setting() + " without a version in " + where
+                    + ", so it follows changes others make there. Add '?version=' and the version to that reference, then approve the new version.";
+        };
+    }
+
+    private String describe(AgentChainReader.Part part) {
+        String kind = switch (part.type()) {
+            case "ai.labs.agent" -> "the agent";
+            case "ai.labs.workflow" -> "the workflow";
+            case "ai.labs.llm" -> "the language-model configuration";
+            case "ai.labs.httpcalls" -> "the API calls";
+            case "ai.labs.mcpcalls" -> "the MCP calls";
+            case "ai.labs.rules" -> "the behavior rules";
+            case "ai.labs.output" -> "the outputs";
+            case "ai.labs.property" -> "the properties";
+            case "ai.labs.dictionary" -> "the dictionary";
+            default -> "the configuration";
+        };
+        String name = accessGuard.hasAccess(part.id(), AccessLevel.VIEW) ? nameOf(part.id()) : null;
+        return kind + " '" + (name == null ? part.id() : name) + "'";
+    }
+
+    private static String unreadable(ChainUnreadableException e) {
+        return "Part of this agent version cannot be read, so nobody can say what it does with your documents: " + e.getMessage()
+                + ". Repair or remove that reference, then approve the new version.";
+    }
+
+    private static RuntimeException refusal(String agentId, int version, ChainUnreadableException e) {
+        boolean missing = false;
+        boolean unavailable = false;
+        for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+            missing |= cause instanceof IResourceStore.ResourceNotFoundException;
+            unavailable |= cause instanceof IResourceStore.ResourceStoreException;
+        }
+        if (missing && e.getMessage().contains(agentId)) {
+            return new NotFoundException("This agent has no version " + version + ".");
+        }
+        return unavailable && !missing
+                ? new ServiceUnavailableException("The agent could not be read just now, so nothing was approved. Try again in a moment.")
+                : new BadRequestException(unreadable(e));
+    }
+
+    /**
+     * A knowledge base with audience {@code OWNER}, as it is now.
+     *
+     * @param deletedToo
+     *            its approvals can be seen and taken back while a deleted one can
+     *            still be restored
+     */
+    private RagConfiguration personal(String ragId, boolean deletedToo) {
+        RagConfiguration knowledgeBase;
+        try {
+            knowledgeBase = deletedToo
+                    ? ragStore.readNewestIncludingDeleted(ragId)
+                    : ragStore.read(ragId, ragStore.getCurrentResourceId(ragId).getVersion());
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            knowledgeBase = null;
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new ServiceUnavailableException("The knowledge base could not be read just now. Try again in a moment.");
+        }
+        if (knowledgeBase == null) {
+            throw new NotFoundException("There is no such knowledge base.");
+        }
+        if (!KnowledgeBaseAudience.isOwnerOnly(knowledgeBase)) {
+            throw new BadRequestException("This knowledge base answers every user of its agents, so no agent needs an approval. Only one with "
+                    + "audience '" + KnowledgeBaseAudience.OWNER + "' does.");
+        }
+        return knowledgeBase;
+    }
+
+    private String nameOf(String id) {
+        try {
+            DocumentDescriptor descriptor = descriptorStore.readCurrentDescriptor(id);
+            return descriptor == null || descriptor.getName() == null || descriptor.getName().isBlank() ? null : descriptor.getName();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // --- Who uses it ---
+
+    /** Agent versions, each with whether it is the agent's newest. */
+    private record Users(Map<AgentVersion, Boolean> versions, boolean more) {
+    }
+
+    private Set<AgentVersion> deployedVersions() throws IResourceStore.ResourceStoreException {
+        Set<AgentVersion> deployed = new HashSet<>();
+        for (DeploymentInfo info : deploymentStore.get().readReadableDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)) {
+            if (info.getAgentId() != null && info.getAgentVersion() != null) {
+                deployed.add(new AgentVersion(info.getAgentId(), info.getAgentVersion()));
+            }
+        }
+        return deployed;
+    }
+
+    private Users usersOf(String ragId, Set<AgentVersion> deployed) throws IResourceStore.ResourceStoreException {
+        Set<String> workflows = new LinkedHashSet<>();
+        // By the parser the engine uses, so a step without a version is found too.
+        for (DocumentDescriptor descriptor : workflowStore.get().getWorkflowDescriptorsWithRagStep(ragId)) {
+            IResourceStore.IResourceId id = descriptor.getResource() == null ? null : RestUtilities.extractResourceId(descriptor.getResource());
+            if (id != null && id.getId() != null) {
+                workflows.add(WORKFLOW_URI + id.getId() + IRestVersionInfo.versionQueryParam + id.getVersion());
+            }
+        }
+        List<String> versions = new ArrayList<>();
+        int newest = newestVersionOf(ragId);
+        for (int version = newest; version >= 1 && versions.size() < MAX_FOLLOWED; version--) {
+            versions.add(IRestRagStore.resourceURI + ragId + IRestVersionInfo.versionQueryParam + version);
+        }
+        boolean more = newest > MAX_FOLLOWED;
+        ReferringVersions naming = workflowStore.get().findWorkflowVersionsReferencing(versions);
+        List<IResourceStore.IResourceId> found = new ArrayList<>(naming.live());
+        naming.historical().stream().sorted(Comparator.comparing(IResourceStore.IResourceId::getVersion).reversed()).forEach(found::add);
+        for (IResourceStore.IResourceId workflow : found) {
+            if (workflows.size() >= MAX_FOLLOWED) {
+                more = true;
+                break;
+            }
+            workflows.add(WORKFLOW_URI + workflow.getId() + IRestVersionInfo.versionQueryParam + workflow.getVersion());
+        }
+        Map<AgentVersion, Boolean> users = new LinkedHashMap<>();
+        if (!workflows.isEmpty()) {
+            ReferringVersions agents = agentStore.get().findAgentVersionsListing(workflows);
+            agents.live().forEach(agent -> users.put(new AgentVersion(agent.getId(), agent.getVersion()), true));
+            for (IResourceStore.IResourceId agent : agents.historical()) {
+                AgentVersion version = new AgentVersion(agent.getId(), agent.getVersion());
+                if (deployed.contains(version)) {
+                    users.putIfAbsent(version, false);
+                }
+            }
+        }
+        return new Users(users, more);
+    }
+
+    private int newestVersionOf(String ragId) {
+        try {
+            return ragStore.getCurrentResourceId(ragId).getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return 0;
+        }
+    }
+}

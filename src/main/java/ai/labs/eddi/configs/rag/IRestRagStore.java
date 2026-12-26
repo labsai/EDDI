@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.rag;
 
 import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import jakarta.annotation.security.RolesAllowed;
 import org.eclipse.microprofile.openapi.annotations.Operation;
@@ -84,6 +85,42 @@ public interface IRestRagStore extends IRestVersionInfo {
                        @Parameter(name = "force", description = FORCE_DESCRIPTION)
                        @QueryParam("force")
                        @DefaultValue("false") Boolean force);
+
+    @GET
+    @Path("/{id}/approvals")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "readKnowledgeBaseApprovals", summary = "List the agents of a personal knowledge base",
+               description = "The current and deployed agent versions that use a knowledge base with audience OWNER, and whether its owner has "
+                       + "approved each: only an approved one is searched. CHANGED means an earlier version was approved and this one does "
+                       + "something else; changes says what. For the owner, and for an administrator, who may take an approval back.")
+    @APIResponse(responseCode = "200", description = "The agents and the state of each.")
+    @APIResponse(responseCode = "400", description = "The knowledge base answers every user of its agents and needs no approvals.")
+    @APIResponse(responseCode = "403", description = "The caller is neither the owner nor an administrator.")
+    ApprovalOverview readApprovals(@PathParam("id") String id);
+
+    @PUT
+    @Path("/{id}/approvals/{agentId}")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(operationId = "approveAgentForKnowledgeBase", summary = "Let an agent answer from a personal knowledge base",
+               description = "Approves one version of an agent for a knowledge base with audience OWNER. Only its owner can. It holds for every "
+                       + "version of the agent that does the same; once the agent does something else, the owner is asked again.")
+    @APIResponse(responseCode = "200", description = "Approved. It counts from the next question on.")
+    @APIResponse(responseCode = "400", description = "This version cannot be approved as it is; the message says why and what to change.")
+    @APIResponse(responseCode = "403", description = "The caller is not the owner of the knowledge base.")
+    @APIResponse(responseCode = "404", description = "No such knowledge base, agent or agent version.")
+    ApprovalOverview.AgentApproval approveAgent(@PathParam("id") String id, @PathParam("agentId") String agentId,
+                                                @Parameter(name = "agentVersion", required = true, example = "1")
+                                                @QueryParam("agentVersion") Integer agentVersion);
+
+    @DELETE
+    @Path("/{id}/approvals/{agentId}")
+    @Operation(operationId = "revokeAgentForKnowledgeBase", summary = "Take back an agent's approval for a personal knowledge base",
+               description = "The agent version is no longer searched from the next question on. Without agentVersion every approval of the agent "
+                       + "is taken back. For the owner and for an administrator.")
+    @APIResponse(responseCode = "204", description = "Taken back, or there was none.")
+    @APIResponse(responseCode = "403", description = "The caller is neither the owner nor an administrator.")
+    Response revokeAgentApproval(@PathParam("id") String id, @PathParam("agentId") String agentId,
+                                 @QueryParam("agentVersion") Integer agentVersion);
 
     /**
      * {@link #deleteRag} without {@code force}: refused while the resource is in

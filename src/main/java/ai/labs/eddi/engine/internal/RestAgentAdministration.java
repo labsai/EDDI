@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.engine.health.HealthChangeMarkers;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -65,6 +66,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.engine.model.Deployment.Status.*;
 
@@ -197,11 +199,13 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         // Said now, to the person deploying, instead of later to a chat user: the
         // agent deploys, but its personal-account connections stay unused until an
         // administrator has approved this version.
-        String approvalNeeded = personalAccountNotice(agentId, version);
-        if (approvalNeeded != null) {
-            log.warnf("[PERSONAL-ACCOUNT] Agent %s v%s is being deployed without approval for the personal accounts it names: %s",
-                    sanitize(agentId), version, sanitize(approvalNeeded));
+        List<DeploymentPreflight.Notice> approvalsNeeded = approvalNotices(agentId, version);
+        for (DeploymentPreflight.Notice needed : approvalsNeeded) {
+            log.warnf("[%s] Agent %s v%s is being deployed without an approval it needs: %s", needed.code(), sanitize(agentId), version,
+                    sanitize(needed.message()));
         }
+        List<String> warnings = approvalsNeeded.stream().map(DeploymentPreflight.Notice::message).toList();
+        String warningCodes = approvalsNeeded.stream().map(DeploymentPreflight.Notice::code).distinct().collect(Collectors.joining(","));
 
         try {
             Future<Void> deployFuture = deploy(environment, agentId, version, autoDeploy);
@@ -262,17 +266,16 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 if (failure != null) {
                     responseBody.put("failure", failure);
                 }
-                if (approvalNeeded != null) {
-                    responseBody.put("warnings", List.of(approvalNeeded));
-                    return Response.ok(responseBody, MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, PersonalAccountAgents.NEEDS_APPROVAL)
-                            .build();
+                if (!warnings.isEmpty()) {
+                    responseBody.put("warnings", warnings);
+                    return Response.ok(responseBody, MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes).build();
                 }
                 return Response.ok(responseBody, MediaType.APPLICATION_JSON).build();
             }
 
-            if (approvalNeeded != null) {
-                return Response.accepted(Map.of("warnings", List.of(approvalNeeded))).type(MediaType.APPLICATION_JSON)
-                        .header(WARNINGS_HEADER, PersonalAccountAgents.NEEDS_APPROVAL).build();
+            if (!warnings.isEmpty()) {
+                return Response.accepted(Map.of("warnings", warnings)).type(MediaType.APPLICATION_JSON).header(WARNINGS_HEADER, warningCodes)
+                        .build();
             }
             return Response.accepted().build();
         } catch (Exception e) {
@@ -1151,12 +1154,33 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                 notices.add(new DeploymentPreflight.Notice(DEPLOY_NOT_PERMITTED, true, e.getMessage()));
             }
         }
+        notices.addAll(approvalNotices(agentId, version));
+        return notices;
+    }
+
+    /**
+     * The approvals this version does not have yet. It deploys without them; what
+     * they are for is not used until they are given.
+     */
+    private List<DeploymentPreflight.Notice> approvalNotices(String agentId, Integer version) {
+        List<DeploymentPreflight.Notice> notices = new ArrayList<>();
         String approval = personalAccountNotice(agentId, version);
         if (approval != null) {
             notices.add(new DeploymentPreflight.Notice(PersonalAccountAgents.NEEDS_APPROVAL, false, approval));
         }
+        if (knowledgeBaseApprovals != null) {
+            notices.addAll(knowledgeBaseApprovals.notices(agentId, version));
+        }
         return notices;
     }
+
+    /**
+     * Says which personal knowledge bases an agent version names and is not
+     * approved for by their owner. Null in tests built by hand, where nothing is
+     * said.
+     */
+    @Inject
+    KnowledgeBaseApprovals knowledgeBaseApprovals;
 
     /**
      * Says which of an agent's connections carry people's own accounts and whether

@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
+import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.rest.IRestConversationStore;
 import ai.labs.eddi.engine.model.Deployment;
@@ -134,6 +136,34 @@ class RestAgentAdministrationFailureTest {
 
             assertFalse(body.containsKey("failure"));
             assertFalse(body.containsKey("error"));
+            assertFalse(body.containsKey("warnings"));
+        }
+
+        @Test
+        @DisplayName("every approval the version still needs is said: in the preflight, and by the deploy, which goes through")
+        void saysWhichApprovalsAreMissing() throws Exception {
+            var knowledgeBase = new DeploymentPreflight.PersonalKnowledgeBase("kb", "Notes", true, true);
+            admin.knowledgeBaseApprovals = mock(KnowledgeBaseApprovals.class);
+            when(admin.knowledgeBaseApprovals.notices(AGENT_ID, 1))
+                    .thenReturn(List.of(new DeploymentPreflight.Notice(KnowledgeBaseApprovals.NEEDS_APPROVAL, false, "Approve it.", knowledgeBase)));
+            admin.personalAccountAgents = mock(PersonalAccountAgents.class);
+            when(admin.personalAccountAgents.assess(AGENT_ID, 1))
+                    .thenReturn(new PersonalAccountAgents.Assessment(AGENT_ID, 1, List.of("mail"), List.of(), true, false, "Ask an administrator."));
+            var agent = new Agent(AGENT_ID, 1);
+            agent.setDeploymentStatus(Deployment.Status.READY);
+            when(agentFactory.getAgent(ENV, AGENT_ID, 1)).thenReturn(agent);
+            String codes = PersonalAccountAgents.NEEDS_APPROVAL + "," + KnowledgeBaseApprovals.NEEDS_APPROVAL;
+
+            for (boolean waited : List.of(true, false)) {
+                Response response = admin.deployAgent(ENV, AGENT_ID, 1, true, waited);
+                assertEquals(waited ? 200 : 202, response.getStatus());
+                assertEquals(codes, response.getHeaderString("X-Eddi-Warnings"));
+                assertEquals(List.of("Ask an administrator.", "Approve it."), ((Map<?, ?>) response.getEntity()).get("warnings"));
+            }
+            DeploymentPreflight preflight = admin.preflightDeployment(ENV, AGENT_ID, 1);
+            assertTrue(preflight.ready());
+            assertNull(preflight.notices().getFirst().knowledgeBase());
+            assertEquals(knowledgeBase, preflight.notices().getLast().knowledgeBase());
         }
     }
 

@@ -62,8 +62,30 @@ public record DeploymentPreflight(String agentId, Integer version, String enforc
      *            will not work as its author expects until somebody acts
      * @param message
      *            what it is, why, and the one next step, naming who can take it
+     * @param knowledgeBase
+     *            for {@code KNOWLEDGE_BASE_NEEDS_APPROVAL}, the personal knowledge
+     *            base this version is not approved for; null otherwise
      */
-    public record Notice(String code, boolean blocking, String message) {
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Notice(String code, boolean blocking, String message, PersonalKnowledgeBase knowledgeBase) {
+
+        public Notice(String code, boolean blocking, String message) {
+            this(code, blocking, message, null);
+        }
+    }
+
+    /**
+     * A personal knowledge base an agent version may not answer from yet.
+     *
+     * @param name
+     *            as the caller may know it: its id when they may not open it
+     * @param mine
+     *            whether the caller owns it, and so can approve
+     * @param approvable
+     *            false when the version has to be changed before it can be
+     *            approved; the message says what
+     */
+    public record PersonalKnowledgeBase(String id, String name, boolean mine, boolean approvable) {
     }
 
     /**

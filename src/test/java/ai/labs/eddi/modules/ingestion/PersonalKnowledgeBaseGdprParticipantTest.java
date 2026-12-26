@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
+import ai.labs.eddi.configs.rag.approvals.InMemoryKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApproval;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,7 +18,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -175,5 +179,26 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void exports() throws Exception {
         assertEquals(1, ((List<?>) participant.export("alice")).size());
         assertNull(participant.export("carol"));
+    }
+
+    @Test
+    @DisplayName("exports and erases which agents the person approved, of a knowledge base long gone too")
+    void approvals() throws Exception {
+        var approvals = new InMemoryKnowledgeBaseApprovalStore();
+        participant.useApprovals(approvals);
+        for (String knowledgeBase : List.of(ALICES, "gone")) {
+            approvals.approve(new KnowledgeBaseApproval(knowledgeBase, "alice", "agent-1", 3, "digest", "", Instant.EPOCH));
+        }
+        approvals.approve(new KnowledgeBaseApproval(BOBS, "bob", "agent-1", 3, "digest", "", Instant.EPOCH));
+
+        List<?> held = (List<?>) participant.export("alice");
+        assertEquals(2, held.size());
+        assertEquals(List.of(Map.of("agentId", "agent-1", "agentVersion", 3, "approvedAt", "1970-01-01T00:00:00Z")),
+                ((Map<?, ?>) held.getFirst()).get("approvedAgents"));
+        assertEquals("gone", ((Map<?, ?>) held.getLast()).get("knowledgeBaseId"));
+
+        participant.erase("alice");
+        assertEquals(List.of(), approvals.findByOwner("alice", 10));
+        assertEquals(1, approvals.findByOwner("bob", 10).size());
     }
 }

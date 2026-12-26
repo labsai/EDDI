@@ -141,6 +141,18 @@ public class KnowledgeBaseOwnerGuard {
         }
     }
 
+    /**
+     * Refuses to let anybody but the owner say which agents may answer from their
+     * knowledge base, an administrator included: whoever else could, would decide
+     * where the owner's documents go.
+     */
+    public void requireMayApprove(RagConfiguration config) {
+        if (!isOwner(config)) {
+            throw new ForbiddenException("Only the person who created this knowledge base can approve an agent for it, because it holds their "
+                    + "documents. Ask them to approve it. An administrator can only take an approval back.");
+        }
+    }
+
     /** Records the caller as the owner of a new {@code OWNER} knowledge base. */
     public void prepareCreate(RagConfiguration config) {
         if (config == null) {

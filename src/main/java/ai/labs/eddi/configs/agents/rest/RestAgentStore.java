@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.connections.PersonalAccountAgents;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
@@ -31,6 +32,7 @@ import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
 import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.model.DeploymentPreflight;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
 import ai.labs.eddi.integrations.slack.SlackNotifyAccess;
@@ -407,7 +409,40 @@ public class RestAgentStore implements IRestAgentStore {
         requireMayAuthorProvider(agentConfiguration, stored);
         Response response = updateWithCompatibility(id, resolvedVersion, agentConfiguration, Boolean.TRUE.equals(compatible));
         capabilityRegistryService.register(id, agentConfiguration);
-        return withHealthWarnings(response, agentConfiguration);
+        return withKnowledgeBaseNotice(withHealthWarnings(response, agentConfiguration), id);
+    }
+
+    /**
+     * Says which personal knowledge bases a saved agent names and is not approved
+     * for. Field-injected so the constructor keeps its shape; null in hand-built
+     * tests, where nothing is said.
+     */
+    @Inject
+    KnowledgeBaseApprovals knowledgeBaseApprovals;
+
+    /**
+     * {@code response} with the notices for the version just saved, when there are
+     * any: the code in {@code X-Eddi-Warnings}, the sentences in the body's
+     * {@code warnings} where the response has no body of its own.
+     */
+    private Response withKnowledgeBaseNotice(Response response, String id) {
+        if (knowledgeBaseApprovals == null || response == null || response.getStatus() >= 300 || response.getLocation() == null) {
+            return response;
+        }
+        IResourceId saved = RestUtilities.extractResourceId(response.getLocation());
+        List<String> warnings = saved == null
+                ? List.of()
+                : knowledgeBaseApprovals.notices(id, saved.getVersion()).stream().map(DeploymentPreflight.Notice::message).toList();
+        if (warnings.isEmpty()) {
+            return response;
+        }
+        Object codes = response.getHeaders().getFirst(WARNINGS_HEADER);
+        Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, null).header(WARNINGS_HEADER,
+                codes == null ? KnowledgeBaseApprovals.NEEDS_APPROVAL : codes + "," + KnowledgeBaseApprovals.NEEDS_APPROVAL);
+        if (!response.hasEntity()) {
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", warnings));
+        }
+        return answered.build();
     }
 
     /**
@@ -794,8 +829,8 @@ public class RestAgentStore implements IRestAgentStore {
             log.debugf("Could not register capabilities for new agent: %s", sanitize(e.getMessage()));
         }
 
-        return withHealthWarnings(Response.created(createdUri).location(createdUri)
-                .header("X-Resource-URI", createdUri.toString()).build(), agentConfiguration);
+        return withKnowledgeBaseNotice(withHealthWarnings(Response.created(createdUri).location(createdUri)
+                .header("X-Resource-URI", createdUri.toString()).build(), agentConfiguration), resourceId.getId());
     }
 
     @Override

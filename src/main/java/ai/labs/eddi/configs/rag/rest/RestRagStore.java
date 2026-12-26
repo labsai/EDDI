@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.approvals.ApprovalOverview;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
@@ -153,6 +155,58 @@ public class RestRagStore implements IRestRagStore {
     @Inject
     void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
         this.ownerGuard = guard;
+    }
+
+    /**
+     * Which agents a personal knowledge base's owner lets answer from it. Null when
+     * built outside the container, where the endpoints answer 503.
+     */
+    private KnowledgeBaseApprovals approvals;
+
+    @Inject
+    void useApprovals(KnowledgeBaseApprovals knowledgeBaseApprovals) {
+        this.approvals = knowledgeBaseApprovals;
+    }
+
+    private KnowledgeBaseApprovals approvalsOf(String id) {
+        if (approvals == null) {
+            throw new ServiceUnavailableException("The approvals of this knowledge base cannot be read right now.");
+        }
+        restVersionInfo.requireViewAccess(id);
+        return approvals;
+    }
+
+    @Override
+    public ApprovalOverview readApprovals(String id) {
+        try {
+            return approvalsOf(id).overview(id);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw sneakyThrow(e);
+        }
+    }
+
+    @Override
+    public ApprovalOverview.AgentApproval approveAgent(String id, String agentId, Integer agentVersion) {
+        return approvalsOf(id).approve(id, agentId, agentVersion);
+    }
+
+    @Override
+    public Response revokeAgentApproval(String id, String agentId, Integer agentVersion) {
+        approvalsOf(id).revoke(id, agentId, agentVersion);
+        return Response.noContent().build();
+    }
+
+    /** Nothing reads the approvals of a knowledge base that is gone. */
+    private void forgetApprovals(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the approvals of deleted knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     /**
@@ -1127,6 +1181,10 @@ public class RestRagStore implements IRestRagStore {
             removePersonalContentFirst(id, version, Boolean.TRUE.equals(force), leftBehind);
         }
         Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
+
+        if (Boolean.TRUE.equals(permanent) && !hasCurrentVersion(id)) {
+            forgetApprovals(id);
+        }
 
         // Only once no readable version is left. Deleting an OLD version of a
         // knowledge base that is still deployed at a newer one used to remove the

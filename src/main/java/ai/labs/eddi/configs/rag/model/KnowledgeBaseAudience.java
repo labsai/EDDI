@@ -4,9 +4,6 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
-import java.util.Map;
-import java.util.regex.Pattern;
-
 /**
  * Who a knowledge base answers: every user of an agent that binds it
  * ({@link #AGENT_USERS}, the default), or only the person who created it
@@ -32,12 +29,6 @@ public final class KnowledgeBaseAudience {
      * No principal carries it ({@code ReservedPrincipals}), so it is nobody's.
      */
     public static final String BEING_ERASED_PREFIX = "erasure-pending:";
-
-    /**
-     * References that only an administrator or a connection's owner can repoint.
-     */
-    private static final Pattern CREDENTIAL_REFERENCE = Pattern
-            .compile("\\$\\{\\s*(?:vault|eddivault|connection)\\s*:[^}$]*}");
 
     private KnowledgeBaseAudience() {
     }
@@ -109,30 +100,18 @@ public final class KnowledgeBaseAudience {
             return "A knowledge base with audience '" + OWNER + "' shares its storage with no other: leave out storeParameters."
                     + KnowledgeBaseStorage.physicalNameParameter(config.getStoreType());
         }
-        String variable = variableIn("embeddingParameters", config.getEmbeddingParameters());
+        String variable = ChangeableReferences.variableIn("embeddingParameters", config.getEmbeddingParameters());
         if (variable == null) {
-            variable = variableIn("storeParameters", config.getStoreParameters());
+            variable = ChangeableReferences.variableIn("storeParameters", config.getStoreParameters());
         }
         MultimodalSettings multimodal = config.getMultimodal();
         if (variable == null && multimodal != null && multimodal.getCompanionText() != null) {
             // Every image is sent to this model.
-            variable = variableIn("multimodal.companionText.parameters", multimodal.getCompanionText().getParameters());
+            variable = ChangeableReferences.variableIn("multimodal.companionText.parameters", multimodal.getCompanionText().getParameters());
         }
         return variable == null
                 ? null
                 : variable + " of a knowledge base with audience '" + OWNER + "' must be written out (or be a ${vault:...} reference): "
                         + "any editor can change a ${vars:...} variable, which would send the owner's documents to another server";
-    }
-
-    private static String variableIn(String map, Map<String, String> parameters) {
-        if (parameters == null) {
-            return null;
-        }
-        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
-            if (parameter.getValue() != null && CREDENTIAL_REFERENCE.matcher(parameter.getValue()).replaceAll("").contains("${")) {
-                return map + "." + parameter.getKey();
-            }
-        }
-        return null;
     }
 }
