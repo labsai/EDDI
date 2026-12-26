@@ -84,7 +84,7 @@ public class WordTextExtractor implements DocumentTextExtractor {
                             if (isTextRun(xml)) {
                                 String paragraphStyle = paragraphs.isEmpty() ? null : paragraphs.peek().style;
                                 String tableStyle = tables.isEmpty() ? null : tables.peek().style;
-                                runs.push(new Run(depth, hidden(runs), paragraphStyle, tableStyle, styles));
+                                runs.push(new Run(depth, runs.peek(), textBox(tables), paragraphStyle, tableStyle, styles));
                             }
                         }
                         case "p" -> paragraphs.push(new Paragraph(depth));
@@ -128,8 +128,8 @@ public class WordTextExtractor implements DocumentTextExtractor {
                                 }
                             }
                         }
-                        case "tbl" -> tables.push(new Table(depth, ""));
-                        case "txbxContent" -> tables.push(new Table(depth, null));
+                        case "tbl" -> tables.push(new Table(depth, "", textBox(tables)));
+                        case "txbxContent" -> tables.push(new Table(depth, null, depth));
                         case "tblStyle" -> {
                             // In the table's own w:tblPr, not in a w:tblPrChange.
                             String style = OpenXmlPackage.attribute(xml, "val");
@@ -267,18 +267,28 @@ public class WordTextExtractor implements DocumentTextExtractor {
      */
     private static final class Table {
         private final int depth;
+        /** The depth of the text box it is or is in, 0 for none. */
+        private final int textBox;
         private String style;
 
-        private Table(int depth, String style) {
+        private Table(int depth, String style, int textBox) {
             this.depth = depth;
             this.style = style;
+            this.textBox = textBox;
         }
+    }
+
+    /** The depth of the innermost open text box, 0 for none. */
+    private static int textBox(Deque<Table> tables) {
+        return tables.isEmpty() ? 0 : tables.peek().textBox;
     }
 
     /** What is known of an open run. */
     private static final class Run {
         private final int depth;
+        /** Whether the run around it is hidden, and whether it is without its table. */
         private final boolean inherited;
+        private final boolean inheritedOutsideTable;
         private final String paragraphStyle;
         private final String tableStyle;
         private final WordStyles styles;
@@ -288,9 +298,11 @@ public class WordTextExtractor implements DocumentTextExtractor {
         private Integer size;
         private String style;
 
-        private Run(int depth, boolean inherited, String paragraphStyle, String tableStyle, WordStyles styles) {
+        private Run(int depth, Run around, int textBox, String paragraphStyle, String tableStyle, WordStyles styles) {
             this.depth = depth;
-            this.inherited = inherited;
+            this.inheritedOutsideTable = around != null && around.isHidden(false);
+            // What a table's style alone hides ends at a text box in it.
+            this.inherited = around != null && around.isHidden(true) && (textBox <= around.depth || inheritedOutsideTable);
             this.paragraphStyle = paragraphStyle;
             this.tableStyle = tableStyle;
             this.styles = styles;
@@ -311,18 +323,19 @@ public class WordTextExtractor implements DocumentTextExtractor {
         }
 
         /** The run's own formatting first, then what its styles say. */
-        private boolean isHidden() {
-            if (inherited || hidden || !shown && styles.hides(paragraphStyle, style, tableStyle)) {
+        private boolean isHidden(boolean withTable) {
+            String table = withTable ? tableStyle : null;
+            if ((withTable ? inherited : inheritedOutsideTable) || hidden || !shown && styles.hides(paragraphStyle, style, table)) {
                 return true;
             }
-            return isTiny(size != null ? size : styles.size(paragraphStyle, style, tableStyle));
+            return isTiny(size != null ? size : styles.size(paragraphStyle, style, table));
         }
     }
 
     /** Whether the innermost open run is hidden; text outside any run is not. */
     private static boolean hidden(Deque<Run> runs) {
         Run innermost = runs.peek();
-        return innermost != null && innermost.isHidden();
+        return innermost != null && innermost.isHidden(true);
     }
 
     /**

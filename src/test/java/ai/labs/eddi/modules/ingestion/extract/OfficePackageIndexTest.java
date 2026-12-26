@@ -207,9 +207,25 @@ class OfficePackageIndexTest {
                             + "</w:tc></w:tr></w:tbl>" + p("After"));
 
             assertFalse(text.contains("GONE"), text);
-            for (String kept : List.of("Says so", "Plain table", "After")) {
+            for (String kept : List.of("Says so", "Box", "Plain table", "After")) {
                 assertTrue(text.contains(kept), text);
             }
+        }
+
+        @Test
+        @DisplayName("a run hidden by its own properties hides the text box in it, in a table with a hiding style too")
+        void textBoxInAHiddenRun() {
+            String styles = "<w:style w:type=\"table\" w:styleId=\"T\"><w:rPr><w:vanish/></w:rPr></w:style>";
+            String run = "<w:p><w:r>%s<w:pict><v:textbox><w:txbxContent>%s</w:txbxContent></v:textbox></w:pict></w:r></w:p>";
+            String table = "<w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/></w:tblPr><w:tr><w:tc>%s</w:tc></w:tr></w:tbl>" + p("After");
+            String inner = "<w:tbl><w:tr><w:tc>" + p("Box") + "</w:tc></w:tr></w:tbl>";
+            for (String box : List.of(p("Box"), inner)) {
+                String shown = withStyles(styles, table.formatted(run.formatted("", box)));
+                assertTrue(shown.contains("Box"), shown);
+                String hidden = withStyles(styles, table.formatted(run.formatted("<w:rPr><w:vanish/></w:rPr>", box)));
+                assertFalse(hidden.contains("Box"), hidden);
+            }
+            assertFalse(withStyles(styles, run.formatted("<w:rPr><w:vanish/></w:rPr>", p("Box")) + p("After")).contains("Box"));
         }
     }
 
