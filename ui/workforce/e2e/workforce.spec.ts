@@ -148,7 +148,7 @@ test.describe("Workforce dashboard — bulk delete, more than one", () => {
  * that does not depend on the mock layer at all.
  */
 test.describe("Workforce dashboard — template delete", () => {
-  const STORAGE_KEY = "workforce-templates";
+  const STORAGE_KEY = "workforce-templates:anonymous";
   const TEMPLATES = [
     {
       id: "tpl-e2e-1",

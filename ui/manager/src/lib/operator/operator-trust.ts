@@ -1,11 +1,11 @@
 /**
  * May the Manager open a chat with the agent `platform.operator` names?
  *
- * `platform.operator` is a global variable that `eddi-editor` can write, and the
- * Manager takes the operator's agent id from it. Without a check, an editor can
- * repoint it at an agent they authored, and the admin then types questions about
- * the deployment into a prompt the editor controls, and approves the tool calls
- * that agent proposes under the admin's identity.
+ * The Manager takes the operator's agent id from that global variable. The
+ * backend lets only `eddi-admin` write `platform.*` keys while authorization is
+ * on, but a value can be older than that rule, or name the wrong agent by
+ * mistake, and an admin types questions about the deployment into that agent and
+ * approves the tool calls it proposes under their own identity.
  *
  * The check is two facts the Manager itself established when it provisioned the
  * operator, both read back from the agent store rather than from the variable:
@@ -16,9 +16,11 @@
  * - **The gate.** `verifyGateInstalled` reads every version of the agent document
  *   and refuses unless the per-tool-call approval gate is installed and sane.
  *
- * Neither is a signature: an editor can write a descriptor description too, and
- * the backend should reserve `platform.*` for admins (the server-side half of
- * this finding). What this does is stop the Manager from walking an admin into
+ * Neither is a signature: an editor can write a descriptor description too. Nor
+ * do the checks notice a new version of the operator agent with another prompt.
+ * The backend decides who may save one: an agent whose tools use
+ * `${caller:token}` is saved only by the roles in
+ * `eddi.caller-identity.author-roles` (`eddi-admin` unless widened). What this does is stop the Manager from walking an admin into
  * an agent that fails the checks the Manager's own provisioning always passes,
  * and it fails closed: a check that could not be completed is not a pass.
  */

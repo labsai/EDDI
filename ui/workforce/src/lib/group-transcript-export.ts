@@ -10,6 +10,7 @@ import {
   type BodyT,
 } from "@eddi/conversation/team";
 import { parseTranscriptContent } from "@eddi/conversation/team";
+import { exportableMarkdown } from "@eddi/conversation/export-markdown";
 
 /**
  * The caller's translator, narrowed to what this module needs.
@@ -34,6 +35,9 @@ const IDENTITY_T: ExportT = (_key, fallback, options) => interpolateFallback(fal
  * "# Task Force Discussion" whatever the discussion style, and omitted the
  * group name, the structured decision, the minority report and the unparsed
  * judgment. Both toolbars now call this.
+ *
+ * The finished document goes through `exportableMarkdown`: it holds what models
+ * and users wrote, and a viewer outside EDDI would load its pictures.
  */
 
 /** A body as a reader should see it, never as the wire shape. */
@@ -225,7 +229,7 @@ export function generateMarkdown(
     lines.push(finalAnswer);
   }
 
-  return lines.join("\n");
+  return exportableMarkdown(lines.join("\n"));
 }
 
 export function downloadFile(content: string, filename: string, mimeType: string) {

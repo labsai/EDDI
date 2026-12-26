@@ -192,8 +192,8 @@ export function OperatorActivation({
   const promptBodyDiffersFromDefault = promptBody !== defaultOperatorPromptBody(scope);
   /**
    * The stored instructions are about to be installed on a NEW agent, exactly as
-   * they were saved. They live in `platform.operator`, which an editor can write,
-   * so the admin has to say they have read them: the textarea above is on screen,
+   * they were saved — by another admin, or before `platform.*` was reserved for
+   * admins — so the admin has to say they have read them: the textarea is on screen,
    * but a form can be submitted without looking at it. Editing the text, or
    * resetting it to the default, is a deliberate act on it and lifts the
    * requirement.

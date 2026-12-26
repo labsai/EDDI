@@ -48,6 +48,7 @@ import {
   extractTaskErrors,
   END_REASON_AGENT_VERSION_RETIRED,
 } from "@eddi/app-kit/lib/api/conversations";
+import { exportableMarkdown } from "@eddi/conversation/export-markdown";
 import { AgentSwitchNotice } from "@eddi/app-kit/components/conversations/agent-switch-notice";
 import { useNavigate } from "react-router-dom";
 import { ApprovalCard } from "@/components/hitl/approval-card";
@@ -210,7 +211,8 @@ export function ConversationDetailPage() {
       if (input) lines.push(`**User**${when}: ${input}`, "");
       if (output) lines.push(`**Agent**${when}: ${output}`, "");
     });
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+    // Pictures as links, HTML as text: other viewers load them on opening the file.
+    const blob = new Blob([exportableMarkdown(lines.join("\n"))], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

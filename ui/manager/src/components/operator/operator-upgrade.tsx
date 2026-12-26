@@ -27,8 +27,8 @@ interface OperatorUpgradeNoticeProps {
   /**
    * The instructions stored in `platform.operator`, which an upgrade that keeps
    * the current text installs on the NEW agent. Shown (as a diff against the
-   * default) and confirmed before it is installed: the variable is
-   * editor-writable, so an upgrade must not carry its content over unseen.
+   * default) and confirmed before it is installed: another admin, or a release
+   * that did not yet reserve `platform.*` for admins, may have stored it.
    */
   storedPromptBody?: string;
   /** Today's default for the operator's scope — what the stored text is compared with. */

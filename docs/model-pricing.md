@@ -151,9 +151,15 @@ The prices above illustrate the shape; take real prices from the provider.
 - **One document per deployment**, stored in MongoDB (`modelpricecatalog`) or
   PostgreSQL (`model_price_catalog`). It is operational settings, not a versioned
   resource, and it is **not** part of an agent ZIP: prices belong to the deployment.
-  Move it between environments with the Manager's JSON export and import.
+  Move it between environments with the Manager's JSON export and import. A file that
+  holds only `entries` leaves `unpricedPolicy` as it is; when a file names a looser
+  policy than the one on the page, the Manager says so before you save and offers to
+  keep yours. An unknown policy name is refused and nothing is imported.
 - **Writes are compare-and-set** on `revision`: send the revision you read (as
   `If-Match` or in the body); a stale one answers `409` with `currentRevision`.
+- **A `PUT` replaces the whole catalog**, so `unpricedPolicy` and `entries` are both
+  required. A body that leaves one out is refused with a `400` naming it, and nothing
+  is stored; send `"entries": []` to empty the catalog on purpose.
 - **Only `eddi-admin` writes.** The catalog is a budget lever — lowering a price to $0
   is raising a budget. Over MCP, `update_model_prices` applies only changes that make
   spending stricter; anything that could lower what a call costs waits for an
@@ -332,7 +338,7 @@ exception is logged and swallowed.
 | Method | Path | Role | |
 |---|---|---|---|
 | GET | `/administration/model-prices` | admin, editor | catalog, effective and floor policy, known model types |
-| PUT | `/administration/model-prices` | admin | replace (`If-Match: <revision>`); 400 with `violations`, 409 with `currentRevision` |
+| PUT | `/administration/model-prices` | admin | replace (`If-Match: <revision>`; `unpricedPolicy` and `entries` required); 400 with `violations`, 409 with `currentRevision` |
 | GET | `/administration/model-prices/resolve?provider=&model=` | admin, editor | the entry that prices a model |
 | GET | `/administration/model-prices/reference` | admin | the bundled reference prices |
 | GET | `/administration/model-prices/unpriced` | admin, editor | unpriced sightings on this node |

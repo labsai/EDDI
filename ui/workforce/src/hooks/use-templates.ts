@@ -1,37 +1,14 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { clientId } from "@eddi/app-kit/lib/client-id";
-import type { DiscussionStyle } from '@eddi/app-kit/lib/api/groups';
+import { changeTemplates, onSavedWorkChanged, readTemplates, type DiscussionTemplate } from "@/lib/saved-work";
 
-export interface DiscussionTemplate {
-  id: string;
-  name: string;
-  description: string;
-  style: DiscussionStyle;
-  members: Array<{ displayName: string; role: string; agentId?: string }>;
-  maxRounds: number;
-  createdAt: string;
-}
+export type { DiscussionTemplate };
 
-const STORAGE_KEY = 'workforce-templates';
-
-function readTemplates(): DiscussionTemplate[] {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-  } catch {
-    return [];
-  }
-}
-
-function writeTemplates(templates: DiscussionTemplate[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(templates));
-  } catch {
-    // localStorage may be full or unavailable (private browsing)
-  }
-}
-
+/** Kept per person and across sign-out: a saved template is the person's own work. */
 export function useTemplates() {
   const [templates, setTemplates] = useState<DiscussionTemplate[]>(readTemplates);
+
+  useEffect(() => onSavedWorkChanged(() => setTemplates(readTemplates())), []);
 
   const saveTemplate = useCallback((template: Omit<DiscussionTemplate, 'id' | 'createdAt'>) => {
     const newTemplate: DiscussionTemplate = {
@@ -39,21 +16,13 @@ export function useTemplates() {
       id: clientId("template"),
       createdAt: new Date().toISOString(),
     };
-    setTemplates(prev => {
-      const next = [newTemplate, ...prev];
-      writeTemplates(next);
-      return next;
-    });
+    setTemplates(changeTemplates(templates, list => [newTemplate, ...list]));
     return newTemplate;
-  }, []);
+  }, [templates]);
 
   const deleteTemplate = useCallback((id: string) => {
-    setTemplates(prev => {
-      const next = prev.filter(t => t.id !== id);
-      writeTemplates(next);
-      return next;
-    });
-  }, []);
+    setTemplates(changeTemplates(templates, list => list.filter(t => t.id !== id)));
+  }, [templates]);
 
   const getTemplate = useCallback((id: string) => {
     return templates.find(t => t.id === id);

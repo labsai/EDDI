@@ -14,7 +14,7 @@ import { TemplatesPanel } from "@/components/workforce/templates-panel";
  * definite answer — these assert on the stored list rather than on the dialog.
  */
 
-const STORAGE_KEY = "workforce-templates";
+const STORAGE_KEY = "workforce-templates:anonymous";
 
 function seed() {
   const templates = [

@@ -25,6 +25,12 @@ const ESCALATION_TEXT: Record<string, string> = {
     "This agent is being created with write access to its API — not limited to reads.",
   agentCreatedWithExternalTools:
     "This agent is being created with every tool an external MCP server offers. That server decides what those are, and can change them later.",
+  agentGrantedSecrets:
+    "This agent is added to the access list of every restricted secret its configuration names. Approving lets it use those stored credentials from its first run.",
+  agentSecretHostsChosen:
+    "This request itself lists the hosts that may receive the credentials it stores, instead of {{productName}} working them out. Approving allows the credentials to be sent to every host in that list.",
+  agentSecretHostsUnrestricted:
+    "This request stores its credentials without any limit on where they may be sent. Approving means whoever can edit the agent could send them to any server.",
   inlineCredential:
     "This request embeds what looks like a credential literal instead of a ${vault:…} reference. A written-in secret is stored in plain text and cannot be rotated from the vault — reject and ask for the vault reference.",
 };
