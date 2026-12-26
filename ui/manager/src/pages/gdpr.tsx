@@ -467,7 +467,7 @@ export function GdprPage() {
               <p className="text-xs text-destructive">
                 {t(
                   "gdpr.outstandingBody",
-                  "This data is still stored and will be removed later. Do not report the erasure as fulfilled until then. EDDI removes it by itself once what each entry names is done; you need not repeat the erasure.",
+                  "This data is still stored and will be removed later. Do not report the erasure as fulfilled until then. {{productName}} removes it by itself once what each entry names is done; you need not repeat the erasure.",
                 )}
               </p>
               <ul className="max-h-48 list-disc space-y-1 overflow-y-auto ps-5 text-xs text-foreground">
