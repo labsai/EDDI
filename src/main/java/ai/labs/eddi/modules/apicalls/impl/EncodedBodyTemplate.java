@@ -75,6 +75,10 @@ final class EncodedBodyTemplate {
     private final Set<String> names;
     private final StringBuilder rewritten;
     private final Map<String, Set<List<String>>> headerReads = new LinkedHashMap<>();
+    /**
+     * Header reads that count for a whole argument because they cannot be followed.
+     */
+    private final Set<String> unfollowed = new LinkedHashSet<>();
     /** Arguments serialised as a whole, by name; value: also in a header line. */
     private final Map<String, Boolean> serialized = new LinkedHashMap<>();
     private final Deque<Scope> scopes = new ArrayDeque<>();
@@ -98,6 +102,14 @@ final class EncodedBodyTemplate {
      */
     String template() {
         return rewritten.toString();
+    }
+
+    /**
+     * The constructs in a part's header lines that read more of an argument than
+     * can be told from the template, so the header rule holds for all of it.
+     */
+    Set<String> unfollowedHeaderReads() {
+        return unfollowed;
     }
 
     /** The arguments {@link #template} reads as {@link #serializedKey}. */
@@ -208,6 +220,7 @@ final class EncodedBodyTemplate {
                 dashes = -1;
                 if (header) {
                     printInHeader(reads(text));
+                    noteUnfollowed(text, "{" + text + "}");
                 }
                 rewritten.append(output(text, body.substring(i, end + 1)));
             }
@@ -242,6 +255,19 @@ final class EncodedBodyTemplate {
     private void printInHeader(Set<Read> reads) {
         for (Read read : reads) {
             headerReads.computeIfAbsent(read.argument(), k -> new LinkedHashSet<>()).add(read.path());
+        }
+    }
+
+    /** A read of a part of an argument that counts as a read of all of it. */
+    private void noteUnfollowed(String expression, String construct) {
+        if (ToolArgumentBodyEscaper.PLAIN_OUTPUT.matcher(expression).matches()) {
+            return;
+        }
+        Matcher path = ToolArgumentBodyEscaper.PLAIN_PATH.matcher(ToolArgumentBodyEscaper.withoutLiterals(expression));
+        while (path.find()) {
+            if (resolve(path.group()).stream().anyMatch(read -> !read.path().isEmpty())) {
+                unfollowed.add(construct);
+            }
         }
     }
 
@@ -302,6 +328,7 @@ final class EncodedBodyTemplate {
             Scope scope = scopes.pop();
             if (scope.loop() && header && !scope.startsInHeader) {
                 // The next pass starts in a header the first one did not start in.
+                unfollowed.add("{#" + scope.section + "}");
                 names.forEach(name -> printInHeader(Set.of(new Read(name, List.of()))));
             }
             if (scope.branching()) {

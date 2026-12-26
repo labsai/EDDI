@@ -326,9 +326,17 @@ public class ApiCallsTask implements ILifecycleTask {
 
     /**
      * Warns about a form or XML body that was written for raw argument text: EDDI
-     * encodes a tool argument there before the template reads it.
+     * encodes a tool argument there before the template reads it. And about a
+     * multipart header line whose reads cannot be told apart.
      */
     private static void warnAboutEncodedArguments(ApiCall call, Object uriObj) {
+        Set<String> inHeaders = unfollowedHeaderReads(call);
+        if (!inHeaders.isEmpty()) {
+            LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: EDDI cannot tell which part of an argument %s prints in a header line "
+                    + "of this multipart body, so a line break or a quote anywhere in that argument refuses the call. Read the value by its "
+                    + "path, for example filename=\"{file.name}\" (see docs/httpcalls.md).", call.getName(), uriObj,
+                    String.join(", ", inHeaders));
+        }
         ToolArgumentBodyEscaper.EncodedReads reads = encodedArgumentReads(call);
         if (!reads.transformed().isEmpty()) {
             LOGGER.warnf("httpCall '%s' (uri:%s), called as an LLM tool: EDDI now encodes the arguments for this form or XML body before the "
@@ -342,6 +350,15 @@ public class ApiCallsTask implements ILifecycleTask {
                     + "\"escapeToolArguments\": false on this call to get the raw text (see docs/httpcalls.md).", call.getName(), uriObj,
                     String.join(", ", reads.asFields()));
         }
+    }
+
+    private static Set<String> unfollowedHeaderReads(ApiCall call) {
+        Request request = call.getRequest();
+        if (request == null || request.getBody() == null || !call.escapesToolArguments()
+                || ToolArgumentBodyEscaper.bodyKind(request) != ToolArgumentBodyEscaper.BodyKind.MULTIPART) {
+            return Set.of();
+        }
+        return new EncodedBodyTemplate(request.getBody(), encodedArgumentNames(call)).unfollowedHeaderReads();
     }
 
     /**

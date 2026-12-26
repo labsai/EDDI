@@ -149,6 +149,21 @@ class ApiCallsTaskJsonBodyWarningTest {
     }
 
     @Test
+    @DisplayName("a multipart header line that reads an argument in a way that cannot be followed is named; plain reads are not")
+    void unfollowedMultipartHeader() {
+        String part = "--XyZ\r\nContent-Disposition: form-data; filename=\"%s\"\r\n\r\n%s\r\n--XyZ--";
+        for (String[] quiet : new String[][]{{"{q.name}", "{q.content}"}, {"{str:upper(q)}", "x"}, {"a", "{q.get('content')}"},
+                {"{#if q.name}{q.name}{/if}", "x"}}) {
+            assertEquals(List.of(), warningsOf(toolCall("multipart/form-data; boundary=XyZ", part.formatted(quiet[0], quiet[1]))), quiet[0]);
+        }
+        for (String read : List.of("{q.get('name')}", "{str:concat(q.name, 'x')}")) {
+            var warnings = warningsOf(toolCall("multipart/form-data; boundary=XyZ", part.formatted(read, "{q.content}")));
+            assertEquals(1, warnings.size(), read);
+            assertTrue(warnings.getFirst().contains(read), warnings.getFirst());
+        }
+    }
+
+    @Test
     @DisplayName("the item of a forEach counts under the name the run binds it to, the default included")
     void forEachItemIsNamed() {
         for (String name : new String[]{null, " ", "item", " item "}) {
