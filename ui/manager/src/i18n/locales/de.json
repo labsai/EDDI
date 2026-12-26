@@ -4181,7 +4181,7 @@
     "version": "Version",
     "duplicated": "Kanal dupliziert",
     "warning": {
-      "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Sie nennt keinen Workspace, und Slack hat ihr Bot-Token nicht akzeptiert, sodass der Workspace nicht daraus gelesen werden konnte. Geben Sie die Workspace-ID ein (sie beginnt mit T) oder korrigieren Sie das Bot-Token und speichern Sie erneut."
+      "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Slack hat zu ihrem Bot-Token keinen Workspace bestätigt. Korrigieren Sie das Bot-Token und speichern Sie erneut. Eine Workspace-ID (sie beginnt mit T) kann zusätzlich angegeben werden, ersetzt aber kein funktionierendes Token."
     }
   },
   "channelDetail": {
@@ -4782,6 +4782,7 @@
     "noDataFoundToast": "Keine Daten für diese Benutzer-ID gefunden – es wurde nichts gelöscht.",
     "noDataFoundTitle": "Keine Daten für diese Benutzer-ID gefunden",
     "noDataFoundBody": "Für „{{userId}}“ wurde nichts gelöscht. Prüfe die ID auf Tippfehler und versuche es erneut.",
+    "outstandingBody": "Diese Daten sind noch gespeichert und werden später entfernt. Melden Sie die Löschung bis dahin nicht als erfüllt. EDDI entfernt sie von selbst, sobald erledigt ist, was der jeweilige Eintrag nennt; Sie müssen die Löschung nicht wiederholen.",
     "reviewTitle": "Dokumente müssen noch geprüft werden",
     "reviewBody": "Diese Dokumente wurden behalten und können weiterhin Daten dieses Benutzers enthalten. Prüfe jedes einzelne, bevor du die Löschung als erfüllt meldest.",
     "reviewToast": "Löschung abgeschlossen, aber behaltene Dokumente müssen noch geprüft werden.",

@@ -4213,7 +4213,7 @@
     "version": "Version",
     "duplicated": "Canal dupliqué",
     "warning": {
-      "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : elle n'indique aucun espace de travail et Slack n'a pas accepté son jeton de bot, l'espace de travail n'a donc pas pu en être déduit. Saisissez l'identifiant de l'espace de travail (il commence par T) ou corrigez le jeton de bot, puis enregistrez de nouveau."
+      "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : Slack n'a confirmé aucun espace de travail pour son jeton de bot. Corrigez le jeton de bot, puis enregistrez de nouveau. L'identifiant de l'espace de travail (il commence par T) peut aussi être saisi, mais il ne remplace pas un jeton valide."
     }
   },
   "channelDetail": {
@@ -4821,6 +4821,7 @@
     "noDataFoundToast": "Aucune donnée trouvée pour cet identifiant utilisateur – rien n'a été supprimé.",
     "noDataFoundTitle": "Aucune donnée trouvée pour cet identifiant utilisateur",
     "noDataFoundBody": "Rien n'a été supprimé pour « {{userId}} ». Vérifiez l'identifiant (faute de frappe ?) puis réessayez.",
+    "outstandingBody": "Ces données sont encore stockées et seront supprimées plus tard. Ne déclarez pas l'effacement comme accompli d'ici là. EDDI les supprime de lui-même dès que ce qu'indique chaque entrée est fait ; il n'est pas nécessaire de relancer l'effacement.",
     "reviewTitle": "Des documents restent à vérifier",
     "reviewBody": "Ces documents ont été conservés et peuvent encore contenir des données de cet utilisateur. Vérifiez chacun d'eux avant de déclarer l'effacement effectué.",
     "reviewToast": "Effacement terminé, mais les documents conservés restent à vérifier.",

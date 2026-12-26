@@ -36,8 +36,9 @@ import java.util.Set;
  * One thing does not fail the erasure: a vector store whose vault secret is
  * granted to particular agents only. Knowledge-base work may not use that
  * secret, so nothing connects; the removal is put on record (without the
- * person) and made as soon as the grant allows it, and the knowledge base is
- * listed in {@link #reviewItems} until then.
+ * person) and made as soon as the grant allows it. The erasure's own answer
+ * names the knowledge base as outstanding ({@link #eraseReporting}), and
+ * {@link #reviewItems} lists every one that is still owed a removal.
  */
 @ApplicationScoped
 public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
@@ -64,7 +65,13 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
 
     @Override
     public long erase(String userId) throws Exception {
+        return eraseReporting(userId).removed();
+    }
+
+    @Override
+    public Erased eraseReporting(String userId) throws Exception {
         long erased = 0;
+        List<String> outstanding = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             try {
@@ -75,13 +82,18 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                 // Again, and of what is stored now: a run could still write, and a save
                 // add a source, between the first sweep and the hold.
                 RagConfiguration held = ragStore.readNewestIncludingDeleted(owned.getKey());
-                sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
+                RagSourceIngestionService.Erasure outcome = sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
                 // After the slow part: a save finished just before the hold may still be
                 // writing its descriptor, with the name it read before.
                 blankDescriptor(owned.getKey());
                 // Last, once everything is gone: afterwards nothing names the person.
                 ragStore.blankForErasure(owned.getKey());
                 erased++;
+                if (outcome == RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED) {
+                    outstanding.add("the vectors of knowledge base " + owned.getKey() + " are still in its vector store, because the store "
+                            + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
+                            + "(allowedAgents [\"*\"]) and EDDI removes them by itself; the erasure need not be repeated.");
+                }
             } catch (Exception e) {
                 failed.add(owned.getKey() + " (" + e.getClass().getSimpleName() + ")");
             }
@@ -89,7 +101,7 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         if (!failed.isEmpty()) {
             throw new IllegalStateException("Personal knowledge bases not fully erased: " + String.join(", ", failed));
         }
-        return erased;
+        return new Erased(erased, outstanding);
     }
 
     /**

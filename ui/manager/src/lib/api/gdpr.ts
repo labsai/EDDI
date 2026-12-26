@@ -45,8 +45,15 @@ export interface GdprDeletionResult {
    * contain the person's data. Absent on an older EDDI.
    */
   reviewItems?: string[];
+  /**
+   * Data of this user that is still stored although no step failed, one display
+   * string per item: its removal is on record, and EDDI makes it by itself once
+   * what the item names is done. Non-empty means not `complete`. Absent on an
+   * older EDDI.
+   */
+  outstanding?: string[];
   completedAt?: string;
-  /** Derived by EDDI: `failedSteps` is empty. */
+  /** Derived by EDDI: `failedSteps` and `outstanding` are empty. */
   complete: boolean;
 }
 
@@ -143,10 +150,11 @@ function normaliseDeletion(
   status: number,
 ): GdprDeletionResult {
   const failedSteps = data?.failedSteps ?? [];
+  const outstanding = data?.outstanding?.length ?? 0;
   return {
     ...data,
     failedSteps,
-    complete: data?.complete ?? (status !== MULTI_STATUS && failedSteps.length === 0),
+    complete: data?.complete ?? (status !== MULTI_STATUS && failedSteps.length === 0 && outstanding === 0),
   };
 }
 

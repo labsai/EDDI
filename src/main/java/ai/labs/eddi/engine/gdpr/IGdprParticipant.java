@@ -37,6 +37,37 @@ public interface IGdprParticipant {
     long erase(String userId) throws Exception;
 
     /**
+     * What one {@link #eraseReporting} did.
+     *
+     * @param removed
+     *            how many records were removed, as {@link #erase} returns it
+     * @param outstanding
+     *            data of this person that is still there although the step
+     *            finished: its removal is on record and is made later without the
+     *            erasure being repeated. One sentence per item: where it is, what
+     *            it waits for and who can change that. No identifier of the person
+     */
+    record Erased(long removed, List<String> outstanding) {
+        public Erased {
+            outstanding = outstanding == null ? List.of() : List.copyOf(outstanding);
+        }
+    }
+
+    /**
+     * {@link #erase}, and what of this very erasure is still owed. A non-empty
+     * {@link Erased#outstanding()} makes the erasure incomplete
+     * ({@link GdprDeletionResult#complete()}) without failing the step, so the rest
+     * of the cascade still runs. This is what the erasure calls; a participant that
+     * can leave something owed overrides it.
+     *
+     * @throws Exception
+     *             as {@link #erase}
+     */
+    default Erased eraseReporting(String userId) throws Exception {
+        return new Erased(erase(userId), List.of());
+    }
+
+    /**
      * What is held about {@code userId}, in a form that serialises to JSON, or
      * {@code null} when nothing is.
      */
