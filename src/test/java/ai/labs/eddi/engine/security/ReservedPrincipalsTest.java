@@ -104,6 +104,7 @@ class ReservedPrincipalsTest {
             Map.entry("workflow:", "ResourceInUseGuard de-duplication key for a workflow id, never a principal"),
             Map.entry("mailto:", "URI scheme of the send-out preview an approver sees (SendMailTool), not a principal"),
             Map.entry("sendout:", "source and idempotency prefix of an email send-out ledger row, not a principal"),
+            Map.entry("vars:", "label of another workspace's global variable in an approval (NamedValue.label), never a principal"),
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
             Map.entry("file:", "URL scheme"),
