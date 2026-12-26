@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -700,5 +701,23 @@ class HtmlToMarkdownConverterTest {
 
         assertEquals("x\n\ny", converter.convert(html, null));
         assertEquals("x\n\ny", converter.convertMail(html, Integer.MAX_VALUE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"<a href=x></a>", "<img src=x alt=y>", "<b>a</b>", "<h6></h6>", "<hr>", "<code>`````````</code>", "<pre></pre>",
+            "<table><tr><td><td><td></table>", "<table><tr>%s</table>", "<dl><dt>a<dd>b</dl>", "<details><summary>a</summary></details>",
+            "<ul><li><div><ul><li><div><ul><li><div><ul><li>%s</ul></div></ul></div></ul></div></ul>",
+            "<blockquote><blockquote><blockquote><blockquote>%s</blockquote></blockquote></blockquote></blockquote>"})
+    @DisplayName("what is rendered stays within about twice the length asked for, markup included")
+    void renderedLength(String shape) {
+        String unit = shape.contains("<tr>%s") ? "<td>" : "a<br>";
+        String html = shape.contains("%s") ? shape.formatted(unit.repeat(200_000)) : shape.repeat(200_000);
+        String base = "https://x.example/" + "p".repeat(1000) + "/";
+
+        int length = converter.render(Jsoup.parse(html).body(), base, 1000).length();
+
+        // Twice the length and the slack of the budget; escapes and line breaks come on
+        // top.
+        assertTrue(length < 30_000, shape + ": " + length);
     }
 }
