@@ -70,6 +70,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -807,6 +808,45 @@ class ConversationServiceContinuationTest {
             rosterIs(othersRead());
             doThrow(new IllegalStateException("db")).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             assertTrue(conversationService.memberHistoryIsNotFor(CONVERSATION_ID, "gc-1"));
+        }
+
+        private ConversationMemorySnapshot owing(ConversationState state) {
+            var snapshot = membersOwn(false);
+            snapshot.setEnvironment(ENV);
+            snapshot.setConversationState(state);
+            snapshot.setPendingLongTermWrites(new HashSet<>(Set.of("diet")));
+            return snapshot;
+        }
+
+        @Test
+        @DisplayName("a conversation without a next turn writes the memories it owes and forgets that it owed them")
+        void owedMemoriesAreWrittenWithoutATurn() throws Exception {
+            doReturn(owing(ConversationState.AWAITING_HUMAN)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doAnswer(inv -> {
+                builtOver.getLast().setPendingLongTermWrites(Set.of());
+                return true;
+            }).when(conversation).storeOwedMemories();
+
+            conversationService.storeOwedMemories(CONVERSATION_ID);
+
+            ArgumentCaptor<ConversationMemorySnapshot> stored = ArgumentCaptor.forClass(ConversationMemorySnapshot.class);
+            verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(stored.capture(), eq(ConversationState.AWAITING_HUMAN));
+            assertTrue(stored.getValue().getPendingLongTermWrites().isEmpty());
+            verify(conversation, never()).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("a running turn writes its own memories, and a failed write is no error for the caller")
+        void owedMemoriesOfARunningTurnAreLeftAlone() throws Exception {
+            doReturn(owing(ConversationState.IN_PROGRESS)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            conversationService.storeOwedMemories(CONVERSATION_ID);
+            verify(conversation, never()).storeOwedMemories();
+
+            doReturn(owing(ConversationState.READY)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doThrow(new ResourceStoreException("db")).when(conversation).storeOwedMemories();
+            assertDoesNotThrow(() -> conversationService.storeOwedMemories(CONVERSATION_ID));
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+            assertEquals(1.0, meters.counter("eddi.turn.long_term_writes", "outcome", "failed").count());
         }
 
         @Test

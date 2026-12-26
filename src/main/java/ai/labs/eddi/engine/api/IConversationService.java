@@ -799,6 +799,15 @@ public interface IConversationService {
     boolean memberHistoryIsNotFor(String conversationId, String groupConversationId);
 
     /**
+     * Writes the long-term memories a conversation still owes its user, for one
+     * that runs no further turn: a turn that paused or whose write failed leaves
+     * them to the next one. Under the rules of that make-up write; a conversation
+     * that owes nothing, or whose turn is running, is left alone. Never throws:
+     * what could not be written is logged and stays owed.
+     */
+    void storeOwedMemories(String conversationId);
+
+    /**
      * As
      * {@link #resumeConversation(String, HitlDecision, ConversationResponseHandler)},
      * with the snapshot flags {@code say} takes, applied to the snapshot handed to

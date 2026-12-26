@@ -1546,6 +1546,27 @@ class MemberTurnExecutorTest {
         assertEquals(TranscriptEntryType.SKIPPED, entry.type());
         verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
         verify(conversationService).cancelConversation("conv-old", ControlSignal.CANCEL_GRACEFUL, "system:group");
+        // What the starter told it before is still written for them, while it is
+        // paused.
+        var order = Mockito.inOrder(conversationService);
+        order.verify(conversationService).storeOwedMemories("conv-old");
+        order.verify(conversationService).cancelConversation("conv-old", ControlSignal.CANCEL_GRACEFUL, "system:group");
+    }
+
+    /** A replaced conversation has no next turn that would write what it owes. */
+    @Test
+    void executeAgentTurn_aReplacedConversation_writesTheMemoriesItOwes() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-old"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        answers(conversationService, "conv-1", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(conversationService).storeOwedMemories("conv-old");
+        verify(conversationService, never()).storeOwedMemories("conv-1");
     }
 
     @Test

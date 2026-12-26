@@ -2848,6 +2848,32 @@ public class ConversationService implements IConversationService, UserErasurePar
         }
     }
 
+    @Override
+    public void storeOwedMemories(String conversationId) {
+        try {
+            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+            if (snapshot == null || snapshot.getPendingLongTermWrites().isEmpty()
+                    || snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
+                return;
+            }
+            IConversationMemory memory = convertConversationMemorySnapshot(snapshot);
+            IAgent agent = agentFactory.getAgent(snapshot.getEnvironment(), memory.getAgentId(), memory.getAgentVersion());
+            if (agent == null) {
+                // Its configuration decides who may read a memory; nothing is guessed.
+                throw new IllegalStateException("its agent is not deployed");
+            }
+            IConversation conversation = agent.continueConversation(memory,
+                    createPropertiesHandler(memory.getUserId(), agent.getUserMemoryConfig(), agent.isMemoryToolsEnabled()), null);
+            if (conversation.storeOwedMemories()) {
+                conversationStepRunner.clearOwedMarkers(memory, snapshot.getEnvironment());
+            }
+        } catch (Exception e) {
+            countLongTermWrite("failed");
+            LOGGER.warnf("Could not write the long-term memories conversation %s owes its user: %s", sanitize(conversationId),
+                    sanitize(e.getMessage()));
+        }
+    }
+
     /**
      * An ended conversation is refused before its agent is looked up.
      * <p>

@@ -243,6 +243,10 @@ person's **group** memories only (see
   Anything else is answered with a text that says why, so the agent can tell the user and suggest a private chat.
 - At the end of the turn a `longTerm` property is persisted only when its visibility is `group`
   (`eddi_turn_long_term_writes_total{outcome="skipped_shared_discussion"}` counts the others).
+- What the user said before another person joined is still theirs. If its write was still owed then (the turn
+  waited for an approval, or the memory store failed), it is written when the discussion turns shared, unless the
+  store holds a newer value; the discussion does not see it. If that write fails, the memory is lost, with a
+  warning in the log and `outcome="dropped_shared_discussion"`.
 - A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
   memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
   the group, and the agent a member turns to need not be one. The member has the group's memories and puts what

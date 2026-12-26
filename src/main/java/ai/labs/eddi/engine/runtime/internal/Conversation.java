@@ -1396,6 +1396,16 @@ public class Conversation implements IConversation {
      * cleanly writes it even though the value now equals its baseline.
      */
     private void storePropertiesPermanently(Set<String> owed) throws IResourceStore.ResourceStoreException {
+        storePropertiesPermanently(owed, null);
+    }
+
+    /**
+     * @param only
+     *            the keys to write, all of them owed by an earlier turn, outside
+     *            the commit of a turn; {@code null} for a turn's own write, which
+     *            considers every property
+     */
+    private void storePropertiesPermanently(Set<String> owed, Set<String> only) throws IResourceStore.ResourceStoreException {
         IUserMemoryStore store = propertiesHandler.getUserMemoryStore();
         if (store == null)
             return;
@@ -1419,8 +1429,10 @@ public class Conversation implements IConversation {
         // carry them, or no reader (the writer included) can ever match it.
         List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
         // Whether somebody other than the user reads what this turn produced, as the
-        // turn recorded it when it started.
-        boolean sharedDiscussion = Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        // turn recorded it when it started. What an earlier turn owes was not produced
+        // in such a turn (recordPendingLongTermWrites).
+        boolean sharedDiscussion = only == null && Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        Set<String> stillOwed = new HashSet<>();
         Set<String> written = new LinkedHashSet<>();
         Map<String, Long> owedSince = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
         // Read once, and only when a make-up write needs it (rare): see
@@ -1429,7 +1441,7 @@ public class Conversation implements IConversation {
         try {
             for (Map.Entry<String, Property> propertyEntry : conversationMemory.getConversationProperties().entrySet()) {
                 Property property = propertyEntry.getValue();
-                if (property == null || property.getScope() != Scope.longTerm) {
+                if (property == null || property.getScope() != Scope.longTerm || (only != null && !only.contains(propertyEntry.getKey()))) {
                     continue;
                 }
                 if (UserMemoryWriteRules.isDocumentCardKey(propertyEntry.getKey())) {
@@ -1465,6 +1477,13 @@ public class Conversation implements IConversation {
                 }
                 // Apply visibility at persistence boundary only
                 Visibility vis = ConversationGroups.persistedVisibility(property, config, groupIds);
+                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
+                if (sharedDiscussion && vis != Visibility.group && makeUp) {
+                    // Owed by a turn only the user read, and storeOwedBeforeSharing could not
+                    // write it: the conversation keeps the property, so it stays owed.
+                    stillOwed.add(propertyEntry.getKey());
+                    continue;
+                }
                 if (sharedDiscussion && vis != Visibility.group) {
                     // What was said in a discussion other people take part in is not
                     // written into its starter's own memories: a later private chat would
@@ -1477,7 +1496,6 @@ public class Conversation implements IConversation {
                     pending.remove(propertyEntry.getKey());
                     continue;
                 }
-                boolean makeUp = writeOwed && isMakeUp(owed, propertyEntry.getKey(), property);
                 if (makeUp) {
                     // A make-up write: owed by an earlier turn (its write failed, or the node
                     // stopped before it), not changed in this one. The value may have been
@@ -1526,7 +1544,9 @@ public class Conversation implements IConversation {
             }
             // Every live longTerm property has been considered, so a leftover marker
             // refers to a property that no longer exists — there is nothing to write.
-            pending.clear();
+            if (only == null) {
+                pending.retainAll(stillOwed);
+            }
         } finally {
             conversationMemory.setPendingLongTermWrites(pending);
             owedSince.keySet().retainAll(pending);
@@ -1536,7 +1556,58 @@ public class Conversation implements IConversation {
 
         // The turn's writes are now the new baseline — a resume that persists twice
         // within the same Conversation must not rewrite them a second time.
-        captureLongTermBaseline();
+        if (only == null) {
+            captureLongTermBaseline();
+        }
+    }
+
+    @Override
+    public boolean storeOwedMemories() throws IResourceStore.ResourceStoreException {
+        Set<String> owed = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        if (owed.isEmpty() || propertiesHandler.getUserMemoryStore() == null) {
+            return false;
+        }
+        storePropertiesPermanently(owed, owed);
+        return true;
+    }
+
+    /**
+     * Writes the user's own memories an earlier turn still owes, before a turn
+     * other people read begins: that turn neither sees nor writes them, and what it
+     * sets under the same key is not the user's. The rules of every make-up write
+     * apply.
+     *
+     * @return the keys that could not be written; the store's failure is logged
+     */
+    private Set<String> storeOwedBeforeSharing(List<String> groupIds) {
+        if (propertiesHandler.getUserMemoryStore() == null || conversationMemory.isLeaseLost()) {
+            return Set.of();
+        }
+        Set<String> owed = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+        Set<String> personal = new LinkedHashSet<>(owed);
+        personal.removeIf(key -> !isPersonalMemory(conversationMemory.getConversationProperties().get(key), groupIds));
+        if (personal.isEmpty()) {
+            return Set.of();
+        }
+        try {
+            storePropertiesPermanently(owed, personal);
+        } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf(e, "Could not write the long-term memories conversation %s owes its user before other people read it",
+                    sanitize(conversationMemory.getConversationId()));
+        }
+        personal.retainAll(conversationMemory.getPendingLongTermWrites());
+        return personal;
+    }
+
+    /**
+     * Whether {@code property} is a memory of the user's own: the visibility it is
+     * stored with counts, not the one written on it. One without a visibility of
+     * its own takes the agent's defaultVisibility, and is the group's when that
+     * says so.
+     */
+    private boolean isPersonalMemory(Property property, List<String> groupIds) {
+        return property != null && property.getScope() == Scope.longTerm
+                && ConversationGroups.persistedVisibility(property, conversationMemory.getUserMemoryConfig(), groupIds) != Visibility.group;
     }
 
     /**
@@ -1650,7 +1721,20 @@ public class Conversation implements IConversation {
         Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
         Map<String, Long> since = new LinkedHashMap<>(conversationMemory.getPendingLongTermWritesSince());
         long now = System.currentTimeMillis();
+        // What a turn other people read sets for its user alone is never written
+        // (storePropertiesPermanently), so it is not owed either: a later turn could
+        // not tell it from what the user said in private.
+        boolean shared = Boolean.TRUE.equals(DiscussionAudience.markedShared(conversationMemory));
+        List<String> groupIds = shared
+                ? ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck())
+                : List.of();
         properties.forEach((key, property) -> {
+            if (shared && isPersonalMemory(property, groupIds)) {
+                if (!isMakeUp(pending, key, property)) {
+                    pending.remove(key);
+                }
+                return;
+            }
             if (property != null && property.getScope() == Scope.longTerm && !property.equals(longTermBaseline.get(key))) {
                 pending.add(key);
                 // When this conversation changed it: a later make-up write yields to a
@@ -2150,23 +2234,31 @@ public class Conversation implements IConversation {
         }
         boolean shared = propertiesHandler.isSharedDiscussion(discussionId);
         DiscussionAudience.markShared(conversationMemory, shared);
-        if (!shared || !ConversationGroups.hasContext(conversationMemory, "context:groupConversationId")) {
+        if (!shared) {
             return;
         }
-        var properties = conversationMemory.getConversationProperties();
-        // The visibility a property is stored with, not the one written on it: one
-        // without a visibility of its own takes the agent's defaultVisibility, and is
-        // the group's when that says so.
-        AgentConfiguration.UserMemoryConfig memoryConfig = conversationMemory.getUserMemoryConfig();
         List<String> groupIds = ConversationGroups.resolveGroupIds(conversationMemory, propertiesHandler.getGroupMembershipCheck());
+        Set<String> unwritten = storeOwedBeforeSharing(groupIds);
+        if (!ConversationGroups.hasContext(conversationMemory, "context:groupConversationId")) {
+            return;
+        }
+        if (!unwritten.isEmpty()) {
+            // Their values leave the conversation below, so no later turn can make them up.
+            Set<String> pending = new LinkedHashSet<>(conversationMemory.getPendingLongTermWrites());
+            pending.removeAll(unwritten);
+            conversationMemory.setPendingLongTermWrites(pending);
+            unwritten.forEach(key -> propertiesHandler.countLongTermWrite("dropped_shared_discussion"));
+            LOGGER.warnf("[MEMORY] %d long-term memories conversation %s owed its user are lost: they could not be written before other "
+                    + "people took part in the discussion", unwritten.size(), sanitize(conversationMemory.getConversationId()));
+        }
+        var properties = conversationMemory.getConversationProperties();
         List<String> personal = new ArrayList<>();
         for (Map.Entry<String, Property> entry : properties.entrySet()) {
             Property property = entry.getValue();
             if (property == null) {
                 continue;
             }
-            boolean ownMemory = property.getScope() == Scope.longTerm
-                    && ConversationGroups.persistedVisibility(property, memoryConfig, groupIds) != Visibility.group;
+            boolean ownMemory = isPersonalMemory(property, groupIds);
             // What init recalled from the user's memories into a property of another
             // scope: userInfo (unless it is the group's) and the library's cards.
             boolean recalledUserInfo = KEY_USER_INFO.equals(entry.getKey()) && property.getVisibility() != Visibility.group;

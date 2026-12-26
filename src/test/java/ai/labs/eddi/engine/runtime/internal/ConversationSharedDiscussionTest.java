@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
+import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
@@ -40,10 +41,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -332,6 +337,138 @@ class ConversationSharedDiscussionTest {
 
         assertTrue(memory.getConversationProperties().containsKey("agreed_date"));
         assertFalse(memory.getConversationProperties().containsKey("own_fact"));
+    }
+
+    /** The starter's own memory, set by the turn that pauses next. */
+    private void pauseOwing(String key, String value) throws Exception {
+        doAnswer(invocation -> {
+            var own = new Property(key, value, Scope.longTerm);
+            own.setVisibility(Visibility.self);
+            memory.getConversationProperties().put(key, own);
+            throw new ConversationPauseException("wf-1", 0, "approval");
+        }).when(lifecycleManager).executeLifecycle(any(), any());
+        conversation().say("I am vegan", memberContext());
+        reset(lifecycleManager);
+        assertEquals(ConversationState.AWAITING_HUMAN, memory.getConversationState());
+    }
+
+    private void resume() throws Exception {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        conversation().resume(decision);
+    }
+
+    private void startWithOnlyTheStarter() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(false);
+        conversation().init(memberContext());
+        commit();
+    }
+
+    @Test
+    @DisplayName("a memory a paused turn owes is written before somebody who joined reads on, and the shared turn does not see it")
+    void owedMemoryIsWrittenBeforeTheTurnIsShared() throws Exception {
+        startWithOnlyTheStarter();
+        pauseOwing("diet", "vegan");
+        assertEquals(Set.of("diet"), memory.getPendingLongTermWrites());
+        when(store.upsertIfUnchanged(any(), any())).thenReturn(true);
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        resume();
+
+        ArgumentCaptor<UserMemoryEntry> written = ArgumentCaptor.forClass(UserMemoryEntry.class);
+        verify(store).upsertIfUnchanged(written.capture(), isNull());
+        assertEquals("diet", written.getValue().key());
+        assertEquals("vegan", written.getValue().value());
+        assertEquals(Visibility.self, written.getValue().visibility());
+        assertEquals("alice", written.getValue().userId());
+        assertFalse(memory.getConversationProperties().containsKey("diet"));
+        assertFalse(memory.getPendingLongTermWrites().contains("diet"));
+        commit();
+        verify(store, never()).upsert(any());
+    }
+
+    @Test
+    @DisplayName("an owed memory does not replace a newer value of the store when somebody joins")
+    void owedMemoryYieldsToANewerValue() throws Exception {
+        startWithOnlyTheStarter();
+        pauseOwing("diet", "vegan");
+        var newer = Instant.now().plusSeconds(60);
+        when(store.getAllEntries("alice")).thenReturn(List.of(new UserMemoryEntry("id-diet", "alice", "diet", "none", "fact", Visibility.self,
+                "agent-1", List.of(), "conv-9", false, 0, newer, newer)));
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        resume();
+
+        verify(store, never()).upsertIfUnchanged(any(), any());
+        verify(propertiesHandler).countLongTermWrite("skipped_newer");
+        assertFalse(memory.getConversationProperties().containsKey("diet"));
+    }
+
+    @Test
+    @DisplayName("an owed memory that cannot be written when somebody joins is given up visibly")
+    void owedMemoryThatCannotBeWrittenIsCounted() throws Exception {
+        startWithOnlyTheStarter();
+        pauseOwing("diet", "vegan");
+        when(store.upsertIfUnchanged(any(), any())).thenThrow(new IllegalStateException("db"));
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        resume();
+
+        verify(propertiesHandler).countLongTermWrite("dropped_shared_discussion");
+        assertFalse(memory.getConversationProperties().containsKey("diet"), "the shared turn must not see it either way");
+        assertFalse(memory.getPendingLongTermWrites().contains("diet"));
+    }
+
+    @Test
+    @DisplayName("what a turn other people read sets for its user is not owed, whoever reads the next one")
+    void aSharedTurnOwesNoPersonalMemory() throws Exception {
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+        conversation().init(memberContext());
+        commit();
+        pauseOwing("diet", "somebody else's words");
+
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+        resume();
+        commit();
+        verify(store, never()).upsertIfUnchanged(argThat(entry -> "diet".equals(entry.key())), any());
+        verify(store, never()).upsert(any());
+    }
+
+    @Test
+    @DisplayName("a conversation of the user's own that a shared discussion continues keeps owing what could not be written")
+    void handedOverConversationKeepsWhatItOwes() throws Exception {
+        conversation().init(new LinkedHashMap<>());
+        commit();
+        var own = new Property("diet", "vegan", Scope.longTerm);
+        own.setVisibility(Visibility.self);
+        memory.getConversationProperties().put("diet", own);
+        memory.setPendingLongTermWrites(Set.of("diet"));
+        when(store.upsertIfUnchanged(any(), any())).thenThrow(new IllegalStateException("db"));
+        when(propertiesHandler.isSharedDiscussion(DISCUSSION)).thenReturn(true);
+
+        conversation().say("next round", handOver());
+        commit();
+
+        assertEquals(Set.of("diet"), memory.getPendingLongTermWrites());
+        assertTrue(memory.getConversationProperties().containsKey("diet"), "the user's own next turn writes it");
+    }
+
+    @Test
+    @DisplayName("a conversation that gets no further turn writes what it owes, the group's memories too")
+    void storeOwedMemoriesWithoutATurn() throws Exception {
+        startWithOnlyTheStarter();
+        pauseOwing("diet", "vegan");
+        var date = new Property("agreed_date", "Friday", Scope.longTerm);
+        date.setVisibility(Visibility.group);
+        memory.getConversationProperties().put("agreed_date", date);
+        memory.setPendingLongTermWrites(Set.of("diet", "agreed_date"));
+        when(store.upsertIfUnchanged(any(), any())).thenReturn(true);
+
+        assertTrue(conversation().storeOwedMemories());
+
+        verify(store, times(2)).upsertIfUnchanged(any(), any());
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+        assertFalse(conversation().storeOwedMemories(), "nothing is owed any more");
     }
 
     private boolean readableByTheDiscussion() {

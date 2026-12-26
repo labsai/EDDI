@@ -1019,6 +1019,8 @@ public class MemberTurnExecutor {
         // same key.
         bookUnreportedStart(gc, convKey, replacedConvId);
         GroupCostLedger.retireConversation(gc, convKey, replacedConvId);
+        // It has no next turn that would write them, and the fresh one may load them.
+        conversationService.storeOwedMemories(replacedConvId);
         String fresh = startMemberConversation(gc, member, convKey);
         gc.getMemberConversationIds().put(replacedKey(convKey, replacedConvId), replacedConvId);
         return fresh;
@@ -1199,6 +1201,8 @@ public class MemberTurnExecutor {
         if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
             LOGGER.infof("The paused turn of member %s in discussion %s is not resumed: it ran before other people took part",
                     LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
+            // What the starter told it before that is still theirs to keep.
+            conversationService.storeOwedMemories(convId);
             return null;
         }
 
