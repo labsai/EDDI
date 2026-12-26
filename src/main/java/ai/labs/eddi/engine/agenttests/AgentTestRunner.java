@@ -1167,8 +1167,8 @@ public class AgentTestRunner {
     }
 
     /** The gated calls of a pause as the run record keeps them. */
-    private static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
-                                              UnaryOperator<String> scrub) {
+    static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
+                                      UnaryOperator<String> scrub) {
         if (pending.isEmpty()) {
             return null;
         }
@@ -1181,7 +1181,9 @@ public class AgentTestRunner {
                 verdict = resolved != null ? resolved.name() : null;
             }
             HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
-            RecordedArguments args = recordArguments(shown.text(), scrub);
+            // From the whole call: a copy that was cut is no JSON any more, and its
+            // values could not be told from their names.
+            RecordedArguments args = recordArguments(call.getArgumentsRaw() != null ? call.getArgumentsRaw() : shown.text(), scrub);
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
                     shown.truncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }

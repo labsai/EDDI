@@ -606,7 +606,7 @@ dangling `\` makes the body invalid JSON and the call is refused. Prefer
 
 A value substituted into `request.path` is percent-encoded, `/`, `?` and `#`
 included, so it is sent as one path segment. This holds for tool arguments,
-properties, context and every other text in a map or a list, map keys included. Text that an expression reads
+properties, context and every other text in a map or a list, map keys included. To go through a map, read `{it.key}` and `{it.value}`. Text that an expression reads
 from another object, by a getter for instance, is not encoded; the check below covers it too. A server that decodes `%2F`
 before it routes sees a `/` there.
 
