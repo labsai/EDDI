@@ -1857,6 +1857,18 @@ public class IngestionPipeline {
     }
 
     /**
+     * Removes the chunks one direct ingestion wrote, and nothing else, at the
+     * destination {@code pinned} names.
+     *
+     * @throws RuntimeException
+     *             when they could not be removed
+     */
+    public void removeIngestion(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned, String ingestionId) {
+        embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, pinned.binding(), RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+                .removeAll(RagIngestionService.chunksOf(KnowledgeBaseStorage.chunkKbId(ragConfigId, knowledgeBase), ingestionId));
+    }
+
+    /**
      * Throws when the vault grant withholds the knowledge base's store key from
      * knowledge-base work, so the caller can refuse a change whose cleanup could
      * not run: {@link #forgetSource} would fail, and the content would stay

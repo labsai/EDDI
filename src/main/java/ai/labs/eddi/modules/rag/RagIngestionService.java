@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -151,6 +152,11 @@ public class RagIngestionService {
     /** Chunk metadata: the ingestion that wrote the chunk. */
     static final String METADATA_INGESTION_ID = "ingestionId";
 
+    /** The chunks one ingestion wrote into a knowledge base, by their two tags. */
+    public static Filter chunksOf(String kbId, String ingestionId) {
+        return metadataKey(METADATA_KB_ID).isEqualTo(kbId).and(metadataKey(METADATA_INGESTION_ID).isEqualTo(ingestionId));
+    }
+
     /**
      * Refuses a write into a vector space other than the one the store holds. Field
      * injection keeps the constructor's shape; null in tests that build the service
@@ -162,6 +168,10 @@ public class RagIngestionService {
     /** Tells whether one person's knowledge base still exists after a write. */
     @Inject
     Instance<IRagStore> ragStore;
+
+    /** Puts on record what could not be taken out of a personal knowledge base. */
+    @Inject
+    Instance<RagSourceIngestionService> owedRemovals;
 
     /**
      * Redacts a failed ingestion for the server log; the status a caller reads is a
@@ -420,6 +430,7 @@ public class RagIngestionService {
             if (segments.isEmpty()) {
                 return;
             }
+            requireOwnerLink();
             // The held model's grant, right before the document text reaches the provider:
             // the model was taken before the store was opened, which can take a while.
             embeddingModelFactory.requireGranted(ragConfig, embeddingModelFactory.bindingOf(built), KNOWLEDGE_BASE_INGESTION);
@@ -455,11 +466,62 @@ public class RagIngestionService {
             // previous version.
             embeddingStoreFactory.requireGranted(ragConfig, storeBinding, KNOWLEDGE_BASE_INGESTION);
             requireHeld(lease, documentName, "storing the new version");
-            store.addAll(embeddings, segments);
-            if (vectorSpaceGuard != null) {
-                verifyAfterWrite(store, segments);
+            try {
+                store.addAll(embeddings, segments);
+            } catch (RuntimeException failed) {
+                // Some of them may be in the store all the same.
+                try {
+                    requireStillOwned(store, storeBinding, segments);
+                } catch (RuntimeException gone) {
+                    failed.addSuppressed(gone);
+                }
+                throw failed;
             }
-            requireStillOwned(store, segments);
+            if (vectorSpaceGuard != null) {
+                verifyAfterWrite(store, storeBinding, segments);
+            }
+            requireStillOwned(store, storeBinding, segments);
+        }
+
+        /**
+         * Before anything is written: what this ingestion may come to owe has to be
+         * linked to the owner, whatever state the database is in then.
+         */
+        private void requireOwnerLink() {
+            if (owedRemovals == null || !owedRemovals.isResolvable()) {
+                return;
+            }
+            try {
+                owedRemovals.get().requireOwnerLink(ragConfig);
+            } catch (RuntimeException e) {
+                throw new OperatorFailureException("Nothing was ingested: EDDI could not read what it needs to link this personal knowledge "
+                        + "base's content to its owner for a later erasure. This passes once the database answers; ingest the document "
+                        + "again.", e);
+            }
+        }
+
+        /**
+         * Takes this ingestion's own chunks out again. For one person's knowledge base,
+         * what could not be removed is put on record: an erasure that already answered
+         * did not see it.
+         */
+        private void withdraw(EmbeddingStore<TextSegment> store, Map<String, String> storeBinding, List<TextSegment> segments) {
+            Metadata tags = segments.get(0).metadata();
+            String ingestionId = tags.getString(METADATA_INGESTION_ID);
+            try {
+                store.removeAll(chunksOf(tags.getString(METADATA_KB_ID), ingestionId));
+            } catch (RuntimeException e) {
+                if (KnowledgeBaseAudience.isOwnerOnly(ragConfig)) {
+                    boolean recorded = owedRemovals != null && owedRemovals.isResolvable()
+                            && owedRemovals.get().oweIngestionRemoval(ragConfigId, ragConfig, storeBinding, ingestionId);
+                    LOGGER.errorf("What ingestion %s wrote into knowledge base %s could not be removed again (%s). %s", ingestionId,
+                            sanitize(ragConfigId), KnowledgeBaseFailureRedactor.logText(failureRedactor, ragConfig, e),
+                            recorded
+                                    ? "The removal is on record and retried."
+                                    : "Nor could the removal be recorded: remove the entries tagged with that id from the vector store by hand.");
+                }
+                throw e;
+            }
         }
 
         /**
@@ -467,7 +529,7 @@ public class RagIngestionService {
          * provider answered. Its vectors were removed then, and these came after: they
          * are taken out again.
          */
-        private void requireStillOwned(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
+        private void requireStillOwned(EmbeddingStore<TextSegment> store, Map<String, String> storeBinding, List<TextSegment> segments) {
             if (!KnowledgeBaseAudience.isOwnerOnly(ragConfig) || ragStore == null || !ragStore.isResolvable()) {
                 return;
             }
@@ -479,12 +541,10 @@ public class RagIngestionService {
                 }
             } catch (IResourceStore.ResourceNotFoundException e) {
                 LOGGER.debugf("Knowledge base %s was deleted during an ingestion", sanitize(ragConfigId));
-            } catch (IResourceStore.ResourceStoreException e) {
+            } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
                 LOGGER.warnf("Knowledge base %s could not be read after an ingestion; its chunks are removed again", sanitize(ragConfigId));
             }
-            Metadata tags = segments.get(0).metadata();
-            store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
-                    .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
+            withdraw(store, storeBinding, segments);
             throw new IllegalStateException("The knowledge base was deleted or moved while this document was being ingested");
         }
 
@@ -500,15 +560,13 @@ public class RagIngestionService {
          * ingestion fails. A re-embed that has already finished is met as its record:
          * the same model, and the vectors are right; another one, and they are removed.
          */
-        private void verifyAfterWrite(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
+        private void verifyAfterWrite(EmbeddingStore<TextSegment> store, Map<String, String> storeBinding, List<TextSegment> segments) {
             try {
                 vectorSpaceGuard.requireCompatibleForWrite(ragConfigId, ragConfig, embeddedWith);
                 vectorSpaceGuard.requireNoReembedInFlight(ragConfigId, ragConfig);
             } catch (RuntimeException refused) {
-                Metadata tags = segments.get(0).metadata();
                 try {
-                    store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
-                            .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
+                    withdraw(store, storeBinding, segments);
                 } catch (RuntimeException withdrawal) {
                     refused.addSuppressed(withdrawal);
                     LOGGER.errorf("Ingestion into knowledge base %s was refused after its chunks were written (a re-embed or a model "
