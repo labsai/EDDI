@@ -371,9 +371,13 @@ public interface IAuditStore {
 
     /**
      * The lowest sequence number of the conversation whose entry carries a
-     * signature. Verification asks when the entries it was given do not tell. Empty
-     * when no entry with a sequence number is signed, or when the store cannot tell
-     * (the default).
+     * signature. Verification asks when the entries it was given do not tell.
+     * <p>
+     * The read ends at the first signed entry; a conversation without one is read
+     * to its end.
+     *
+     * @return empty when no entry with a sequence number is signed, or when the
+     *         store cannot tell (the default)
      */
     default OptionalLong firstSignedSequence(String conversationId) {
         return OptionalLong.empty();

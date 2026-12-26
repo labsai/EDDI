@@ -919,8 +919,11 @@ consequence of a deployment condition the guarantee states it relies on:
    ends on a node of an older release, that node removes the agent's oldest run records beyond
    `eddi.agent-tests.max-runs-per-agent` without looking at this. The test conversations of a removed record stay,
    and a repeated erasure does not find them: they carry the user id `agent-test:<runId>:…`, not the person's.
-   They hold the messages of the test suite and the agent's answers. Delete those whose run no longer exists
-   (`GET /agenttests/runs/{runId}` answers `404`), or leave them to the retention of ended conversations.
+   They hold the messages of the test suite and the agent's answers. List them in the
+   database: MongoDB `db.conversationmemories.find({userId: /^agent-test:/}, {userId: 1})`, PostgreSQL
+   `SELECT id, data->>'userId' FROM conversation_memories WHERE data->>'userId' LIKE 'agent-test:%'`. Delete those
+   whose run no longer exists (`GET /agenttests/runs/{runId}` answers `404`) with
+   `DELETE /conversationstore/conversations/{conversationId}?deletePermanently=true`.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
 document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
