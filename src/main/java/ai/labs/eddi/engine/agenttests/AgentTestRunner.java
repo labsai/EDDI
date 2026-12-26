@@ -1180,9 +1180,10 @@ public class AgentTestRunner {
                 HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
                 verdict = resolved != null ? resolved.name() : null;
             }
-            RecordedArguments args = recordArguments(HitlToolCallPreview.shownArguments(call), scrub);
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            RecordedArguments args = recordArguments(shown.text(), scrub);
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
-                    HitlToolCallPreview.argsTruncated(call) || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
+                    shown.truncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }
         return calls;
     }

@@ -1301,10 +1301,10 @@ public class ConversationMemoryUtilities {
                 continue;
             }
             // All judged from the raw arguments, so before those are removed.
-            String notShownReason = HitlToolCallPreview.notShownReason(call);
-            call.setArgumentsRedacted(HitlToolCallPreview.shownArguments(call));
-            call.setArgsTruncated(notShownReason != null);
-            call.setArgsNotShownReason(notShownReason);
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            call.setArgumentsRedacted(shown.text());
+            call.setArgsTruncated(shown.truncated());
+            call.setArgsNotShownReason(shown.reason());
             call.setArgumentsRaw(null);
             var preview = call.getRequestPreview();
             if (preview != null) {

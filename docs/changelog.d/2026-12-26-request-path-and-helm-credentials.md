@@ -42,3 +42,22 @@
 ### Design decisions
 
 - A patch version: the chart keeps a major for a values file that no longer renders, and every values file still renders.
+
+## Approvals: only credential names hide an argument, and one redaction pass per call (2026-12-26)
+
+**Repo:** EDDI. **Branch:** `fix/request-path-and-helm-credentials`.
+
+### What changed
+
+- An approver of a tool call now sees the values of arguments whose name only contains a credential word: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens`. They were shown as `<REDACTED>`.
+- A name still masks its value when a credential word ends it (`accessToken`, `api_key`, `tokens`), or when only words follow that still mean the credential (`tokenValue`, `passwordHash`, `secret_id`). Values that look like a secret by themselves stay masked under any name.
+- This holds in every approval view, because all of them show the same copy, and in the redacted JSON bodies of API calls. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
+- `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
+- See [pauseDetails shape](../hitl.md#pausedetails-shape).
+
+**Files:** [`JsonArgumentRedactor.java`](../../src/main/java/ai/labs/eddi/secrets/sanitize/JsonArgumentRedactor.java), [`HitlToolCallPreview.java`](../../src/main/java/ai/labs/eddi/engine/hitl/HitlToolCallPreview.java).
+
+### Design decisions
+
+- The words that may follow are a closed list. `id` is on it, because in some products a token id or secret id is the credential.
+- The rule only takes masking away where the text filter would not mask either, so the redactor is still never weaker than that filter.

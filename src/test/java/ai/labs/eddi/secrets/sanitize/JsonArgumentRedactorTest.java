@@ -125,6 +125,42 @@ class JsonArgumentRedactorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"tokenAddress", "token_address", "token-symbol", "tokenizer", "passwordless", "secretary", "secretName",
+            "authorizationUrl"})
+    @DisplayName("a name that only contains a credential word is shown, and so is everything below it")
+    void namesAboutSomethingElseAreShown(String name) {
+        for (String value : List.of("\"0xfixture-address-1\"", "1234567890", "{\"unusual name\":[\"Alice Example\"]}")) {
+            String json = "{\"" + name + "\":" + value + "}";
+            assertSame(json, JsonArgumentRedactor.redactArguments(json));
+        }
+        String secret = "{\"" + name + "\":\"AKIAIOSFODNN7EXAMPLE\"}";
+        assertEquals("{\"" + name + "\":\"<REDACTED>\"}", JsonArgumentRedactor.redactArguments(secret), "a value that is a secret by itself");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"max_tokens", "maxTokens", "max-output-tokens", "total_tokens", "promptTokens"})
+    @DisplayName("a number under a token count is shown, any other value there is masked")
+    void tokenCounts(String name) {
+        String count = "{\"" + name + "\":1234567890}";
+        assertSame(count, JsonArgumentRedactor.redactArguments(count));
+        assertEquals("{\"" + name + "\":[\"<REDACTED>\"]}", JsonArgumentRedactor.redactArguments("{\"" + name + "\":[\"fixture-value-1\"]}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"accessToken", "accesstoken", "api_key", "API-KEY", "apiKeys", "clientSecret", "tokens", "password", "Password2",
+            "tokenValue", "secretString", "secret_key", "passwordHash", "secret_id", "access_token_old", "password:", "Authorization"})
+    @DisplayName("a name the credential word ends, or that still means the credential, masks its value")
+    void credentialNamesStayMasked(String name) {
+        for (String value : List.of("\"fixture-value-1\"", "1234567890")) {
+            String redacted = JsonArgumentRedactor.redactArguments("{\"" + name + "\":" + value + "}");
+            assertEquals("{\"" + name + "\":\"<REDACTED>\"}", redacted);
+            assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
+        }
+        assertEquals("{\"" + name + "\":[\"<REDACTED>\",\"<REDACTED>\"]}",
+                JsonArgumentRedactor.redactArguments("{\"" + name + "\":[\"fixture-value-1\",\"fixture-value-2\"]}"));
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "{'authorization':{'type':'bearer','token':'fixture-token-1'}} | {'authorization':{'type':'bearer','token':'<REDACTED>'}}",
             "{'authorization':{'mytenantcredential123':'x'},'amount':1} | {'authorization':'<REDACTED>','amount':1}",

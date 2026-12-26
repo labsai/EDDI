@@ -420,8 +420,8 @@ public class ToolApprovalGateSupport {
             }
 
             // Value by value, so the copy has every argument the call has.
-            String redacted = HitlToolCallPreview.redactedCopyOf(rawArgs);
-            String shown = capUtf8(redacted, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
+            HitlToolCallPreview.RedactedCopy redacted = HitlToolCallPreview.redact(rawArgs);
+            String shown = capUtf8(redacted.text(), PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
             call.setArgumentsRedacted(shown);
             // The approver reads argumentsRedacted, never argumentsRaw. If that copy
             // was cut to the display cap, the approver did not see the whole call —
@@ -431,7 +431,7 @@ public class ToolApprovalGateSupport {
             // resume yields NOT_EXECUTED and amendments are refused. The same holds for
             // arguments that are not one JSON object: the tool may read other keys out of
             // them than the approver did.
-            if (HitlToolCallPreview.redactedCopyIsCut(redacted) || HitlToolCallPreview.notOneJsonObject(rawArgs)) {
+            if (redacted.isCut() || redacted.malformed()) {
                 call.setArgsTruncated(true);
             }
 

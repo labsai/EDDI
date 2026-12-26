@@ -16,8 +16,10 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Redacts a JSON document value by value, so that what a reader is shown has
@@ -71,6 +73,21 @@ public final class JsonArgumentRedactor {
             "expiry", "issuedat", "createdat",
             // what a call about a token does
             "to", "from", "recipient", "amount", "currency", "note", "description", "reason");
+
+    /** The words that make a name a credential's, without separators. */
+    private static final List<String> CREDENTIAL_WORDS = List.of("apikey", "token", "secret", "password", "authorization");
+
+    /** What may follow such a word while the name still means the credential. */
+    private static final List<String> CREDENTIAL_ENDINGS = List.of("value", "key", "hash", "digest", "id", "code", "pin", "hint", "header",
+            "bearer", "jwt", "data", "content", "body", "text", "string", "str", "raw", "plain", "encoded", "encrypted", "base64", "b64",
+            "confirm", "confirmation", "confirmed", "repeat", "again", "verify", "old", "new", "current", "previous", "next", "primary",
+            "secondary", "backup", "default", "prod", "production", "staging", "dev", "test", "live", "sandbox");
+
+    private static final Pattern NOT_ALPHANUMERIC = Pattern.compile("[^A-Za-z0-9]++");
+
+    /** {@code max_tokens}, {@code totalTokens}: a number there is a count. */
+    private static final Pattern TOKEN_COUNT = Pattern.compile(
+            "(?:max|min|total|num|number|count|prompt|completion|input|output|cache|reasoning|thinking|context|used|remaining).*tokens");
 
     private JsonArgumentRedactor() {
     }
@@ -127,7 +144,7 @@ public final class JsonArgumentRedactor {
                 if (!name.equals(SecretRedactionFilter.redact(name))) {
                     return null;
                 }
-                JsonNode child = redactNode(name, field.getValue(), credential || SecretRedactionFilter.isCredentialFieldName(name), changed);
+                JsonNode child = redactNode(name, field.getValue(), credential || holdsCredential(name, field.getValue()), changed);
                 if (child == null) {
                     return null;
                 }
@@ -161,6 +178,46 @@ public final class JsonArgumentRedactor {
         }
         changed[0] = true;
         return TextNode.valueOf(redacted);
+    }
+
+    /**
+     * Whether {@code value} is a credential because of its name: a credential word
+     * ends the name, or only words follow that still mean the credential itself.
+     * {@code tokenAddress} and {@code passwordless} are about something else,
+     * although {@link SecretRedactionFilter#isCredentialFieldName} takes them too.
+     */
+    private static boolean holdsCredential(String name, JsonNode value) {
+        String plain = withoutSeparators(name);
+        return namesCredential(plain) && !(value.isNumber() && TOKEN_COUNT.matcher(plain).matches());
+    }
+
+    private static boolean namesCredential(String plain) {
+        int end = plain.length();
+        while (end > 0) {
+            if (wordBefore(plain, end, CREDENTIAL_WORDS) >= 0) {
+                return true;
+            }
+            int ending = wordBefore(plain, end, CREDENTIAL_ENDINGS);
+            end = ending < 0 && Character.isDigit(plain.charAt(end - 1)) ? end - 1 : ending;
+        }
+        return false;
+    }
+
+    /** Where the word, or its plural, that ends at {@code end} starts; or -1. */
+    private static int wordBefore(String plain, int end, List<String> words) {
+        for (String word : words) {
+            if (plain.startsWith(word, end - word.length())) {
+                return end - word.length();
+            }
+            if (plain.charAt(end - 1) == 's' && plain.startsWith(word, end - 1 - word.length())) {
+                return end - 1 - word.length();
+            }
+        }
+        return -1;
+    }
+
+    private static String withoutSeparators(String name) {
+        return NOT_ALPHANUMERIC.matcher(name).replaceAll("").toLowerCase(Locale.ROOT);
     }
 
     private static boolean namesAreOrdinary(ObjectNode object) {

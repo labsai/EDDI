@@ -103,10 +103,11 @@ public final class SlackHitlEditModal {
             // toolApprovals.allowArgumentAmendments=false: every edit submission carries
             // amendedArguments, which the resume path refuses — no Edit button for it
             boolean amendable = ToolApprovalsConfig.amendmentsAllowed(batch != null ? batch.getEffectiveToolApprovals() : null);
-            if (amendable && calls.size() == 1 && calls.get(0) != null && !HitlToolCallPreview.argsTruncated(calls.get(0))) {
+            HitlToolCallPreview.Shown only = amendable && calls.size() == 1 && calls.get(0) != null ? HitlToolCallPreview.shown(calls.get(0)) : null;
+            if (only != null && !only.truncated()) {
                 // the same pretty-printed text the modal will show, so the button never
                 // appears for a modal that would not open
-                String raw = shownArguments(calls.get(0));
+                String raw = only.text();
                 String shown = pretty(raw);
                 // a masked value would be sent with whatever is changed beside it, so such a
                 // call is edited where the whole of it can be judged
@@ -231,12 +232,15 @@ public final class SlackHitlEditModal {
         String callId = null;
         if (SlackHitlSupport.PAUSE_TYPE_TOOL_CALL.equals(snapshot.getHitlPauseType())) {
             var batch = snapshot.getHitlPendingToolCalls();
-            if (batch == null || batch.getCalls() == null || batch.getCalls().size() != 1
-                    || HitlToolCallPreview.argsTruncated(batch.getCalls().get(0))) {
+            if (batch == null || batch.getCalls() == null || batch.getCalls().size() != 1) {
                 return null;
             }
             var call = batch.getCalls().get(0);
-            initial = pretty(shownArguments(call));
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            if (shown.truncated()) {
+                return null;
+            }
+            initial = pretty(shown.text());
             label = "Arguments of " + (call.getToolName() != null ? call.getToolName() : "the call") + " (JSON)";
             callId = call.getCallId();
         } else {
