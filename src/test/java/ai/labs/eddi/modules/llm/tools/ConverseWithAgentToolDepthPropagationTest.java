@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import static org.mockito.Mockito.reset;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.doAnswer;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -459,5 +461,82 @@ class ConverseWithAgentToolDepthPropagationTest {
         assertTrue(answer.contains("'conv-ours' is not continued from here"), answer);
         assertTrue(answer.contains("conversationId: conv-b"), answer);
         assertFalse(answer.contains("busy"), answer);
+    }
+
+    @Test
+    @DisplayName("skipped behind a private turn that paused for approval: no approval message of that turn, the message goes to a new conversation")
+    void aSkippedTurnBehindAPrivatePauseLeadsToANewConversation() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"), ownConversation("gc-1", null));
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            var paused = new SimpleConversationMemorySnapshot();
+            paused.setConversationState(ConversationState.AWAITING_HUMAN);
+            handler.onSkipped(paused);
+            return null;
+        }).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(answer.contains("'conv-ours' is not continued from here"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), answer);
+        assertFalse(answer.contains("PAUSED_FOR_APPROVAL") || answer.toLowerCase().contains("approval"), answer);
+    }
+
+    @Test
+    @DisplayName("skipped behind a pause the discussion's own turn raised: answered as a pause, as before")
+    void aSkippedTurnBehindTheDiscussionsOwnPauseIsAnsweredAsAPause() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"), ownConversation("gc-1", "gc-1"));
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            var paused = new SimpleConversationMemorySnapshot();
+            paused.setConversationState(ConversationState.AWAITING_HUMAN);
+            handler.onSkipped(paused);
+            return null;
+        }).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertFalse(answer.contains("is not continued from here"), answer);
+        assertTrue(answer.toLowerCase().contains("approval"), answer);
+        verify(conversationService, never()).startConversation(any(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("refused at once because a private turn left the conversation paused or ended: a new conversation, not that turn's state")
+    void aSynchronousRefusalAfterAPrivateTurnLeadsToANewConversation() throws Exception {
+        for (Exception refusal : List.of(new IConversationService.ConversationAwaitingApprovalException("paused"),
+                new IConversationService.ConversationEndedException("ended"))) {
+            reset(conversationService);
+            when(conversationService.startConversation(any(), anyString(), any(), any())).thenReturn(new ConversationResult("conv-b", null));
+            when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"), ownConversation("gc-1", null));
+            doAnswer(invocation -> {
+                if ("conv-ours".equals(invocation.getArgument(2))) {
+                    throw refusal;
+                }
+                IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onComplete(new SimpleConversationMemorySnapshot());
+                return null;
+            }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+            String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+            assertTrue(answer.contains("'conv-ours' is not continued from here"), refusal + ": " + answer);
+            assertTrue(answer.contains("conversationId: conv-b"), refusal + ": " + answer);
+            assertFalse(answer.toLowerCase().contains("approval") || answer.contains("❌"), refusal + ": " + answer);
+        }
+    }
+
+    @Test
+    @DisplayName("refused at once because the discussion's own turn left it paused or ended: answered as before")
+    void aSynchronousRefusalAfterTheDiscussionsOwnTurnIsAnsweredAsBefore() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
+        doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(conversationService).say(any(), anyString(),
+                eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String paused = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
+        assertTrue(paused.toLowerCase().contains("approval"), paused);
+        assertFalse(paused.contains("is not continued from here"), paused);
+        verify(conversationService, never()).startConversation(any(), anyString(), any(), any());
     }
 }

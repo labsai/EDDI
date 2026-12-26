@@ -106,4 +106,26 @@ class TurnCounterTest {
         assertThrows(NullPointerException.class, () -> TurnCounter.onStep(null, "tools:test"));
         assertThrows(NullPointerException.class, () -> TurnCounter.onStep(memory, null));
     }
+
+    @Test
+    void giveBackFreesPlaces() {
+        ConversationMemory memory = new ConversationMemory("conv-1", "agent-1", 1, "user-1");
+        TurnCounter onStep = TurnCounter.onStep(memory, "tools:test");
+        onStep.increment();
+        onStep.increment();
+
+        onStep.giveBack(1);
+        assertEquals(1, onStep.get());
+        assertEquals(1, TurnCounter.onStep(memory, "tools:test").get(), "stored on the step");
+        onStep.giveBack(0);
+        assertEquals(1, onStep.get());
+        onStep.giveBack(5);
+        assertEquals(0, onStep.get());
+
+        TurnCounter local = TurnCounter.local();
+        local.increment();
+        local.giveBack(3);
+        assertEquals(0, local.get());
+        assertEquals(1, local.increment());
+    }
 }

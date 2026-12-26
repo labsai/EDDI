@@ -89,6 +89,16 @@ public final class AttachmentShareBinding {
         return policy.maxDepth();
     }
 
+    /**
+     * Frees {@code count} places of the turn's share allowance again: for files
+     * granted to a conversation that then did not take the message, when the same
+     * call sends them to another one. The grant itself stays (the store has no way
+     * to withdraw a single one) and so does its record on the step.
+     */
+    public void giveBack(int count) {
+        policy.sharesThisTurn().giveBack(count);
+    }
+
     /** The most files one call may share. */
     public int maxFilesPerShare() {
         return policy.maxFilesPerShare();
