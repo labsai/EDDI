@@ -2312,15 +2312,16 @@ Whoever may edit the agent, or a workflow it runs, decides that. So the owner lo
 Until then the knowledge base is not searched, the model is told why, and everything else in the agent works.
 
 - **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
-  versions), whether each is approved, waiting, or changed since the last approval, what changed, and the models and
-  servers it names, and its built-in tools. *Approve* and *Take back* count from the next question on. Deploying an agent that uses your own
-  knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
+  versions), whether each is approved, waiting, or changed since the last approval, what changed, and
+  [where the text can go](#where-the-text-can-go). *Approve* and *Take back* count from the next question on. *Take
+  back* is there for an agent that changed since, too: the approval you gave still counts for the version you gave it
+  for. Deploying an agent that uses your own knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
 - **Over REST:**
 
 | Request | What it does | Who |
 | --- | --- | --- |
 | `GET /ragstore/rags/{id}/approvals` | The agents and the state of each, at most 50. With `?agentId=…&agentVersion=3` that version is among them even when it is neither current nor deployed, if you may open the agent and it uses the knowledge base | The owner, an administrator |
-| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then | The owner only |
+| `PUT /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Approves that version. With `&seen=` and the `seen` of the list, it answers `409` when the agent does something else by then. `seen` is optional: without it, what the agent does at that moment is approved, and the answer lists where the text can go | The owner only |
 | `DELETE /ragstore/rags/{id}/approvals/{agentId}?agentVersion=3` | Takes it back; without `agentVersion`, every approval of the agent | The owner, an administrator |
 
 - **You are not asked again for something that did not change.** An approval holds for every version of the agent whose
@@ -2337,12 +2338,18 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
   or a server address is listed as the model or host it stands for.
 - **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
-  `{vars[context.x]}`, or everything a template is given: `{this}`); one that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
-  (`"baseUrl": "{context.url}"`), in anything but the prompt; one that names a configuration without a version, which then follows every change; one that names a configuration in
+  `{vars.get(context.x)}`, or everything a template is given: `{this}`); the answer quotes the expression. Text that is
+  no template, such as `{color: red}`, is left alone. One that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
+  (`"baseUrl": "{context.url}"`), in anything but the prompt, where only a plain credential reference such as
+  `${vault:model-key}` or `{caller:token}` may stand; one that names a configuration without a version, which then follows every change,
+  also by its id alone, as `documents.large.summary.llm` and `documents.index.rag` allow; one that names a configuration in
   another form than `eddi://<type>/<store>/<kind>/<id>?version=<version>` (more than one version, or a workflow that is
   not written as one); one where more than 10 configurations name one the next, a workflow included, or that has more than 100
-  objects and lists inside one another in one configuration; and one with a part that cannot be read. The length of a reference makes no difference. The answer
-  (`400`) names the configuration and says what to change.
+  objects and lists inside one another in one configuration; one that names more than 2,000 configurations or whose
+  configurations hold more than 20 million characters; one that uses variables of a workspace you are not a member of,
+  because what it does cannot be shown to you then; and one with a part that cannot be read. The length of a reference makes no difference. The answer
+  (`400`) names the configuration and says what to change. An agent that could not be read is looked at again after
+  half a minute at the latest, and at once when you approve it.
 - **Within one question** the values the prompts were rendered with and the current ones both have to be approved
   before anything is searched. A variable or snippet that is changed after that, while the same question is still being
   answered, is noticed at the next question.
@@ -2362,6 +2369,24 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   model's address changed. To avoid that, start a new conversation or delete the old one.
 - Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
   GDPR erasure of its owner, and are in the owner's data export.
+
+###### Where the text can go
+
+`destinations` in the answers above, and the list in the Manager, name every model, server, agent and the built-in tools
+an agent version uses:
+
+- **Every model that can receive what was found or an answer based on it**: the tasks' models, the steps and the judge
+  of an enabled cascade, the model of the rolling summary, of tool-response summaries, of guardrails and of attachments,
+  and of the agent itself the one that writes conversation titles and the one that condenses memories. What is switched
+  off is not listed.
+- **`address` is the host the provider really uses.** Azure OpenAI reads `endpoint`, most others `baseUrl`; without
+  either it is the provider's own host. A model that runs inside EDDI (`jlama`) has none. For Oracle it is not
+  known in advance; its region is listed instead.
+- **`settings`** holds what else decides where a request goes: a region, a project, a preferred upstream provider, and
+  the names (not the values) of custom headers and parameters.
+- **`ignored`** names parameters that look like an address or a model and that this provider does not use, such as
+  `baseUrl` with Azure OpenAI. They do not stand in the way of an approval; removing them avoids a misunderstanding.
+- Characters that a page would not show are written out, as in `\u{202e}`.
 
 ### Ingestion source endpoints
 
