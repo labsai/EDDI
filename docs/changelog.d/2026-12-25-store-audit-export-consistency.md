@@ -65,5 +65,15 @@
   spending changes, or used version 5.
 - PostgreSQL gets the table `tenant_agent_reservations` by itself.
 
+### Before going back to the previous version
+
+- **Wait until no closed agent test run has conversations left to delete.** The previous version does not find those
+  runs, so their temporary conversations would stay. A run that still has some shows `"conversationCleanup": "PENDING"`
+  in `GET /agenttests/runs/{runId}` and in the list of an agent's runs. To check all of them at once, count them in the
+  database: MongoDB `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
+  `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
+  A running server deletes them a few minutes after the run was closed. If the previous version runs already, start a
+  server with this release again later: it finds the runs that are still stored and finishes.
+
 **Docs:** [Security](../security.md), [Audit ledger](../audit-ledger.md), [GDPR](../gdpr-compliance.md),
 [Tenant quotas](../tenant-quotas.md)
