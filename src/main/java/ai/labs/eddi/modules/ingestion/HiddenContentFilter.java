@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Removes HTML content a reader never sees, so it never reaches a model.
@@ -328,7 +329,8 @@ public final class HiddenContentFilter {
     /**
      * Whether a left margin takes the element's text off the screen. Not when a
      * left padding brings it back, the usual way to stretch a background over the
-     * full width, and not when that padding is one only the browser computes.
+     * full width, or the {@code left} of a positioned element does, and not when
+     * one of them is a value only the browser computes.
      */
     private static boolean marginMovesOffScreen(Map<String, String> style) {
         Double margin = pixels(style.get("margin-left"));
@@ -337,7 +339,26 @@ public final class HiddenContentFilter {
         }
         String declared = style.get("padding-left");
         Double padding = declared == null ? Double.valueOf(0) : pixels(declared);
-        return padding != null && margin + padding <= OFF_SCREEN_PX;
+        Double moved = leftOffset(style);
+        return padding != null && moved != null && margin + padding + moved <= OFF_SCREEN_PX;
+    }
+
+    /**
+     * How far {@code left} moves an element, in pixels: 0 for one that is not
+     * positioned or names no side, {@code null} when only the browser can tell - a
+     * percentage, a sticky element, or one placed by another side than the left.
+     */
+    private static Double leftOffset(Map<String, String> style) {
+        String position = style.get("position");
+        if (position == null || "static".equals(position)
+                || Stream.of("left", "right", "inset", "inset-inline", "inset-inline-start", "inset-inline-end").noneMatch(side -> {
+                    String declared = style.get(side);
+                    return declared != null && !"auto".equals(declared);
+                })) {
+            return 0d;
+        }
+        boolean onlyLeft = Stream.of("inset", "inset-inline", "inset-inline-start", "inset-inline-end").noneMatch(style::containsKey);
+        return onlyLeft && !"sticky".equals(position) ? pixels(style.get("left")) : null;
     }
 
     /** Whether one function of a {@code transform} shrinks an axis to nothing. */
@@ -701,7 +722,10 @@ public final class HiddenContentFilter {
             if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
                 continue;
             }
-            Boolean valid = validValue(property, value);
+            // Whether a box value with a variable is valid shows only once the browser put
+            // the variable in, so it neither drops the declaration nor weakens it.
+            boolean substituted = BOX_PROPERTIES.contains(property) && holdsVariable(value);
+            Boolean valid = substituted ? null : validValue(property, value);
             if (Boolean.FALSE.equals(valid)) {
                 // A browser drops an invalid declaration, so an earlier valid one stands
                 // (display:none;display:bogus hides) and it claims no priority:
@@ -716,7 +740,7 @@ public final class HiddenContentFilter {
             // Priority is honoured only for a value this filter can tell is valid; for a
             // value it cannot judge the last declaration wins, as before, which can hide
             // shown text but does not keep text a later valid declaration hides.
-            if (isImportant && valid != null) {
+            if (isImportant && (valid != null || substituted)) {
                 important.add(property);
             }
             // margin and padding set their left side at their own place and with their own
@@ -725,7 +749,7 @@ public final class HiddenContentFilter {
                 String left = property + "-left";
                 if (isImportant || !important.contains(left)) {
                     result.put(left, leftSide(value));
-                    if (isImportant && valid != null) {
+                    if (isImportant && (valid != null || substituted)) {
                         important.add(left);
                     }
                 }
@@ -748,10 +772,24 @@ public final class HiddenContentFilter {
         return result;
     }
 
-    /** The left one of a shorthand's one to four sides. */
+    /** The properties read as the left side of an element's box. */
+    private static final Set<String> BOX_PROPERTIES = Set.of("margin", "margin-left", "padding", "padding-left");
+
+    /**
+     * The left one of a shorthand's one to four sides. The whole value, which is no
+     * length, when it holds a variable: that can stand for several sides or for
+     * none, or make the declaration one the browser drops.
+     */
     private static String leftSide(String value) {
+        if (holdsVariable(value)) {
+            return value;
+        }
         List<String> sides = items(value);
         return sides.get(sides.size() == 4 ? 3 : sides.size() > 1 ? 1 : 0);
+    }
+
+    private static boolean holdsVariable(String value) {
+        return value.contains("var(") || value.contains("env(");
     }
 
     /** The parts of a value between its spaces, a function call being one part. */

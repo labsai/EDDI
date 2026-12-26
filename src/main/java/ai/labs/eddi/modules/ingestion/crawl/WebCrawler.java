@@ -925,35 +925,10 @@ public class WebCrawler {
      * How many bytes of an XML body are parsed: all of them, or those before the
      * tag that goes past {@link #MAX_SITEMAP_TAGS} or
      * {@link #MAX_SITEMAP_ATTRIBUTES}. Counted on the bytes, so nothing is built
-     * before the limit is known; the bytes counted are the same in every encoding
-     * the parser reads.
+     * before the limit is known.
      */
     static int parsedLength(byte[] bytes) {
-        int tags = 0;
-        int attributes = 0;
-        int tagStart = 0;
-        boolean inTag = false;
-        boolean afterSpace = false;
-        for (int i = 0; i < bytes.length; i++) {
-            byte value = bytes[i];
-            if (value == '<') {
-                tagStart = i;
-                inTag = true;
-                afterSpace = false;
-                if (++tags > MAX_SITEMAP_TAGS) {
-                    return tagStart;
-                }
-            } else if (value == '>') {
-                inTag = false;
-            } else if (inTag && value != 0) {
-                boolean space = value == ' ' || value == '\t' || value == '\r' || value == '\n';
-                if (space && !afterSpace && ++attributes > MAX_SITEMAP_ATTRIBUTES) {
-                    return tagStart;
-                }
-                afterSpace = space;
-            }
-        }
-        return bytes.length;
+        return XmlStructure.count(bytes, MAX_SITEMAP_TAGS, MAX_SITEMAP_ATTRIBUTES).length();
     }
 
     /** The document elements of the forms read as sitemaps. */

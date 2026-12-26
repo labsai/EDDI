@@ -275,6 +275,20 @@ class SitemapParsingTest {
         }
 
         @Test
+        @DisplayName("text in a CDATA section, a comment or a quoted value is no attribute: what follows it is read")
+        void attributeCapSkipsText() throws IOException {
+            String words = "a ".repeat(WebCrawler.MAX_SITEMAP_ATTRIBUTES + 1);
+            for (String text : List.of("<description><![CDATA[" + words + "]]></description>", "<!-- " + words + "-->",
+                    "<media title=\"" + words + "\"/>")) {
+                Sitemap feed = parse("<rss><channel><item><link>" + BASE + "/one</link>" + text + "</item><item><link>" + BASE
+                        + "/two</link></item></channel></rss>");
+
+                assertEquals(List.of(BASE + "/one", BASE + "/two"), feed.pageUrls());
+                assertTrue(feed.complete());
+            }
+        }
+
+        @Test
         @DisplayName("something that is not a sitemap yields nothing, not an exception")
         void garbage() throws IOException {
             assertTrue(parse("<html><body><a href=\"" + BASE + "/a\">a</a></body></html>").pageUrls().isEmpty());
