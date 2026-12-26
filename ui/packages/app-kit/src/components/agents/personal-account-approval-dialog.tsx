@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Copy, Loader2, Rocket, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { AccessibleDialog } from "../ui/accessible-dialog";
@@ -13,7 +13,22 @@ import {
   type PersonalAccountRequest,
 } from "../../hooks/use-personal-account-approval";
 import { approvePersonalAccountUse, getPersonalAccountUse } from "../../lib/api/personal-accounts";
-import { getErrorMessage } from "../../lib/api-client";
+import { ApiClientError, getErrorMessage } from "../../lib/api-client";
+import { agentWriteInvalidations } from "../../lib/query-keys";
+
+/**
+ * The version an approval was stored as although the request failed afterwards, or
+ * `null`. Not deployable: repeating the approval for that version finishes it.
+ */
+function storedDespite(error: unknown): { version: number; deployable: boolean } | null {
+  const body =
+    error instanceof ApiClientError
+      ? (error.body as { approved?: boolean; approvedVersion?: number; deployable?: boolean } | undefined)
+      : undefined;
+  return body?.approved === true && typeof body.approvedVersion === "number"
+    ? { version: body.approvedVersion, deployable: body.deployable !== false }
+    : null;
+}
 
 /** The dialog bound to the pending request; what the host renders once a question was asked. */
 export function PersonalAccountApprovalPrompt() {
@@ -31,7 +46,7 @@ interface PersonalAccountApprovalDialogProps {
 /**
  * "This agent acts with people's own accounts and nobody has approved it yet."
  *
- * Shown where a deployment is started. An administrator sees what an approval
+ * Shown where a deployment is started. Whoever may approve sees what an approval
  * vouches for — the connections, the parts nobody with an author role saved,
  * and whether the agent also forwards people's sign-in token — and approves
  * with an explicit click; the approved version is then offered for deployment.
@@ -84,9 +99,12 @@ function PersonalAccountBody({
 }) {
   const { t } = useTranslation();
   const isAdmin = useHasRole("eddi-admin");
+  const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   /** Set once the approval is saved: the version to deploy. */
   const [approvedVersion, setApprovedVersion] = useState<number | null>(null);
+  /** What an approval is asked for: the version in question, or the one it was stored as unfinished. */
+  const [versionToApprove, setVersionToApprove] = useState(request.version);
   const agentLabel = request.agentName || request.agentId;
 
   const use = useQuery({
@@ -95,6 +113,9 @@ function PersonalAccountBody({
     staleTime: 10_000,
     retry: false,
   });
+  // The deployment configures which roles approve, so EDDI's answer decides; the
+  // role stands in while there is none (loading, an error, an older EDDI).
+  const mayApprove = use.data?.mayApprove ?? isAdmin;
 
   /** Only answer the request this body was opened for; a newer one must not inherit the answer. */
   const finish = (decision: PersonalAccountDecision) => {
@@ -106,12 +127,21 @@ function PersonalAccountBody({
     setBusy(true);
     setError(null);
     try {
-      const approval = await approvePersonalAccountUse(request.agentId, request.version);
+      const approval = await approvePersonalAccountUse(request.agentId, versionToApprove);
       setApprovedVersion(approval.approvedVersion);
     } catch (err) {
       setError(getErrorMessage(err));
+      // Stored, and something after it failed: offered for deployment with what is
+      // left to do, or finished by approving once more.
+      const stored = storedDespite(err);
+      if (stored?.deployable) setApprovedVersion(stored.version);
+      else if (stored) setVersionToApprove(stored.version);
     } finally {
       setBusy(false);
+      // Also after a failure: the workflows may have been saved again before it.
+      for (const queryKey of [...agentWriteInvalidations(request.agentId), ["workflows"]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     }
   };
 
@@ -153,6 +183,11 @@ function PersonalAccountBody({
             })}
           </span>
         </p>
+        {error && (
+          <p className="text-xs text-destructive" role="alert" data-testid="personal-account-error">
+            {error}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => finish({ kind: "cancel" })} data-testid="personal-account-later">
             {t("common.cancel", "Cancel")}
@@ -181,7 +216,7 @@ function PersonalAccountBody({
 
       <div className="space-y-2 rounded-lg border border-border px-3 py-2 text-xs" data-testid="personal-account-vouched">
         <p className="font-medium">
-          {isAdmin
+          {mayApprove
             ? t("personalAccounts.vouchTitle", "Approving vouches for everything this agent runs:")
             : t("personalAccounts.whatTitle", "What an administrator will check:")}
         </p>
@@ -231,7 +266,7 @@ function PersonalAccountBody({
         )}
       </div>
 
-      {!isAdmin && (
+      {!mayApprove && (
         <div className="space-y-2 rounded-lg border border-border px-3 py-2" data-testid="personal-account-non-admin">
           <p className="text-xs text-muted-foreground">
             {t(
@@ -269,7 +304,7 @@ function PersonalAccountBody({
         >
           {t("personalAccounts.deployUnapproved", "Deploy without approval")}
         </Button>
-        {isAdmin && (
+        {mayApprove && (
           <Button onClick={handleApprove} disabled={busy || use.isLoading} data-testid="personal-account-approve">
             {busy ? (
               <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
