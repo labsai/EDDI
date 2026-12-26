@@ -683,6 +683,13 @@ public class RestSecretStore implements IRestSecretStore {
         try {
             ISecretProvider.GrantAcceptance outcome = secretProvider.acceptStoredGrant(reference,
                     shown == null ? null : new ISecretProvider.ShownGrant(shown.allowedAgents(), shown.allowedHosts()));
+            if (outcome != ISecretProvider.GrantAcceptance.CHANGED) {
+                // Before anything else can fail, and also when there was nothing left to
+                // confirm: a repeat of a call whose answer was lost finds the grant
+                // verified already, and what was cached before the confirmation must
+                // still go.
+                secretResolver.invalidateAll();
+            }
             SecretMetadata now = withoutChecksum(secretProvider.getStoredMetadata(reference));
             if (outcome == ISecretProvider.GrantAcceptance.CHANGED) {
                 // LinkedHashMap: the host list may be absent, and Map.of refuses nulls.
@@ -696,9 +703,6 @@ public class RestSecretStore implements IRestSecretStore {
                 return Response.status(Response.Status.CONFLICT).entity(conflict).build();
             }
             boolean accepted = outcome == ISecretProvider.GrantAcceptance.ACCEPTED;
-            if (accepted) {
-                secretResolver.invalidateAll();
-            }
             return Response.ok(Map.of("accepted", accepted, "secret", now, "message",
                     accepted
                             ? "The stored grant was confirmed. The secret is handed out again to the agents and hosts listed."

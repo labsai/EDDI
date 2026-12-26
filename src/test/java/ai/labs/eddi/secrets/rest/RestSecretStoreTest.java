@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -790,6 +791,29 @@ class RestSecretStoreTest {
         assertTrue(String.valueOf(body.get("error")).contains("Nothing was confirmed"), String.valueOf(body));
         assertEquals("grantChanged", body.get("conflict"));
         verify(secretResolver, never()).invalidateAll();
+    }
+
+    @Test
+    @DisplayName("cached values are dropped before the grant is read back, and again when a repeat finds it verified already")
+    void acceptStoredGrant_invalidatesBeforeTheFollowUpRead() throws Exception {
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(ISecretProvider.GrantAcceptance.ACCEPTED,
+                ISecretProvider.GrantAcceptance.NOTHING_TO_CONFIRM);
+        // The confirmation is stored; reading the grant back for the answer fails.
+        when(secretProvider.getStoredMetadata(CHANGED_KEY)).thenThrow(new ISecretProvider.SecretProviderException("store unreachable"));
+
+        assertEquals(500, rest.acceptStoredGrant("default", "changed", null).getStatus());
+
+        InOrder first = inOrder(secretProvider, secretResolver);
+        first.verify(secretProvider).acceptStoredGrant(CHANGED_KEY, null);
+        first.verify(secretResolver).invalidateAll();
+        first.verify(secretProvider).getStoredMetadata(CHANGED_KEY);
+
+        // The administrator repeats the call: nothing is left to confirm, and what
+        // was cached before the confirmation still has to go.
+        doReturn(new SecretMetadata("default", "changed", Instant.now(), null, null, "h1:x", "d", List.of("*"), null)).when(secretProvider)
+                .getStoredMetadata(CHANGED_KEY);
+        assertEquals(200, rest.acceptStoredGrant("default", "changed", null).getStatus());
+        verify(secretResolver, times(2)).invalidateAll();
     }
 
     @Test
