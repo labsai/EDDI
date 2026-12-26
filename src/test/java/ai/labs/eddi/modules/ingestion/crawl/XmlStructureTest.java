@@ -16,7 +16,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -50,7 +53,33 @@ class XmlStructureTest {
     }
 
     private static final String[] PIECES = {"<", "</", "<!", "<?", "<x", "</x", "<!DOCTYPE", "<?xml", "<!--", "-->", "--!>", "->", "<![CDATA[", "]]>",
-            ">", ">", "/>", "?>", "\"", "'", "=", "=\"", " ", " ", "\n", "/", "\u00e9", "<\u00e9", "-", "!", "[", "]", "name", "name", "name"};
+            ">", ">", "/>", "?>", "\"", "'", "=", "=\"", " ", " ", "\n", "\f", "\t", "\r", "\u000b", "\u0085", "\u00a0", "/", "\u00e9", "<\u00e9",
+            "-", "!", "[", "]", "name", "name", "name"};
+
+    @Test
+    @DisplayName("every byte the parser separates attributes at is counted as a separator, whatever the charset")
+    void everySeparator() throws IOException {
+        for (String charset : List.of("UTF-8", "ISO-8859-1", "windows-1252")) {
+            for (int value = 0; value < 256; value++) {
+                if (value == '<' || value == '>') {
+                    continue;
+                }
+                for (String xml : List.of("<r a?b?c/>", "<r?a?b/>", "<r a=1?b/>", "<r a ?b/>", "<r a=?1?b/>")) {
+                    byte[] body = xml.getBytes(StandardCharsets.ISO_8859_1);
+                    for (int i = 0; i < body.length; i++) {
+                        body[i] = body[i] == '?' ? (byte) value : body[i];
+                    }
+                    int built = 0;
+                    for (Element element : Jsoup.parse(new ByteArrayInputStream(body), charset, "", Parser.xmlParser()).getAllElements()) {
+                        built += element instanceof Document ? 0 : element.attributes().size();
+                    }
+                    int counted = count(body).attributes();
+                    assertTrue(counted >= built, xml + " with byte " + value + " in " + charset + ": " + counted + " of " + built);
+                }
+            }
+        }
+        assertEquals(3, count("<r\fa\fb\fc/>".getBytes(StandardCharsets.UTF_8)).attributes());
+    }
 
     @Test
     @DisplayName("whatever the body, the parser never builds more than was counted")

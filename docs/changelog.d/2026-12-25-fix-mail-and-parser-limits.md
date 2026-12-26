@@ -23,6 +23,7 @@
   **Stop mail to this address** beside a recipient (or `POST …/email-suppressions` with `logRowId` and `address`) acts on
   exactly that one. If it was decided meanwhile, nothing is stopped and the log refreshes.
   A send-out to an address stopped by hand is refused with that reason and where to lift it.
+  A requester whose address is stopped, or bounced, gets no copy of a send-out; the mail still goes out and the result says so.
 - **Mail written to somebody else gets no extra rights.** When the signed `To`/`Cc` does not name the integration, the
   sender role's additional rights are withheld and the mail log says so. New: `acceptedRecipients` names lists and forwarding
   addresses, and `requireSignedRecipient` (off by default) refuses such mail. A reply to EDDI's mail counts as
@@ -41,7 +42,7 @@
   way out: save it as a baseline JPEG or make it smaller.
 - **Hidden text**: Word text hidden through a style, one-point text in PowerPoint, and more ways to hide HTML
   (named and `hsl()` colours, zero scales, `margin` and `padding` shorthands) are left out. Ordinary visible text is
-  kept, also where only the browser can tell (a CSS variable, a positioned element). Long chains of Word styles are resolved in linear time.
+  kept, also where only the browser can tell (a CSS variable, a positioned or transformed element, right-aligned text). Long chains of Word styles are resolved in linear time.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
   refused as busy while nothing is waiting.
 

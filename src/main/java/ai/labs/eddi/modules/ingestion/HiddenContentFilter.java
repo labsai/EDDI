@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -283,7 +284,15 @@ public final class HiddenContentFilter {
         if (!element.hasAttr("style")) {
             return false;
         }
-        return hidesElement(declarations(element.attr("style")));
+        Map<String, String> style = declarations(element.attr("style"));
+        // Attributes that say what these properties say; a declaration wins over them.
+        if (element.hasAttr("dir")) {
+            style.putIfAbsent("direction", element.attr("dir").toLowerCase(Locale.ROOT));
+        }
+        if (element.hasAttr("align")) {
+            style.putIfAbsent("text-align", element.attr("align").toLowerCase(Locale.ROOT));
+        }
+        return hidesElement(style);
     }
 
     /**
@@ -307,11 +316,7 @@ public final class HiddenContentFilter {
         if (zeroArguments(style.get("clip"), "rect") || scaledToNothing(style.get("transform")) || zeroScale(style.get("scale"))) {
             return true;
         }
-        Double indent = pixels(style.get("text-indent"));
-        if (indent != null && indent <= OFF_SCREEN_PX) {
-            return true;
-        }
-        if (style.get("float") == null && marginMovesOffScreen(style)) {
+        if (startsOffScreen(style)) {
             return true;
         }
         String position = style.get("position");
@@ -327,38 +332,136 @@ public final class HiddenContentFilter {
     }
 
     /**
-     * Whether a left margin takes the element's text off the screen. Not when a
-     * left padding brings it back, the usual way to stretch a background over the
-     * full width, or the {@code left} of a positioned element does, and not when
-     * one of them is a value only the browser computes.
+     * Whether a left margin or an indent takes the element's text off the screen:
+     * only when everything else that places the text is known, and all of it
+     * together leaves it there. A left padding brings it back, the usual way to
+     * stretch a background over the full width, and so may a border, an offset or a
+     * translation. What only the browser can tell keeps the text.
      */
-    private static boolean marginMovesOffScreen(Map<String, String> style) {
-        Double margin = pixels(style.get("margin-left"));
-        if (margin == null || margin > OFF_SCREEN_PX) {
+    private static boolean startsOffScreen(Map<String, String> style) {
+        Double margin = "auto".equals(style.get("margin-left")) ? Double.valueOf(0) : shift(style, "margin-left");
+        Double indent = shift(style, "text-indent");
+        if (margin == null || indent == null || margin > OFF_SCREEN_PX && indent > OFF_SCREEN_PX) {
             return false;
         }
-        String declared = style.get("padding-left");
-        Double padding = declared == null ? Double.valueOf(0) : pixels(declared);
-        Double moved = leftOffset(style);
-        return padding != null && moved != null && margin + padding + moved <= OFF_SCREEN_PX;
+        if (margin <= OFF_SCREEN_PX && style.containsKey("float")) {
+            // Beside other content, where such a margin makes columns.
+            return false;
+        }
+        if (LOGICAL_SIDES.stream().anyMatch(style::containsKey)
+                || PLACING.stream().anyMatch(property -> !PLACES_NOTHING.contains(style.getOrDefault(property, "none")))) {
+            return false;
+        }
+        double start = margin + indent;
+        for (Double part : Arrays.asList(shift(style, "padding-left"), borderWidth(style), offset(style), translation(style))) {
+            if (part == null) {
+                return false;
+            }
+            start += part;
+        }
+        return start <= OFF_SCREEN_PX;
+    }
+
+    /** Set the same sides as {@code margin-left} and {@code padding-left}. */
+    private static final Set<String> LOGICAL_SIDES = Set.of("margin-inline", "margin-inline-start", "margin-inline-end", "padding-inline",
+            "padding-inline-start", "padding-inline-end");
+
+    /** Properties that can move text sideways in a way not computed here. */
+    private static final Set<String> PLACING = Set.of("direction", "text-align", "text-align-last", "justify-content", "writing-mode", "columns",
+            "column-count", "column-width", "translate", "rotate", "scale", "zoom", "offset", "offset-path", "-webkit-transform",
+            "-ms-transform");
+
+    /** The values with which none of them does. */
+    private static final Set<String> PLACES_NOTHING = Set.of("none", "normal", "auto", "initial", "ltr", "left", "start", "justify", "flex-start",
+            "horizontal-tb", "0", "1");
+
+    /** A length in pixels, 0 when not declared, {@code null} when not known. */
+    private static Double shift(Map<String, String> style, String property) {
+        String declared = style.get(property);
+        return declared == null ? Double.valueOf(0) : pixels(declared);
+    }
+
+    /** The widest border declared for the left side, or for all of them. */
+    private static Double borderWidth(Map<String, String> style) {
+        double widest = 0;
+        for (String property : List.of("border", "border-width", "border-left", "border-left-width")) {
+            String declared = style.get(property);
+            if (declared == null) {
+                continue;
+            }
+            for (String item : items(declared)) {
+                Double width = pixels(item);
+                if (width != null) {
+                    widest = Math.max(widest, width);
+                } else if (computed(item, MATH_FUNCTIONS) == null) {
+                    return null;
+                }
+            }
+        }
+        return widest;
     }
 
     /**
-     * How far {@code left} moves an element, in pixels: 0 for one that is not
-     * positioned or names no side, {@code null} when only the browser can tell - a
-     * percentage, a sticky element, or one placed by another side than the left.
+     * How far {@code left} and {@code right} move an element to the right, in
+     * pixels: 0 for one that is not positioned or names neither, {@code null} when
+     * only the browser can tell. Which of the two counts when both are set depends
+     * on the direction of the text around the element, so it is the one that moves
+     * further.
      */
-    private static Double leftOffset(Map<String, String> style) {
-        String position = style.get("position");
-        if (position == null || "static".equals(position)
-                || Stream.of("left", "right", "inset", "inset-inline", "inset-inline-start", "inset-inline-end").noneMatch(side -> {
-                    String declared = style.get(side);
-                    return declared != null && !"auto".equals(declared);
-                })) {
+    private static Double offset(Map<String, String> style) {
+        String position = style.getOrDefault("position", "static");
+        if ("static".equals(position)) {
             return 0d;
         }
-        boolean onlyLeft = Stream.of("inset", "inset-inline", "inset-inline-start", "inset-inline-end").noneMatch(style::containsKey);
-        return onlyLeft && !"sticky".equals(position) ? pixels(style.get("left")) : null;
+        if (Stream.of("inset", "inset-inline", "inset-inline-start", "inset-inline-end").anyMatch(style::containsKey)) {
+            return null;
+        }
+        boolean left = !"auto".equals(style.getOrDefault("left", "auto"));
+        boolean right = !"auto".equals(style.getOrDefault("right", "auto"));
+        if (!left && !right) {
+            return 0d;
+        }
+        boolean relative = "relative".equals(position);
+        if (!relative && !(left && ("absolute".equals(position) || "fixed".equals(position)))) {
+            return null;
+        }
+        Double byLeft = left ? pixels(style.get("left")) : Double.valueOf(Double.NEGATIVE_INFINITY);
+        Double byRight = right ? pixels(style.get("right")) : Double.valueOf(Double.POSITIVE_INFINITY);
+        return byLeft == null || byRight == null ? null : Double.valueOf(Math.max(byLeft, -byRight));
+    }
+
+    /**
+     * How far a {@code transform} moves an element to the right, in pixels;
+     * {@code null} for anything but translations by a length.
+     */
+    private static Double translation(Map<String, String> style) {
+        String transform = style.getOrDefault("transform", "none");
+        if ("none".equals(transform)) {
+            return 0d;
+        }
+        if (transform.indexOf('(') < 0 || !Boolean.TRUE.equals(validValue("transform", transform))) {
+            return null;
+        }
+        double moved = 0;
+        for (int open = transform.indexOf('('); open >= 0; open = transform.indexOf('(', open + 1)) {
+            String name = functionName(transform, open);
+            if (name.equals("translatey") || name.equals("translatez")) {
+                continue;
+            }
+            if (!name.equals("translate") && !name.equals("translatex") && !name.equals("translate3d")) {
+                return null;
+            }
+            Double by = pixels(ARGUMENT_SEPARATOR.split(cssTrim(transform.substring(open + 1, closing(transform, open))), -1)[0]);
+            if (by == null) {
+                return null;
+            }
+            moved += by;
+        }
+        return moved;
+    }
+
+    private static String functionName(String value, int open) {
+        return value.substring(Math.max(value.lastIndexOf(' ', open), value.lastIndexOf(')', open)) + 1, open);
     }
 
     /** Whether one function of a {@code transform} shrinks an axis to nothing. */
@@ -367,8 +470,7 @@ public final class HiddenContentFilter {
             return false;
         }
         for (int open = transform.indexOf('('); open >= 0; open = transform.indexOf('(', open + 1)) {
-            int start = Math.max(transform.lastIndexOf(' ', open), transform.lastIndexOf(')', open)) + 1;
-            String name = transform.substring(start, open);
+            String name = functionName(transform, open);
             String arguments = cssTrim(transform.substring(open + 1, closing(transform, open)));
             boolean scale = switch (name) {
                 case "scale", "scale3d" -> zeroScale(ARGUMENT_SEPARATOR.matcher(arguments).replaceAll(" "));
@@ -772,8 +874,8 @@ public final class HiddenContentFilter {
         return result;
     }
 
-    /** The properties read as the left side of an element's box. */
-    private static final Set<String> BOX_PROPERTIES = Set.of("margin", "margin-left", "padding", "padding-left");
+    /** The properties that say where an element's box is. */
+    private static final Set<String> BOX_PROPERTIES = Set.of("margin", "margin-left", "padding", "padding-left", "position");
 
     /**
      * The left one of a shorthand's one to four sides. The whole value, which is no

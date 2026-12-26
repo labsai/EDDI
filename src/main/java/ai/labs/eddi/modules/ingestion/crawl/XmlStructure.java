@@ -223,8 +223,9 @@ record XmlStructure(int length, int tags, int attributes) {
             return value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z';
         }
 
+        /** All the bytes the parser separates attributes at, besides {@code /}. */
         private static boolean isSpace(byte value) {
-            return value == ' ' || value == '\t' || value == '\r' || value == '\n';
+            return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
         }
     }
 }
