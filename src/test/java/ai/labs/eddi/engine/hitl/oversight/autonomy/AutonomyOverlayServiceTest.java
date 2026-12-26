@@ -5,7 +5,10 @@
 package ai.labs.eddi.engine.hitl.oversight.autonomy;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.hitl.oversight.OversightJson;
 import ai.labs.eddi.engine.hitl.oversight.OversightSettings;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Recommendation;
+import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyState.Suspension;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -21,6 +24,7 @@ import static ai.labs.eddi.engine.hitl.oversight.OversightFixtures.NOW;
 import static ai.labs.eddi.engine.hitl.oversight.OversightFixtures.PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -94,6 +98,26 @@ class AutonomyOverlayServiceTest {
         assertTrue(overlay.suspendedPatterns(AGENT, 2).isEmpty());
         assertTrue(overlay.suspendedPatterns(AGENT, 3).isEmpty());
         verify(store, times(1)).listSuspended(AGENT);
+    }
+
+    @Test
+    @DisplayName("a row written by a node that does not know the version it is permanent from keeps it, unless suspended again since")
+    void permanentVersionSurvivesAnOlderNode() {
+        var revert = new Recommendation("r1", Recommendation.Kind.REVERT, Recommendation.Status.APPLIED, NOW, 1, null, PATTERN, true, Map.of(),
+                List.of(), false, "bob", NOW.plusSeconds(60), 2, null, null, null);
+        AutonomyState written = suspended(CATEGORY, PATTERN).withRecommendation(revert);
+        assertEquals(2, written.suspension().permanentFromVersion());
+
+        var older = new Suspension(true, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, null, null);
+        AutonomyState read = OversightJson.read(OversightJson.write(written).replace("\"permanentFromVersion\":2", "\"permanentFromVersion\":null"),
+                AutonomyState.class);
+        assertEquals(2, read.suspension().permanentFromVersion());
+        assertNull(read.withSuspension(new Suspension(true, PATTERN, NOW.plusSeconds(61), Suspension.Trigger.MANUAL, null, null, "bob", null,
+                null, null, null)).suspension().permanentFromVersion());
+        assertNull(read.withSuspension(older.lifted("bob", NOW, "ok")).suspension().permanentFromVersion());
+        assertNull(suspended(CATEGORY, "other").withRecommendation(revert).suspension().permanentFromVersion());
+        assertNull(suspended(CATEGORY, PATTERN).withRecommendation(revert.withStatus(Recommendation.Status.OPEN)).suspension()
+                .permanentFromVersion());
     }
 
     @Test

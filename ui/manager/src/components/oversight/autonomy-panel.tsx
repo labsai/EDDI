@@ -93,7 +93,7 @@ function CategoryCard({ view }: { view: CategoryView }) {
           ? t("oversight.revertApplied", {
               version,
               defaultValue:
-                "Saved as agent version {{version}}; the approval is permanent from there. Deploy it for new conversations. Running conversations stay protected.",
+                "Saved as agent version {{version}}; from it on, these calls always need approval. Deploy it for new conversations. Running conversations stay protected.",
             })
           : t("oversight.applied", {
               version,
@@ -132,7 +132,7 @@ function CategoryCard({ view }: { view: CategoryView }) {
                 pattern: suspension.pattern,
                 version: suspension.permanentFromVersion,
                 defaultValue:
-                  "The approval for '{{pattern}}' calls is permanent from agent version {{version}}. Conversations still running on an older version stay protected; lift the suspension when none are left.",
+                  "From agent version {{version}}, '{{pattern}}' calls always need approval. Conversations still running on an older version stay protected; lift the suspension when none are left.",
               })
             : t("oversight.suspendedSince", {
                 pattern: suspension.pattern,

@@ -191,7 +191,10 @@ A suspension:
   version. The suspension stays active for conversations on **older** versions, which have no gate of their own, and adds
   nothing from the new version on (`suspension.permanentFromVersion`). Deploy the new version; once no conversation runs
   on an older one, lift the suspension. The category's tier and evaluation follow the newest version again. Suspending the
-  category again covers every version;
+  category again covers every version.
+  When upgrading to the release that introduced this, update all nodes before anybody presses "Make permanent": a node
+  of the older release lifts the suspension at once. After such a press, or after a rollback, check the Oversight page and
+  suspend the category again if older versions are still in use;
 - **never expires**. `POST …/lift {note}` (administrators, or editors with `EDIT`; never approvers) lifts it and writes `autonomy.suspension.lifted`.
 
 Each node caches an agent's suspensions for `eddi.hitl.autonomy.suspension-cache-ttl` (default 15 s) and drops its own

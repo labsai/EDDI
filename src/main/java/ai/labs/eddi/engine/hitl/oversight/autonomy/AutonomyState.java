@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.hitl.oversight.autonomy;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The earned-autonomy state of one (agent, approval category): its current
@@ -28,6 +29,22 @@ import java.util.Map;
  */
 public record AutonomyState(String agentId, String category, Instant evidenceResetAt, Instant lastDemotionAt,
         Recommendation recommendation, Suspension suspension, Integer suppressUntilCount, long version) {
+
+    /**
+     * A node of an earlier release does not know
+     * {@link Suspension#permanentFromVersion} and drops it when it writes this row.
+     * The applied REVERT recommendation beside it, which every release keeps, says
+     * the same, so it is restored from there.
+     */
+    public AutonomyState {
+        if (suspension != null && suspension.active() && suspension.permanentFromVersion() == null && suspension.since() != null
+                && recommendation != null && recommendation.kind() == Recommendation.Kind.REVERT
+                && recommendation.status() == Recommendation.Status.APPLIED && recommendation.resultingAgentVersion() != null
+                && recommendation.appliedAt() != null && suspension.since().isBefore(recommendation.appliedAt())
+                && Objects.equals(suspension.pattern(), recommendation.pattern())) {
+            suspension = suspension.permanentFrom(recommendation.resultingAgentVersion());
+        }
+    }
 
     /** {@code agentId} of the engine's own marker rows (never an agent). */
     public static final String SYSTEM_AGENT_ID = "__system__";
