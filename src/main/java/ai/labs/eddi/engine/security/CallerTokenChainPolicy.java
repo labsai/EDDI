@@ -870,16 +870,16 @@ public class CallerTokenChainPolicy {
     public static final String STEP_CREDENTIALS_WITHHELD = "turn:credentialsWithheld";
 
     /**
-     * Marks the memory's current step when its turn runs withheld. A rerun reuses
-     * the step, so a mark an earlier run left is replaced by what holds for this
-     * one.
+     * Marks the memory's current step when its turn runs withheld. The mark stays
+     * with the step: a rerun reuses it and runs withheld too, an undo takes it
+     * along, and a redo brings it back.
      */
     public static void recordWithheld(IConversationMemory memory, boolean withheld) {
         IWritableConversationStep step = memory == null ? null : memory.getCurrentStep();
-        if (step == null || !withheld && step.getData(STEP_CREDENTIALS_WITHHELD) == null) {
+        if (step == null || !withheld) {
             return;
         }
-        var mark = new Data<Object>(STEP_CREDENTIALS_WITHHELD, withheld);
+        var mark = new Data<Object>(STEP_CREDENTIALS_WITHHELD, true);
         mark.setPublic(false);
         step.storeData(mark);
     }

@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.lifecycle.TaskId;
@@ -485,7 +486,27 @@ class CallerTokenChainPolicyTest {
             assertFalse(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD).isPublic());
 
             CallerTokenChainPolicy.recordWithheld(memory, false);
-            assertFalse(CallerTokenChainPolicy.ranWithheld(memory));
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory), "the mark stays with the step");
+        }
+
+        @Test
+        @DisplayName("undo and redo: the mark belongs to its step, and is stored with an undone one")
+        void markFollowsItsStepThroughUndoAndRedo() {
+            var memory = new ConversationMemory("agent", 1);
+            memory.startNextStep();
+            CallerTokenChainPolicy.recordWithheld(memory, true);
+
+            memory.undoLastStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory), "the step before it ran as usual");
+            var reloaded = (ConversationMemory) ConversationMemoryUtilities.convertConversationMemorySnapshot(
+                    ConversationMemoryUtilities.convertConversationMemory(memory));
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded));
+            reloaded.redoLastStep();
+            assertTrue(CallerTokenChainPolicy.ranWithheld(reloaded), "redo brings it back with its step");
+
+            reloaded.undoLastStep();
+            reloaded.startNextStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded), "a new message starts unmarked");
         }
 
         @Test

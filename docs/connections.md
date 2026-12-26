@@ -846,7 +846,7 @@ of a group nobody vouched for, an agent called by such an agent — uses no link
 account either. That is decided where the turn is started, also when nobody is
 signed in at that moment (a self-continuation, an approval somebody else decided,
 a group discussion somebody else resumed), and it stays with the work: the resume
-of such a turn after an approval, the continuations and check-backs it schedules,
+of such a turn after an approval, a rerun of it (whoever asks), the continuations and check-backs it schedules,
 its replay from the dead letters, and a group discussion it starts or continues
 run without linked accounts too, even if the calling agent has been approved
 since. A turn the person starts afterwards is judged on its own. `SERVICE`

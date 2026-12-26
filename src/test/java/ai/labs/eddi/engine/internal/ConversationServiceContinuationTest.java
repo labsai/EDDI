@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -80,6 +81,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -543,6 +547,8 @@ class ConversationServiceContinuationTest {
         private final List<String> personal = new ArrayList<>();
         private final List<String> service = new ArrayList<>();
         private final List<Boolean> onAnotherThread = new ArrayList<>();
+        private final List<Boolean> callerWithheld = new ArrayList<>();
+        private boolean failing;
         private ExecutorService pool;
 
         @BeforeEach
@@ -565,8 +571,11 @@ class ConversationServiceContinuationTest {
             doCallRealMethod().when(tokens).boundAccessToken(any(), any());
             runOnThePool();
             Thread testThread = Thread.currentThread();
-            doAnswer(inv -> {
+            Answer<Void> pipeline = inv -> {
+                boolean rerun = inv.getMethod().getName().equals("rerun");
                 onAnotherThread.add(Thread.currentThread() != testThread);
+                CallerIdentity caller = new CallerIdentityContext(null, null).current();
+                callerWithheld.add(caller == null ? null : caller.credentialsWithheld());
                 CallerIdentityContext.bindExecutingChain(new ExecutingChain(AGENT_ID, AGENT_VERSION, WORKFLOW, 1));
                 try {
                     personal.add(resolve(resolver, "personal-mail"));
@@ -575,12 +584,19 @@ class ConversationServiceContinuationTest {
                     CallerIdentityContext.bindExecutingChain(null);
                 }
                 IConversationMemory memory = builtOver.getLast();
-                ((ConversationMemory) memory).startNextStep();
+                if (!rerun) {
+                    ((ConversationMemory) memory).startNextStep();
+                }
                 memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(actions)));
-                memory.setConversationState(outcomeState);
+                memory.setConversationState(failing ? ConversationState.ERROR : outcomeState);
                 renderers.getLast().renderOutput(memory);
+                if (failing) {
+                    throw new LifecycleException("the model did not answer");
+                }
                 return null;
-            }).when(conversation).say(anyString(), any());
+            };
+            doAnswer(pipeline).when(conversation).say(anyString(), any());
+            doAnswer(pipeline).when(conversation).rerun(any());
         }
 
         @AfterEach
@@ -638,6 +654,52 @@ class ConversationServiceContinuationTest {
             say(new InputData("again", new HashMap<>()));
             runQueuedTurns(1);
             assertEquals(3, Collections.frequency(personal, "Bearer own-token"));
+        }
+
+        @ParameterizedTest(name = "the first run failed: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("is not used when the person has a withheld turn run again, nor in its continuation, but in their next message and its rerun")
+        void rerunOfAWithheldTurn(boolean firstRunFailed) throws Exception {
+            failing = firstRunFailed;
+            sayFromInside(new ExecutingChain(CALLING_AGENT, 3, CALLING_WORKFLOW, 2));
+            runQueuedTurns(1);
+            failing = false;
+            assertEquals(List.of("NOT_PERMITTED"), personal);
+
+            IConversationMemory ran = builtOver.getLast();
+            assertEquals(true, conversationService.describeTurn(null, ran, CONVERSATION_ID, null, true, null).get("credentialsWithheld"),
+                    "a rerun that ends in the dead letters is replayed that way");
+            assertNull(conversationService.describeTurn(null, ran, CONVERSATION_ID, null, false, null).get("credentialsWithheld"));
+
+            next(new InputData("", new HashMap<>()), true);
+            assertEquals(List.of("NOT_PERMITTED", "NOT_PERMITTED"), personal);
+            assertEquals(Boolean.TRUE, callerWithheld.getLast(), "nor does the person's own sign-in go along");
+            assertEquals(true, onAnotherThread.getLast());
+            assertEquals(true, stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+
+            next(continuationInput(1), false);
+            assertEquals(3, Collections.frequency(personal, "NOT_PERMITTED"));
+            verify(tokens, never()).accessToken(any(), any());
+
+            next(new InputData("my own question", new HashMap<>()), false);
+            next(new InputData("", new HashMap<>()), true);
+            assertEquals(List.of("Bearer own-token", "Bearer own-token"), personal.subList(3, 5));
+            assertEquals(Boolean.FALSE, callerWithheld.getLast());
+            assertNull(stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+        }
+
+        /** The person's next request, over what the last turn stored. */
+        private void next(InputData input, boolean rerun) throws Exception {
+            doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            var callers = new CallerIdentityContext(null, null);
+            callers.bind(new CallerIdentity(null, USER_ID, null, Map.of(), false));
+            try {
+                conversationService.say(CONVERSATION_ID, false, true, List.of(), input, rerun, mock(ConversationResponseHandler.class));
+            } finally {
+                callers.clear();
+            }
+            runQueuedTurns(1);
         }
 
         private void sayFromInside(ExecutingChain calling) throws Exception {
