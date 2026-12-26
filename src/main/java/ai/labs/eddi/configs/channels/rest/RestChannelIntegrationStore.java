@@ -570,18 +570,37 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             + "accepted once Slack confirms the workspace for that token.";
 
     /**
+     * Warning code of a Slack integration without {@code teamId} that somebody
+     * other than an administrator saved: a hint, given without looking at the
+     * token.
+     */
+    public static final String WARNING_SLACK_WORKSPACE_FROM_TOKEN = "slack-workspace-from-token";
+
+    /** The sentence of {@link #WARNING_SLACK_WORKSPACE_FROM_TOKEN}. */
+    static final String SLACK_WORKSPACE_FROM_TOKEN = "Saved. This Slack integration names no workspace (platformConfig.teamId), so the "
+            + "workspace is taken from its bot token: messages are accepted once Slack confirms the workspace for that token. You can "
+            + "enter the workspace id as teamId as well (it starts with T); the bot token has to be valid either way.";
+
+    /**
      * A saved Slack integration that declares no workspace takes the workspace of
      * its users from its bot token. When none is confirmed for that token the
      * integration is stored — it may be completed later, and an import must not
      * fail on it — but it may receive no events, so the answer says so now: the
      * code in the warnings header, the sentence in the body, both the same whatever
      * the reason is.
+     * <p>
+     * Slack is asked only when an administrator saves, as in
+     * {@link #requireUsableWebhookSecret}: the vault is theirs to read. Everybody
+     * else gets the same hint whatever the token is.
      */
     private Response withSlackWorkspaceWarning(ChannelIntegrationConfiguration configuration, Response response) {
         if (response == null || response.getStatus() >= 300 || slackWorkspaceVerifier == null || configuration.getPlatformConfig() == null
                 || !"slack".equalsIgnoreCase(configuration.getChannelType())
                 || blankToNull(configuration.getPlatformConfig().get("teamId")) != null) {
             return response;
+        }
+        if (resourceAccessGuard != null && !resourceAccessGuard.isAdmin()) {
+            return withSlackWarning(response, WARNING_SLACK_WORKSPACE_FROM_TOKEN, SLACK_WORKSPACE_FROM_TOKEN);
         }
         try {
             if (effectiveSlackWorkspace(configuration).outcome() == SlackWorkspaceVerifier.Outcome.VERIFIED) {
@@ -591,9 +610,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             LOG.debugf("Slack workspace lookup failed: %s", sanitize(e.getMessage()));
         }
         LOG.warnf("Slack integration '%s': %s", sanitize(configuration.getName()), SLACK_WORKSPACE_UNCONFIRMED);
-        Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, WARNING_SLACK_WORKSPACE_UNCONFIRMED);
+        return withSlackWarning(response, WARNING_SLACK_WORKSPACE_UNCONFIRMED, SLACK_WORKSPACE_UNCONFIRMED);
+    }
+
+    private static Response withSlackWarning(Response response, String code, String sentence) {
+        Response.ResponseBuilder answered = Response.fromResponse(response).header(WARNINGS_HEADER, code);
         if (!response.hasEntity()) {
-            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(SLACK_WORKSPACE_UNCONFIRMED)));
+            answered.type(MediaType.APPLICATION_JSON_TYPE).entity(Map.of("warnings", List.of(sentence)));
         }
         return answered.build();
     }
@@ -854,8 +877,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // resolved version instead makes such a stale save the update's 409.
             Integer baseVersion = id == null || version == null ? version : restVersionInfo.validateParameters(id, version);
             validateUniqueRoutingKeys(channelConfiguration, id);
-            refuseBorrowedSlackIdentity(channelConfiguration, id);
             ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
+            refuseBorrowedSlackIdentity(channelConfiguration, id, stored);
             refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
@@ -972,7 +995,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         requireMemberOfReferencedSpaces(channelConfiguration);
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
-            refuseBorrowedSlackIdentity(channelConfiguration, null);
+            refuseBorrowedSlackIdentity(channelConfiguration, null, null);
             refuseBorrowedLegacySlackIdentity(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
@@ -1014,7 +1037,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // channelId was cleared above, but a type routed by another key (an
             // application id) would otherwise duplicate straight into a collision.
             validateUniqueRoutingKeys(config, null);
-            refuseBorrowedSlackIdentity(config, null);
+            refuseBorrowedSlackIdentity(config, null, null);
             refuseBorrowedLegacySlackIdentity(config, null);
             validateUniqueName(config, null);
             if (isEmail(config)) {
@@ -2257,11 +2280,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * token or signing secret, that another Slack integration already serves or
      * names, unless the caller may edit that other integration.
      * <p>
-     * The workspace compared is the effective one on both sides
-     * ({@link #effectiveSlackWorkspace}): the declared {@code teamId}, else the
-     * workspace of the bot token. So an integration that declares nothing is
-     * covered like one that does, whichever side it is on. When Slack cannot be
-     * asked and the answer is needed, the save is refused for now (503).
+     * The workspace compared is the {@code teamId} the saved integration declares,
+     * with the effective one of the other ({@link #effectiveSlackWorkspace}): its
+     * declared {@code teamId}, else the workspace of its bot token. Saved without a
+     * {@code teamId}, the integration is not looked up at Slack, since the answer
+     * would say something about a secret the caller may not read: the save asks for
+     * the {@code teamId} instead. Not when it leaves the stored workspace settings
+     * as they are, so an ordinary edit stays possible. A declared {@code teamId}
+     * the token does not belong to is refused with every event. When Slack cannot
+     * be asked about the other integration, the save is refused for now (503).
      * <p>
      * These three settings identify the Slack app and its workspace, so sharing
      * them takes edit access on both sides. A team that runs several channel
@@ -2269,9 +2296,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * administrator never is. The message names neither the other integration nor
      * the value: no enumeration oracle.
      *
+     * @param stored
+     *            the version the save replaces, {@code null} for a new integration
      * @see #refuseBorrowedLegacySlackIdentity the same rule for legacy connectors
      */
-    private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId) {
+    private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId, ChannelIntegrationConfiguration stored) {
         if (resourceAccessGuard == null || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
             return;
         }
@@ -2283,9 +2312,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // another integration's can be borrowed.
             return;
         }
-        // Asked of Slack at most once, and only when an integration the caller may
-        // not edit has to be compared with.
-        SlackWorkspaceVerifier.Workspace[] mine = new SlackWorkspaceVerifier.Workspace[1];
+        boolean workspaceIsNew = slackWorkspaceIsNew(config, stored);
         forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
             if (existing.getPlatformConfig() == null || !"slack".equalsIgnoreCase(existing.getChannelType())
                     || resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
@@ -2294,20 +2321,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             boolean sameToken = !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
             boolean sameSigning = !Collections.disjoint(signingReferences,
                     vaultReferences(existing.getPlatformConfig().get("signingSecret")));
-            boolean sameTeam = false;
-            if (!sameToken && !sameSigning) {
-                if (mine[0] == null) {
-                    mine[0] = effectiveSlackWorkspace(config);
-                }
-                requireSlackAnswered(mine[0]);
-                // An integration with no workspace of its own (no usable token) is named
-                // in none, so there is nothing of the other's to share.
-                if (mine[0].team() != null) {
-                    SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(existing);
-                    requireSlackAnswered(theirs);
-                    sameTeam = mine[0].team().equals(theirs.team());
-                }
-            }
+            boolean sameTeam = !sameToken && !sameSigning && servesTheWorkspaceOf(existing, config, workspaceIsNew);
             if (sameTeam || sameToken || sameSigning) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
                 throw new BadRequestException("Another Slack integration you may not edit already serves this Slack workspace (its "
@@ -2319,28 +2333,58 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Whether the integration being saved serves the workspace a legacy connector's
-     * users are named in — the workspace of that connector's bot token.
+     * Whether the integration being saved declares the workspace the users of
+     * {@code other} are named in.
      *
-     * @param mine
-     *            the saved integration's own workspace, asked of Slack once
+     * @param workspaceIsNew
+     *            whether the save sets the integration's workspace; one that
+     *            declares none and leaves it as stored is not asked for it again
+     * @throws BadRequestException
+     *             if the declared {@code teamId} is needed and missing
      */
-    private boolean servesTheWorkspaceOf(Map<String, String> legacyConnector, ChannelIntegrationConfiguration config,
-                                         SlackWorkspaceVerifier.Workspace[] mine) {
-        if (mine[0] == null) {
-            mine[0] = effectiveSlackWorkspace(config);
-        }
-        requireSlackAnswered(mine[0]);
-        if (mine[0].team() == null || legacyConnector == null) {
+    private boolean servesTheWorkspaceOf(ChannelIntegrationConfiguration other, ChannelIntegrationConfiguration config,
+                                         boolean workspaceIsNew) {
+        if (blankToNull(other.getPlatformConfig().get("teamId")) == null && blankToNull(other.getPlatformConfig().get("botToken")) == null) {
             return false;
         }
+        String declared = blankToNull(config.getPlatformConfig().get("teamId"));
+        if (declared == null) {
+            // Without a token there is no workspace that could be the other's.
+            if (!workspaceIsNew || blankToNull(config.getPlatformConfig().get("botToken")) == null) {
+                return false;
+            }
+            channelTypes.recordRejected("slack", "workspace_not_declared");
+            throw new BadRequestException(SLACK_TEAM_ID_NEEDED);
+        }
+        SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(other);
+        requireSlackAnswered(theirs);
+        return declared.equals(theirs.team());
+    }
+
+    static final String SLACK_TEAM_ID_NEEDED = "Please enter the Slack workspace id as platformConfig.teamId. It is needed here because "
+            + "there are other Slack integrations or connectors that you may not edit, and this one must not serve the same workspace. The "
+            + "id starts with T: open Slack in a browser, it is the part of the address after app.slack.com/client/. To copy an "
+            + "integration, enter it in the original first.";
+
+    /**
+     * Whether a save sets the workspace of a Slack integration: the integration is
+     * new, was another channel type until now, or its {@code teamId} or
+     * {@code botToken} changes.
+     */
+    private static boolean slackWorkspaceIsNew(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        return stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
+                        blankToNull(stored.getPlatformConfig().get("botToken")));
+    }
+
+    /** A legacy connector as an integration that declares no workspace. */
+    private static ChannelIntegrationConfiguration asIntegration(Map<String, String> legacyConnector) {
         var connector = new ChannelIntegrationConfiguration();
         Map<String, String> token = new HashMap<>();
         token.put("botToken", legacyConnector.get("botToken"));
         connector.setPlatformConfig(token);
-        SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(connector);
-        requireSlackAnswered(theirs);
-        return mine[0].team().equals(theirs.team());
+        return connector;
     }
 
     /**
@@ -2457,14 +2501,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // integration that serves that workspace names the same people. Judged when
         // the integration is new, was another channel type until now, or its workspace
         // settings changed, like a reference.
-        boolean workspaceIsNew = stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
-                || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
-                || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
-                        blankToNull(stored.getPlatformConfig().get("botToken")));
+        boolean workspaceIsNew = slackWorkspaceIsNew(config, stored);
         if (tokenReferences.isEmpty() && signingReferences.isEmpty() && !workspaceIsNew) {
             return;
         }
-        SlackWorkspaceVerifier.Workspace[] mine = new SlackWorkspaceVerifier.Workspace[1];
         Set<String> agentIds;
         try {
             agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
@@ -2473,7 +2513,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     (agentId, connector) -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT)
                             && (!Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
                                     || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret")))
-                                    || (workspaceIsNew && servesTheWorkspaceOf(connector, config, mine))));
+                                    || (workspaceIsNew && servesTheWorkspaceOf(asIntegration(connector), config, true))));
         } catch (IllegalStateException e) {
             LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
             throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "

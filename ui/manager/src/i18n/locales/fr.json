@@ -4215,6 +4215,7 @@
     "version": "Version",
     "duplicated": "Canal dupliqué",
     "warning": {
+      "slackWorkspaceFromToken": "Enregistré. L'espace de travail est déduit du jeton de bot : les messages arriveront dès que Slack l'aura confirmé. Vous pouvez aussi saisir l'identifiant de l'espace de travail (il commence par T) ; dans tous les cas, le jeton de bot doit être valide.",
       "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : Slack n'a confirmé aucun espace de travail pour son jeton de bot. Corrigez le jeton de bot, puis enregistrez de nouveau. L'identifiant de l'espace de travail (il commence par T) peut aussi être saisi, mais il ne remplace pas un jeton valide."
     }
   },

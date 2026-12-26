@@ -585,11 +585,19 @@ integration that is already stored with the reference and whose `teamId` and
 `botToken` did not change. Every spelling of a reference counts as
 the same one (`${vault:x}`, `${eddivault:x}`, `${vault:default/x}`). A team running several
 channel integrations of one Slack app edits all of them and is not affected; an
-administrator never is. The workspace compared is the effective one on both
-sides — the declared `teamId`, else the workspace of the bot token — so an
-integration that declares nothing is covered like one that does. If Slack cannot
-be asked while that comparison is needed, the save answers 503 and nothing is
-stored; retry.
+administrator never is. What is compared is the `teamId` you declare with the
+workspace the other integration serves: its own `teamId`, else the workspace of
+its bot token. If Slack cannot be asked about the other integration's token, the
+save answers 503 and nothing is stored; retry.
+
+**When `teamId` has to be entered.** If there is a Slack integration or legacy
+connector you may not edit, a new integration needs a `teamId`: without one the
+save answers 400 and says so. So does a save that changes the `botToken` or
+removes the `teamId`, and a copy (enter the `teamId` in the original first). An
+edit that leaves both as they are is saved as before. To find the id, open Slack
+in a browser: it is the part of the address after `app.slack.com/client/` that
+starts with `T`. An administrator can save without it. A `teamId` the bot token
+does not belong to is stored, but every event is rejected (previous paragraph).
 
 **An integration without `teamId`.** Its users are named with the workspace Slack
 reports for its bot token (`auth.test`, cached like the check above), in owned
@@ -597,11 +605,20 @@ channels and DMs alike, and for a legacy `channels` connector too. It therefore
 needs a **valid bot token**: while Slack does not confirm a workspace for the
 token, every event of that integration is rejected with HTTP 403 and a WARN that
 says to set a valid `platformConfig.botToken`. A save of such an integration
-still succeeds, so it can be completed later, but the answer says that the
-workspace could not be determined: `X-Eddi-Warnings: slack-workspace-unconfirmed`
-and a sentence in the body's `warnings`. It is the same whether the secret is
-missing or not readable, Slack refused the token, or Slack did not answer; an
-administrator can check the secret in the vault. Declaring `teamId` remains
+still succeeds, so it can be completed later (unless the `teamId` is needed for a
+comparison, see above). The answer has a code in `X-Eddi-Warnings` and a sentence
+in the body's `warnings`:
+
+- *An administrator saves:* EDDI asks Slack about the token. When the workspace
+  could not be determined the code is `slack-workspace-unconfirmed`. It is the
+  same whether the secret is missing or not readable, Slack refused the token, or
+  Slack did not answer; the administrator can check the secret in the vault.
+- *Anybody else saves:* the code is always `slack-workspace-from-token`, a hint
+  that the workspace comes from the bot token and that messages arrive once Slack
+  confirms it. The token is not looked at, so the hint says nothing about it. If
+  no messages arrive, ask an administrator to check the token.
+
+Declaring `teamId` remains
 possible and changes nothing about the ids.
 
 **Upgrading from 6.7.** Up to 6.7 an integration without `teamId` named its users

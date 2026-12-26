@@ -4183,6 +4183,7 @@
     "version": "版本",
     "duplicated": "已复制频道",
     "warning": {
+      "slackWorkspaceFromToken": "已保存。工作区取自机器人令牌：Slack 确认后即可接收消息。您也可以输入工作区 ID（以 T 开头）；无论如何，机器人令牌都必须有效。",
       "slackWorkspaceUnconfirmed": "已保存，但此 Slack 集成尚不能接收消息：Slack 未确认其机器人令牌所属的工作区。请更正机器人令牌，然后重新保存。也可以输入工作区 ID（以 T 开头），但它不能代替有效的令牌。"
     }
   },
