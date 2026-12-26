@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
@@ -80,12 +81,18 @@ class ApiCallExecutorCallerPinTest {
         memory = mock(IConversationMemory.class);
         when(memory.getCurrentStep()).thenReturn(mock(IWritableConversationStep.class));
 
-        when(httpClient.newRequest(any(URI.class), any())).thenAnswer(inv -> recordingRequest(inv.getArgument(0)));
+        when(httpClient.newRequest(any(URI.class), any())).thenAnswer(inv -> {
+            lastRequest = recordingRequest(inv.getArgument(0));
+            return lastRequest;
+        });
 
         executor = new ApiCallExecutor(httpClient, jsonSerialization, mock(IRuntime.class), prePostUtils, globalVariableResolver,
                 secretResolver, callerIdentityResolver, mock(CallerIdentityContext.class), new RequestRedactor(callerIdentityResolver), null,
                 false, 30_000L, 2_000_000);
     }
+
+    /** The request the executor built last: what would go out. */
+    private IRequest lastRequest;
 
     /** A request whose toMap() reports what was set on it, as the real one does. */
     private static IRequest recordingRequest(URI uri) {
@@ -197,8 +204,14 @@ class ApiCallExecutorCallerPinTest {
         ResolvedRequest plain = resolveAs("user", call("static", "a"));
         ResolvedRequest configured = resolveAs("user", callWithHeader("x-eddi-started-turns-callerless", "anything"));
 
-        assertFalse(configured.headers().keySet().stream().anyMatch(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER::equalsIgnoreCase),
-                String.valueOf(configured.headers()));
+        // On the outgoing request itself, not on the preview the header is removed
+        // from.
+        @SuppressWarnings("unchecked")
+        Map<String, Object> outgoing = (Map<String, Object>) lastRequest.toMap().get(IRequest.KEY_HEADERS);
+        assertFalse(outgoing.keySet().stream().anyMatch(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER::equalsIgnoreCase),
+                String.valueOf(outgoing));
+        assertTrue(outgoing.containsKey("X-Static"), "the other configured headers go out: " + outgoing);
+
         assertEquals(plain.fingerprint(), configured.fingerprint(), "the request that goes out is the same one");
         // Any other header a configuration changes still changes the pin.
         assertNotEquals(plain.fingerprint(), resolveAs("user", callWithHeader("X-Other", "anything")).fingerprint());
