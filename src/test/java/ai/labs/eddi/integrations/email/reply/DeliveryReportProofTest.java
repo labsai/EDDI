@@ -50,8 +50,12 @@ class DeliveryReportProofTest {
     }
 
     private static boolean believed(String from, boolean authenticated, Map<String, String> extra, String failed) {
+        return believed(from, authenticated ? from.substring(from.indexOf('@') + 1) : null, extra, failed);
+    }
+
+    private static boolean believed(String from, String signer, Map<String, String> extra, String failed) {
         var authentication = new MailAuthentication(
-                authenticated ? MailAuthentication.Verdict.ALIGNED_PASS : MailAuthentication.Verdict.FAIL, "x.example");
+                signer != null ? MailAuthentication.Verdict.ALIGNED_PASS : MailAuthentication.Verdict.FAIL, signer);
         var report = new InboundMail("<r@x.example>", false, null, null, from == null ? null : new MailAddress(from, null), null, null, null, "s",
                 null, "", null, false, false, null, null, null, authentication, null, 0);
         return DeliveryReportProof.of(report, settings(extra)).test(failed);
@@ -70,10 +74,35 @@ class DeliveryReportProofTest {
                 believed(from, true, Map.of("trustedBounceDomains", "contoso.onmicrosoft.com", "smtpHost", "smtp.sendgrid.net"), failed));
     }
 
+    @ParameterizedTest(name = "{0} about {1}: {2}")
+    @DisplayName("a report is believed from a name above or below the address's domain, not from one beside it")
+    @CsvSource({"postmaster@other.provider.example, a@supplier.provider.example, false",
+            "postmaster@supplier.provider.example, a@supplier.provider.example, true",
+            "mailer-daemon@mx1.supplier.com, a@supplier.com, true", "postmaster@supplier.com, a@sales.supplier.com, true",
+            "postmaster@notsupplier.com, a@supplier.com, false", "postmaster@desk.provider.example, a@supplier.com, true",
+            "postmaster@out.desk.provider.example, a@supplier.com, true", "postmaster@other.provider.example, a@supplier.com, false",
+            "mailer-daemon@out7.relay.example, a@supplier.com, true"})
+    void besideEachOther(String from, String failed, boolean expected) {
+        assertEquals(expected,
+                believed(from, true, Map.of("trustedBounceDomains", "desk.provider.example", "smtpHost", "smtp.relay.example"), failed));
+    }
+
+    @ParameterizedTest(name = "{0} signed by {1} about {2}: {3}")
+    @DisplayName("the domain that signed is held to the same rule as the one in the From")
+    @CsvSource({"postmaster@supplier.provider.example, other.provider.example, a@supplier.provider.example, false",
+            "postmaster@supplier.provider.example, provider.example, a@supplier.provider.example, true",
+            "postmaster@supplier.onmicrosoft.com, other.onmicrosoft.com, a@supplier.onmicrosoft.com, false",
+            "mailer-daemon@supplier.com, mail.supplier.com, a@supplier.com, true",
+            "mailer-daemon@sendgrid.net, u1.sendgrid.net, a@supplier.com, false", "mailer-daemon@sendgrid.net, sendgrid.net, a@supplier.com, true"})
+    void signer(String from, String signer, String failed, boolean expected) {
+        assertEquals(expected, believed(from, signer, Map.of("smtpHost", "smtp.sendgrid.net"), failed));
+    }
+
     @ParameterizedTest(name = "{0}: {1}")
     @DisplayName("where anybody can open a mailbox, only the provider's own names are its mail system")
     @CsvSource({"microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@outlook.com, false",
             "microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@hotmail.co.uk, false",
+            "microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@t-online.de, false", "microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@qq.com, false",
             "postmaster@outlook.com, true", "mailer-daemon@outlook.com, true", "postmaster@hotmail.co.uk, true"})
     void mailboxServices(String from, boolean expected) {
         assertEquals(expected, believed(from, true, Map.of(), "someone@" + from.substring(from.indexOf('@') + 1)));
@@ -93,7 +122,7 @@ class DeliveryReportProofTest {
     @DisplayName("without an aligned pass, or without a sender, nothing is believed")
     void unauthenticated() {
         assertFalse(believed("mailer-daemon@supplier.com", false, Map.of()));
-        assertFalse(believed(null, true, Map.of()));
+        assertFalse(believed(null, "x.example", Map.of(), FAILED));
     }
 
     @Test
