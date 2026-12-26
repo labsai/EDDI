@@ -16,6 +16,9 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 
+import java.util.Locale;
+import java.util.Set;
+
 /**
  * Redacts a JSON document value by value, so that what a reader is shown has
  * the same keys, in the same order, and arrays of the same length as the
@@ -26,6 +29,12 @@ import com.fasterxml.jackson.databind.node.TextNode;
  * reviewer who decides about a tool call must see every argument the call has.
  * Here each string is redacted on its own, so whatever a value contains can
  * only ever change how that value is shown.
+ * <p>
+ * One exception: below a credential-named field a name can be the secret itself
+ * ({@code {"authorization":{"<key>":"…"}}}). An object there is shown field by
+ * field when every name in it is an {@linkplain #ORDINARY_NAMES ordinary one},
+ * and as one masked value otherwise, so an unknown name is never shown and the
+ * reader still sees that something is concealed.
  */
 public final class JsonArgumentRedactor {
 
@@ -42,14 +51,35 @@ public final class JsonArgumentRedactor {
             .enable(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN)
             .build();
 
+    /**
+     * The names that may be shown below a credential-named field, lower-case and
+     * without {@code _} and {@code -}. A closed list: whether an unknown name is a
+     * word or a secret cannot be told from the name.
+     */
+    private static final Set<String> ORDINARY_NAMES = Set.of(
+            // what kind of credential
+            "type", "kind", "scheme", "method", "mode", "format", "granttype", "audience", "issuer", "subject", "realm", "scope", "scopes",
+            "provider", "bearer", "basic", "oauth", "oauth2", "header", "headers", "prefix", "in",
+            // whose
+            "name", "username", "user", "userid", "login", "account", "email", "domain", "host", "url", "id", "keyid", "clientid",
+            // the credential, whose value is masked
+            "key", "value", "apikey", "token", "tokens", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "bearertoken", "secret",
+            "secrets", "clientsecret", "password", "passwords", "passphrase", "credential", "credentials", "authorization", "certificate",
+            "old", "new", "current", "previous", "oldpassword", "newpassword", "currentpassword", "confirm", "pin", "otp", "code", "hint",
+            // its settings
+            "enabled", "active", "on", "required", "length", "count", "limit", "min", "max", "ttl", "expires", "expiresin", "expiresat",
+            "expiry", "issuedat", "createdat",
+            // what a call about a token does
+            "to", "from", "recipient", "amount", "currency", "note", "description", "reason");
+
     private JsonArgumentRedactor() {
     }
 
     /**
      * The arguments of a tool call as a reader may see them, or {@code null} when
-     * {@code json} is not exactly one JSON object — or holds a secret as a key,
-     * which cannot be masked without changing the keys. Returned as it is when
-     * there is nothing to mask.
+     * {@code json} is not exactly one JSON object — or holds a recognisable secret
+     * as a key, which cannot be masked without changing the keys. Returned as it is
+     * when there is nothing to mask.
      */
     public static String redactArguments(String json) {
         return redactDocument(json, false);
@@ -87,6 +117,10 @@ public final class JsonArgumentRedactor {
     /** The redacted copy of {@code node}; null when one of its keys is a secret. */
     private static JsonNode redactNode(String key, JsonNode node, boolean credential, boolean[] changed) {
         if (node instanceof ObjectNode object) {
+            if (credential && !namesAreOrdinary(object)) {
+                changed[0] = true;
+                return TextNode.valueOf(SecretRedactionFilter.REDACTED);
+            }
             ObjectNode copy = STRICT.createObjectNode();
             for (var field : object.properties()) {
                 String name = field.getKey();
@@ -127,6 +161,15 @@ public final class JsonArgumentRedactor {
         }
         changed[0] = true;
         return TextNode.valueOf(redacted);
+    }
+
+    private static boolean namesAreOrdinary(ObjectNode object) {
+        for (var field : object.properties()) {
+            if (!ORDINARY_NAMES.contains(field.getKey().replace("_", "").replace("-", "").toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

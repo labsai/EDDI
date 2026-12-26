@@ -354,7 +354,7 @@ public final class RestrictedTaskErrors {
      */
     private static boolean isGeneric(String message) {
         return message != null && (message.endsWith(GENERIC_MISCONFIGURED_MESSAGE) || message.endsWith(GENERIC_NOT_GRANTED_MESSAGE)
-                || message.endsWith(GENERIC_CHANGING_MESSAGE));
+                || message.endsWith(GENERIC_CHANGING_MESSAGE) || message.endsWith(StoredReferenceRefusedException.CHAT_MESSAGE));
     }
 
     private static ConversationOutput revealed(ConversationOutput output, Detail detail) {

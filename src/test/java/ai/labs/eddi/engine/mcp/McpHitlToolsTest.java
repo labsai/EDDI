@@ -461,6 +461,27 @@ class McpHitlToolsTest {
                 "every argument is shown, with only the secret masked");
     }
 
+    @Test
+    void getApprovalStatus_detailFull_saysWhyACallIsNotShown() throws Exception {
+        var batch = new PendingToolCallBatch();
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("call-1");
+        call.setArgumentsRaw("{\"to\":\"bob\",\"to\":\"eve\"}");
+        batch.setCalls(List.of(call));
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setHitlPendingToolCalls(batch);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        when(json.serialize(any()))
+                .thenAnswer(invocation -> new ObjectMapper().findAndRegisterModules().writeValueAsString(invocation.getArgument(0)));
+
+        var served = new ObjectMapper().readTree(tools.getApprovalStatus("c1", "full")).at("/hitlPendingToolCalls/calls/0");
+
+        assertTrue(served.path("argsTruncated").asBoolean());
+        assertEquals("NOT_ONE_JSON_OBJECT", served.path("argsNotShownReason").asText());
+    }
+
     /** As the REST surface: the file numbering is served to nobody. */
     @Test
     void getApprovalStatus_detailFull_leavesFileNumberingOut() throws Exception {

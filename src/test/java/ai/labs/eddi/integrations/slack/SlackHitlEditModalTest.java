@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.hitl.HitlToolCallPreview;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
@@ -199,6 +200,26 @@ class SlackHitlEditModalTest {
                     () -> SlackRedactedArgumentsMerge.merge(raw, shown, "{\"token\":{\"a\":1},\"body\":\"hi\"}"));
             assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
                     () -> SlackRedactedArgumentsMerge.merge(raw, shown, "{\"token\":[\"x\"],\"body\":\"hi\"}"));
+        }
+
+        @Test
+        @DisplayName("an object masked as one value is kept when unchanged and cannot be replaced")
+        void anObjectMaskedAsAWhole() throws Exception {
+            String raw = "{\"authorization\":{\"mytenantcredential123\":\"x\"},\"to\":\"bob\"}";
+            String shown = HitlToolCallPreview.redactedCopyOf(raw);
+            assertEquals("{\"authorization\":\"<REDACTED>\",\"to\":\"bob\"}", shown);
+
+            assertEquals(raw, SlackRedactedArgumentsMerge.merge(raw, shown, shown));
+            for (String submitted : List.of("{\"authorization\":{\"a\":1},\"to\":\"bob\"}", "{\"authorization\":[],\"to\":\"bob\"}",
+                    "{\"authorization\":\"x\",\"to\":\"bob\"}")) {
+                var e = assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                        () -> SlackRedactedArgumentsMerge.merge(raw, shown, submitted));
+                assertTrue(e.getMessage().startsWith("$.authorization "), e.getMessage());
+            }
+            assertThrows(SlackRedactedArgumentsMerge.MergeException.class,
+                    () -> SlackRedactedArgumentsMerge.merge(raw, shown, shown.replace("bob", "eve")));
+            assertFalse(
+                    SlackHitlEditModal.forCard("TOOL_CALL", toolSnapshot(call("c1", raw, shown)).getHitlPendingToolCalls(), null, Map.of()).edit());
         }
 
         @Test

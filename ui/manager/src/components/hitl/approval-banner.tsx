@@ -1081,7 +1081,10 @@ function ToolCallRow({
               </span>
             )}
             {call.argsTruncated && (
-              <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
+              <span
+                className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                data-testid={`tool-args-badge-${call.callId}`}
+              >
                 {call.argsNotShownReason === "NOT_ONE_JSON_OBJECT"
                   ? t("hitl.argsNotReliable", "not shown reliably")
                   : t("hitl.argsTruncated", "arguments truncated")}

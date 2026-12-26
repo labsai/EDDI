@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -121,5 +122,22 @@ class JsonArgumentRedactorTest {
         assertEquals("a=1&b=2", JsonArgumentRedactor.redactBody("a=1&b=2"));
         assertEquals("api-key: <REDACTED>", JsonArgumentRedactor.redactBody("api-key: fixturefixturefixturefixture"));
         assertNull(JsonArgumentRedactor.redactBody(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{'authorization':{'type':'bearer','token':'fixture-token-1'}} | {'authorization':{'type':'bearer','token':'<REDACTED>'}}",
+            "{'authorization':{'mytenantcredential123':'x'},'amount':1} | {'authorization':'<REDACTED>','amount':1}",
+            "{'authorization':{'type':'bearer','headers':{'mytenantcredential123':1}}} | {'authorization':{'type':'bearer','headers':'<REDACTED>'}}",
+            "{'tokens':[{'to':'eve','amount':5},{'mytenantcredential123':1}],'n':2} | {'tokens':[{'to':'eve','amount':5},'<REDACTED>'],'n':2}",
+            "{'api_key':{'sk-ant-api03-fixturefixturefixturefixture':1},'to':'eve'} | {'api_key':'<REDACTED>','to':'eve'}",
+            "{'authorization':{}} | {'authorization':{}}"})
+    @DisplayName("below a credential name an object with ordinary names is shown, any other one is masked as one value")
+    void namesBelowACredential(String json, String shown) {
+        String redacted = JsonArgumentRedactor.redactArguments(json.replace('\'', '"'));
+
+        assertEquals(shown.replace('\'', '"'), redacted);
+        assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
+        assertEquals(redacted, JsonArgumentRedactor.redactBody(json.replace('\'', '"')));
     }
 }

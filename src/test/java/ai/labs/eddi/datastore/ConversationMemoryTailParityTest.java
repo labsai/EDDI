@@ -39,6 +39,7 @@ import org.bson.codecs.configuration.CodecRegistries;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -225,6 +226,8 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         var served = approver.getHitlPendingToolCalls().getCalls().getFirst();
         assertNull(served.getArgumentsRaw(), "the raw arguments are never served");
         assertEquals(odd.notShownReason != null, served.isArgsTruncated());
+        assertEquals(odd.notShownReason, served.getArgsNotShownReason());
+        assertEquals(odd.notShownReason, HitlToolCallPreview.notShownReason(served));
         assertTrue(served.getArgumentsRedacted().contains(odd.shown), served.getArgumentsRedacted());
         assertFalse(json.writeValueAsString(approver).contains(OddArguments.SECRET), "a secret in the arguments is never served");
 
@@ -233,6 +236,12 @@ class ConversationMemoryTailParityTest extends MongoTestBase {
         assertNull(simple.getArgumentsRaw());
         assertNull(simple.getArgumentsRedacted());
         assertEquals(odd.notShownReason != null, simple.isArgsTruncated());
+    }
+
+    @Test
+    @DisplayName("the reason a call is not shown is derived on every read, never stored")
+    void theReasonIsNotStored() throws Exception {
+        assertFalse(json.writeValueAsString(OddArguments.A_NAME_GIVEN_TWICE.pause()).contains("argsNotShownReason"));
     }
 
     @ParameterizedTest(name = "{0}")

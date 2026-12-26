@@ -1300,10 +1300,11 @@ public class ConversationMemoryUtilities {
             if (call == null) {
                 continue;
             }
-            // Both judged from the raw arguments, so before those are removed.
-            boolean notShownInFull = HitlToolCallPreview.argsTruncated(call);
+            // All judged from the raw arguments, so before those are removed.
+            String notShownReason = HitlToolCallPreview.notShownReason(call);
             call.setArgumentsRedacted(HitlToolCallPreview.shownArguments(call));
-            call.setArgsTruncated(notShownInFull);
+            call.setArgsTruncated(notShownReason != null);
+            call.setArgsNotShownReason(notShownReason);
             call.setArgumentsRaw(null);
             var preview = call.getRequestPreview();
             if (preview != null) {

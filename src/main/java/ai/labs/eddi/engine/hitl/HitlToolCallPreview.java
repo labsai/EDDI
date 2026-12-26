@@ -115,6 +115,9 @@ public final class HitlToolCallPreview {
             return null;
         }
         String raw = call.getArgumentsRaw();
+        if (raw == null && call.getArgsNotShownReason() != null) {
+            return call.getArgsNotShownReason(); // a copy served to an approver
+        }
         boolean whole = raw != null && raw.getBytes(StandardCharsets.UTF_8).length < PendingToolCallBatch.ARGS_RAW_MAX_BYTES - 4;
         return whole && notOneJsonObject(raw) && !redactedCopyIsCut(redactedCopyOf(raw)) ? NOT_ONE_JSON_OBJECT : TOO_LARGE;
     }

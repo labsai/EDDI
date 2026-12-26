@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.model;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,13 @@ public class PendingToolCallBatch {
         private String source; // builtin|http|mcp|a2a|dynamic|memory|recall|unknown
         private String argumentsRaw; // capped; needed for execution + fallback rebuild
         private boolean argsTruncated; // true => call may NOT be executed on resume (auto-error result)
+        /**
+         * Why {@link #argsTruncated} is true, on an approver's read only: judged from
+         * the raw arguments before those are taken off the served copy. Never set on a
+         * stored call.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String argsNotShownReason;
         private String argumentsRedacted; // SecretRedactionFilter'd, capped — the ONLY field approver surfaces read
         private String gateReason; // the matched pattern, e.g. "mcp:*"
         private String matchedRule; // toolApprovals.rules[].match that tuned this call, or null
@@ -184,6 +192,14 @@ public class PendingToolCallBatch {
 
         public void setArgsTruncated(boolean argsTruncated) {
             this.argsTruncated = argsTruncated;
+        }
+
+        public String getArgsNotShownReason() {
+            return argsNotShownReason;
+        }
+
+        public void setArgsNotShownReason(String argsNotShownReason) {
+            this.argsNotShownReason = argsNotShownReason;
         }
 
         public String getArgumentsRedacted() {

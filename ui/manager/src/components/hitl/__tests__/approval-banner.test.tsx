@@ -405,7 +405,7 @@ describe("ApprovalBanner", () => {
         <ApprovalBanner surface="regular" pauseDetails={details} onDecide={vi.fn()} />,
       );
       expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
-      expect(screen.getByText("arguments truncated")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-args-badge-c1")).toHaveTextContent("arguments truncated");
       expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/too large to show in full/);
     });
 
@@ -418,7 +418,7 @@ describe("ApprovalBanner", () => {
       renderWithProviders(
         <ApprovalBanner surface="regular" pauseDetails={details} onDecide={vi.fn()} />,
       );
-      expect(screen.getByText("not shown reliably")).toBeInTheDocument();
+      expect(screen.getByTestId("tool-args-badge-c1")).toHaveTextContent("not shown reliably");
       expect(screen.getByTestId("tool-args-not-shown-c1")).toHaveTextContent(/not one clean JSON object/);
       expect(screen.queryByTestId("tool-amend-toggle-c1")).not.toBeInTheDocument();
     });
