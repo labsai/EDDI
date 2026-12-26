@@ -206,6 +206,16 @@ public class ImageSegmenterTest {
 
         assertEquals(160 * 160 * 8, JpegCoefficients.bytes(new byte[]{(byte) 0xFF, (byte) 0xD8}, 160, 160),
                 "headers that cannot be followed count as the most");
+        assertEquals(192 * 192 * 8, JpegCoefficients.bytes(new byte[]{(byte) 0xFF, (byte) 0xD8}, 161, 162),
+                "padded to whole units, as the decoder pads them");
+
+        // Four components of 65,000 by 258 pixels: under the limit without the padding,
+        // over it with it. Its first scan lies past the part that was read.
+        byte[] truncated = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xC2, 0, 20, 8, 1, 2, (byte) 0xFD, (byte) 0xE8, 4, 1, 0x11, 0, 2, 0x11, 0,
+                3,
+                0x11, 0, 4, 0x11, 0, (byte) 0xFF, (byte) 0xE1, (byte) 0xFF, (byte) 0xF0};
+        assertTrue(65_000L * 258 * 8 < JpegCoefficients.MAX_BYTES);
+        assertTrue(JpegCoefficients.bytes(truncated, 65_000, 258) > JpegCoefficients.MAX_BYTES);
     }
 
     @Test

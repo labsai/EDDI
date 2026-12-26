@@ -7,10 +7,10 @@ package ai.labs.eddi.modules.ingestion.extract;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * What a Word document's paragraph and character styles say about whether text
@@ -122,32 +122,45 @@ final class WordStyles {
         return style != null && Boolean.TRUE.equals(style.vanish);
     }
 
-    /** The style with what it inherits filled in; null for an unknown one. */
+    /**
+     * The style with what it inherits filled in; null for an unknown one. Every
+     * style on the way is resolved with it, so a chain is walked once however many
+     * of its styles are used.
+     */
     private Style resolve(String id) {
         if (id == null || !styles.containsKey(id)) {
             return null;
         }
-        Style known = resolved.get(id);
-        if (known != null) {
-            return known;
-        }
-        Style result = new Style();
-        Set<String> seen = new HashSet<>();
+        List<String> chain = new ArrayList<>();
+        Map<String, Integer> places = new HashMap<>();
         String at = id;
-        while (at != null && seen.add(at)) {
-            Style style = styles.get(at);
-            if (style == null) {
-                break;
-            }
-            if (result.vanish == null) {
-                result.vanish = style.vanish;
-            }
-            if (result.size == null) {
-                result.size = style.size;
-            }
-            at = style.basedOn;
+        while (at != null && styles.containsKey(at) && !resolved.containsKey(at) && !places.containsKey(at)) {
+            places.put(at, chain.size());
+            chain.add(at);
+            at = styles.get(at).basedOn;
         }
-        resolved.put(id, result);
+        Style inherited = at == null ? null : resolved.get(at);
+        Integer loop = at == null ? null : places.get(at);
+        if (loop != null) {
+            // The chain runs into itself: each style of the loop inherits from all the
+            // others, starting with the one it names. One round gives the first of them
+            // what the last one inherits.
+            for (int i = chain.size() - 1; i >= loop; i--) {
+                inherited = merged(styles.get(chain.get(i)), inherited);
+            }
+        }
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            inherited = merged(styles.get(chain.get(i)), inherited);
+            resolved.put(chain.get(i), inherited);
+        }
+        return resolved.get(id);
+    }
+
+    /** What {@code own} states, and {@code inherited} where it states nothing. */
+    private static Style merged(Style own, Style inherited) {
+        Style result = new Style();
+        result.vanish = own.vanish != null || inherited == null ? own.vanish : inherited.vanish;
+        result.size = own.size != null || inherited == null ? own.size : inherited.size;
         return result;
     }
 }

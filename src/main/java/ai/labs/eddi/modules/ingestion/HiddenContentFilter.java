@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -330,24 +331,13 @@ public final class HiddenContentFilter {
      * full width, and not when that padding is one only the browser computes.
      */
     private static boolean marginMovesOffScreen(Map<String, String> style) {
-        Double margin = pixels(leftOf(style, "margin"));
+        Double margin = pixels(style.get("margin-left"));
         if (margin == null || margin > OFF_SCREEN_PX) {
             return false;
         }
-        String declared = leftOf(style, "padding");
+        String declared = style.get("padding-left");
         Double padding = declared == null ? Double.valueOf(0) : pixels(declared);
         return padding != null && margin + padding <= OFF_SCREEN_PX;
-    }
-
-    /** The left side of {@code margin} or {@code padding}, longhand first. */
-    private static String leftOf(Map<String, String> style, String property) {
-        String longhand = style.get(property + "-left");
-        String shorthand = style.get(property);
-        if (longhand != null || shorthand == null || shorthand.indexOf('(') >= 0) {
-            return longhand != null ? longhand : shorthand;
-        }
-        String[] sides = shorthand.split(" ");
-        return sides[sides.length == 4 ? 3 : sides.length > 1 ? 1 : 0];
     }
 
     /** Whether one function of a {@code transform} shrinks an axis to nothing. */
@@ -372,23 +362,25 @@ public final class HiddenContentFilter {
     }
 
     /**
-     * Whether a list of scale factors has a zero for the width or the height.
+     * Whether a list of scale factors has a zero for the width or the height. A
+     * factor only the browser computes does not undo a zero beside it; one that is
+     * no factor makes the whole list say nothing.
      */
     private static boolean zeroScale(String factors) {
         if (factors == null) {
             return false;
         }
-        String[] items = factors.split(" ");
-        for (int i = 0; i < items.length; i++) {
-            Double factor = items[i].equals("none") ? null : number(items[i]);
-            if (factor == null) {
+        boolean zero = false;
+        List<String> items = items(factors);
+        for (int i = 0; i < items.size(); i++) {
+            String item = items.get(i);
+            Double factor = item.equals("none") ? null : number(item);
+            if (factor == null && computed(item, MATH_FUNCTIONS) != null) {
                 return false;
             }
-            if (factor == 0 && i < 2) {
-                return true;
-            }
+            zero |= factor != null && factor == 0 && i < 2;
         }
-        return false;
+        return zero;
     }
 
     // ------------------------------------------------------------ text level
@@ -679,12 +671,13 @@ public final class HiddenContentFilter {
      * This is not a CSS parser. It reads the syntax that decides which declaration
      * of a hiding property a browser uses - comments, strings, escapes, blocks, the
      * priority flag and the value grammar of the properties the checks read - and
-     * nothing else: no shorthand expansion, no computed values, no property it does
-     * not check. Whatever a browser accepts hides the text from the person, so each
-     * spelling it accepts and this misses lets hidden text through to the model.
-     * Trimming and case are ASCII, as in CSS: {@code strip()} would take an em
-     * space off {@code block} and {@code toLowerCase} would turn the Kelvin sign
-     * into {@code k}, and both spellings are ones a browser drops.
+     * nothing else: no shorthand but {@code background}, {@code margin} and
+     * {@code padding}, no computed values, no property it does not check. Whatever
+     * a browser accepts hides the text from the person, so each spelling it accepts
+     * and this misses lets hidden text through to the model. Trimming and case are
+     * ASCII, as in CSS: {@code strip()} would take an em space off {@code block}
+     * and {@code toLowerCase} would turn the Kelvin sign into {@code k}, and both
+     * spellings are ones a browser drops.
      */
     static Map<String, String> declarations(String style) {
         Map<String, String> result = new LinkedHashMap<>();
@@ -726,7 +719,18 @@ public final class HiddenContentFilter {
             if (isImportant && valid != null) {
                 important.add(property);
             }
-            // The one shorthand read here. A background that names a colour sets
+            // margin and padding set their left side at their own place and with their own
+            // priority: "margin-left:-9999px;margin:0" moves nothing.
+            if (property.equals("margin") || property.equals("padding")) {
+                String left = property + "-left";
+                if (isImportant || !important.contains(left)) {
+                    result.put(left, leftSide(value));
+                    if (isImportant && valid != null) {
+                        important.add(left);
+                    }
+                }
+            }
+            // A background that names a colour sets
             // background-color too, at its own place and with its own priority:
             // "background-color:#000;background:#fff" is white, and a later normal
             // background-color does not undo an important background. Without a colour
@@ -742,6 +746,32 @@ public final class HiddenContentFilter {
             result.put(property, value);
         }
         return result;
+    }
+
+    /** The left one of a shorthand's one to four sides. */
+    private static String leftSide(String value) {
+        List<String> sides = items(value);
+        return sides.get(sides.size() == 4 ? 3 : sides.size() > 1 ? 1 : 0);
+    }
+
+    /** The parts of a value between its spaces, a function call being one part. */
+    private static List<String> items(String value) {
+        List<String> items = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (c == ' ' && depth <= 0) {
+                items.add(value.substring(start, i));
+                start = i + 1;
+            }
+        }
+        items.add(value.substring(start));
+        return items;
     }
 
     /**
@@ -954,6 +984,11 @@ public final class HiddenContentFilter {
             // A negative size is one a browser drops; an indent or an offset may be.
             case "height", "max-height", "width", "max-width" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, false);
             case "text-indent", "left", "top", "right", "bottom" -> SIZE_KEYWORDS.contains(value) ? Boolean.TRUE : validLength(value, true);
+            case "margin" -> validSides(value, true);
+            case "margin-left" -> validSide(value, true);
+            case "padding" -> validSides(value, false);
+            case "padding-left" -> validSide(value, false);
+            case "scale" -> value.equals("none") ? Boolean.TRUE : validScale(value);
             case "color", "background-color" -> validColour(value);
             case "background" -> validBackground(value);
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
@@ -1124,6 +1159,46 @@ public final class HiddenContentFilter {
             return negativeAllowed || length.amount() >= 0;
         }
         return computed(value, MATH_FUNCTIONS);
+    }
+
+    /** One margin or padding; only a margin may be {@code auto} or negative. */
+    private static Boolean validSide(String value, boolean margin) {
+        return margin && value.equals("auto") ? Boolean.TRUE : validLength(value, margin);
+    }
+
+    /** One to four of them. */
+    private static Boolean validSides(String value, boolean margin) {
+        List<String> sides = items(value);
+        return sides.size() > 4 ? Boolean.FALSE : allValid(sides, side -> validSide(side, margin));
+    }
+
+    /**
+     * One to three numbers or percentages. {@code scale:0 1px} is one a browser
+     * drops.
+     */
+    private static Boolean validScale(String value) {
+        List<String> factors = items(value);
+        return factors.size() > 3
+                ? Boolean.FALSE
+                : allValid(factors, factor -> OPACITY_VALUE.matcher(factor).matches() ? Boolean.TRUE : computed(factor, MATH_FUNCTIONS));
+    }
+
+    /**
+     * {@code FALSE} when one of the parts is, otherwise {@code null} when one of
+     * them cannot be told.
+     */
+    private static Boolean allValid(List<String> items, Function<String, Boolean> valid) {
+        Boolean result = Boolean.TRUE;
+        for (String item : items) {
+            Boolean itemValid = valid.apply(item);
+            if (Boolean.FALSE.equals(itemValid)) {
+                return Boolean.FALSE;
+            }
+            if (itemValid == null) {
+                result = null;
+            }
+        }
+        return result;
     }
 
     /** {@code rect()} with four lengths or {@code auto}. */

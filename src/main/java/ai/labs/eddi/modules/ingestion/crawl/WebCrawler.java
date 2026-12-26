@@ -1097,14 +1097,32 @@ public class WebCrawler {
         Set<String> found = new LinkedHashSet<>();
         // Line by line, and no further than the URLs that are taken: a list of all
         // lines of a large file takes far more memory than the file.
-        try (var lines = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(bytes), charset))) {
+        try (var characters = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(bytes), charset))) {
+            StringBuilder line = new StringBuilder();
             boolean first = true;
-            for (String line = lines.readLine(); line != null && found.size() < MAX_SITEMAP_URLS; line = lines.readLine()) {
-                addIfHttp(first && !line.isEmpty() && line.charAt(0) == BYTE_ORDER_MARK ? line.substring(1) : line, found);
+            int c;
+            do {
+                c = characters.read();
+                if (c >= 0 && !endsLine(c)) {
+                    if (!first || c != BYTE_ORDER_MARK) {
+                        line.append((char) c);
+                    }
+                } else {
+                    addIfHttp(line.toString(), found);
+                    line.setLength(0);
+                }
                 first = false;
-            }
+            } while (c >= 0 && found.size() < MAX_SITEMAP_URLS);
         }
         return List.copyOf(found);
+    }
+
+    /**
+     * The characters the regular expression {@code \R} takes as a line's end. The
+     * two of a CRLF count one by one, which only adds an empty line.
+     */
+    private static boolean endsLine(int c) {
+        return c >= '\n' && c <= '\r' || c == 0x85 || c == 0x2028 || c == 0x2029;
     }
 
     private static String resolve(String base, String reference) {

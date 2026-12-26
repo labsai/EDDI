@@ -20,6 +20,9 @@ public final class JpegCoefficients {
     /** The most such memory one decode may take. */
     public static final long MAX_BYTES = 128L * 1024 * 1024;
 
+    /** The largest unit whole blocks are kept in: four 8-pixel blocks a side. */
+    private static final int MAX_UNIT = 32;
+
     /** Two bytes for each of a block's 64 coefficients. */
     private static final int BYTES_PER_COEFFICIENT = 2;
 
@@ -29,7 +32,8 @@ public final class JpegCoefficients {
     /**
      * The coefficient bytes decoding this JPEG takes; 0 for one decoded row by row.
      * Headers that cannot be followed count as the most a JPEG of the given size
-     * may take.
+     * may take: four components at full resolution, padded to whole units as the
+     * decoder pads them.
      *
      * @param jpeg
      *            the file, or its beginning up to the first scan
@@ -39,7 +43,7 @@ public final class JpegCoefficients {
      *            the height the decoder reports
      */
     public static long bytes(byte[] jpeg, int width, int height) {
-        long most = (long) width * height * 4 * BYTES_PER_COEFFICIENT;
+        long most = ceilDiv(width, MAX_UNIT) * MAX_UNIT * ceilDiv(height, MAX_UNIT) * MAX_UNIT * 4 * BYTES_PER_COEFFICIENT;
         int at = jpeg.length > 0 && jpeg[0] == 0x0A ? 1 : 0;
         if (jpeg.length < at + 2 || unsigned(jpeg, at) != 0xFF || unsigned(jpeg, at + 1) != 0xD8) {
             return most;
@@ -110,7 +114,7 @@ public final class JpegCoefficients {
     }
 
     private static long ceilDiv(int value, int divisor) {
-        return (value + divisor - 1) / divisor;
+        return ((long) value + divisor - 1) / divisor;
     }
 
     private static int word(byte[] bytes, int at) {

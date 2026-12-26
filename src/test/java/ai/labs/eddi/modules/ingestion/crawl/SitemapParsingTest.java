@@ -369,6 +369,16 @@ class SitemapParsingTest {
         }
 
         @Test
+        @DisplayName("every character that ends a line ends one here")
+        void textSitemapLineEnds() throws IOException {
+            for (String end : List.of("\n", "\r", "\r\n", "\u000B", "\f", "\u0085", "\u2028", "\u2029")) {
+                Sitemap sitemap = parse("# generated" + end + BASE + "/a" + end + BASE + "/b");
+
+                assertEquals(List.of(BASE + "/a", BASE + "/b"), sitemap.pageUrls(), "U+%04X".formatted((int) end.charAt(0)));
+            }
+        }
+
+        @Test
         @DisplayName("a text sitemap is read up to MAX_SITEMAP_URLS and then does not count as complete")
         void textUrlCap() throws IOException {
             var lines = new StringBuilder();
