@@ -37,6 +37,15 @@ public interface PaidCallGate {
      */
     PaidCall begin(double expectedUsd);
 
+    /**
+     * Whether the running conversation is held to a cost ceiling — what
+     * {@code REFUSE_WHEN_BUDGETED} asks before it lets a call without a known price
+     * run.
+     */
+    default boolean ceilingApplies() {
+        return false;
+    }
+
     /** One admitted (or refused) paid call. */
     interface PaidCall extends AutoCloseable {
 

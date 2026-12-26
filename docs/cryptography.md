@@ -107,7 +107,7 @@ EDDI runs on JDK 25. Which TLS key-exchange groups it offers depends on the JDK 
 | the same | `outlook.office365.com:993` | `secp384r1` under the strict profile: this server offers no hybrid group |
 | The HTTP server, when EDDI terminates TLS itself (`quarkus.http.ssl*`), probed with `openssl s_client` (OpenSSL 3.5.5) against the 6.7.1 image, which has the same JDK | — | `X25519MLKEM768` by default. With the strict profile: `X25519MLKEM768` or `SecP384r1MLKEM1024`, and a client offering only X25519 is refused |
 
-**Database, NATS and Vert.x clients**, captured the same way on 2026-12-22 with the driver versions EDDI ships (MongoDB driver 5.14.0, pgjdbc 42.7.15, jnats 2.27.0, Vert.x 5.2.3). Every one of them offers the JDK's list unchanged, `X25519MLKEM768` first, and follows `jdk.tls.namedGroups`. What is negotiated depends on the server:
+**Database, NATS and Vert.x clients**, captured the same way on 2026-12-22 with the driver versions EDDI had then (MongoDB driver 5.14.0, pgjdbc 42.7.15, jnats 2.27.0, Vert.x 5.2.3). Every one of them offers the JDK's list unchanged, `X25519MLKEM768` first, and follows `jdk.tls.namedGroups`. What is negotiated depends on the server:
 
 | Client in EDDI | Server | Default groups | Strict profile |
 |---|---|---|---|

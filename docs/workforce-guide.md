@@ -187,8 +187,11 @@ cannot be edited: send it again instead.
 
 Tables, code (with its language named, and a copy button), formulas written between `$$` signs,
 and diagrams: a code block marked `mermaid` is drawn as a diagram. Every reply has a **Copy**
-button. A picture an agent's designer configured is shown; a link to a picture in the agent's own
-words stays a link, so a reply cannot make your browser fetch anything you did not click.
+button. A picture an agent's designer configured is shown, and may load from another website. What
+the agent writes itself loads nothing until you click: a picture in its words is a link, and a
+diagram that may ask for content from another website (also one whose text only mentions `url(…)`)
+is shown as its source. A discussion you export as
+Markdown follows the same rule: pictures become links, and HTML is kept as plain text.
 
 ### When the agent asks for something specific, or you type a secret
 
@@ -303,6 +306,12 @@ discussion styles work.
 A team's preset **templates** (research pod, decision board, …) are for the people who build teams:
 creating a team from one needs the editor role. As a user, you start from the teams offered to you,
 which your organisation built, often from those templates.
+
+Templates you save yourself and the teams you pin are kept in this browser, for you only; signing out
+does not remove them. If this browser still holds some from before they were kept per person, a line
+beside the templates (or on your home page) says how many and asks whether they are yours. **Add to
+mine** puts them with your own, **Remove them** deletes them, and until you answer they stay unused.
+Where EDDI runs without sign-in there is nobody to ask: they are added to the saved ones by themselves.
 
 ---
 

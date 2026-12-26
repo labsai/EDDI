@@ -317,7 +317,7 @@ class ToolLoopResumer {
             entry.put("note", SecretRedactionFilter.redact(callNote));
         }
         if (c.getArgumentsRaw() != null) {
-            entry.put("arguments", SecretRedactionFilter.redact(c.getArgumentsRaw()));
+            entry.put("arguments", HitlToolCallPreview.redactedCopyOf(c.getArgumentsRaw()));
         }
         return entry;
     }
@@ -588,7 +588,10 @@ class ToolLoopResumer {
             // judged again from its raw arguments (HitlToolCallPreview#argsTruncated).
             if (HitlToolCallPreview.argsTruncated(c)) {
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
-                        "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the size an approver can be shown in full\"}"));
+                        HitlToolCallPreview.NOT_ONE_JSON_OBJECT.equals(HitlToolCallPreview.notShownReason(c))
+                                ? "{\"status\":\"NOT_EXECUTED\",\"reason\":\"the arguments were not exactly one JSON object, so an approver could "
+                                        + "not be shown them reliably; call the tool again with its arguments as one JSON object\"}"
+                                : "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the size an approver can be shown in full\"}"));
                 trace.add(Map.of("type", "hitl_not_executed", "tool", c.getToolName(), "callId", c.getCallId()));
                 emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_NOT_EXECUTED);
                 continue;

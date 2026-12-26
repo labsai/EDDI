@@ -131,7 +131,7 @@ class AutonomyServiceBranchesTest {
     }
 
     private static Suspension suspension(boolean active) {
-        return new Suspension(active, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x");
+        return new Suspension(active, PATTERN, NOW, Suspension.Trigger.MANUAL, null, null, "bob", null, null, "x", null);
     }
 
     private AutonomyState openPromotion() {
@@ -713,7 +713,7 @@ class AutonomyServiceBranchesTest {
         }
 
         @Test
-        @DisplayName("a revert lifts the suspension, keeps the evidence reset, and is recorded as a revert")
+        @DisplayName("a revert keeps older versions suspended, keeps the evidence reset, and is recorded as a revert")
         void revertApplied() throws Exception {
             AutonomyState suspended = service.suspendManually(AGENT, CATEGORY, "looked wrong", "bob");
             when(configLookup.currentVersion(AGENT)).thenReturn(3, 4);
@@ -721,10 +721,62 @@ class AutonomyServiceBranchesTest {
             AutonomyState applied = service.apply(AGENT, CATEGORY, suspended.recommendation().id(), 3, "carol");
 
             assertEquals(Recommendation.Status.APPLIED, applied.recommendation().status());
-            assertFalse(applied.suspended());
-            assertEquals("made permanent in agent version 4", applied.suspension().liftNote());
+            assertTrue(applied.suspended(), "conversations on version 3 have no gate of their own");
+            assertEquals(4, applied.suspension().permanentFromVersion());
+            assertTrue(applied.suspension().covers(3));
+            assertFalse(applied.suspension().covers(4));
+            assertEquals("GATED", AutonomyService.tierOf(applied), "the newest version carries its own gate");
             assertEquals(NOW, applied.evidenceResetAt(), "the reset from the suspension stays; apply does not set a new one");
             verify(ledger).write(eq(OversightLedger.REVERT), isNull(), eq(AGENT), eq(4), eq("carol"), anyMap());
+        }
+
+        @Test
+        @DisplayName("suspending again after a revert covers every version again")
+        void suspendedAgainAfterRevert() throws Exception {
+            AutonomyState suspended = service.suspendManually(AGENT, CATEGORY, "looked wrong", "bob");
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 4);
+            service.apply(AGENT, CATEGORY, suspended.recommendation().id(), 3, "carol");
+
+            AutonomyState again = service.suspendManually(AGENT, CATEGORY, "wrong again", "bob");
+
+            assertNull(again.suspension().permanentFromVersion());
+            assertTrue(again.suspension().covers(4));
+        }
+
+        @Test
+        @DisplayName("a suspension covers every version although an earlier one is made permanent while it is written")
+        void suspendedWhileAnEarlierOneIsMadePermanent() {
+            for (boolean agentReadable : new boolean[]{true, false}) {
+                String category = agentReadable ? "tool:a" : "tool:b";
+                var applied = new AutonomyState.Recommendation("r1", AutonomyState.Recommendation.Kind.REVERT, Recommendation.Status.APPLIED, NOW, 3,
+                        null, PATTERN, true, Map.of(), List.of(), false, "carol", NOW.plusSeconds(1), 4, null, null, null);
+                var earlier = new AutonomyState.Suspension(true, PATTERN, NOW.minusSeconds(60), AutonomyState.Suspension.Trigger.MANUAL, null,
+                        null, "bob", null, null, null, 4);
+                stateStore.save(AutonomyState.initial(AGENT, category).withSuspension(earlier).withRecommendation(applied), 0);
+                if (!agentReadable) {
+                    when(configLookup.agent(eq(AGENT), any())).thenReturn(null);
+                }
+
+                AutonomyState again = service.suspend(AGENT, category, PATTERN, AutonomyState.Suspension.Trigger.MANUAL, null, null, "bob", "again")
+                        .orElseThrow();
+
+                assertNull(again.suspension().permanentFromVersion(), "agent readable: " + agentReadable);
+                assertTrue(again.suspension().covers(4));
+                assertTrue(stateStore.read(AGENT, category).orElseThrow().suspendedInEveryVersion());
+            }
+        }
+
+        @Test
+        @DisplayName("a suspension that only protects older versions can still be lifted by hand")
+        void liftAfterRevert() throws Exception {
+            AutonomyState suspended = service.suspendManually(AGENT, CATEGORY, "looked wrong", "bob");
+            when(configLookup.currentVersion(AGENT)).thenReturn(3, 4);
+            service.apply(AGENT, CATEGORY, suspended.recommendation().id(), 3, "carol");
+
+            AutonomyState lifted = service.lift(AGENT, CATEGORY, "old conversations are done", "carol");
+
+            assertFalse(lifted.suspended());
+            assertFalse(lifted.suspension().covers(3));
         }
 
         @Test

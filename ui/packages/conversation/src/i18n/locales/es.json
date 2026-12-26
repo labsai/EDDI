@@ -157,6 +157,7 @@
   "conversation.stop.unreachable": "La detención no pudo llegar al servidor. Puede que el turno siga ejecutándose allí; vuelve a abrir la conversación para ver cómo terminó.",
   "conversation.diagram.label": "Diagrama",
   "conversation.diagram.source": "Código del diagrama",
+  "conversation.diagram.refused": "Este diagrama se muestra como código fuente porque puede solicitar contenido de otro sitio web, por ejemplo mediante url(…) en su texto. Ese contenido no se carga automáticamente.",
   "conversation.send.unknownOutcome": "⚠️ Todavía no ha llegado ninguna respuesta. Puede que el agente siga trabajando en tu mensaje, por eso se queda arriba. Vuelve a comprobarlo en un momento. Si lo envías de nuevo en pocos minutos, el agente normalmente no lo responderá dos veces; si ha pasado más tiempo, mira primero la conversación.",
   "conversation.send.turnFailed": "⚠️ El agente no pudo completar este turno. Tu mensaje está arriba: reinténtalo para enviarlo de nuevo.",
   "conversation.send.empty": "El agente terminó sin dar una respuesta a este mensaje. Puedes reformularlo o intentarlo de nuevo.",

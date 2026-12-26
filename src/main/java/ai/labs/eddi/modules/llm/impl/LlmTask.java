@@ -50,6 +50,7 @@ import ai.labs.eddi.modules.llm.guardrails.Reprompter;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProvider;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
+import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.AnswerToolConfigValidator;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.CascadeStep;
@@ -460,9 +461,46 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // ceiling and its total. Recorded here and only here, for the live path and
             // a resume that pauses again alike.
             recordPrePauseSpend(memory.getCurrentStep(), pause);
+            screenNarration(memory, llmConfig, pause.getBatch());
             throw pause;
         } catch (ITemplatingEngine.TemplateEngineException | ChatModelRegistry.UnsupportedLlmTaskException | IOException | LifecycleException e) {
             throw new LifecycleException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    /**
+     * Runs the task's output guardrails over what the model wrote beside its gated
+     * calls, as over any other text of an answer: a redaction rewrites it, anything
+     * that would withhold an answer drops it (there is nobody to ask again without
+     * repeating the tool request), and the pause then shows its own message alone.
+     * Never throws: whatever happens here, the pause must happen.
+     */
+    private void screenNarration(IConversationMemory memory, LlmConfiguration llmConfig, PendingToolCallBatch batch) {
+        if (batch == null || batch.getUnscreenedNarration() == null) {
+            return;
+        }
+        String narration = batch.getUnscreenedNarration();
+        batch.setUnscreenedNarration(null);
+        batch.setInterimText(null);
+        try {
+            int index = batch.getLlmTaskIndex();
+            Task task = index >= 0 && index < llmConfig.tasks().size() ? llmConfig.tasks().get(index) : null;
+            if (guardrailService == null || task == null || !Objects.equals(task.getId(), batch.getLlmTaskId())
+                    || isNullOrEmpty(task.getOutputGuardrails())) {
+                LOGGER.warnf("The text beside a tool call that waits for approval could not be screened in conversation '%s'; it is not shown.",
+                        sanitize(memory.getConversationId()));
+                return;
+            }
+            IWritableConversationStep currentStep = memory.getCurrentStep();
+            var screened = guardrailService.runOutput(task.getOutputGuardrails(), narration, null,
+                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory)),
+                    outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
+            accumulateCost(currentStep, screened.costUsd());
+            batch.setInterimText(screened.isBlocked() ? null : ToolApprovalGateSupport.cappedNarration(screened.text()));
+        } catch (Exception e) {
+            batch.setInterimText(null);
+            LOGGER.warnf("Screening the text beside a tool call that waits for approval failed in conversation '%s' (%s); it is not shown.",
+                    sanitize(memory.getConversationId()), e.getClass().getSimpleName());
         }
     }
 
@@ -1601,14 +1639,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Not after a spend refusal: the summarizer is a model call too.
         if (summaryConfig != null && summaryConfig.isEnabled() && spendRefusal == null) {
             try {
-                String propertiesContext = null;
-                if (summaryConfig.isExcludePropertiesFromSummary()) {
-                    var props = memory.getConversationProperties();
-                    if (props != null && !props.isEmpty()) {
-                        propertiesContext = props.entrySet().stream().filter(e -> !e.getKey().startsWith("conversation:"))
-                                .map(e -> e.getKey() + " = " + e.getValue().getValueString()).reduce((a, b) -> a + "\n" + b).orElse(null);
-                    }
-                }
+                UnaryOperator<String> historicInputScreen = historicInputScreen(memory, task);
+                String propertiesContext = summaryConfig.isExcludePropertiesFromSummary()
+                        ? ConversationSummarizer.storedFacts(memory.getConversationProperties(), historicInputScreen)
+                        : null;
                 // Finding F13: the summarizer used to be pinned to a hardcoded
                 // vendor/model default (anthropic/claude-sonnet-4-6) that had no way to
                 // reach the parent task's credentials. Resolve an effective config that
@@ -1634,7 +1668,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         effectiveSummaryConfig.getLlmProvider(), effectiveSummaryConfig.getLlmModel());
                 Map<String, Object> summaryUsage = conversationSummarizer.updateIfNeeded(memory, effectiveSummaryConfig, propertiesContext,
                         resolveInheritedSummaryParameters(processedParams, resolvedType, effectiveSummaryConfig.getLlmProvider()),
-                        historicInputScreen(memory, task), summaryAdmission(memory, summaryPrices));
+                        historicInputScreen, summaryAdmission(memory, summaryPrices));
                 // Recorded once, both calls of a retry_once update together: the
                 // admission only priced the first call's usage into its check.
                 recordSpend(currentStep, summaryUsage, summaryPrices.cost(summaryUsage), summaryPrices);
@@ -1656,7 +1690,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         if (guardrailService == null || isNullOrEmpty(task.getInputGuardrails())) {
             return null;
         }
-        var context = guardrailContext(memory, task, List.of());
+        var context = guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory));
         return text -> guardrailService.screenHistoricInput(task.getInputGuardrails(), text, context);
     }
 

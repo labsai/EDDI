@@ -17,21 +17,30 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse.BodySubscribers;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static java.net.http.HttpRequest.newBuilder;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Security review 2026-10-17, L13: an LLM provider response was read without
@@ -87,6 +96,51 @@ class BoundedJdkHttpClientTest {
             named |= t.getMessage() != null && t.getMessage().contains("larger than 1048576 bytes");
         }
         assertTrue(named, String.valueOf(e));
+    }
+
+    @Test
+    @DisplayName("a plain http request is sent as HTTP/1.1, without asking the server to upgrade, on every way to send")
+    void plainHttpIsNotUpgraded() throws Exception {
+        var upgrades = new CopyOnWriteArrayList<String>();
+        var bodies = new CopyOnWriteArrayList<String>();
+        server.createContext("/version", exchange -> {
+            upgrades.add(String.valueOf(exchange.getRequestHeaders().getFirst("Upgrade")));
+            bodies.add(new String(exchange.getRequestBody().readAllBytes()) + exchange.getRequestHeaders().getFirst("X-Kept"));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        var client = BoundedJdkHttpClient.builder(1024).build();
+        var request = HttpRequest.builder().method(HttpMethod.POST).url(url("/version")).addHeader("X-Kept", "yes").body("b").build();
+        client.execute(request);
+        client.executeAsync(request).get(10, TimeUnit.SECONDS);
+
+        var jdk = new BoundedJdkHttpClient.CappedBuilder(HttpClient.newBuilder(), 1024).build();
+        var plain = newBuilder(URI.create(url("/version"))).header("X-Kept", "yes")
+                .POST(BodyPublishers.ofString("b")).build();
+        jdk.sendAsync(plain, HttpResponse.BodyHandlers.discarding(), null).get(10, TimeUnit.SECONDS);
+
+        assertEquals(List.of("null", "null", "null"), upgrades);
+        assertEquals(List.of("byes", "byes", "byes"), bodies);
+    }
+
+    @Test
+    @DisplayName("https and a version somebody chose stay as they are")
+    void otherVersionsAreKept() throws Exception {
+        var delegate = mock(HttpClient.class);
+        var https = newBuilder(URI.create("https://model.example/v1")).build();
+        var chosen = newBuilder(URI.create("http://model.example/v1")).version(HttpClient.Version.HTTP_2).build();
+        var plain = newBuilder(URI.create("http://model.example/v1")).build();
+        var client = new BoundedJdkHttpClient.CappedClient(delegate, 1024);
+        client.send(https, HttpResponse.BodyHandlers.discarding());
+        client.send(chosen, HttpResponse.BodyHandlers.discarding());
+        verify(delegate).send(same(https), any());
+        verify(delegate).send(same(chosen), any());
+
+        var builder = mock(HttpClient.Builder.class);
+        when(builder.build()).thenReturn(delegate);
+        new BoundedJdkHttpClient.CappedBuilder(builder, 1024).version(HttpClient.Version.HTTP_2).build().send(plain,
+                HttpResponse.BodyHandlers.discarding());
+        verify(delegate).send(same(plain), any());
     }
 
     @Test

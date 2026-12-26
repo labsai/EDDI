@@ -137,10 +137,34 @@ public class ToolApprovalGateSupport {
      */
     static String interimTextOf(List<ChatMessage> currentMessages) {
         AiMessage ai = gatingAssistantMessageOf(currentMessages);
-        if (ai == null) {
-            return null;
+        return ai == null ? null : cappedNarration(ai.text());
+    }
+
+    /**
+     * Puts the gating message's text on {@code batch}. A task with output
+     * guardrails must have it screened first, which only {@code LlmTask} can do, so
+     * there it is handed over unstored; a task that keeps its raw text out of the
+     * output ({@code addToOutput: "false"}) has none.
+     */
+    static void putNarration(PendingToolCallBatch batch, LlmConfiguration.Task task, List<ChatMessage> currentMessages) {
+        if (task.getParameters() != null && "false".equalsIgnoreCase(task.getParameters().get("addToOutput"))) {
+            return;
         }
-        String text = ai.text();
+        if (task.getOutputGuardrails() == null || task.getOutputGuardrails().isEmpty()) {
+            batch.setInterimText(interimTextOf(currentMessages));
+            return;
+        }
+        AiMessage ai = gatingAssistantMessageOf(currentMessages);
+        if (ai != null && ai.text() != null && !ai.text().isBlank()) {
+            batch.setUnscreenedNarration(ai.text());
+        }
+    }
+
+    /**
+     * {@code text} as a pause shows it: secrets redacted, cut to
+     * {@link #INTERIM_TEXT_MAX_CHARS}; null when there is none.
+     */
+    public static String cappedNarration(String text) {
         if (text == null || text.isBlank()) {
             return null;
         }
@@ -365,7 +389,7 @@ public class ToolApprovalGateSupport {
         // What the model said alongside the gated calls — see
         // PendingToolCallBatch#interimText. The gating AiMessage is the last
         // message the runner appended before classifying its tool requests.
-        batch.setInterimText(interimTextOf(currentMessages));
+        putNarration(batch, task, currentMessages);
         // …and that message verbatim, but only when the transcript that already carries
         // it was omitted. Its own cap, not the transcript's: a small configured
         // transcript cap is exactly what omits the transcript, and must not drop this
@@ -395,7 +419,8 @@ public class ToolApprovalGateSupport {
                 call.setArgsTruncated(false);
             }
 
-            String redacted = SecretRedactionFilter.redact(rawArgs);
+            // Value by value, so the copy has every argument the call has.
+            String redacted = HitlToolCallPreview.redactedCopyOf(rawArgs);
             String shown = capUtf8(redacted, PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES);
             call.setArgumentsRedacted(shown);
             // The approver reads argumentsRedacted, never argumentsRaw. If that copy
@@ -403,8 +428,10 @@ public class ToolApprovalGateSupport {
             // a model could put benign fields first, pad past the cap and hide the
             // fields that matter behind it. Approval must not execute what was not
             // shown, so this is marked truncated exactly like a raw-cap overflow: the
-            // resume yields NOT_EXECUTED and amendments are refused.
-            if (HitlToolCallPreview.redactedCopyIsCut(redacted)) {
+            // resume yields NOT_EXECUTED and amendments are refused. The same holds for
+            // arguments that are not one JSON object: the tool may read other keys out of
+            // them than the approver did.
+            if (HitlToolCallPreview.redactedCopyIsCut(redacted) || HitlToolCallPreview.notOneJsonObject(rawArgs)) {
                 call.setArgsTruncated(true);
             }
 

@@ -207,7 +207,7 @@ export interface ActivateParams {
    * permanently deleted — once the replacement has passed every check. `true`
    * unless the caller says otherwise. The operator page passes `false` when the
    * registered agent did not pass the trust checks (`useOperatorTrust`):
-   * `platform.operator` is editor-writable, so the id in it may name an agent
+   * the id in `platform.operator` may then name an agent
    * nobody provisioned as an operator, and the Manager then leaves it exactly as
    * it found it and says so in `supersededWarning` rather than destroying it.
    */
@@ -442,8 +442,8 @@ export function useActivateOperator() {
       // it inherits the vault grants its predecessor held, before its first
       // deploy, so the grant dialog below does not interrupt every upgrade — and
       // never offers "allow every agent" as the way out. Only for a predecessor
-      // that passed the trust checks: `platform.operator` is editor-writable, and
-      // copying the grants of whatever agent an editor names would hand them out.
+      // that passed the trust checks: the id may name an agent nobody provisioned
+      // as an operator, and copying that agent's grants would hand them out.
       if (config.agentId && config.agentId !== agentId && retirePredecessor) {
         onStage?.("deploying");
         await carryOverVaultGrants({
@@ -914,7 +914,8 @@ export function useVerifyOperatorGate(
 /**
  * Whether the agent `platform.operator` names may be chatted with.
  *
- * The variable is editor-writable, so the Manager checks two things it can read
+ * Only an admin can write the variable, but the agent it names can still be
+ * another than the one provisioned, so the Manager checks two things it can read
  * back from the agent store itself — the descriptor marker provisioning stamps,
  * and the verified approval gate — before any surface opens a conversation. See
  * `operator-trust.ts` for the reasoning, and for why a check that cannot finish
@@ -945,7 +946,7 @@ export function useOperatorTrust(
     queryKey: operatorKeys.marker(agentId),
     queryFn: async () => {
       // At the version the store reports, never at `config.version`: that number
-      // lives in the same editor-writable variable as the agent id, so whoever
+      // lives in the same variable as the agent id, so whoever
       // wrote the id also chose which version's descriptor would be inspected.
       // The current version is the one a new conversation is served by, and the
       // backend carries the descriptor forward on every edit of the agent

@@ -42,6 +42,7 @@ import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.Bridged;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.LoadedImage;
 import ai.labs.eddi.modules.llm.impl.DocumentContentAssembler.MediaBridge;
 import ai.labs.eddi.modules.llm.impl.DocumentModalityBridge.ModelAnswer;
+import ai.labs.eddi.modules.llm.impl.builder.BoundedJdkHttpClient;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
 import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleProviders;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -55,6 +56,8 @@ import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.exception.HttpException;
+import dev.langchain4j.http.client.HttpMethod;
+import dev.langchain4j.http.client.HttpRequest;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
@@ -950,6 +953,17 @@ class DocumentModalityBridgeTest {
         }
     }
 
+    /**
+     * What a model call fails with when the destination check stops its request.
+     */
+    private static RuntimeException refusedBeforeSending() {
+        var client = BoundedJdkHttpClient.builder(uri -> {
+            throw new IllegalArgumentException("refused by policy");
+        }).build();
+        return assertThrows(RuntimeException.class,
+                () -> client.execute(HttpRequest.builder().method(HttpMethod.GET).url("http://model.example/v1").build()));
+    }
+
     @Test
     @DisplayName("a request that may have been billed is charged at the estimate, once; a refused or unconnected one is not")
     void failedCallsAreChargedWhenTheyMayHaveBeenBilled() {
@@ -959,7 +973,7 @@ class DocumentModalityBridgeTest {
         var cases = List.of(new Case(new IllegalStateException("broken answer"), true),
                 new Case(new RuntimeException(new SocketTimeoutException("read")), true), new Case(new HttpException(500, "oops"), true),
                 new Case(new HttpException(401, "no"), false), new Case(new HttpException(429, "slow down"), false),
-                new Case(new RuntimeException(new ConnectException("refused")), false));
+                new Case(new RuntimeException(new ConnectException("refused")), false), new Case(refusedBeforeSending(), false));
         for (Case c : cases) {
             double before = spend.spent(SubjectKind.USER, OWNER_USER, TODAY);
             failure.set(c.error());
@@ -1201,6 +1215,25 @@ class DocumentModalityBridgeTest {
 
         assertThrows(IllegalArgumentException.class,
                 () -> DocumentModalityBridge.transcribeWith(registry, OutboundTargetPolicy.permissive(), model, new byte[]{1}, "audio/mpeg", null));
+    }
+
+    @Test
+    @DisplayName("a transcription's destination is checked again as the request is sent")
+    void transcriptionDestinationIsCheckedPerRequest() throws Exception {
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        String baseUrl = "http://127.0.0.1:9/v1";
+        Bridge.Model model = new Bridge.Model("openai", Map.of("modelName", "whisper-1", "baseUrl", baseUrl), null, null, 0, 0.006);
+        when(registry.resolveForSideModel(eq("openai"), any(), any())).thenReturn(Map.of("baseUrl", baseUrl, "apiKey", "k"));
+        OutboundTargetPolicy policy = mock(OutboundTargetPolicy.class);
+        var call = DocumentModalityBridge.transcribeWith(registry, policy, model, new byte[]{1}, "audio/mpeg", null);
+        doThrow(new IllegalArgumentException("destination no longer allowed")).when(policy).validateUrl(any());
+
+        Throwable failure = assertThrows(Exception.class, call::call);
+
+        while (failure.getCause() != null) {
+            failure = failure.getCause();
+        }
+        assertEquals("destination no longer allowed", failure.getMessage());
     }
 
     @ParameterizedTest

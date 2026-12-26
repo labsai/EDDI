@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.memory.SecretEncodings;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -136,7 +137,8 @@ final class ForEachItems {
      */
     static String describe(Throwable failure, Set<String> secrets, int maxChars) {
         String message = failure.getMessage() != null ? failure.getMessage() : "";
-        message = RequestRedactor.redactResolvedSecrets(message, secrets);
+        message = RequestRedactor.redactResolvedSecrets(message,
+                SecretEncodings.withEncodedForms(secrets, ApiCallExecutor.MIN_SUCCESS_BODY_REDACTION_LENGTH));
         message = SecretRedactionFilter.redact(message);
         String text = failure.getClass().getSimpleName() + (message.isBlank() ? "" : ": " + message);
         text = LogSanitizer.sanitize(text);

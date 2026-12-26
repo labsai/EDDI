@@ -22,7 +22,7 @@ class ResizeObserverMock {
 }
 window.ResizeObserver = ResizeObserverMock;
 
-const STORAGE_KEY = "workforce-templates";
+const STORAGE_KEY = "workforce-templates:anonymous";
 
 function renderWizard(search: string) {
   return renderPage(`/workforce/new${search}`, <WorkforceWizard />, "/workforce/new");

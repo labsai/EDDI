@@ -191,6 +191,32 @@ describe("OversightPage", () => {
       await waitFor(() => expect(applied).toBe(true));
     });
 
+    it("a suspension made permanent says from which version, and that running conversations stay protected", async () => {
+      server.use(
+        http.get("*/hitl/autonomy", () =>
+          HttpResponse.json({
+            categories: [
+              {
+                agentId: "agent1", category: NOTES_CATEGORY, tier: "GATED", pattern: "p", evidence: null, evidenceStatus: null,
+                state: {
+                  agentId: "agent1", category: NOTES_CATEGORY, evidenceResetAt: null, lastDemotionAt: null, version: 2, recommendation: null,
+                  suspension: {
+                    active: true, pattern: "http.post:/crm/*", since: "2026-11-02T00:00:00Z", trigger: "MANUAL", triggerRef: null, reasonCode: null,
+                    suspendedBy: "bob", liftedBy: null, permanentFromVersion: 4,
+                  },
+                },
+              },
+            ],
+          }),
+        ),
+      );
+      renderOversight("/manage/oversight?tab=autonomy");
+      const note = await screen.findByTestId(`oversight-category-card-${NOTES_CATEGORY}-suspension`);
+      expect(note).toHaveTextContent("From agent version 4");
+      expect(note).toHaveTextContent("older version stay protected");
+      expect(screen.getByTestId(`oversight-category-card-${NOTES_CATEGORY}-lift`)).toBeInTheDocument();
+    });
+
     it("lifting a suspension needs a note", async () => {
       renderOversight("/manage/oversight?tab=autonomy");
       const card = await screen.findByTestId(`oversight-category-card-${LOOKUP_CATEGORY}`);

@@ -96,6 +96,24 @@
       "artifactsClose": "Close shared artifacts",
       "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps."
     },
+    "olderWork": {
+      "add": "Add to mine",
+      "addFailed": "They could not all be saved in this browser. Nothing was lost; free some space and try again.",
+      "added": "Added to your saved items",
+      "both": "{{templates}} and {{teams}}",
+      "changed": "Nothing was changed: the items saved in this browser are not the same as before. Check the new numbers and choose again.",
+      "gone": "Nothing was changed: these items have already been added or removed, for example in another tab.",
+      "label": "Items saved earlier in this browser",
+      "question_one": "{{items}} was saved in this browser before saved items were kept per person. Is it yours?",
+      "question_other": "{{items}} were saved in this browser before saved items were kept per person. Are they yours?",
+      "remove": "Remove them",
+      "removeConfirm": "{{items}} will be deleted from this browser for good. If they belong to someone else who uses it, they lose them too.",
+      "removeTitle": "Remove these saved items?",
+      "teams_one": "{{count}} pinned team",
+      "teams_other": "{{count}} pinned teams",
+      "templates_one": "{{count}} template",
+      "templates_other": "{{count}} templates"
+    },
     "thread": {
       "fileTypeNotAllowed": "This file type is not supported",
       "attachmentLimit": "Maximum {{max}} attachments per message",

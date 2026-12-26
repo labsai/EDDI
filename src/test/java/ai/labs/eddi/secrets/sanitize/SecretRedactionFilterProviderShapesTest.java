@@ -131,6 +131,26 @@ class SecretRedactionFilterProviderShapesTest {
     }
 
     @Test
+    @DisplayName("a directive value inside a JSON string ends with that string; the fields after it stay")
+    void digestInsideJsonNeverSwallowsFollowingFields() throws Exception {
+        String json = "{\"note\":\"authorization=digest a=\\\"\",\"recipient\":\"bob@example.org\",\"amount\":\"9999\",\"z\":\"\\\"\"}";
+
+        String result = SecretRedactionFilter.redact(json);
+
+        assertTrue(result.contains("\"recipient\":\"bob@example.org\""), result);
+        assertTrue(result.contains("\"amount\":\"9999\""), result);
+        assertEquals(4, new ObjectMapper().readTree(result).size(), result);
+    }
+
+    @Test
+    @DisplayName("a quoted directive value in plain text ends at the line break")
+    void digestInPlainTextStaysOnItsLine() {
+        String result = SecretRedactionFilter.redact("authorization: digest a=\"open\nrecipient=bob\nz=\"");
+
+        assertTrue(result.contains("recipient=bob"), result);
+    }
+
+    @Test
     @DisplayName("a bare Basic credential is redacted when it decodes to user:password; the word in prose is not")
     void bareBasic() {
         String credential = Base64.getEncoder().encodeToString("alice:fixture-password".getBytes(StandardCharsets.UTF_8));

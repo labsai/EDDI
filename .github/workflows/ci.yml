@@ -4408,9 +4408,10 @@ jobs:
   # Re-adding it means fixing all three at once: build the image in a job that
   # does not push, stand up Keycloak, drive an authenticated OpenAPI scan
   # against it, and gate the publish job on the result. Until that exists, do
-  # not cite DAST as part of this pipeline's coverage — the active gates are
-  # CodeQL (SAST), Trivy filesystem + image scans, Gitleaks, and the fuzzing in
-  # clusterfuzzlite.yml, all of which now block the publish.
+  # not cite DAST as part of this pipeline's coverage — the active gates in front
+  # of the publish are CodeQL (SAST), Trivy filesystem + image scans and Gitleaks.
+  # The fuzzing in clusterfuzzlite.yml is a workflow of its own: it reports, and
+  # no publishing job waits for it.
 
   # ─── Job 5: Red Hat Preflight — PR Dry-Run ──────────────────────
   preflight-check:

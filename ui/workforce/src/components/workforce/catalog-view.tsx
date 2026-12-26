@@ -4,6 +4,7 @@ import { AlertCircle, RefreshCw } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import { useCatalogAgents, useCatalogGroups } from "@/hooks/use-catalog";
+import { OlderWorkNotice } from "@/components/workforce/older-work-notice";
 import { usePinnedGroups } from "@/hooks/use-pinned-groups";
 import { catalogDisplayName, catalogMembers, safeAccentColor } from "@eddi/app-kit/lib/api/catalog";
 import { AgentAvatar, HomeComposer, RecentSessions } from "@/components/workforce/workforce-home";
@@ -69,6 +70,9 @@ export function EndUserCatalog() {
             <HomeComposer />
             <RecentSessions />
           </div>
+
+          {/* This home has no templates panel, but its teams can be pinned. */}
+          <OlderWorkNotice />
 
           {agentList.length > 0 && (
             <section aria-label={t("Workforce.catalog.agents", "Agents")}>

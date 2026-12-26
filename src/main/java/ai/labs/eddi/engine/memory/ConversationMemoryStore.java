@@ -150,15 +150,16 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private static final String KEY_TAIL_TOTALS = "__eddiTailTotals";
     /**
      * Pending-batch fields that only resume reads: the frozen LLM transcript, the
-     * gating assistant message, the running trace, the batch fingerprint and each
-     * call's raw arguments. Neither the simple projection (an allow-list without
-     * them) nor the approver projection (which nulls them) serves any of them, so
+     * gating assistant message, the running trace, the batch fingerprint and the
+     * plan nonce. Neither the simple projection (an allow-list without them) nor
+     * the approver projection (which nulls them) serves or reads any of them, so
      * the reads behind those projections leave them on the server — see
-     * {@link ConversationMemoryTail}.
+     * {@link ConversationMemoryTail}. Each call's raw arguments are read: what an
+     * approver is shown is derived from them.
      */
     private static final List<String> RESUME_ONLY_BATCH_FIELDS = List.of("hitlPendingToolCalls.chatTranscriptJson",
             "hitlPendingToolCalls.gatingAssistantMessageJson", "hitlPendingToolCalls.traceSoFar", "hitlPendingToolCalls.fingerprint",
-            "hitlPendingToolCalls.planNonce", "hitlPendingToolCalls.calls.argumentsRaw");
+            "hitlPendingToolCalls.planNonce");
     /**
      * Keys the append path handles with a dedicated operator, so they must not also
      * be {@code $set} or {@code $unset}: the two step/output arrays are pushed to,

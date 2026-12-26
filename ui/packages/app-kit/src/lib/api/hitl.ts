@@ -214,6 +214,8 @@ export interface PendingToolCallView {
   arguments?: string | null;
   /** When true, the call cannot be executed on resume and cannot be amended. */
   argsTruncated: boolean;
+  /** Why, when `argsTruncated` is true; absent on an older server. */
+  argsNotShownReason?: "TOO_LARGE" | "NOT_ONE_JSON_OBJECT" | null;
   /** The requireApproval pattern that gated this call, e.g. "mcp:*". */
   gateReason?: string | null;
   /**

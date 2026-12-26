@@ -96,6 +96,24 @@
       "artifactsClose": "공유 아티팩트 닫기",
       "artifactsHint": "팀 멤버가 도구로 작성합니다. 서버에 남아 있는 모든 버전을 읽을 수 있습니다."
     },
+    "olderWork": {
+      "add": "내 항목에 추가",
+      "addFailed": "이 브라우저에 모두 저장하지 못했습니다. 손실된 항목은 없습니다. 공간을 확보한 후 다시 시도하세요.",
+      "added": "저장된 항목에 추가했습니다",
+      "both": "{{templates}}, {{teams}}",
+      "changed": "변경된 내용이 없습니다. 이 브라우저에 저장된 항목이 이전과 다릅니다. 새 개수를 확인하고 다시 선택하세요.",
+      "gone": "변경된 내용이 없습니다. 이 항목은 다른 탭 등에서 이미 추가되었거나 삭제되었습니다.",
+      "label": "이 브라우저에 이전에 저장된 항목",
+      "question_one": "저장된 항목을 사용자별로 보관하기 전에 이 브라우저에 저장된 항목이 있습니다: {{items}}. 본인의 항목입니까?",
+      "question_other": "저장된 항목을 사용자별로 보관하기 전에 이 브라우저에 저장된 항목이 있습니다: {{items}}. 본인의 항목입니까?",
+      "remove": "삭제",
+      "removeConfirm": "이 브라우저에서 영구적으로 삭제됩니다: {{items}}. 이 브라우저를 쓰는 다른 사람의 항목이라면 그 사람도 잃게 됩니다.",
+      "removeTitle": "저장된 항목을 삭제하시겠습니까?",
+      "teams_one": "고정된 팀 {{count}}개",
+      "teams_other": "고정된 팀 {{count}}개",
+      "templates_one": "템플릿 {{count}}개",
+      "templates_other": "템플릿 {{count}}개"
+    },
     "thread": {
       "fileTypeNotAllowed": "이 파일 유형은 지원되지 않습니다",
       "attachmentLimit": "메시지당 최대 {{max}}개 첨부 파일",

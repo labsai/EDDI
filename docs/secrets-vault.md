@@ -540,6 +540,7 @@ curl -X PUT "$EDDI/secretstore/secrets/default/openai-key/grant" \
 - **A `${connection:…}` is held to the secrets behind it.** A STATIC connection's `valueTemplate` and a BASIC connection's `passwordRef` name vault secrets with lists of their own; when the connection is resolved for a call, every one of them is checked against that call's target — after the connection's `baseUrlAllowlist`, and after `${vars:…}` expansion — before anything is decrypted. Both lists must admit the target; a refusal is a `TARGET_NOT_ALLOWED` connection failure naming the secret. (An OAuth connection's client secret goes to the token endpoint, which `credentialEndpointAllowlist` governs.)
 - **A Slack integration's `botToken` is held to `slack.com`.** The channel router checks a vaulted `botToken` against `https://slack.com/api/` before resolving it, for channel integrations and legacy agent channel connectors alike; a token whose list does not name `slack.com` is withheld — the integration cannot post, and a `[SECURITY]` WARN names the secret and the integration. Signing secrets are never sent anywhere and are not checked.
 - **Enforced where the reference is resolved for an outbound request**, because that is the only moment the destination is known: an HTTP call (`httpcalls.json` — URL, headers, body and query parameters are all collected and checked against the fully resolved target URL before anything is sent), an LLM provider's configured endpoint (every parameter in `langchain.json` that names one: any key ending in `url` such as `baseUrl` or `serverUrl`, `uri`, `endpoint`, Vertex's `apiEndpoint`, `apiBase`, `api_base`, `host` or `hostname`, compared case-insensitively; for an OpenAI-compatible preset without `baseUrl`, the preset URL its `region` selects), an embedding model's endpoint parameters in a RAG configuration (the same keys; one the provider does not honour is checked first, then refused as unsupported), every host a vector store connects to (pgvector and Qdrant `host:port`, the Elasticsearch `serverUrl`, the Chroma `baseUrl`, each host of a MongoDB Atlas connection string, its `proxyHost` included — checked after the string is decrypted, since it is often the secret itself, and before anything connects; for `mongodb+srv://` that is the SRV name, which is the entry to list: the driver resolves it to replica-set hosts only within that name's parent domain, so the list trusts whoever controls that DNS zone), an MCP server's `url` for a static `apiKey`, and an A2A peer's URL — for a task call, the endpoint the peer's agent card announced, which need not be the configured host. A refusal names the reference, the destination and the list — none of them a secret — and the `PUT …/grant` call that fixes it; the call, the build or the discovery fails (an MCP server is reported as `INVALID_CONFIGURATION`), the key is not sent. A list that cannot be read is treated the same way: a key whose destinations are unknown is not a key that may go anywhere.
+- **A restricted secret cannot be a test secret.** An agent test suite hands the value of a `secretContext` reference to the agent under test in plain text, so a secret with a host list is refused there, when the suite is saved, when a run is started and again before a case resolves it — see [Agent testing](agent-testing.md).
 - **Absent or empty means any destination.** That is what every secret stored before the field existed has, so adding the field changes nothing for those until an operator sets it. `[]` or `["*"]` on the grant endpoint removes a restriction; an omitted field on a rotation or a grant edit keeps the stored list.
 - **Changing the list evicts what was built with the old one.** Models, embedding models and stores and MCP clients are checked when they are built and then cached, so a grant edit that sets `allowedHosts` also invalidates the secret's cache entry, and every cache listening for that rebuilds — re-checking — on next use. A cached chat model whose parameters reach a secret through a `${vars:…}` variable cannot be matched to the secret, so every variable-bearing chat model is evicted along with it.
 - **A provider's default endpoint is checked too.** An LLM or embedding configuration with *no* endpoint parameter sends to the provider's own default host — and the editor chooses the provider `type`, so a key restricted to `api.openai.com` could otherwise go to `api.anthropic.com` by switching the type and leaving `baseUrl` out. The default is checked like a configured endpoint: `api.openai.com` (`openai`; `azure-openai` whenever `nonAzureApiKey` is set, which sends there even with an `endpoint`, and without an `endpoint`), `api.anthropic.com`, `generativelanguage.googleapis.com` (`gemini`), `api.mistral.ai`, `router.huggingface.co` (`huggingface`), `huggingface.co` (`jlama`'s model download, which `authToken` authenticates), `bedrock-runtime.<region>.amazonaws.com` (`us-east-1` when no `region`), `<location>-aiplatform.googleapis.com` (`gemini-vertex`), `localhost:11434` (`ollama`); for embeddings also `api.cohere.ai` and Vertex's `us-central1` default. An OpenAI-compatible preset is checked against the URL its `region` selects — also when the configuration carries an `endpoint`-style key the preset does not read. A secret **without** `allowedHosts` is unaffected.
@@ -653,15 +654,44 @@ The installer offers two options during the "Security" wizard step:
 1. **Auto-generate** (recommended) — creates a strong 32-character base64 key via `openssl rand`
 2. **Custom passphrase** — enter your own passphrase (minimum 16 characters)
 
-You can also provide a key non-interactively:
+You can also provide the key of a **new** installation in the environment, which keeps it out of
+the process list and the shell history:
 
 ```bash
-# Bash
-bash install.sh --vault-key=your-strong-passphrase-here
-
-# PowerShell
-.\install.ps1 -VaultKey "your-strong-passphrase-here"
+# Bash (type the key, it is not shown)
+read -rs EDDI_VAULT_KEY && export EDDI_VAULT_KEY
+bash install.sh --defaults; unset EDDI_VAULT_KEY
 ```
+
+```powershell
+# PowerShell
+$env:EDDI_VAULT_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Vault key' -AsSecureString)).Password
+.\install.ps1 -Defaults
+```
+
+An installation that already has a key keeps it, and the installer says that `EDDI_VAULT_KEY` was
+ignored. `--vault-key=<key>` and `-VaultKey <key>` still work and also replace a stored key; other
+users of the machine can see them in the process list while the installer runs.
+
+##### Vault passphrase characters
+
+Use at least 16 characters, and any character except `$` and `\`. The installer stores the key in
+double quotes in `.env`, where Docker Compose replaces `$name` and processes backslashes, so
+`Correct$Horse-Battery` would become `Correct-Battery`. The prompt refuses the two characters.
+
+A key that contains them and is **already in use** keeps working: the installer stores
+it exactly as before and warns, because writing it differently would be a different key and make
+the stored secrets unreadable. To move to a stronger key:
+
+1. Read the key EDDI really uses: `docker compose --env-file .env -f docker-compose.yml config`
+   in the install folder shows it as `EDDI_VAULT_MASTER_KEY` (a `$$` there stands for one `$`).
+2. Rotate to a new key without `$` and `\` ([KEK rotation](#kek-rotation)), with the value from
+   step 1 as the old key.
+3. Write the new key into `.env` and restart with `eddi restart`.
+
+Moving an existing vault to another machine works the same way as before: pass the same
+passphrase, in `EDDI_VAULT_KEY` or with `--vault-key` / `-VaultKey`. The prompt is for new
+passphrases only.
 
 **Master key requirements.** In production, startup is refused for a master key shorter than 16 characters, with too few distinct characters, or equal to a known demo value, unless `eddi.vault.allow-weak-master-key=true` is set. Dev and test profiles are not held to this, which is why a short `%dev.` passphrase boots.
 

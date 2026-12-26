@@ -159,6 +159,8 @@ export interface Suspension {
   reasonCode: string | null;
   suspendedBy: string | null;
   liftedBy: string | null;
+  /** Set once the suspension was made permanent: it only still gates agent versions before this one. */
+  permanentFromVersion?: number | null;
 }
 
 export interface AutonomyState {

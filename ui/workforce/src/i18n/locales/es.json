@@ -96,6 +96,27 @@
       "artifactsClose": "Cerrar artefactos compartidos",
       "artifactsHint": "Los miembros del equipo los escriben con sus herramientas. Puedes leer cada versión que el servidor aún conserva."
     },
+    "olderWork": {
+      "add": "Añadir a lo mío",
+      "addFailed": "No se pudo guardar todo en este navegador. No se ha perdido nada; libera espacio e inténtalo de nuevo.",
+      "added": "Añadido a tus elementos guardados",
+      "both": "{{templates}} y {{teams}}",
+      "changed": "No se ha cambiado nada: los elementos guardados en este navegador ya no son los mismos. Revisa los nuevos números y elige de nuevo.",
+      "gone": "No se ha cambiado nada: estos elementos ya se añadieron o eliminaron, por ejemplo en otra pestaña.",
+      "label": "Elementos guardados antes en este navegador",
+      "question_many": "Guardado en este navegador antes de que los elementos se conservaran por persona: {{items}}. ¿Es tuyo?",
+      "question_one": "Guardado en este navegador antes de que los elementos se conservaran por persona: {{items}}. ¿Es tuyo?",
+      "question_other": "Guardado en este navegador antes de que los elementos se conservaran por persona: {{items}}. ¿Es tuyo?",
+      "remove": "Eliminar",
+      "removeConfirm": "Se eliminará definitivamente de este navegador: {{items}}. Si es de otra persona que lo usa, también lo perderá.",
+      "removeTitle": "¿Eliminar estos elementos guardados?",
+      "teams_many": "{{count}} equipos fijados",
+      "teams_one": "{{count}} equipo fijado",
+      "teams_other": "{{count}} equipos fijados",
+      "templates_many": "{{count}} plantillas",
+      "templates_one": "{{count}} plantilla",
+      "templates_other": "{{count}} plantillas"
+    },
     "thread": {
       "fileTypeNotAllowed": "Este tipo de archivo no es compatible",
       "attachmentLimit": "Máximo {{max}} archivos adjuntos por mensaje",

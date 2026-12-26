@@ -439,6 +439,25 @@ describe("ConversationDetailPage", () => {
     });
   });
 
+  it("exports pictures in a message as links", async () => {
+    server.use(
+      http.get("*/conversationstore/conversations/simple/:id", () =>
+        HttpResponse.json({
+          agentId: "agent1", agentVersion: 1, conversationState: "READY",
+          conversationSteps: [{ conversationStep: [{ key: "input", value: "hi" }] }], conversationOutputs: [{ input: "hi", output: ["see ![x](https://pictures.example/a.png)"] }],
+        }),
+      ),
+    );
+    renderConvDetail();
+    const user = userEvent.setup();
+    let file: Blob | undefined;
+    globalThis.URL.createObjectURL = vi.fn((blob: Blob) => ((file = blob), "blob:test")) as typeof URL.createObjectURL;
+    globalThis.URL.revokeObjectURL = vi.fn();
+    await user.click(await screen.findByTestId("export-md"));
+    const text = await file!.text();
+    expect(text).toContain("see [x](https://pictures.example/a.png)");
+  });
+
   it("export markdown creates a download", async () => {
     renderConvDetail();
     const user = userEvent.setup();

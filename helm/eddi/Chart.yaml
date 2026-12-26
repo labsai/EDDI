@@ -69,7 +69,11 @@ type: application
 # one is above 60 MB, or deliberately below it, set ingress.proxyBodySize to "" or
 # to it. An annotation of your own wins also when it is 0 or empty, and on the
 # /mcp Ingress, except upstream-hash-by there, which stays on the client address.
-version: 3.3.1
+#
+# 3.3.2: the in-cluster Keycloak moves from 26.8.2 to 26.8.4 (CVE-2026-127227). A
+# values file that sets keycloak.image.tag must also set or clear
+# keycloak.image.digest, because the digest wins.
+version: 3.3.2
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:

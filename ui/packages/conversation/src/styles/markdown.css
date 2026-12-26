@@ -57,6 +57,12 @@
   height: auto;
 }
 
+.eddi-markdown .mermaid-diagram__note {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--color-muted-foreground);
+}
+
 .eddi-markdown .mermaid-diagram__source {
   padding: 0 8px 8px;
   font-size: 0.75rem;

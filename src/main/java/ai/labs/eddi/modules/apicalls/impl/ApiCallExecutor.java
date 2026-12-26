@@ -1796,17 +1796,20 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (secrets == null || secrets.isEmpty()) {
             return null;
         }
+        // The encoded forms too: a timeout message quotes the request URI, where a
+        // secret in the query is percent-encoded.
+        Set<String> needles = SecretEncodings.withEncodedForms(secrets, MIN_SUCCESS_BODY_REDACTION_LENGTH);
         boolean mentioned = false;
         for (Throwable t = failure; t != null && !mentioned; t = t.getCause() == t ? null : t.getCause()) {
             String message = t.getMessage();
-            if (message != null && !RequestRedactor.redactResolvedSecrets(message, secrets).equals(message)) {
+            if (message != null && !RequestRedactor.redactResolvedSecrets(message, needles).equals(message)) {
                 mentioned = true;
             }
         }
         if (!mentioned) {
             return null;
         }
-        String redacted = RequestRedactor.redactResolvedSecrets(String.valueOf(failure.getMessage()), secrets);
+        String redacted = RequestRedactor.redactResolvedSecrets(String.valueOf(failure.getMessage()), needles);
         String message = failure.getClass().getSimpleName() + ": " + redacted
                 + " (a resolved secret was removed from this message; the original exception is not kept because it quotes it)";
         // The cause chain is dropped, so a configuration refusal in it must be
@@ -2074,6 +2077,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // Resolve global variable references, then vault references in headers
             headerValue = resolveGuardedVariables(headers.get(headerName), headerValue, "header '" + headerName + "'", templateDataObjects,
                     conversationProperties);
+            // What the configuration wrote, variables included. A vault value is data: it
+            // can be what a chat user entered as their own key.
+            boolean connectionWritten = ConnectionResolver.containsReference(headerValue);
             if (guard != null) {
                 // After ${vars:...} expansion: an argument may name a variable, and the
                 // value it expands to is what the header carries.
@@ -2120,6 +2126,9 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // string — which is also why it replaces the whole header rather than
             // being interpolated into one.
             if (ConnectionResolver.containsReference(headerValue)) {
+                if (!connectionWritten) {
+                    throw new StoredReferenceRefusedException(headerName);
+                }
                 ConnectionReference.requireSole(headerValue, "Header '" + headerName + "'");
                 var credential = connectionResolver.resolve(headerValue, targetUri, principalFrom(templateDataObjects), resolvedSecrets.access());
                 // The connection owns the header NAME — that is the point of storing

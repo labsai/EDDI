@@ -43,6 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -433,5 +435,52 @@ class AgentTestRunnerHitlSafetyTest {
         assertNotNull(turn(run, 0).toolCallDetails().getFirst().arguments());
         // The marker itself may be cut by the limit; that leaves no part of the secret.
         assertTrue(record.contains("<redacte"), "the scrub ran");
+    }
+
+    private static AgentTestSecrets secretsWithHosts(SecretResolver resolver, List<String> allowedHosts) {
+        var checker = mock(VaultGrantChecker.class);
+        when(checker.metadataOf(any()))
+                .thenReturn(new SecretMetadata("default", "crm-key", null, null, null, null, null, List.of("*"), allowedHosts));
+        when(resolver.resolveValue(eq("${vault:crm-key}"), any())).thenReturn(TOKEN);
+        return new AgentTestSecrets(resolver, checker);
+    }
+
+    @Test
+    @DisplayName("a secret limited to particular hosts is not decrypted for a test conversation")
+    void hostRestrictedSecretIsRefused() {
+        var resolver = mock(SecretResolver.class);
+        var secrets = secretsWithHosts(resolver, List.of("api.example.com"));
+
+        var refused = assertThrows(AgentTestSecrets.UnavailableSecretException.class,
+                () -> secrets.resolve(Map.of("ref", "${vault:crm-key}"), AGENT_ID));
+
+        assertTrue(refused.getMessage().contains("${vault:crm-key}") && refused.getMessage().contains("allowedHosts"), refused.getMessage());
+        verify(resolver, never()).resolveValue(any(), any());
+    }
+
+    @Test
+    @DisplayName("the restricted secret is named before a run starts, without reading its value")
+    void restrictedSecretIsNamedBeforeTheRun() throws Exception {
+        var resolver = mock(SecretResolver.class);
+        var restricted = runner(engine(HitlTimeoutPolicy.WAIT_INDEFINITELY), secretsWithHosts(resolver, List.of("api.example.com")));
+        var open = runner(engine(HitlTimeoutPolicy.WAIT_INDEFINITELY), secretsWithHosts(resolver, List.of()));
+        var suite = suite(null, mocked(),
+                new TestCase("c", null, null, null, List.of(new Turn("hi", null, null)), null, Map.of("ref", "${vault:crm-key}")));
+
+        String refused = restricted.refusedSecretContext(suite);
+
+        assertTrue(refused.contains("Case 'c'") && refused.contains("${vault:crm-key}") && refused.contains("header"), refused);
+        assertNull(open.refusedSecretContext(suite));
+        assertNull(open.refusedSecretContext(suite(null, mocked(), oneCase(new Turn("hi", null, null)))));
+        verify(resolver, never()).resolveValue(any(), any());
+    }
+
+    @Test
+    @DisplayName("a secret without a host list resolves, the stored form of an explicit any-host grant included")
+    void unrestrictedSecretResolves() throws Exception {
+        assertEquals(Map.of("ref", TOKEN),
+                secretsWithHosts(mock(SecretResolver.class), List.of()).resolve(Map.of("ref", "${vault:crm-key}"), AGENT_ID));
+        assertEquals(Map.of("ref", TOKEN),
+                secretsWithHosts(mock(SecretResolver.class), null).resolve(Map.of("ref", "${vault:crm-key}"), AGENT_ID));
     }
 }
