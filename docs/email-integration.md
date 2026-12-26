@@ -297,7 +297,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `maxTurnsPerDay` | `1000` in conversation mode with an empty `senderAllowlist`, else *(none)* | Turns **all senders together** may start per UTC day; over it, mail that would start a turn waits in the mailbox for the next day and the owners are told. `0` = no limit. The default exists because an open mailbox gives every new address its own 50 turns; switching it off without a `dailyCostBudgetUsd` answers the save with the warning `email.open-without-daily-limit` |
 | `requireSignedRecipient` | `false` | `true`: an authenticated mail runs only when the `To` or `Cc` its signature covers names this integration — its address or a plus-address of it, an alias, a target address, or one of `acceptedRecipients`; otherwise it is refused `not_a_recipient` ([Mail written to somebody else](#mail-written-to-somebody-else)). Leave it off when mail reaches the mailbox by BCC or through a list you have not named |
 | `acceptedRecipients` | *(empty)* | Up to 50 plain addresses that stand for this integration in `To`/`Cc`: a distribution list or a forwarding address whose mail ends up here |
-| `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself |
+| `trustedBounceDomains` | *(empty)* | Up to 20 domains whose delivery reports are believed, besides the recipient's own, the mailbox's and its SMTP provider's ([Bounces and the suppression list](#bounces-and-the-suppression-list)): a relay or filtering service that writes the reports itself. For Exchange Online name your tenant's own `contoso.onmicrosoft.com`; `onmicrosoft.com` alone trusts no tenant |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
 | `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a reply or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
@@ -1738,7 +1738,7 @@ What the reason means. The category is the part before the first `:`:
 | `unroutable` | `REFUSED` | No target matched and there is no usable default target |
 | `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, a header block over 256 KB (the mail's own or one MIME part's), those of all MIME parts together over 1 MB, or the rendered input was too long |
 | `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed. `<reason>` is the limit it broke (`TOO_DEEP`, `TOO_MANY_PARTS`, `TOO_MANY_ATTACHMENTS`), `TOO_COMPLEX`: style blocks too elaborate to tell hidden from visible text; or `MALFORMED`: not readable as a mail, a `Content-Type` over 16,000 characters, or a parse that failed halfway |
-| `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
+| `failed:<exception>` | `REFUSED` or `RECEIVED` | Processing the mail or submitting its turn failed unexpectedly; retried with back-off, then refused. The other mail of the mailbox is processed meanwhile |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
 | `auth_temporary`, `budget`, `daily_limit`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget`, `daily_limit` and `throttled`, on the next UTC day |
 | `requeued_stale_claim` | `RECEIVED` | A claim outlived its node; the next poll processes the mail |
@@ -2240,7 +2240,7 @@ ends `FAILED` (`CONTENT_UNAVAILABLE`).
 A delivery status notification (`multipart/report`) that arrives in the mailbox is still refused as input, but first
 read: when it names a Message-ID this integration sent and reports a **permanent** failure (5.x.x) **for that reply's
 recipient**, and the report is **proven** (below), the reply row ends `FAILED` (`BOUNCED: <status>`) and the address
-goes on the integration's suppression list; a delay (4.x.x) is noted on the row. For one of a thread reply's **copies**, only that address is suppressed (and
+goes on the integration's suppression list; a delay (4.x.x) that is proven the same way is noted on the row, any other is ignored. For one of a thread reply's **copies**, only that address is suppressed (and
 no longer counts as a participant of the thread); the reply stays `SENT`. `<status>` is only the leading RFC 3463 code of the
 report's `Status` field (`5.1.1`), or `?` when it does not start with one. Anything else in a report is ignored — a
 report is untrusted mail, and it counts only for an id EDDI minted and only for a block naming one of that reply's own
@@ -2249,7 +2249,10 @@ recipients. A report never adds a recipient.
 **Whose report is believed.** Anyone can write a delivery report, so a permanent failure is acted on only when the
 report is authenticated (an aligned DKIM pass), its sender is a mail system (`mailer-daemon`, `postmaster`, or
 Exchange's own address), and that sender's organisational domain is the failed recipient's, the mailbox's, its SMTP
-provider's, or one of `trustedBounceDomains`. Many genuine reports are not signed. Any other report changes nothing, but is
+provider's, or one of `trustedBounceDomains`. Below a domain a provider shares among its customers (`onmicrosoft.com`,
+`mailgun.org`, `sendgrid.net` and the like) the whole name must be the same, because each name there is another
+organisation; and a report under Exchange's own address is not believed from a public mailbox service such as
+`outlook.com`, where anybody can choose an address. Many genuine reports are not signed. Any other report changes nothing, but is
 not lost: its row is refused as `bounce_unverified`, the owner digest explains it, and mail to the address goes on. The
 reply it is about keeps **one decision per recipient** the report names, whatever became of the reply itself: a reply that stays
 `SENT` shows `BOUNCE_UNVERIFIED: <status>`, and one that failed for its main recipient still shows what is reported about its copies.
@@ -2264,12 +2267,16 @@ longer asks about it.
 What helps when such reports keep coming depends on why they are not believed:
 
 - **The report is authenticated, but its domain is none of the above**, for example a relay that signs with a domain of its own:
-  name that domain in `trustedBounceDomains`.
+  name that domain in `trustedBounceDomains`. Exchange Online writes some reports as `contoso.onmicrosoft.com`; name that
+  whole name if your mailbox is at `contoso.com`.
 - **The report is not authenticated** (no aligned DKIM signature): `trustedBounceDomains` does not help, because nothing proves
   that the domain wrote it. Have the relay sign its reports, or decide about each one in the mail log.
 
 **No mail is sent to a suppressed address** (checked
-when the reply is queued and again before every attempt), nor a send-out or the requester's copy of one.
+when the reply is queued and again before every attempt), nor a send-out or the requester's copy of one. Upper and lower
+case and quotes make no difference: `"alice"@example.com` is `alice@example.com`. An address with a plus-tag
+(`alice+news@example.com`) is an address of its own, since not every mail system reads the tag as one and it can be
+another person; stop it separately if needed.
 
 The list stores the SHA-256 of each address and its domain, not the address. An administrator (EDIT on the
 integration) reads and clears it:

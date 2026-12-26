@@ -40,6 +40,17 @@
   right before the copy goes out; the mail itself does not depend on it.
 - **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
   a report and a decision come in at the same time, and it names the first copy that is proven to have bounced.
+- **Whose delivery report counts is told apart below shared provider domains.** Under `onmicrosoft.com`, `mailgun.org`,
+  `sendgrid.net` and the like the whole name must be the same, and Exchange's own address is not believed from a public mailbox
+  service. A delay is noted only when it is proven, like a failure.
+- **One mail that cannot be processed does not hold up the others.** An unexpected error concerns that mail only: it is
+  tried again and then refused as `failed:<exception>`.
+- **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
+  `alice@example.com`. An address with a plus-tag stays one of its own.
+- **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
+  quotes and on one line.
+- **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
+  copies.
 
 **Document ingestion**
 
@@ -61,6 +72,17 @@
   names still count. Of alternative content one version is read, so a text box no longer appears twice. Document
   defaults and table styles count when Word text is hidden, and only a run's own properties say so. What a table's style hides
   ends at a text box in the table.
+- **Style rules in mail are matched as a browser matches them**: by position, `:not()`, `:is()`, `:link` and attributes, with
+  escapes. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
+  colour count when a rule sets them, and the element's own style or a stronger rule wins. An animation or transition keeps text only when it
+  runs and changes something, and what stands beside an off-screen indent only when it moves the text. Lengths without a unit
+  are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
+- **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
+- **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
+  refused with a reason. A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
+  refused with a reason as well, and PNG text chunks are no longer inflated.
+- **Office attributes and styles are read by namespace and kind**: an attribute of another namespace changes nothing, a style
+  that is missing or of the wrong kind falls back to the default one, and a workbook without relationships is read in its own order.
 - **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
   mail.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
@@ -75,7 +97,9 @@
   a start the log names, once, every polled integration that runs on the default.
 - If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
   `acceptedRecipients`.
-- If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`.
+- If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`; for Exchange
+  Online that is your tenant's name, such as `contoso.onmicrosoft.com`.
+- An address that was stopped in its quoted spelling has to be stopped once more.
 - Uploaded Office files are read anew only when they are ingested again. A slide or sheet that the file no longer lists
   then disappears from the knowledge base.
 - A reply interrupted while it was being submitted used to be sent again and could arrive twice. It now ends as
@@ -86,12 +110,14 @@ The Manager loads the Platform Operator's prompt on demand, which keeps every pa
 ### Design decisions
 
 - `requireSignedRecipient` is opt-in: BCC, aliases and lists are ordinary ways for mail to arrive.
+- Where only a browser could tell whether text shows, the text is kept.
 - Unproven delivery reports are kept visible instead of dropped, since many genuine reports are not signed.
 
 **Files:** [`EmailInboundProcessor.java`](../../src/main/java/ai/labs/eddi/integrations/email/EmailInboundProcessor.java),
 [`DeliveryReportProof.java`](../../src/main/java/ai/labs/eddi/integrations/email/reply/DeliveryReportProof.java),
 [`HiddenStylesheetRules.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/HiddenStylesheetRules.java),
 [`WebCrawler.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/crawl/WebCrawler.java),
+[`CssSelector.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/CssSelector.java),
 [`XmlStructure.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/crawl/XmlStructure.java),
 [`JpegCoefficients.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/extract/JpegCoefficients.java),
 docs: [email integration](../email-integration.md), [RAG](../rag.md)

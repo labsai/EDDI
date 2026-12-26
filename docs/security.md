@@ -1200,9 +1200,11 @@ The mail core it serves (`engine/mail`) treats every message as untrusted: size,
 each MIME part's and all parts' together), nesting, part and attachment limits are enforced before the work they
 bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
-transparent text (also when a style rule or a zero scale makes it so), text the colour of its background, off-screen positioning, comments, and `<style>` hiding
-rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
-feature such as `(max-width:600px)`, where responsive mail hides its alternate copy — `HiddenContentFilter` in
+transparent text, also when a style rule sets that size or colour and nothing on the element or below it sets another,
+elements scaled to nothing, text the colour of its background (only where inline styles or attributes set the colours),
+off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
+feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
+applies to nothing, so that visible text is not lost — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and
