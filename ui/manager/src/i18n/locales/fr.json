@@ -7548,6 +7548,7 @@
   "emailLog": {
     "stopMail": "Arrêter les courriels vers cette adresse",
     "stopMailDone": "Les courriels vers cette adresse sont arrêtés. Un administrateur peut les autoriser de nouveau en levant la suppression.",
+    "stopMailDecided": "Rien n'a été arrêté : la décision était déjà prise. Le journal a été actualisé.",
     "stopMailFailed": "Impossible d'arrêter les courriels vers cette adresse.",
     "why": {
       "tooComplex": "La mise en forme du courriel est trop complexe pour distinguer le texte masqué du texte visible ; il n'a pas été lu. Demandez à l'expéditeur de le renvoyer en texte brut.",

@@ -7548,6 +7548,7 @@
   "emailLog": {
     "stopMail": "Interromper e-mail para este endereço",
     "stopMailDone": "O e-mail para este endereço foi interrompido. Um administrador pode permiti-lo de novo removendo a supressão.",
+    "stopMailDecided": "Nada foi interrompido: isso já tinha sido decidido. O registro foi atualizado.",
     "stopMailFailed": "Não foi possível interromper o e-mail para este endereço.",
     "why": {
       "tooComplex": "A formatação do e-mail é complexa demais para distinguir texto oculto de texto visível, por isso ele não foi lido. Peça ao remetente que o envie novamente como texto simples.",

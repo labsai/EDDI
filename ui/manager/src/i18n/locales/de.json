@@ -7492,6 +7492,7 @@
   "emailLog": {
     "stopMail": "E-Mails an diese Adresse stoppen",
     "stopMailDone": "E-Mails an diese Adresse sind gestoppt. Ein Administrator kann sie wieder erlauben, indem er die Sperre aufhebt.",
+    "stopMailDecided": "Es wurde nichts gestoppt: Darüber wurde bereits entschieden. Das Protokoll wurde aktualisiert.",
     "stopMailFailed": "E-Mails an diese Adresse konnten nicht gestoppt werden.",
     "why": {
       "tooComplex": "Die Formatierung der E-Mail ist zu komplex, um versteckten von sichtbarem Text zu unterscheiden; sie wurde nicht gelesen. Bitten Sie den Absender, sie als reinen Text erneut zu senden.",

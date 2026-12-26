@@ -7548,6 +7548,7 @@
   "emailLog": {
     "stopMail": "Detener el correo a esta dirección",
     "stopMailDone": "Se detuvo el correo a esta dirección. Un administrador puede volver a permitirlo quitando la supresión.",
+    "stopMailDecided": "No se detuvo nada: ya se había decidido. El registro se ha actualizado.",
     "stopMailFailed": "No se pudo detener el correo a esta dirección.",
     "why": {
       "tooComplex": "El formato del correo es demasiado complejo para distinguir el texto oculto del visible, así que no se leyó. Pida al remitente que lo envíe de nuevo como texto sin formato.",

@@ -33,19 +33,17 @@ function formatTime(iso: string, locale: string): string {
   return Number.isNaN(at.getTime()) ? iso : at.toLocaleString(locale);
 }
 
-const UNVERIFIED_BOUNCE = "BOUNCE_UNVERIFIED";
-
 /**
  * What a row's reason means and what to do about it, for the reasons an
  * administrator can act on; null for the others, whose code stands alone.
  */
 function explain(row: EmailLogRow, t: TFunction): string | null {
+  // Whatever the row's own reason: a reply that failed for one recipient can still wait for a decision about another.
+  if (row.undelivered?.length) return t("emailLog.why.bounceUnverifiedReply", "A delivery report says this mail could not be delivered, but nothing proves who wrote the report. Mail to that address goes on until you stop it.");
   if (row.reason === "parse_error:TOO_COMPLEX") return t("emailLog.why.tooComplex", "The mail's formatting is too complex to tell hidden text from visible text, so it was not read. Ask the sender to send it again as plain text.");
   switch (row.reasonCategory) {
     case "bounce_unverified":
       return t("emailLog.why.bounceUnverifiedReport", "A delivery report says a reply could not be delivered, but nothing proves who wrote the report. Mail to that address goes on. To stop it, find the reply in this log and choose \"Stop mail to this address\".");
-    case UNVERIFIED_BOUNCE:
-      return t("emailLog.why.bounceUnverifiedReply", "A delivery report says this mail could not be delivered, but nothing proves who wrote the report. Mail to that address goes on until you stop it.");
     case "not_a_recipient":
       return t("emailLog.why.notARecipient", "The To and Cc its sender signed do not name this mailbox. If it reached you through a list or a forwarding address, add that address under \"Other addresses that deliver here\".");
     case "daily_limit":
@@ -67,25 +65,34 @@ function noticeText(row: EmailLogRow, t: TFunction): string | null {
   });
 }
 
-function StopMailButton({ channelId, row }: { channelId: string; row: EmailLogRow }) {
+/** One recipient a report nobody can vouch for calls undeliverable, and the button that stops mail to it. */
+function StopMail({ channelId, rowId, address, status }: { channelId: string; rowId: string; address: string; status: string }) {
   const { t } = useTranslation();
+  const addressId = useId();
   const stop = useStopEmailToReportedAddress(channelId);
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      className="mt-1 font-sans"
-      disabled={stop.isPending}
-      data-testid={`email-log-stop-${row.id}`}
-      onClick={() =>
-        stop.mutate(row.id, {
-          onSuccess: () => toast.success(t("emailLog.stopMailDone", "Mail to this address is stopped. An administrator can allow it again by clearing the suppression.")),
-          onError: () => toast.error(t("emailLog.stopMailFailed", "Mail to this address could not be stopped.")),
-        })
-      }
-    >
-      {t("emailLog.stopMail", "Stop mail to this address")}
-    </Button>
+    <li className="mt-1 flex flex-wrap items-center gap-2">
+      <span id={addressId}>{address} ({status})</span>
+      <Button
+        variant="outline"
+        size="sm"
+        className="font-sans"
+        disabled={stop.isPending}
+        aria-describedby={addressId}
+        data-testid={`email-log-stop-${rowId}-${address}`}
+        onClick={() =>
+          stop.mutate({ logRowId: rowId, address }, {
+            onSuccess: () => toast.success(t("emailLog.stopMailDone", "Mail to this address is stopped. An administrator can allow it again by clearing the suppression.")),
+            onError: (error) =>
+              isApiError(error) && error.status === 404
+                ? toast.info(t("emailLog.stopMailDecided", "Nothing was stopped: this was already decided. The log has been refreshed."))
+                : toast.error(t("emailLog.stopMailFailed", "Mail to this address could not be stopped.")),
+          })
+        }
+      >
+        {t("emailLog.stopMail", "Stop mail to this address")}
+      </Button>
+    </li>
   );
 }
 
@@ -108,7 +115,13 @@ function LogRow({ row, channelId }: { row: EmailLogRow; channelId: string }) {
         {row.reason ?? "—"}
         {why && <p className="mt-1 max-w-md font-sans text-xs break-words text-foreground" data-testid={`email-log-why-${row.id}`}>{why}</p>}
         {notice && <p className="mt-1 max-w-md font-sans text-xs break-words text-foreground" data-testid={`email-log-notice-${row.id}`}>{notice}</p>}
-        {row.reasonCategory === UNVERIFIED_BOUNCE && row.state === "SENT" && <StopMailButton channelId={channelId} row={row} />}
+        {!!row.undelivered?.length && (
+          <ul>
+            {row.undelivered.map(({ address, status }) => (
+              <StopMail key={address} channelId={channelId} rowId={row.id} address={address} status={status} />
+            ))}
+          </ul>
+        )}
       </td>
       <td className="py-2 font-mono text-[11px] break-all text-muted-foreground">{row.conversationId ?? "—"}</td>
     </tr>
@@ -145,17 +158,19 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
   const { t } = useTranslation();
   const uid = useId();
   const [messageId, setMessageId] = useState("");
-  const lookup = useEmailLogLookup(channelId);
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const lookup = useEmailLogLookup(channelId, submitted);
   // The outcome belongs to the Message-ID that was submitted: once the field no
   // longer holds it, the outcome is hidden rather than read as the new id's.
-  const current = lookup.variables !== undefined && messageId.trim() === lookup.variables;
+  const current = submitted !== null && messageId.trim() === submitted;
   const notFound = current && lookup.isError && isApiError(lookup.error) && lookup.error.status === 404;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const value = messageId.trim();
     // A 403 denies the whole log; the hook handles it (even after an unmount).
-    if (value) lookup.mutate(value);
+    if (value && value === submitted) void lookup.refetch();
+    else if (value) setSubmitted(value);
   };
 
   return (
@@ -171,7 +186,7 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
             placeholder="<CAF1234@mail.example.com>"
           />
         </div>
-        <Button type="submit" variant="outline" size="sm" disabled={!messageId.trim() || lookup.isPending} data-testid="email-log-lookup-btn">
+        <Button type="submit" variant="outline" size="sm" disabled={!messageId.trim() || lookup.isFetching} data-testid="email-log-lookup-btn">
           <Search />
           {t("emailLog.lookupAction", "Look up")}
         </Button>
@@ -185,7 +200,7 @@ function MessageIdLookup({ channelId }: { channelId: string }) {
         </p>
       )}
       {current && lookup.isError && !notFound && <ErrorState error={lookup.error} />}
-      {current && lookup.data && <LogTable rows={lookup.data} testId="email-log-lookup-result" channelId={channelId} />}
+      {current && !lookup.isError && lookup.data && <LogTable rows={lookup.data} testId="email-log-lookup-result" channelId={channelId} />}
     </div>
   );
 }

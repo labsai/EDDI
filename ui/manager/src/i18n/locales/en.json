@@ -7492,6 +7492,7 @@
   "emailLog": {
     "stopMail": "Stop mail to this address",
     "stopMailDone": "Mail to this address is stopped. An administrator can allow it again by clearing the suppression.",
+    "stopMailDecided": "Nothing was stopped: this was already decided. The log has been refreshed.",
     "stopMailFailed": "Mail to this address could not be stopped.",
     "why": {
       "tooComplex": "The mail's formatting is too complex to tell hidden text from visible text, so it was not read. Ask the sender to send it again as plain text.",
