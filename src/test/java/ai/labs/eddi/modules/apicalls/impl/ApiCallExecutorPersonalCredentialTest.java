@@ -5,6 +5,9 @@
 package ai.labs.eddi.modules.apicalls.impl;
 
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.BatchRequestBuildingInstruction;
+import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
+import ai.labs.eddi.configs.apicalls.model.HttpPreRequest;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.properties.model.Property;
@@ -14,11 +17,17 @@ import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.httpclient.IHttpClient;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.IDataFactory;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor.ResultAudience;
+import ai.labs.eddi.modules.properties.impl.SecretPropertyVault;
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.secrets.SecretResolver;
+import io.quarkus.qute.Engine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -61,7 +70,9 @@ class ApiCallExecutorPersonalCredentialTest {
         when(secrets.resolveValue(contains("${vault:api-key}"), any())).thenReturn("Bearer sk-1");
         memory = new ConversationMemory("conv-1", "agent-1", 1, "alice");
         var callerIdentity = mock(CallerIdentityResolver.class);
-        executor = new ApiCallExecutor(mock(IHttpClient.class), mock(IJsonSerialization.class), mock(IRuntime.class), mock(PrePostUtils.class),
+        var templates = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build());
+        var prePostUtils = new PrePostUtils(mock(IJsonSerialization.class), templates, mock(IDataFactory.class), mock(SecretPropertyVault.class));
+        executor = new ApiCallExecutor(mock(IHttpClient.class), mock(IJsonSerialization.class), mock(IRuntime.class), prePostUtils,
                 variables, secrets, callerIdentity, mock(CallerIdentityContext.class), new RequestRedactor(callerIdentity),
                 connections, false, 30_000L, 2_000_000);
     }
@@ -223,6 +234,82 @@ class ApiCallExecutorPersonalCredentialTest {
         assertEquals(ResultAudience.AS_SCOPED, withHeader("{vars.accept}"));
         assertEquals(ResultAudience.AS_SCOPED, withHeader("{orderId}"), "an argument is part of the cache key");
         assertEquals(ResultAudience.AS_SCOPED, withHeader("application/json"));
+    }
+
+    private static ForEachInstruction forEach(String path, String element, String filter) {
+        var forEach = new ForEachInstruction();
+        forEach.setPathToTargetArray(path);
+        forEach.setIterationObjectName(element);
+        forEach.setTemplateFilterExpression(filter);
+        return forEach;
+    }
+
+    /** One request per element, whose name is a declared argument's too. */
+    private static ApiCall perElement(ForEachInstruction forEach) {
+        ApiCall call = callWithHeader("Bearer ${vault:api-key}");
+        call.setParameters(Map.of("item", "?", "orders", "?"));
+        call.getRequest().setPath("/orders/{item.id}");
+        call.setForEach(forEach);
+        return call;
+    }
+
+    private static ApiCall batch(String path, String element, String filter) {
+        var batch = new BatchRequestBuildingInstruction();
+        batch.setPathToTargetArray(path);
+        batch.setIterationObjectName(element);
+        batch.setTemplateFilterExpression(filter);
+        var preRequest = new HttpPreRequest();
+        preRequest.setBatchRequests(batch);
+        ApiCall call = perElement(null);
+        call.setPreRequest(preRequest);
+        return call;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"properties.orders", "memory.current.orders", "unknown", "orders+properties.orders", "orders.x-properties.y",
+            "item-orders"})
+    @DisplayName("a call repeated for elements of the conversation reads it, also under an argument's name")
+    void repeatedForTheConversation(String path) {
+        assertEquals(ResultAudience.SAME_USER, audience(perElement(forEach(path, "item", null))));
+        assertEquals(ResultAudience.SAME_USER, audience(batch(path, "item", "")));
+
+        ApiCall header = perElement(forEach(path, "item", null));
+        header.getRequest().setHeaders(Map.of("Authorization", "Bearer {item.key}"));
+        assertEquals(ResultAudience.NOBODY, audience(header));
+
+        ApiCall variables = perElement(forEach(path, "vars", null));
+        variables.getRequest().setHeaders(Map.of("Authorization", "Bearer {vars.key}"));
+        assertEquals(ResultAudience.NOBODY, audience(variables), "the element hides the variables");
+    }
+
+    @Test
+    @DisplayName("a call repeated for an argument's elements is cached as before, unless the filter reads the conversation")
+    void repeatedForAnArgument() {
+        assertEquals(ResultAudience.AS_SCOPED, audience(perElement(forEach("orders", "item", null))));
+        assertEquals(ResultAudience.AS_SCOPED, audience(perElement(forEach("orders[0].lines", "item", "item.open && vars.region == 'eu'"))));
+        assertEquals(ResultAudience.AS_SCOPED, audience(batch("orders", "item", "item.open")));
+
+        assertEquals(ResultAudience.SAME_USER, audience(perElement(forEach("orders", "item", "item.owner == userInfo.userId"))));
+        assertEquals(ResultAudience.SAME_USER, audience(batch("orders", "item", "item.owner == userInfo.userId")));
+    }
+
+    @Test
+    @DisplayName("an argument a context entry stands in for, when the model leaves it out, may be the conversation's")
+    void anArgumentWithAContextEntryOfItsName() {
+        ApiCall call = callWithHeader("Bearer ${vault:api-key}");
+        assertEquals(ResultAudience.AS_SCOPED, audience(call));
+
+        memory.getCurrentStep().storeData(new Data<>("context:orderId", new Context(Context.ContextType.string, "o-1")));
+
+        assertEquals(ResultAudience.SAME_USER, audience(call));
+    }
+
+    @Test
+    @DisplayName("an escaped brace does not hide what the template reads")
+    void behindAnEscapedBrace() {
+        assertEquals(ResultAudience.NOBODY, withHeader("Bearer \\{! {properties.secret} !}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("\\{| {properties.secret} |}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("{!}{properties.secret}!}"));
     }
 
     @Test

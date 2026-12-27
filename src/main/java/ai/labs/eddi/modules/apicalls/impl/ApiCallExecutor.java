@@ -76,6 +76,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import java.io.IOException;
@@ -2660,14 +2661,23 @@ public class ApiCallExecutor implements IApiCallExecutor {
     @Override
     public ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory) {
         try {
-            Set<String> arguments = declaredArguments(httpCall);
+            // The names whose values are the arguments' or the deployment's own.
+            Set<String> known = declaredArguments(httpCall);
+            if (memory != null) {
+                // An argument the model leaves out renders the context entry of its name.
+                memory.getCurrentStep().getAllData(CONTEXT_DATA_PREFIX)
+                        .forEach(entry -> known.remove(entry.getKey().substring(CONTEXT_DATA_PREFIX.length())));
+            }
+            known.add("vars");
+            boolean repeatedForConversation = repeatsForConversationData(httpCall, known);
             // Where a credential is sent, and the rest of the request.
             List<String> credentialPositions = new ArrayList<>();
             List<String> others = new ArrayList<>();
             credentialPositions.add(targetServerUrl);
             Request request = httpCall.getRequest();
             if (request != null) {
-                others.add(request.getPath());
+                // Rendered as one text with the server.
+                others.add(targetDestination(targetServerUrl, request.getPath()));
                 others.add(request.getBody());
                 if (request.getHeaders() != null) {
                     credentialPositions.addAll(request.getHeaders().values());
@@ -2678,12 +2688,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 }
             }
             Map<String, Property> properties = memory != null ? memory.getConversationProperties() : null;
-            if (credentialPositions.stream().anyMatch(value -> ConfiguredTemplates.readConversationData(value, arguments))
+            if (credentialPositions.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known))
                     || Stream.concat(credentialPositions.stream(), others.stream())
                             .anyMatch(value -> ConfigReferenceGuard.namesAutoVaulted(value, properties) || namesPersonalCredential(value, memory))) {
                 return ResultAudience.NOBODY;
             }
-            return others.stream().anyMatch(value -> ConfiguredTemplates.readConversationData(value, arguments))
+            return repeatedForConversation || others.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known))
                     ? ResultAudience.SAME_USER
                     : ResultAudience.AS_SCOPED;
         } catch (RuntimeException e) {
@@ -2691,6 +2701,52 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     LogSanitizer.sanitize(e.getMessage()));
             return ResultAudience.NOBODY;
         }
+    }
+
+    /**
+     * The conversation data keys the context entries of a turn are stored under.
+     */
+    private static final String CONTEXT_DATA_PREFIX = "context:";
+
+    /**
+     * A path that names one array and computes nothing. {@link PathNavigator} reads
+     * a hyphen as a minus where the whole name leads nowhere, so only the root,
+     * which is looked up among the known names, may hold one.
+     */
+    private static final Pattern PLAIN_ARRAY_PATH = Pattern.compile("[\\w\\-]+(?:\\[\\d+])?(?:\\.\\w+(?:\\[\\d+])?)*");
+
+    /**
+     * Whether the call runs once per element of something in the conversation, or
+     * picks its elements by it. An element's name then stands for conversation data
+     * and is taken out of {@code known}.
+     */
+    private boolean repeatsForConversationData(ApiCall httpCall, Set<String> known) {
+        boolean conversation = false;
+        ForEachInstruction forEach = httpCall.getForEach();
+        if (forEach != null) {
+            conversation = elementsFromConversation(forEach.getPathToTargetArray(), ForEachItems.iterationName(forEach),
+                    forEach.getTemplateFilterExpression(), known);
+        }
+        BatchRequestBuildingInstruction batch = httpCall.getPreRequest() != null ? httpCall.getPreRequest().getBatchRequests() : null;
+        if (batch != null) {
+            conversation |= elementsFromConversation(batch.getPathToTargetArray(), batch.getIterationObjectName(),
+                    batch.getTemplateFilterExpression(), known);
+        }
+        return conversation;
+    }
+
+    private boolean elementsFromConversation(String path, String elementName, String filter, Set<String> known) {
+        String element = elementName != null ? elementName.trim() : "";
+        if (path == null || !PLAIN_ARRAY_PATH.matcher(path.trim()).matches() || !known.contains(ToolArgumentBodyEscaper.rootKey(path))) {
+            known.remove(element);
+            return true;
+        }
+        if (filter == null || filter.isBlank()) {
+            return false;
+        }
+        Set<String> withElement = new HashSet<>(known);
+        withElement.add(element);
+        return prePostUtils.readsOtherThan("{#if " + filter.trim() + "}true{/if}", withElement);
     }
 
     /**

@@ -2935,7 +2935,10 @@ when `toolCacheScopes` names it:
   the request.
 
 **An HTTP call whose path, other query parameters or body read the conversation** is cached
-for the same user only, also under the `global` scope.
+for the same user only, also under the `global` scope. So is a call repeated by `forEach` or
+`batchRequests` when the array, or something its filter reads, is not a declared parameter's.
+A parameter counts as the conversation's while the turn has a context entry of the same name,
+which a template reads when the model leaves the parameter out.
 
 Every other HTTP call is cached as named: the parameters the model fills in are part of the
 cache key, and `{vars.…}`, a plain vault secret and a `SERVICE` connection belong to the

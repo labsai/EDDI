@@ -134,8 +134,10 @@ public interface IApiCallExecutor {
      * <li>whatever cannot be told.</li>
      * </ul>
      * {@link ResultAudience#SAME_USER} when the path, another query parameter or
-     * the body reads conversation data. The arguments need neither: they are part
-     * of the cache key.
+     * the body reads conversation data, or the call is repeated for elements of it
+     * ({@code forEach}, {@code batchRequests}). The arguments need neither: they
+     * are part of the cache key. One the model may leave out counts as conversation
+     * data while the turn has a context entry of its name.
      */
     ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory);
 
