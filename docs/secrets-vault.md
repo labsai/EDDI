@@ -597,9 +597,17 @@ leave the tags valid.
   An edit through `PUT …/grant` is written there too (`taskId: vault.grant.update`), with
   the actor and both lists before and after: names only, never a value. So is storing an
   existing secret again with lists, here (`origin: rest`) or for a space
-  (`origin: space`). When such an edit ends in an error, the entry holds the lists as they
-  are stored afterwards, or says in `result` that they are unknown; an edit that changed
-  nothing leaves no entry.
+  (`origin: space`). The lists come from the write itself: what it replaced and what it
+  stored, whoever else edits the secret at that moment. An edit of both lists is two
+  writes and leaves two entries. If a write fails and nobody can tell whether it was
+  stored, the entry says `result: "attempted, outcome unknown"` with the lists that were
+  asked for (`requestedAllowedAgents`, `requestedAllowedHosts`); compare it with the
+  secret's lists. An edit that was refused leaves no entry.
+  The ledger is best effort here, as it is for every other administrative action: a change
+  that is stored is not undone or answered with an error because the ledger did not take
+  its entry (its queue is full, for example). The server log then has the whole entry in a
+  `[SECURITY]` line, `eddi_vault_grant_audit_lost_total` counts it, and the answer carries
+  a `warning` (for a space secret in the `X-Eddi-Warnings` header).
 - **Confirming needs the current key.** A server that was not restarted after the vault's
   key was replaced (an adoption, a master key rotation) answers a confirm call with `409`
   and asks for its restart, because the other servers would refuse what it confirms.
@@ -632,10 +640,11 @@ leave the tags valid.
     the key, tags every grant as it is stored and returns those grants for review. Then
     restart every other server (see [Lost master key](#lost-master-key)). If the answer
     says `grantsNeedConfirmation: true`, confirm the grants with `accept-stored-grants` as well.
-- **While the database does not answer**, a server that has already loaded the tag key goes
-  on checking with it, so a short failure refuses nothing that was accepted before. A server
-  that could not load the key yet refuses every secret with "try again". Nothing has to be
-  repaired: it ends by itself as soon as the database answers.
+- **While the database does not answer**, no secret can be read from it, whatever its tag. The
+  check itself goes on with the tag key a server has already loaded, so the failure leaves no
+  verified grant refused or marked for review. A server that could not load the key yet refuses
+  every secret with "try again". Nothing has to be repaired: it ends by itself as soon as the
+  database answers.
 - **A store that by its type keeps no vault metadata** never has a key. MongoDB and
   PostgreSQL both keep it, so this concerns custom stores only: a row without a tag is handed
   out unchecked, which the log says once as a warning, and a row that carries a tag is
@@ -653,7 +662,8 @@ leave the tags valid.
   the period, including secrets nobody has read since. When that pass has finished it
   records so, and from that record on a list without a valid tag is refused. A pass
   that could not finish (the database was unreachable, a list changed under it) records
-  nothing and is repeated; until it has finished, such a list keeps being accepted.
+  nothing and is repeated; until it has finished, such a list keeps being accepted, except
+  while the record of the last pass cannot be read: then it is refused until it can.
   The pass is owed for one more period at most: a deployment that reaches twice the
   period without it (it was switched off the whole time) refuses from then on, and
   the secrets concerned need confirming.

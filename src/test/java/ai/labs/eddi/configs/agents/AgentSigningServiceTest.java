@@ -1067,13 +1067,15 @@ class AgentSigningServiceTest {
         }
 
         @Override
-        public void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+        public GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents,
+                                List<String> allowedHosts)
                 throws SecretProviderException {
             store.put(reference.tenantId() + ":" + reference.keyName(), plaintext);
+            return new GrantWrite(null, null);
         }
 
         @Override
-        public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts) throws SecretProviderException {
+        public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts) throws SecretProviderException {
             throw new SecretProviderException("InMemorySecretProvider does not model allowed hosts");
         }
 
@@ -1088,7 +1090,7 @@ class AgentSigningServiceTest {
          * returning a fabricated metadata record a later test might believe.
          */
         @Override
-        public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+        public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
                 throws SecretProviderException {
             throw new SecretProviderException("InMemorySecretProvider does not model grants");
         }

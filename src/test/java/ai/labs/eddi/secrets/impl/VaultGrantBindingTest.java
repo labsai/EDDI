@@ -1408,6 +1408,35 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("an adoption that failed before it recorded the closed window opens none later: untagged rows stay refused after a restart")
+        void anInterruptedAdoptionOpensNoWindow() throws Exception {
+            for (boolean hadRecord : new boolean[]{true, false}) {
+                setUp();
+                persistence.stripTags(TENANT, KEY.keyName());
+                if (!hadRecord) {
+                    persistence.meta.remove(VaultGrantGuard.META_KEY);
+                }
+                persistence.metaWriteFailure = new PersistenceException("store unreachable");
+                persistence.metaWriteFailureKey = VaultGrantGuard.META_KEY;
+                var interrupted = node("another-master-key-5544332211").adoptCurrentMasterKey();
+                assertTrue(interrupted.checksumKeyReset());
+                assertTrue(interrupted.grantsNeedConfirmation());
+                persistence.metaWriteFailure = null;
+                assertNull(row().getAllowedAgentsTag());
+
+                VaultSecretProvider restarted = node("another-master-key-5544332211");
+                assertTrue(restarted.isGrantUnverified(KEY), "had a record: " + hadRecord);
+                var again = restarted.adoptCurrentMasterKey();
+                assertFalse(again.checksumKeyReset());
+                assertTrue(again.grantsNeedConfirmation());
+
+                restarted.acceptStoredGrants(null, null);
+                assertFalse(restarted.adoptCurrentMasterKey().grantsNeedConfirmation());
+                assertFalse(restarted.isGrantUnverified(KEY));
+            }
+        }
+
+        @Test
         @DisplayName("a node that still holds the replaced key leaves the record and the new tags alone, in a closed window and in an open one")
         void aNodeWithTheReplacedKeyOverwritesNothing() throws Exception {
             for (boolean open : new boolean[]{false, true}) {

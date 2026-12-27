@@ -134,7 +134,7 @@ public class RestSpaceResources implements IRestSpaceResources {
         try {
             String createWarning = null;
             SecretMetadata before = stored(reference);
-            boolean editsGrant = before != null && (allowedAgents != null || allowedHosts != null);
+            boolean sendsLists = allowedAgents != null || allowedHosts != null;
             if (before == null) {
                 try {
                     VaultGrantRequests.requireGrantOnCreate(grantEnforcement, allowedAgents);
@@ -159,18 +159,17 @@ public class RestSpaceResources implements IRestSpaceResources {
                     createWarning = check.message();
                 }
             }
+            ISecretProvider.GrantWrite write;
             try {
-                secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
-            } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
-                if (editsGrant && grantService != null) {
-                    grantService.recordFailedGrantEdit(before, false, accessGuard.currentPrincipal(), "space");
+                write = secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
+            } catch (ISecretProvider.WriteOutcomeUnknownException e) {
+                if (sendsLists && before != null && grantService != null) {
+                    grantService.recordAttemptedGrantEdit(reference, allowedAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
                 }
                 throw e;
             }
-            if (editsGrant && grantService != null) {
-                grantService.recordGrantEdit(before, allowedAgents != null ? allowedAgents : before.allowedAgents(),
-                        allowedHosts != null ? allowedHosts : before.allowedHosts(), accessGuard.currentPrincipal(), "space");
-            }
+            boolean recorded = !sendsLists || write.before() == null || grantService == null
+                    || grantService.recordGrantEdit(write, accessGuard.currentPrincipal(), "space");
             // A model built with the old key, or with the unresolved reference, is cached
             // downstream — the same reason RestSecretStore always invalidates.
             secretResolver.invalidateCache(reference);
@@ -180,6 +179,11 @@ public class RestSpaceResources implements IRestSpaceResources {
             if (createWarning == null && secretProvider.isGrantUnverified(reference)) {
                 createWarning = "The value was stored, but this secret is not used until an administrator confirms its allowed agents and "
                         + "hosts, or you store it again with both lists.";
+            }
+            if (!recorded) {
+                createWarning = createWarning == null
+                        ? VaultGrantService.AUDIT_LOST_WARNING
+                        : createWarning + " " + VaultGrantService.AUDIT_LOST_WARNING;
             }
             if (createWarning != null) {
                 // One header line: the message is built from ids and references, never a

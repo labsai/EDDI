@@ -42,8 +42,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -107,8 +109,9 @@ class SpaceResourcesTest {
         private RestSpaceResources sut;
 
         @BeforeEach
-        void setUp() {
+        void setUp() throws Exception {
             vault = mock(ISecretProvider.class);
+            when(vault.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
             when(vault.isAvailable()).thenReturn(true);
             variables = mock(IGlobalVariableStore.class);
             sut = new RestSpaceResources(guard, vault, mock(SecretResolver.class), variables, mock(GlobalVariableResolver.class), "enforce");
@@ -205,13 +208,24 @@ class SpaceResourcesTest {
             sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, null));
             verifyNoInteractions(grants);
 
+            var written = new ISecretProvider.GrantWrite(before, before);
+            when(vault.store(any(), any(), any(), any(), any())).thenReturn(written);
             var write = new IRestSpaceResources.SecretWrite("v", null, List.of("agent-b"));
-            sut.storeSecret(ENGINEERING, "openai", write);
-            verify(grants).recordGrantEdit(before, List.of("agent-b"), List.of("a.example.com"), "alice", "space");
+            // The ledger does not take the first entry: stored all the same, and said.
+            when(grants.recordGrantEdit(written, "alice", "space")).thenReturn(false, true);
+            var lost = sut.storeSecret(ENGINEERING, "openai", write);
+            assertEquals(200, lost.getStatus());
+            assertEquals(VaultGrantService.AUDIT_LOST_WARNING, lost.getHeaderString("X-Eddi-Warnings"));
+            assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
+            verify(grants, times(2)).recordGrantEdit(written, "alice", "space");
 
-            doThrow(new ISecretProvider.SecretProviderException("store unreachable")).when(vault).store(any(), any(), any(), any(), any());
+            doThrow(new ISecretProvider.SecretProviderException("read failed"))
+                    .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null))
+                    .when(vault).store(any(), any(), any(), any(), any());
             assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
-            verify(grants).recordFailedGrantEdit(before, false, "alice", "space");
+            verifyNoMoreInteractions(grants);
+            assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            verify(grants).recordAttemptedGrantEdit(new SecretReference(tenant, "openai"), List.of("agent-b"), null, "alice", "space");
         }
 
         @Test

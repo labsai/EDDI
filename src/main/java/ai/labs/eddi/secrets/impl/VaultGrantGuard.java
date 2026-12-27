@@ -824,6 +824,16 @@ final class VaultGrantGuard {
     }
 
     /**
+     * Before the tag key is replaced: makes sure that a record exists. Under the
+     * next key it cannot be read, and that means "closed" on every node. So if the
+     * steps after the replacement fail, no node takes the vault for one that was
+     * just upgraded, however often it starts.
+     */
+    void closeBeforeKeyReplaced() {
+        persistence.setMetaValueIfAbsent(META_KEY, "key-replaced");
+    }
+
+    /**
      * After the tag key itself was replaced (the master key was lost and another
      * adopted): no existing tag can verify, and no earlier state can be told from a
      * forged one, so every list is tagged as it stands under the new key, once, and

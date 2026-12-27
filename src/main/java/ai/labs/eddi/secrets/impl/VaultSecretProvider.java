@@ -458,7 +458,7 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+    public GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
             throws SecretProviderException {
         ensureAvailable();
         storeCounter.increment();
@@ -492,15 +492,23 @@ public class VaultSecretProvider implements ISecretProvider {
             // deployed against the key) never ran, and a rotation sending only the
             // stored agent grant re-created the key sendable to any host. The delete
             // wins; storing the key again is a create, made as one.
-            if (existingOpt.isPresent()) {
-                if (!persistence.updateSecretIfPresent(secret)) {
-                    throw new SecretProviderException(describe(reference) + " was deleted while it was being rotated; nothing was written. "
-                            + "Store it again to create it anew.");
-                }
-            } else {
-                persistence.upsertSecret(secret);
+            // A create that lost the race for the key is an update of the winner's row,
+            // so what it replaces is known as well.
+            EncryptedSecret replaced = null;
+            if (existingOpt.isPresent() || !written(reference, () -> persistence.insertSecretIfAbsent(secret))) {
+                replaced = written(reference, () -> persistence.updateSecretIfPresent(secret))
+                        .orElseThrow(() -> new SecretProviderException(describe(reference)
+                                + " was deleted while it was being rotated; nothing was written. Store it again to create it anew."));
             }
             LOGGER.infof("Secret stored: %s (description: %s)", describe(reference), description != null ? sanitize(description) : "none");
+            SecretMetadata stored = metadataOf(secret);
+            if (replaced == null) {
+                return new GrantWrite(null, stored);
+            }
+            SecretMetadata before = metadataOf(replaced);
+            return new GrantWrite(before, new SecretMetadata(stored.tenantId(), stored.keyName(), before.createdAt(), stored.lastAccessedAt(),
+                    stored.lastRotatedAt(), stored.checksum(), description != null ? description : before.description(),
+                    allowedAgents != null ? allowedAgents : before.allowedAgents(), allowedHosts != null ? allowedHosts : before.allowedHosts()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while storing " + describe(reference), e);
@@ -509,6 +517,19 @@ public class VaultSecretProvider implements ISecretProvider {
             throw new SecretProviderException("Encryption failure for " + describe(reference), e);
         } finally {
             sample.stop(storeTimer);
+        }
+    }
+
+    /**
+     * Runs one write of a secret. A failure of it is told apart from every failure
+     * before it, after which certainly nothing is stored.
+     */
+    private <T> T written(SecretReference reference, Supplier<T> write) throws WriteOutcomeUnknownException {
+        try {
+            return write.get();
+        } catch (PersistenceException e) {
+            errorCounter.increment();
+            throw new WriteOutcomeUnknownException("Persistence failure while writing " + describe(reference), e);
         }
     }
 
@@ -598,29 +619,27 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
+    public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
             throws SecretNotFoundException, SecretProviderException {
         return updateAllowedHosts(reference, allowedHosts, null);
     }
 
     @Override
-    public SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+    public GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
             throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
         try {
             List<String> hosts = allowedHosts == null ? List.of() : List.copyOf(allowedHosts);
             // No DEK, no read of the value: the signature cannot touch it, as with
-            // updateGrant. The row is read first only to answer with its other fields.
-            var existingOpt = persistence.findSecret(reference.tenantId(), reference.keyName());
-            if (existingOpt.isEmpty()) {
-                throw new SecretNotFoundException("Secret not found: " + describe(reference));
-            }
+            // updateGrant.
             String hostsTag = grantGuard.hostsTag(reference.tenantId(), reference.keyName(), hosts);
+            Optional<EncryptedSecret> replaced;
             if (expectedAllowedHosts != null) {
                 // The precondition is part of the write: a host somebody removed since
                 // the caller read the list must not be put back by this one.
-                if (!persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(), expectedAllowedHosts, hosts,
-                        hostsTag)) {
+                replaced = written(reference, () -> persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(),
+                        expectedAllowedHosts, hosts, hostsTag));
+                if (replaced.isEmpty()) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
                     if (now.isEmpty()) {
                         throw new SecretNotFoundException("Secret not found: " + describe(reference));
@@ -629,16 +648,18 @@ public class VaultSecretProvider implements ISecretProvider {
                             + " were changed by somebody else since they were read; nothing was written. Review the current list and apply "
                             + "the edit again.", now.get().getAllowedHosts());
                 }
-            } else if (!persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts, hostsTag)) {
-                throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            } else {
+                replaced = written(reference,
+                        () -> persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts, hostsTag));
             }
-            EncryptedSecret existing = existingOpt.get();
+            SecretMetadata before = metadataOf(
+                    replaced.orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
             // Hosts are not secrets; both lists are logged so a change in where a key
             // may be sent can be reconstructed afterwards.
-            LOGGER.infof("Secret allowed hosts updated: %s (%s -> %s)", describe(reference), sanitize(String.valueOf(existing.getAllowedHosts())),
+            LOGGER.infof("Secret allowed hosts updated: %s (%s -> %s)", describe(reference), sanitize(String.valueOf(before.allowedHosts())),
                     sanitize(String.valueOf(hosts)));
-            return new SecretMetadata(existing.getTenantId(), existing.getKeyName(), existing.getCreatedAt(), existing.getLastAccessedAt(),
-                    existing.getLastRotatedAt(), existing.getChecksum(), existing.getDescription(), existing.getAllowedAgents(), hosts);
+            return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
+                    before.lastRotatedAt(), before.checksum(), before.description(), before.allowedAgents(), hosts));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the allowed hosts of " + describe(reference), e);
@@ -646,14 +667,14 @@ public class VaultSecretProvider implements ISecretProvider {
     }
 
     @Override
-    public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+    public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
             throws SecretNotFoundException, SecretProviderException {
         return updateGrant(reference, allowedAgents, description, null);
     }
 
     @Override
-    public SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description,
-                                      List<String> expectedAllowedAgents)
+    public GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description,
+                                  List<String> expectedAllowedAgents)
             throws SecretNotFoundException, SecretProviderException {
         ensureAvailable();
 
@@ -676,6 +697,7 @@ public class VaultSecretProvider implements ISecretProvider {
             // or open a value, and this method does neither — which is also why a grant
             // edit does not care whether the tenant's newest DEK generation is the one
             // its row names.
+            Optional<EncryptedSecret> replaced;
             if (expectedAllowedAgents != null) {
                 List<String> expected = SecretMetadata.canonicalGrant(expectedAllowedAgents);
                 // Checked here for the common case, and again by the write itself: the
@@ -684,20 +706,24 @@ public class VaultSecretProvider implements ISecretProvider {
                 if (!SecretMetadata.sameGrant(existing.getAllowedAgents(), expected)) {
                     throw grantConflict(reference, existing.getAllowedAgents());
                 }
-                if (!persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected, grant, description,
-                        grantTag)) {
+                replaced = written(reference, () -> persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected,
+                        grant, description, grantTag));
+                if (replaced.isEmpty()) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
                     if (now.isEmpty()) {
                         throw new SecretNotFoundException("Secret not found: " + describe(reference));
                     }
                     throw grantConflict(reference, now.get().getAllowedAgents());
                 }
-            } else if (!persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant, effectiveDescription, grantTag)) {
-                // The row was there a moment ago and is not now: a concurrent delete.
-                // Reported as not-found rather than as a server error, because that is
-                // what the caller should now believe about the secret.
-                throw new SecretNotFoundException("Secret not found: " + describe(reference));
+            } else {
+                replaced = written(reference, () -> persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant,
+                        effectiveDescription, grantTag));
             }
+            // The row was there a moment ago and is not now: a concurrent delete.
+            // Reported as not-found rather than as a server error, because that is what
+            // the caller should now believe about the secret.
+            SecretMetadata before = metadataOf(
+                    replaced.orElseThrow(() -> new SecretNotFoundException("Secret not found: " + describe(reference))));
 
             // Logged at INFO with both lists: the grant is a security control, and
             // "who may use this key" changing is the kind of thing an operator needs to
@@ -706,14 +732,16 @@ public class VaultSecretProvider implements ISecretProvider {
             // update, and counting it as one would hide a spike of failed attempts.
             grantUpdateCounter.increment();
             LOGGER.infof("Secret grant updated: %s (allowedAgents %s -> %s)", describe(reference),
-                    sanitize(String.valueOf(existing.getAllowedAgents())), sanitize(String.valueOf(grant)));
+                    sanitize(String.valueOf(before.allowedAgents())), sanitize(String.valueOf(grant)));
 
-            // Built from the row that was read plus the two fields just written, rather
+            // Built from the row this write replaced plus the two fields it wrote, rather
             // than re-read. createdAt, lastRotatedAt, lastAccessedAt and the checksum
             // are carried through unchanged — visible proof, in the response the
             // operator sees, that a grant edit did not touch the value.
-            return new SecretMetadata(existing.getTenantId(), existing.getKeyName(), existing.getCreatedAt(), existing.getLastAccessedAt(),
-                    existing.getLastRotatedAt(), existing.getChecksum(), effectiveDescription, grant, existing.getAllowedHosts());
+            return new GrantWrite(before, new SecretMetadata(before.tenantId(), before.keyName(), before.createdAt(), before.lastAccessedAt(),
+                    before.lastRotatedAt(), before.checksum(),
+                    description != null || expectedAllowedAgents == null ? effectiveDescription : before.description(), grant,
+                    before.allowedHosts()));
         } catch (PersistenceException e) {
             errorCounter.increment();
             throw new SecretProviderException("Persistence failure while updating the grant of " + describe(reference), e);
@@ -2812,6 +2840,7 @@ public class VaultSecretProvider implements ISecretProvider {
         if (stored == null || checksumKeyOpens(stored, kek)) {
             return false;
         }
+        grantGuard.closeBeforeKeyReplaced(); // If it fails, the key is still the old one and a retry starts over.
         persistence.deleteMetaValue(CHECKSUM_KEY_META);
         this.checksumKey = null;
         LOGGER.warn("[VAULT] The keyed-checksum key was wrapped under a master key that is no longer the vault's; it was discarded and "

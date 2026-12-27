@@ -69,9 +69,9 @@ public interface ISecretProvider {
      * @throws SecretProviderException
      *             if storage fails
      */
-    default void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents)
+    default GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents)
             throws SecretProviderException {
-        store(reference, plaintext, description, allowedAgents, null);
+        return store(reference, plaintext, description, allowedAgents, null);
     }
 
     /**
@@ -83,8 +83,11 @@ public interface ISecretProvider {
      *            {@code null} to keep the stored list on an update and to store
      *            none (any destination) on a create. Enforced at resolution time by
      *            {@link VaultHostAllowlist}
+     * @return what this write replaced and what it stored
+     * @throws WriteOutcomeUnknownException
+     *             if the write itself failed, so that it may be stored all the same
      */
-    void store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
+    GrantWrite store(SecretReference reference, String plaintext, String description, List<String> allowedAgents, List<String> allowedHosts)
             throws SecretProviderException;
 
     /**
@@ -139,11 +142,11 @@ public interface ISecretProvider {
      * @param allowedHosts
      *            the replacement list, validated by the caller; empty removes the
      *            restriction
-     * @return the secret's metadata as it now stands
+     * @return what this write replaced and what it stored
      * @throws SecretNotFoundException
      *             if the secret does not exist
      */
-    SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
+    GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts)
             throws SecretNotFoundException, SecretProviderException;
 
     /**
@@ -182,7 +185,7 @@ public interface ISecretProvider {
      * @throws SecretProviderException
      *             if the update fails
      */
-    SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description)
+    GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description)
             throws SecretNotFoundException, SecretProviderException;
 
     /**
@@ -203,8 +206,8 @@ public interface ISecretProvider {
      *             if the grant is no longer {@code expectedAllowedAgents}; nothing
      *             was written
      */
-    default SecretMetadata updateGrant(SecretReference reference, List<String> allowedAgents, String description,
-                                       List<String> expectedAllowedAgents)
+    default GrantWrite updateGrant(SecretReference reference, List<String> allowedAgents, String description,
+                                   List<String> expectedAllowedAgents)
             throws SecretNotFoundException, SecretProviderException {
         if (expectedAllowedAgents != null) {
             throw new SecretProviderException("This secret provider does not support conditional grant updates");
@@ -625,9 +628,22 @@ public interface ISecretProvider {
      *             if the host list is no longer {@code expectedAllowedHosts};
      *             nothing was written
      */
-    default SecretMetadata updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
+    default GrantWrite updateAllowedHosts(SecretReference reference, List<String> allowedHosts, List<String> expectedAllowedHosts)
             throws SecretNotFoundException, SecretProviderException {
         return updateAllowedHosts(reference, allowedHosts);
+    }
+
+    /**
+     * One committed write of a secret, told by the write itself and not by a read
+     * before or after it: another editor's change is never part of it.
+     *
+     * @param before
+     *            the secret exactly as this write replaced it; null when it created
+     *            the secret
+     * @param after
+     *            the secret as this write stored it
+     */
+    record GrantWrite(SecretMetadata before, SecretMetadata after) {
     }
 
     /** What an administrator was shown when confirming one secret's grant. */
@@ -693,6 +709,16 @@ public interface ISecretProvider {
         }
 
         public SecretProviderException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
+     * The write itself failed. The database may have stored it all the same, its
+     * acknowledgement lost.
+     */
+    class WriteOutcomeUnknownException extends SecretProviderException {
+        public WriteOutcomeUnknownException(String message, Throwable cause) {
             super(message, cause);
         }
     }

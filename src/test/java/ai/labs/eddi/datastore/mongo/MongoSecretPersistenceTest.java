@@ -363,11 +363,12 @@ class MongoSecretPersistenceTest extends MongoTestBase {
 
             // As an editor sends it back, and unconditionally.
             writeRaw("k1", "[\"agent-a\", null]", "\"api.example.com\"");
-            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", Arrays.asList("agent-a", null), List.of("agent-a"), null, "g1:a"));
-            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("api.example.com"), "g1:h"));
+            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", Arrays.asList("agent-a", null), List.of("agent-a"), null, "g1:a")
+                    .isPresent());
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("api.example.com"), "g1:h").isPresent());
             writeRaw("k1", "[\"agent-a\"]", "[\"api.example.com\", null]");
             assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", Arrays.asList("api.example.com", null),
-                    List.of("api.example.com"), "g1:h"));
+                    List.of("api.example.com"), "g1:h").isPresent());
             assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
             assertEquals(List.of("api.example.com"), row("k1").getAllowedHosts());
         }
@@ -380,15 +381,15 @@ class MongoSecretPersistenceTest extends MongoTestBase {
                 writeRaw("k1", list, list);
 
                 for (List<String> open : Arrays.asList(null, List.<String>of())) {
-                    assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", open, List.of("eu.example.com"), "g1:x"));
-                    assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", open, List.of("agent-b"), null, "g1:x"));
+                    assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", open, List.of("eu.example.com"), "g1:x").isPresent());
+                    assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", open, List.of("agent-b"), null, "g1:x").isPresent());
                     assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.HOSTS, open, "g1:hosts", "g1:x"));
                     assertFalse(persistence.bindSecretGrantTag("t1", "k1", VaultGrantBinding.Field.AGENTS, open, "g1:agents", "g1:x"));
                     assertFalse(persistence.confirmSecretGrantTags("t1", "k1", open, "g1:agents", "g1:x", open, "g1:hosts", "g1:x"));
                 }
-                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("*"), List.of("agent-b"), null, "g1:x"));
-                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("x"), List.of("agent-b"), null, "g1:x"));
-                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("x"), List.of("eu.example.com"), "g1:x"));
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("*"), List.of("agent-b"), null, "g1:x").isPresent());
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("x"), List.of("agent-b"), null, "g1:x").isPresent());
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("x"), List.of("eu.example.com"), "g1:x").isPresent());
             }
             assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
             assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
@@ -404,8 +405,8 @@ class MongoSecretPersistenceTest extends MongoTestBase {
 
             writeRaw("k1", "\"*\"", "\"x\"");
             for (List<String> expected : Arrays.asList(List.of("*"), List.of("x"), Collections.<String>singletonList(null))) {
-                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", expected, List.of("agent-b"), null, "g1:x"));
-                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", expected, List.of("eu.example.com"), "g1:x"));
+                assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", expected, List.of("agent-b"), null, "g1:x").isPresent());
+                assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", expected, List.of("eu.example.com"), "g1:x").isPresent());
             }
         }
 
@@ -428,7 +429,7 @@ class MongoSecretPersistenceTest extends MongoTestBase {
 
             EncryptedSecret again = tagged("k1", List.of("agent-a"), null);
             again.setDescription("again");
-            assertTrue(persistence.updateSecretIfPresent(again));
+            assertTrue(persistence.updateSecretIfPresent(again).isPresent());
             assertEquals(List.of(), row("k1").getUnreadableFields());
         }
 
@@ -451,7 +452,7 @@ class MongoSecretPersistenceTest extends MongoTestBase {
             rotation.setAllowedHosts(null);
             rotation.setAllowedAgentsTag("g1:must-not-land");
             rotation.setAllowedHostsTag("g1:must-not-land");
-            assertTrue(persistence.updateSecretIfPresent(rotation));
+            assertTrue(persistence.updateSecretIfPresent(rotation).isPresent());
             assertEquals("v2", row("k1").getEncryptedValue());
             assertEquals(List.of("agent-a"), row("k1").getAllowedAgents());
             assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
@@ -467,10 +468,89 @@ class MongoSecretPersistenceTest extends MongoTestBase {
             restated.setAllowedHosts(null);
             restated.setAllowedAgentsTag("g1:agents-b");
             restated.setAllowedHostsTag("g1:must-not-land");
-            assertTrue(persistence.updateSecretIfPresent(restated));
+            assertTrue(persistence.updateSecretIfPresent(restated).isPresent());
             assertEquals(List.of("agent-b"), row("k1").getAllowedAgents());
             assertEquals("g1:agents-b", row("k1").getAllowedAgentsTag());
             assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
+        }
+
+        @Test
+        @DisplayName("each write of a secret answers with the row exactly as it replaced it; a write that matches nothing answers with none")
+        void writesAnswerWithTheReplacedRow() {
+            persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("a.example.com")));
+
+            var first = persistence.updateSecretGrant("t1", "k1", List.of("agent-b"), "d", "g1:2").orElseThrow();
+            assertEquals(List.of("agent-a"), first.getAllowedAgents());
+            assertEquals(List.of("a.example.com"), first.getAllowedHosts());
+            assertEquals("g1:agents", first.getAllowedAgentsTag());
+            assertEquals("t1", first.getTenantId());
+            assertEquals("k1", first.getKeyName());
+
+            var second = persistence.updateSecretAllowedHosts("t1", "k1", List.of("b.example.com"), "g1:3").orElseThrow();
+            assertEquals(List.of("agent-b"), second.getAllowedAgents());
+            assertEquals(List.of("a.example.com"), second.getAllowedHosts());
+
+            var third = persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-c"), null, "g1:4").orElseThrow();
+            assertEquals(List.of("agent-b"), third.getAllowedAgents());
+            assertEquals(List.of("b.example.com"), third.getAllowedHosts());
+
+            var fourth = persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("b.example.com"), List.of(), "g1:5").orElseThrow();
+            assertEquals(List.of("agent-c"), fourth.getAllowedAgents());
+            assertEquals(List.of("b.example.com"), fourth.getAllowedHosts());
+
+            EncryptedSecret rotation = createSecret("t1", "k1", "v2", "iv2", "d1");
+            rotation.setAllowedAgents(List.of("agent-d"));
+            rotation.setAllowedHosts(null);
+            var fifth = persistence.updateSecretIfPresent(rotation).orElseThrow();
+            assertEquals("v1", fifth.getEncryptedValue());
+            assertEquals(List.of("agent-c"), fifth.getAllowedAgents());
+            assertEquals(List.of(), fifth.getAllowedHosts());
+            assertEquals(List.of("agent-d"), row("k1").getAllowedAgents());
+
+            assertTrue(persistence.updateSecretGrant("t1", "missing", List.of("*"), null, "g1:x").isEmpty());
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "missing", List.of(), "g1:x").isEmpty());
+            assertTrue(persistence.updateSecretIfPresent(createSecret("t1", "missing", "v", "iv", "d1")).isEmpty());
+            assertTrue(persistence.findSecret("t1", "missing").isEmpty());
+        }
+
+        @Test
+        @DisplayName("of concurrent edits each names the list it replaced: the answers form one chain without a gap or a repeat")
+        void concurrentWritesFormOneChain() throws Exception {
+            persistence.upsertSecret(tagged("k1", List.of("start"), null));
+            int writers = 8;
+            int rounds = 15;
+            var replaced = new ConcurrentLinkedQueue<String>();
+            var pool = Executors.newFixedThreadPool(writers);
+            try {
+                var start = new CountDownLatch(1);
+                var done = new ArrayList<Future<?>>();
+                for (int w = 0; w < writers; w++) {
+                    int writer = w;
+                    done.add(pool.submit(() -> {
+                        start.await();
+                        for (int r = 0; r < rounds; r++) {
+                            replaced.add(persistence.updateSecretGrant("t1", "k1", List.of("a" + writer + "-" + r), "d", "g1:x").orElseThrow()
+                                    .getAllowedAgents().getFirst());
+                        }
+                        return null;
+                    }));
+                }
+                start.countDown();
+                for (Future<?> future : done) {
+                    future.get(60, TimeUnit.SECONDS);
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            replaced.add(row("k1").getAllowedAgents().getFirst());
+
+            var all = new ArrayList<>(List.of("start"));
+            for (int w = 0; w < writers; w++) {
+                for (int r = 0; r < rounds; r++) {
+                    all.add("a" + w + "-" + r);
+                }
+            }
+            assertEquals(all.stream().sorted().toList(), replaced.stream().sorted().toList());
         }
 
         @Test
@@ -478,16 +558,17 @@ class MongoSecretPersistenceTest extends MongoTestBase {
         void editsWriteTheirOwnTag() {
             persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com")));
 
-            assertTrue(persistence.updateSecretGrant("t1", "k1", List.of("agent-b"), "d", "g1:agents-2"));
+            assertTrue(persistence.updateSecretGrant("t1", "k1", List.of("agent-b"), "d", "g1:agents-2").isPresent());
             assertEquals("g1:agents-2", row("k1").getAllowedAgentsTag());
             assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
 
-            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-c"), null, "g1:agents-3"));
+            assertTrue(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-c"), null, "g1:agents-3").isPresent());
             assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag());
-            assertFalse(persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-d"), null, "g1:agents-4"));
+            assertFalse(
+                    persistence.updateSecretGrantIfUnchanged("t1", "k1", List.of("agent-b"), List.of("agent-d"), null, "g1:agents-4").isPresent());
             assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag(), "a refused edit writes no tag either");
 
-            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("eu.example.com"), "g1:hosts-2"));
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "k1", List.of("eu.example.com"), "g1:hosts-2").isPresent());
             assertEquals("g1:hosts-2", row("k1").getAllowedHostsTag());
             assertEquals("g1:agents-3", row("k1").getAllowedAgentsTag());
         }
@@ -536,7 +617,7 @@ class MongoSecretPersistenceTest extends MongoTestBase {
             assertTrue(persistence.bindSecretGrantTag("t1", "absent", VaultGrantBinding.Field.HOSTS, null, "g1:h", "g1:h2"));
 
             persistence.upsertSecret(createSecret("t1", "empty", "v1", "iv", "d1"));
-            assertTrue(persistence.updateSecretAllowedHosts("t1", "empty", List.of(), null));
+            assertTrue(persistence.updateSecretAllowedHosts("t1", "empty", List.of(), null).isPresent());
             assertTrue(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.HOSTS, null, null, "g1:h"));
             assertFalse(persistence.bindSecretGrantTag("t1", "empty", VaultGrantBinding.Field.HOSTS, List.of("api.example.com"), "g1:h", "g1:x"));
 
@@ -583,19 +664,21 @@ class MongoSecretPersistenceTest extends MongoTestBase {
         void hostEditIsConditional() {
             persistence.upsertSecret(tagged("k1", List.of("agent-a"), List.of("api.example.com", "eu.example.com")));
 
-            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("api.example.com"), List.of("x.example.com"), "g1:x"));
-            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("x.example.com"), "g1:x"));
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("api.example.com"), List.of("x.example.com"), "g1:x")
+                    .isPresent());
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("x.example.com"), "g1:x").isPresent());
             assertEquals("g1:hosts", row("k1").getAllowedHostsTag());
 
-            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("eu.example.com", "api.example.com"), List.of(), "g1:h2"));
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of("eu.example.com", "api.example.com"), List.of(), "g1:h2")
+                    .isPresent());
             assertEquals("g1:h2", row("k1").getAllowedHostsTag());
             assertEquals("g1:agents", row("k1").getAllowedAgentsTag());
-            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("us.example.com"), "g1:h3"));
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "k1", List.of(), List.of("us.example.com"), "g1:h3").isPresent());
             assertEquals(List.of("us.example.com"), row("k1").getAllowedHosts());
 
             persistence.upsertSecret(createSecret("t1", "absent", "v1", "iv", "d1"));
-            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "absent", List.of(), List.of("us.example.com"), "g1:h"));
-            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "missing", List.of(), List.of("us.example.com"), "g1:h"));
+            assertTrue(persistence.updateSecretAllowedHostsIfUnchanged("t1", "absent", List.of(), List.of("us.example.com"), "g1:h").isPresent());
+            assertFalse(persistence.updateSecretAllowedHostsIfUnchanged("t1", "missing", List.of(), List.of("us.example.com"), "g1:h").isPresent());
         }
     }
 

@@ -7,10 +7,14 @@ package ai.labs.eddi.secrets;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
+import ai.labs.eddi.secrets.ISecretProvider.GrantWrite;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.utils.LogCaptureSupport;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -20,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -38,6 +43,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -85,13 +91,14 @@ class VaultGrantServiceTest {
             return metadata;
         }
 
-        synchronized SecretMetadata write(List<String> next, List<String> expected) throws GrantConflictException {
+        synchronized GrantWrite write(List<String> next, List<String> expected) throws GrantConflictException {
             if (!SecretMetadata.sameGrant(grant, expected)) {
                 throw new GrantConflictException("changed", grant);
             }
+            SecretMetadata before = metadata(grant);
             grant = new ArrayList<>(next);
             writes++;
-            return metadata(grant);
+            return new GrantWrite(before, metadata(grant));
         }
 
         private static SecretMetadata metadata(List<String> grant) {
@@ -104,6 +111,7 @@ class VaultGrantServiceTest {
     private VaultGrantService service;
     private SecretResolver resolver;
     private ISecretProvider provider;
+    private final MeterRegistry meters = new SimpleMeterRegistry();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -114,8 +122,9 @@ class VaultGrantServiceTest {
                 .thenAnswer(invocation -> store.write(invocation.getArgument(1), invocation.getArgument(3)));
         ledger = mock(AuditLedgerService.class);
         when(ledger.isEnabled()).thenReturn(true);
+        when(ledger.submit(any())).thenReturn(true);
         resolver = mock(SecretResolver.class);
-        service = new VaultGrantService(provider, ledger, resolver);
+        service = new VaultGrantService(provider, ledger, resolver, meters);
     }
 
     @Test
@@ -182,7 +191,7 @@ class VaultGrantServiceTest {
         ISecretProvider provider = mock(ISecretProvider.class);
         when(provider.getMetadata(SECRET)).thenReturn(new SecretMetadata("default", "gemini-api-key", null, null, null, "0000000000000000",
                 "desc", List.of(EXISTING), List.of("api.example.com:443")));
-        var hostService = new VaultGrantService(provider, ledger, resolver);
+        var hostService = new VaultGrantService(provider, ledger, resolver, meters);
 
         var result = hostService.grantAgent(SECRET, NEW_AGENT, "admin", "rest", true);
 
@@ -232,8 +241,8 @@ class VaultGrantServiceTest {
     @Test
     @DisplayName("an edited grant is audited with its actor and both lists before and after, an unreadable entry in words, and nothing else")
     void auditsAnEdit() {
-        service.recordGrantEdit(new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, Arrays.asList("agent-a", null),
-                null), List.of("agent-a"), List.of("api.example.com"), "alice", "rest");
+        assertTrue(service.recordGrantEdit(new GrantWrite(stored(Arrays.asList("agent-a", null), null),
+                stored(List.of("agent-a"), List.of("api.example.com"))), "alice", "rest"));
 
         var captor = ArgumentCaptor.forClass(AuditEntry.class);
         verify(ledger).submit(captor.capture());
@@ -249,32 +258,51 @@ class VaultGrantServiceTest {
     }
 
     @Test
-    @DisplayName("an edit that ended in an error is audited with what is stored afterwards, or as unknown, and not at all when nothing changed")
-    void auditsAFailedEdit() throws Exception {
-        var before = new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, List.of("agent-a"),
-                List.of("a.example.com"));
-        var after = new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, List.of("agent-a"), List.of("b.example.com"));
-        when(provider.getStoredMetadata(SECRET)).thenReturn(before, after).thenThrow(new SecretProviderException("store unreachable"))
-                .thenThrow(new SecretNotFoundException("deleted"));
-
-        service.recordFailedGrantEdit(before, false, "alice", "rest");
-        verify(ledger, never()).submit(any());
-
-        service.recordFailedGrantEdit(before, true, "alice", "rest");
-        service.recordFailedGrantEdit(before, false, "alice", "rest");
-        service.recordFailedGrantEdit(before, false, "alice", "rest");
+    @DisplayName("an edit whose write failed is audited as attempted with what was asked for, and nothing is read to guess its outcome")
+    void auditsAnAttempt() {
+        service.recordAttemptedGrantEdit(SECRET, List.of("agent-b"), null, "alice", "rest");
+        service.recordAttemptedGrantEdit(SECRET, null, List.of("b.example.com"), "alice", "space");
 
         var captor = ArgumentCaptor.forClass(AuditEntry.class);
         verify(ledger, times(2)).submit(captor.capture());
-        AuditEntry changed = captor.getAllValues().getFirst();
-        assertEquals(VaultGrantService.UPDATE_AUDIT_TASK_ID, changed.taskId());
-        assertEquals("alice", changed.userId());
-        assertEquals(List.of("a.example.com"), changed.output().get("previousAllowedHosts"));
-        assertEquals(List.of("b.example.com"), changed.output().get("allowedHosts"));
-        AuditEntry unknown = captor.getAllValues().getLast();
-        assertNull(unknown.output().get("allowedHosts"));
-        assertTrue(String.valueOf(unknown.output().get("result")).contains("unknown"));
-        assertFalse(changed.toString().contains("h1:check"));
+        AuditEntry agents = captor.getAllValues().getFirst();
+        assertEquals(VaultGrantService.UPDATE_AUDIT_TASK_ID, agents.taskId());
+        assertEquals("alice", agents.userId());
+        assertEquals("${vault:gemini-api-key}", agents.input().get("secret"));
+        assertEquals(Map.of("result", "attempted, outcome unknown", "requestedAllowedAgents", List.of("agent-b"), "actor", "alice"),
+                agents.output());
+        assertEquals(Map.of("result", "attempted, outcome unknown", "requestedAllowedHosts", List.of("b.example.com"), "actor", "alice"),
+                captor.getAllValues().getLast().output());
+        verifyNoInteractions(provider);
+    }
+
+    @Test
+    @DisplayName("an entry the ledger does not take is logged with actor, secret and lists, and counted; a ledger that is off is no loss")
+    void aLostEntryIsLoggedAndCounted() {
+        var write = new GrantWrite(stored(List.of("agent-a"), null), stored(List.of("agent-b"), List.of("api.example.com")));
+        when(ledger.submit(any())).thenReturn(false).thenThrow(new IllegalStateException("signing failed"));
+
+        var records = LogCaptureSupport.captureRecordsOf(VaultGrantService.class, () -> {
+            assertFalse(service.recordGrantEdit(write, "alice", "rest"));
+            assertFalse(service.recordConfirmation(write.after(), "alice", "grant/accept"));
+        });
+
+        assertEquals(2, meters.counter(VaultGrantService.METER_AUDIT_LOST).count());
+        var lost = records.stream().filter(LogCaptureSupport.CapturedRecord::isWarning).map(LogCaptureSupport.CapturedRecord::message)
+                .filter(message -> message.contains("The audit ledger holds no")).toList();
+        assertEquals(2, lost.size());
+        for (String part : List.of("[SECURITY]", "gemini-api-key", "alice", "agent-a", "agent-b", "api.example.com")) {
+            assertTrue(lost.getFirst().contains(part), () -> part + " in " + lost.getFirst());
+        }
+        assertFalse(lost.toString().contains("h1:check"));
+
+        when(ledger.isEnabled()).thenReturn(false);
+        assertTrue(service.recordGrantEdit(write, "alice", "rest"));
+        assertEquals(2, meters.counter(VaultGrantService.METER_AUDIT_LOST).count());
+    }
+
+    private static SecretMetadata stored(List<String> agents, List<String> hosts) {
+        return new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, agents, hosts);
     }
 
     @Test

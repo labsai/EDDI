@@ -38,7 +38,15 @@
 - An accepted message on the older MCP transport leaves another account's provisional claim and
   its remaining time as they are.
 - Storing an existing secret again with lists is audited as a grant edit, for the vault and for a
-  space. An edit that ends in an error is recorded with the lists stored afterwards, or as unknown.
+  space. Each entry holds the lists its own write replaced and stored, which both stores now return
+  from the write. A write whose outcome is unknown is recorded as attempted, with the lists asked for.
+- A grant edit or confirmation whose entry the audit ledger does not take stays in effect. The entry
+  goes to the log (`[SECURITY]`), `eddi_vault_grant_audit_lost_total` counts it and the answer has a
+  warning.
+- `adopt-master-key` makes sure a record of the upgrade period exists before it replaces the key, so an
+  adoption that is interrupted opens no acceptance window later.
+- The Manager's Workspaces page shows the warning that comes with a stored space secret, as the Secrets
+  page does.
 - Agent setup names the vault's reason and the repair call to administrators only; other callers
   are told to ask an administrator to confirm the key.
 - The messages for a damaged salt, master key check and system value name the entry and how to

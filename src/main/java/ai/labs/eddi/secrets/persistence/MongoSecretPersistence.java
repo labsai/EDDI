@@ -166,15 +166,23 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         RuntimeUtilities.checkNotNull(secret, "secret");
         try {
             var filter = and(eq(FIELD_TENANT_ID, secret.getTenantId()), eq(FIELD_KEY_NAME, secret.getKeyName()));
             // The same update, without upsert: the $setOnInsert defaults never apply.
-            return secretsCollection.updateOne(filter, secretWrite(secret)).getMatchedCount() == 1;
+            return replaced(filter, secretWrite(secret), secret.getTenantId(), secret.getKeyName());
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update secret " + secret.getTenantId() + "/" + secret.getKeyName(), e);
         }
+    }
+
+    /**
+     * One write that answers with the document exactly as it was before it (the
+     * driver's default for this call); empty when the filter matched nothing.
+     */
+    private Optional<EncryptedSecret> replaced(Bson filter, Bson update, String tenantId, String keyName) {
+        return Optional.ofNullable(secretsCollection.findOneAndUpdate(filter, update)).map(doc -> documentToSecret(doc, tenantId, keyName));
     }
 
     /**
@@ -316,8 +324,8 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
-                                     String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName));
 
@@ -331,17 +339,17 @@ public class MongoSecretPersistence implements ISecretPersistence {
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_DESCRIPTION, description),
                     Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag));
 
-            // matchedCount, not modifiedCount: re-applying the grant a secret already
-            // has is a successful no-op, not a missing secret.
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            // A matched document answers also when nothing in it changes: re-applying the
+            // grant a secret already has is a successful no-op, not a missing secret.
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description, String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents, String description, String allowedAgentsTag) {
         try {
             // The precondition is part of the filter, so the check and the write are one
             // atomic statement: there is no window in which a concurrent edit could land
@@ -353,20 +361,20 @@ public class MongoSecretPersistence implements ISecretPersistence {
                     ? Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag))
                     : Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_DESCRIPTION, description),
                             Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName));
             // The list and its tag, no upsert — see updateSecretGrant for why.
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_HOSTS, allowedHosts == null ? List.of() : allowedHosts),
                     Updates.set(FIELD_ALLOWED_HOSTS_TAG, allowedHostsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }
@@ -404,13 +412,13 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
-                                                       List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName), hostsEqual(expectedAllowedHosts));
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_HOSTS, allowedHosts == null ? List.of() : allowedHosts),
                     Updates.set(FIELD_ALLOWED_HOSTS_TAG, allowedHostsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }

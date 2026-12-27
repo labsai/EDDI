@@ -49,6 +49,7 @@ class PostgresSecretPersistenceUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        lenient().when(preparedStatement.executeQuery()).thenReturn(resultSet);
 
         persistence = new PostgresSecretPersistence(dataSourceInstance);
     }
@@ -287,11 +288,11 @@ class PostgresSecretPersistenceUnitTest {
 
     @Test
     void updateSecretIfPresent_isAnUpdateScopedToTenantAndKey_andKeepsANullGrant() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
         EncryptedSecret secret = createTestSecret();
         secret.setAllowedAgents(null);
 
-        assertTrue(persistence.updateSecretIfPresent(secret));
+        assertTrue(persistence.updateSecretIfPresent(secret).isPresent());
 
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
@@ -304,21 +305,21 @@ class PostgresSecretPersistenceUnitTest {
         verify(preparedStatement).setString(8, null);
         // A grant that is kept keeps its tag: the same flag guards both columns.
         verify(preparedStatement).setBoolean(13, false);
-        assertTrue(statement.contains("allowed_agents_tag = CASE WHEN ? THEN ? ELSE allowed_agents_tag END"), statement);
+        assertTrue(statement.contains("allowed_agents_tag = CASE WHEN ? THEN ? ELSE s.allowed_agents_tag END"), statement);
         verify(preparedStatement).setString(17, "tenant-1");
         verify(preparedStatement).setString(18, "api-key");
     }
 
     @Test
     void updateSecretIfPresent_vanishedRow_returnsFalse() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(resultSet.next()).thenReturn(false);
 
-        assertFalse(persistence.updateSecretIfPresent(createTestSecret()));
+        assertFalse(persistence.updateSecretIfPresent(createTestSecret()).isPresent());
     }
 
     @Test
     void updateSecretIfPresent_sqlException_throwsPersistenceException() throws Exception {
-        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("DB error"));
+        when(preparedStatement.executeQuery()).thenThrow(new SQLException("DB error"));
 
         assertThrows(PersistenceException.class, () -> persistence.updateSecretIfPresent(createTestSecret()));
     }
@@ -342,9 +343,9 @@ class PostgresSecretPersistenceUnitTest {
 
     @Test
     void updateSecretGrant_setsExactlyTheTwoGrantColumns_andNeverInserts() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
-        assertTrue(persistence.updateSecretGrant("tenant-1", "key-1", List.of("agent-a"), "desc", "g1:agents-tag"));
+        assertTrue(persistence.updateSecretGrant("tenant-1", "key-1", List.of("agent-a"), "desc", "g1:agents-tag").isPresent());
 
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
@@ -361,9 +362,9 @@ class PostgresSecretPersistenceUnitTest {
 
     @Test
     void updateSecretGrant_noRow_returnsFalse() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(0);
+        when(resultSet.next()).thenReturn(false);
 
-        assertFalse(persistence.updateSecretGrant("tenant-1", "missing", List.of("*"), null, "g1:agents-tag"));
+        assertFalse(persistence.updateSecretGrant("tenant-1", "missing", List.of("*"), null, "g1:agents-tag").isPresent());
     }
 
     // ─── touchLastAccessed ───
@@ -629,9 +630,10 @@ class PostgresSecretPersistenceUnitTest {
 
     @Test
     void updateSecretGrantIfUnchanged_preconditionIsSetEqualityInTheWhereClause() throws Exception {
-        when(preparedStatement.executeUpdate()).thenReturn(1);
+        when(resultSet.next()).thenReturn(true);
 
-        assertTrue(persistence.updateSecretGrantIfUnchanged("tenant-1", "api-key", List.of("a", "b"), List.of("a"), null, "g1:agents-tag"));
+        assertTrue(
+                persistence.updateSecretGrantIfUnchanged("tenant-1", "api-key", List.of("a", "b"), List.of("a"), null, "g1:agents-tag").isPresent());
 
         var sql = ArgumentCaptor.forClass(String.class);
         verify(connection, atLeastOnce()).prepareStatement(sql.capture());
@@ -640,7 +642,7 @@ class PostgresSecretPersistenceUnitTest {
         verify(preparedStatement).setString(6, "[\"a\",\"b\"]");
         verify(preparedStatement).setString(3, "g1:agents-tag");
         // A null description must keep the stored one, in the same statement.
-        assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("description = COALESCE(?, description)")), sql.getAllValues().toString());
+        assertTrue(sql.getAllValues().stream().anyMatch(s -> s.contains("description = COALESCE(?, s.description)")), sql.getAllValues().toString());
     }
 
     @Test

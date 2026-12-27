@@ -242,29 +242,48 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     Runnable beforeUpdateIfPresent;
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         if (beforeUpdateIfPresent != null) {
             beforeUpdateIfPresent.run();
         }
-        if (!secrets.containsKey(key(secret.getTenantId(), secret.getKeyName()))) {
-            return false;
+        EncryptedSecret stored = secrets.get(key(secret.getTenantId(), secret.getKeyName()));
+        if (stored == null) {
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         upsertSecret(secret);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
-                                     String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         updateSecretGrantCalls++;
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedAgents(allowedAgents == null ? null : List.copyOf(allowedAgents));
         stored.setDescription(description);
         stored.setAllowedAgentsTag(allowedAgentsTag);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
+    }
+
+    /**
+     * Thrown once by the next write of a secret's lists, after it is stored — an
+     * acknowledgement that got lost.
+     */
+    RuntimeException loseNextAcknowledgement;
+
+    private void loseAcknowledgement() {
+        RuntimeException lost = loseNextAcknowledgement;
+        loseNextAcknowledgement = null;
+        if (lost != null) {
+            throw lost;
+        }
     }
 
     /** Runs once, at the start of the next {@link #bindSecretGrantTag}. */
@@ -336,11 +355,11 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     Runnable afterNextConfirm;
 
     @Override
-    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
-                                                       List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null || !sameHosts(stored.getAllowedHosts(), expectedAllowedHosts)) {
-            return false;
+            return Optional.empty();
         }
         return updateSecretAllowedHosts(tenantId, keyName, allowedHosts, allowedHostsTag);
     }
@@ -381,22 +400,25 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedHosts(allowedHosts == null ? List.of() : List.copyOf(allowedHosts));
         stored.setAllowedHostsTag(allowedHostsTag);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description, String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents,
+                                                                  String description, String allowedAgentsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), expectedAllowedAgents)) {
-            return false;
+            return Optional.empty();
         }
         return updateSecretGrant(tenantId, keyName, allowedAgents, description != null ? description : stored.getDescription(),
                 allowedAgentsTag);
