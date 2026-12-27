@@ -2251,8 +2251,10 @@ report is authenticated (an aligned DKIM pass), its sender is a mail system (`ma
 Exchange's own address), and that sender's domain belongs with the failed recipient's, the mailbox's, its SMTP
 provider's, or one of `trustedBounceDomains`. It belongs with a domain when it is the same, above it or below it: `mx.supplier.com`
 speaks for `supplier.com`, and `supplier.com` for `sales.supplier.com`, but `mx.supplier.com` not for `sales.supplier.com`, since two
-names side by side may be two customers of one provider; the domain that signed the report is held to the same rule. Of the SMTP provider any server counts; if it gives its customers names
-below its own domain and is not in the list EDDI knows, a report from such a name is believed as well. Below a domain a provider shares among its customers (`onmicrosoft.com`,
+names side by side may be two customers of one provider; the domain that signed the report is held to the same rule. Of the SMTP provider
+its own domain counts and the names between it and `smtpHost` (`relay.example` for `smtp.relay.example`), but not a name beside the host
+(`out7.relay.example`). At a mailbox service such as `gmail.com` or `fastmail.com` only that exact domain counts, for a recipient there as
+well; Gmail's `googlemail.com` and Zoho's `mail.zoho.com` are known. Below a domain a provider shares among its customers (`onmicrosoft.com`,
 `mailgun.org`, `sendgrid.net` and the like) the whole name must be the same, because each name there is another
 organisation; and a report under Exchange's own address is not believed from a public mailbox service such as
 `outlook.com`, where anybody can choose an address. Many genuine reports are not signed. Any other report changes nothing, but is
@@ -2271,7 +2273,9 @@ What helps when such reports keep coming depends on why they are not believed:
 
 - **The report is authenticated, but its domain is none of the above**, for example a relay that signs with a domain of its own:
   name that domain in `trustedBounceDomains`. Exchange Online writes some reports as `contoso.onmicrosoft.com`; name that
-  whole name if your mailbox is at `contoso.com`.
+  whole name if your mailbox is at `contoso.com`. Amazon SES reports come from `amazonses.com`, not from its SMTP host's
+  `amazonaws.com`, so name `amazonses.com`. If your provider's reports come from servers beside your SMTP host, name the
+  provider's domain; that believes every name below it.
 - **The report is not authenticated** (no aligned DKIM signature): `trustedBounceDomains` does not help, because nothing proves
   that the domain wrote it. Have the relay sign its reports, or decide about each one in the mail log.
 

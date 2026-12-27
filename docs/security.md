@@ -1205,8 +1205,9 @@ elements scaled to nothing, text the colour of its background (only where inline
 off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks whose condition is known to hold, but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
 or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
-cascade, so a stronger rule shows an element again, also one with the `hidden` attribute; over a background picture or gradient a text
-colour hides nothing; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
+cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
+hiding one counts; an animation shows hidden text when its last frame does and stays, or when it runs for ten seconds or without end; over a
+background picture or gradient that can be seen (not an empty address, a dot or one moved off the box) a text colour hides nothing; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and

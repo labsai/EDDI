@@ -41,9 +41,11 @@
   right before the copy goes out; the mail itself does not depend on it.
 - **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
   a report and a decision come in at the same time, and it names the first copy that is proven to have bounced.
+- **The audit ledger records a refusal only when the mail was refused**, not when it was put on hold or settled meanwhile.
 - **Whose delivery report counts is told apart below shared provider domains.** Under `onmicrosoft.com`, `mailgun.org`,
   `sendgrid.net` and the like the whole name must be the same. Elsewhere a report counts from the recipient's domain and the names
-  above and below it, not from one beside it, and the signature has to be from such a name too; and Exchange's own address is not believed from a public mailbox
+  above and below it, not from one beside it, and the signature has to be from such a name too. The same holds for the SMTP provider:
+  its domain and the names between it and the SMTP host count. Of a mailbox service only the exact domain does; and Exchange's own address is not believed from a public mailbox
   service. A delay is noted only when it is proven, like a failure.
 - **One mail that cannot be processed does not hold up the others.** An unexpected error concerns that mail only: it is
   tried again with growing pauses, and after five tries the owners are told, once a day. It is refused as
@@ -84,7 +86,10 @@
   are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
 - **Visible text in newsletters is kept**: text over a background picture or gradient whatever its colour, an element a stronger
   rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is not
-  known to hold.
+  known to hold. Such a condition may name any property current browsers know, and a made-up one is known not to hold.
+- **What shows hidden text again has to do so for certain**: an animation by its last frame, under its exact name, when that frame
+  stays or the animation runs for ten seconds or without end; a rule in another cascade layer never. A background picture that cannot be
+  seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
   refused with a reason. A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
@@ -105,7 +110,8 @@
   a start the log names, once, every polled integration that runs on the default.
 - If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
   `acceptedRecipients`.
-- If your mail relay writes delivery reports under a domain of its own, add it to `trustedBounceDomains`; for Exchange
+- If your mail relay writes delivery reports under a domain of its own, or from servers beside your SMTP host, add that domain
+  to `trustedBounceDomains`; for Amazon SES that is `amazonses.com`, for Exchange
   Online that is your tenant's name, such as `contoso.onmicrosoft.com`.
 - Uploaded Office files are read anew only when they are ingested again. A slide or sheet that the file no longer lists
   then disappears from the knowledge base.
