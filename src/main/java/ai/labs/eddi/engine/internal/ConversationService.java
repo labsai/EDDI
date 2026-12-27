@@ -75,6 +75,7 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.ConversationDescriptorMemo;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -468,6 +469,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     LiveDiscussionRegistry liveDiscussionRegistry;
+
+    /**
+     * Writes the long-term memories a turn still owes. Field-injected like
+     * {@link #liveDiscussionRegistry}.
+     */
+    @Inject
+    OwedMemoryWriter owedMemoryWriter;
 
     /**
      * Graceful-shutdown gate (B3). New turns are refused once a shutdown signal has
@@ -4091,6 +4099,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public IUserMemoryStore getUserMemoryStore() {
                 return memoryStore;
+            }
+
+            @Override
+            public OwedMemoryWriter getOwedMemoryWriter() {
+                return owedMemoryWriter;
             }
 
             @Override

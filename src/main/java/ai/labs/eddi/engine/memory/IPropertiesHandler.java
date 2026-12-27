@@ -21,6 +21,15 @@ public interface IPropertiesHandler {
     IUserMemoryStore getUserMemoryStore();
 
     /**
+     * Writes the memories an earlier turn still owes, refusing those of a user
+     * erased since. {@code null} (a handler built without one) writes them through
+     * {@link #getUserMemoryStore()} alone.
+     */
+    default OwedMemoryWriter getOwedMemoryWriter() {
+        return null;
+    }
+
+    /**
      * User memory config from agent configuration — recall settings, default
      * visibility, guardrails. {@code null} when the agent declares no
      * {@code userMemoryConfig} and does not enable the memory tools.

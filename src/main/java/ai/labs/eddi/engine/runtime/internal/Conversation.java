@@ -1526,13 +1526,20 @@ public class Conversation implements IConversation {
                     // Only if the slot still holds what was read (null: it was empty): a value
                     // another conversation wrote between the read and this write is newer
                     // than the owed one, so it stands — a plain upsert here overwrote it. An
-                    // entry deleted in between (by the user, an erasure, retention) stays
-                    // deleted: writing it back could restore erased data. The slot is looked
-                    // up by the entry's own key, the one the store checks.
-                    if (!store.upsertIfUnchanged(entry, slotEntry(stored, entry.key(), vis, agentId))) {
-                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: the stored entry changed "
-                                + "or was removed after it was read", sanitize(propertyEntry.getKey()), sanitize(conversationId));
-                        propertiesHandler.countLongTermWrite("skipped_newer");
+                    // entry deleted in between (by the user, retention) stays deleted. An
+                    // empty slot says nothing about an erasure of the user, so the writer
+                    // asks for one before and after it fills it. The slot is looked up by the
+                    // entry's own key, the one the store checks.
+                    OwedMemoryWriter.Outcome outcome = writeOwed(store, entry, slotEntry(stored, entry.key(), vis, agentId),
+                            owedSince.get(propertyEntry.getKey()));
+                    if (outcome != OwedMemoryWriter.Outcome.WRITTEN) {
+                        boolean erased = outcome == OwedMemoryWriter.Outcome.ERASED;
+                        LOGGER.infof("[MEMORY] Not making up the owed write of '%s' in conversation %s: %s", sanitize(propertyEntry.getKey()),
+                                sanitize(conversationId),
+                                erased
+                                        ? "its user's data was erased since"
+                                        : "the stored entry changed or was removed after it was read");
+                        propertiesHandler.countLongTermWrite(erased ? "skipped_erased" : "skipped_newer");
                         pending.remove(propertyEntry.getKey());
                         continue;
                     }
@@ -1559,6 +1566,15 @@ public class Conversation implements IConversation {
         if (only == null) {
             captureLongTermBaseline();
         }
+    }
+
+    private OwedMemoryWriter.Outcome writeOwed(IUserMemoryStore store, UserMemoryEntry entry, UserMemoryEntry expected, Long changedAt)
+            throws IResourceStore.ResourceStoreException {
+        OwedMemoryWriter writer = propertiesHandler.getOwedMemoryWriter();
+        if (writer != null) {
+            return writer.write(entry, expected, changedAt != null ? Instant.ofEpochMilli(changedAt) : null);
+        }
+        return store.upsertIfUnchanged(entry, expected) ? OwedMemoryWriter.Outcome.WRITTEN : OwedMemoryWriter.Outcome.SLOT_CHANGED;
     }
 
     @Override

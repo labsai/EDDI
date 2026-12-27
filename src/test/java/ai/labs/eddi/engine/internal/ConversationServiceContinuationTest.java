@@ -29,7 +29,9 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore.StateAndRevision;
+import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ContinuationArm;
 import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
@@ -834,6 +836,19 @@ class ConversationServiceContinuationTest {
             verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(stored.capture(), eq(ConversationState.AWAITING_HUMAN));
             assertTrue(stored.getValue().getPendingLongTermWrites().isEmpty());
             verify(conversation, never()).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("owed memories are written through the writer that respects an erasure")
+        void owedMemoriesGoThroughTheGuardedWriter() throws Exception {
+            doReturn(owing(ConversationState.READY)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            conversationService.owedMemoryWriter = mock(OwedMemoryWriter.class);
+
+            conversationService.storeOwedMemories(CONVERSATION_ID);
+
+            ArgumentCaptor<IPropertiesHandler> handler = ArgumentCaptor.forClass(IPropertiesHandler.class);
+            verify(agent).continueConversation(any(IConversationMemory.class), handler.capture(), any());
+            assertSame(conversationService.owedMemoryWriter, handler.getValue().getOwedMemoryWriter());
         }
 
         @Test
