@@ -607,7 +607,7 @@ leave the tags valid.
   The ledger is best effort here, as it is for every other administrative action: a change
   that is stored is not undone or answered with an error because the ledger did not take
   its entry (its queue is full, for example). The server log then has the entry as JSON in a
-  `[SECURITY]` line (cut after 32768 characters, which the line says), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome
+  `[SECURITY]` line (each list is cut after 16384 characters, which a field `…Cut` beside it says), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome
   included), and the answer to a stored change carries
   a `warning` (for a space secret in the `X-Eddi-Warnings` header).
 - **Confirming needs the current key.** A server that was not restarted after the vault's

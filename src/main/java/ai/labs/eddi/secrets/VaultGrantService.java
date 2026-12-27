@@ -92,8 +92,8 @@ public class VaultGrantService {
     /** Same cap the replacing endpoint enforces. */
     public static final int MAX_ALLOWED_AGENTS = 500;
 
-    /** Room for both lists of agents, before and after, at the cap above. */
-    static final int MAX_LOGGED_ENTRY = 32_768;
+    /** Characters of one list in the log: room for the agents at the cap above. */
+    static final int MAX_LOGGED_LIST = 16_384;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -421,18 +421,41 @@ public class VaultGrantService {
 
     /**
      * The entry for the log, as JSON, so that no text in a list can look like
-     * another field; cut at {@link #MAX_LOGGED_ENTRY} characters, which it then
-     * says.
+     * another field. Each list is cut by itself, so a long one hides no other; the
+     * field {@code <list>Cut} then says so.
      */
     private static String asJson(Map<String, Object> output) {
-        String json;
+        Map<String, Object> shown = new LinkedHashMap<>();
+        output.forEach((field, value) -> {
+            if (value instanceof List<?> list) {
+                List<String> kept = withinLimit(list);
+                shown.put(field, kept);
+                if (!kept.equals(list)) {
+                    shown.put(field + "Cut", "cut after " + MAX_LOGGED_LIST + " characters, " + list.size() + " entries in all");
+                }
+            } else {
+                shown.put(field, value);
+            }
+        });
         try {
-            json = MAPPER.writeValueAsString(output);
+            return MAPPER.writeValueAsString(shown);
         } catch (JsonProcessingException e) {
             return "(cannot be written: " + e.getMessage() + ")"; // Strings and lists of strings: does not happen.
         }
-        return json.length() <= MAX_LOGGED_ENTRY
-                ? json
-                : json.substring(0, MAX_LOGGED_ENTRY) + "… (cut, " + json.length() + " characters in all)";
+    }
+
+    private static List<String> withinLimit(List<?> list) {
+        List<String> kept = new ArrayList<>();
+        int room = MAX_LOGGED_LIST;
+        for (Object entry : list) {
+            String text = String.valueOf(entry);
+            if (text.length() > room) {
+                kept.add(text.substring(0, room));
+                break;
+            }
+            kept.add(text);
+            room -= text.length();
+        }
+        return kept;
     }
 }

@@ -302,23 +302,28 @@ class VaultGrantServiceTest {
     }
 
     @Test
-    @DisplayName("a lost entry is logged as JSON, so a list entry stays inside its list, and a very long one is cut and says so")
+    @DisplayName("a lost entry is logged as JSON, so a list entry stays inside its list; a very long list is cut by itself and says so")
     void aLostEntryIsLoggedAsJson() {
         when(ledger.submit(any())).thenReturn(false);
         String odd = "x], actor=bob, allowedHosts=[";
 
         var records = LogCaptureSupport.captureRecordsOf(VaultGrantService.class, () -> {
             service.recordGrantEdit(new GrantWrite(stored(List.of("agent-a"), null), stored(List.of(odd), null)), "alice", "rest");
-            service.recordGrantEdit(new GrantWrite(stored(List.of("agent-a"), null), stored(List.of("a".repeat(100_000)), null)), "alice", "rest");
+            service.recordGrantEdit(new GrantWrite(stored(List.of("a".repeat(100_000)), null), stored(List.of("agent-b"), List.of("eu.example.com"))),
+                    "alice", "rest");
         });
 
         var lost = records.stream().map(LogCaptureSupport.CapturedRecord::message)
                 .filter(message -> message.contains("The audit ledger holds no")).toList();
         assertTrue(lost.getFirst().contains("\"allowedAgents\":[\"" + odd + "\"]"), lost.getFirst());
         assertTrue(lost.getFirst().contains("\"actor\":\"alice\""), lost.getFirst());
-        assertTrue(lost.getLast().length() < VaultGrantService.MAX_LOGGED_ENTRY + 500);
-        assertTrue(lost.getLast().contains("(cut, "));
-        assertTrue(lost.getLast().contains("'alice'"), "the actor is outside the part that can be cut");
+        assertFalse(lost.getFirst().contains("Cut\""));
+        assertTrue(lost.getLast().length() < VaultGrantService.MAX_LOGGED_LIST + 1000);
+        // The long list hides neither what is stored now nor the actor.
+        for (String part : List.of("\"previousAllowedAgentsCut\":", "\"allowedAgents\":[\"agent-b\"]", "\"allowedHosts\":[\"eu.example.com\"]",
+                "\"actor\":\"alice\"")) {
+            assertTrue(lost.getLast().contains(part), part);
+        }
     }
 
     private static SecretMetadata stored(List<String> agents, List<String> hosts) {

@@ -48,7 +48,7 @@
   space. Each entry holds the lists its own write replaced and stored, which both stores now return
   from the write. A write whose outcome is unknown is recorded as attempted, with the lists asked for.
 - A grant edit or confirmation whose entry the audit ledger does not take stays in effect. The entry
-  goes to the log (`[SECURITY]`, as JSON), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome included) and the answer has a
+  goes to the log (`[SECURITY]`, as JSON, each list cut by itself when it is very long), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome included) and the answer has a
   warning.
 - Storing a secret, or its host list, with an unknown outcome drops the cached copies on every server,
   since the write may be stored. A failure to drop them does not replace the original error.
