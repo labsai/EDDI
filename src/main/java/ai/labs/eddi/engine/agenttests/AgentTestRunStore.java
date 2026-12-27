@@ -170,26 +170,29 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         return firstBy(FIELD_CONVERSATION_CLEANUP, AgentTestRun.CLEANUP_PENDING, limit);
     }
 
-    /** One page; a run that cannot be read is left out. */
+    /** A run that cannot be read is left out and takes no other's place. */
     private List<AgentTestRun> firstBy(String field, String value, int limit) throws IResourceStore.ResourceStoreException {
         var results = new ArrayList<AgentTestRun>();
+        int pageSize = IResourceStorage.resolveLimit(limit);
         List<IResourceStore.IResourceId> ids;
-        try {
-            var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
-            ids = storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, 0, limit);
-        } catch (RuntimeException e) {
-            throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
-        }
-        for (var id : ids) {
-            try {
-                var resource = storage.read(id.getId(), SINGLE_VERSION);
-                if (resource != null) {
-                    results.add(resource.getData().withId(id.getId()));
+        int skip = 0;
+        do {
+            ids = idsBy(field, value, skip, pageSize);
+            for (var id : ids) {
+                if (results.size() >= limit) {
+                    break;
                 }
-            } catch (IOException e) {
-                LOGGER.warnf("Could not read agent test run %s: %s", sanitize(id.getId()), e.getMessage());
+                try {
+                    var resource = storage.read(id.getId(), SINGLE_VERSION);
+                    if (resource != null) {
+                        results.add(resource.getData().withId(id.getId()));
+                    }
+                } catch (IOException e) {
+                    LOGGER.warnf("Could not read agent test run %s: %s", sanitize(id.getId()), e.getMessage());
+                }
             }
-        }
+            skip += pageSize;
+        } while (results.size() < limit && ids.size() >= pageSize);
         return results;
     }
 
@@ -214,7 +217,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         var results = new ArrayList<AgentTestRun>();
         // One page holds at most MAX_RESULT_LIMIT rows, whatever was asked for.
         for (int skip = 0; results.size() < limit; skip += IResourceStorage.MAX_RESULT_LIMIT) {
-            var ids = idsBy(field, value, skip);
+            var ids = idsBy(field, value, skip, IResourceStorage.MAX_RESULT_LIMIT);
             for (var id : ids) {
                 AgentTestRun run = readIfPresent(id.getId());
                 if (run != null && results.size() < limit) {
@@ -240,7 +243,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         List<IResourceStore.IResourceId> ids;
         do {
             // Always the first page: a changed run no longer matches.
-            ids = idsBy(field, value, 0);
+            ids = idsBy(field, value, 0, IResourceStorage.MAX_RESULT_LIMIT);
             for (var id : ids) {
                 if (pseudonymizeRun(id.getId(), person, pseudonym)) {
                     changed++;
@@ -284,10 +287,11 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         }
     }
 
-    private List<IResourceStore.IResourceId> idsBy(String field, String value, int skip) throws IResourceStore.ResourceStoreException {
+    private List<IResourceStore.IResourceId> idsBy(String field, String value, int skip, int limit)
+            throws IResourceStore.ResourceStoreException {
         try {
             var filter = new IResourceFilter.QueryFilters(List.of(IResourceFilter.QueryFilter.exact(field, value)));
-            return storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, skip, IResourceStorage.MAX_RESULT_LIMIT);
+            return storage.findResources(new IResourceFilter.QueryFilters[]{filter}, FIELD_STARTED_AT, skip, limit);
         } catch (RuntimeException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list agent test runs: " + e.getMessage(), e);
         }

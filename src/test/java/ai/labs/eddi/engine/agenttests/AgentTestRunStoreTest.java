@@ -154,6 +154,25 @@ class AgentTestRunStoreTest {
     }
 
     @Test
+    @DisplayName("a run that cannot be read takes no other run's place in a list")
+    void unreadableRunTakesNoPlace() throws Exception {
+        String undecodable = "cccccccccccccccccccccccc";
+        var first = mock(IResourceStore.IResourceId.class);
+        when(first.getId()).thenReturn(undecodable);
+        var second = mock(IResourceStore.IResourceId.class);
+        when(second.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(0), eq(1))).thenReturn(List.of(first));
+        when(storage.findResources(any(), eq("startedAt"), eq(1), eq(1))).thenReturn(List.of(second));
+        var broken = resource(undecodable, null);
+        when(broken.getData()).thenThrow(new IOException("not a run"));
+        when(storage.read(undecodable, 1)).thenReturn(broken);
+        var closed = resource(RUN_ID, run(null).aborted("closed", 2000L));
+        when(storage.read(RUN_ID, 1)).thenReturn(closed);
+
+        assertEquals(List.of(RUN_ID), store.listAwaitingCleanup(1).stream().map(AgentTestRun::id).toList());
+    }
+
+    @Test
     @DisplayName("pruning keeps the newest N and deletes the rest")
     void pruneDeletesBeyondTheNewest() throws Exception {
         var old1 = mock(IResourceStore.IResourceId.class);

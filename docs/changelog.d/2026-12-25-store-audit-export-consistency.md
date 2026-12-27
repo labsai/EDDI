@@ -103,12 +103,14 @@ The Manager loads the Platform Operator's prompt on demand, which keeps every pa
 - **First start no new agent test runs, and wait until the running ones have ended** (status `RUNNING` in
   `GET /agenttests/runs/{runId}` and in the list of an agent's runs). A run that ends later can still leave work behind.
 - **Then wait until no closed agent test run has conversations left to delete, and keep this version running until
-  then.** The previous version does not find those runs, so their temporary conversations would stay. A run that still
+  then.** The previous version does not find those runs, for example one closed by an erasure, so their temporary
+  conversations would stay. A run that still
   has some shows `"conversationCleanup": "PENDING"` in `GET /agenttests/runs/{runId}` and in the list of an agent's
   runs. To check all of them at once, count them in the database: MongoDB
   `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
   `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
-  A running server deletes them a few minutes after the run was closed. If the previous version runs already, start a server with this release again
+  A running server deletes them, usually within 20 minutes after the run was closed. If a delete fails, its log says why,
+  and it tries again at least once an hour. If the previous version runs already, start a server with this release again
   later: it finds the runs that are still stored and finishes.
 
 **Docs:** [Security](../security.md), [Audit ledger](../audit-ledger.md), [GDPR](../gdpr-compliance.md),

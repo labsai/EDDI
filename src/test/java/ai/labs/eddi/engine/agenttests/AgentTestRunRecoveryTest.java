@@ -18,11 +18,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -199,7 +201,7 @@ class AgentTestRunRecoveryTest {
     /** A run the erasure of its starter has closed. */
     private AgentTestRun closedByErasure() throws Exception {
         AgentTestRun closed = owned(false, "node-b/boot0001", 42L).withoutPerson("alice", "pseudonym").aborted("closed", 2_000L);
-        when(runStore.listAwaitingCleanup(AgentTestRunRecovery.MAX_RUNS_PER_SWEEP)).thenReturn(List.of(closed));
+        when(runStore.listAwaitingCleanup(anyInt())).thenReturn(List.of(closed));
         when(memoryStore.getConversationIdsByUserIdPrefix("agent-test:" + RUN_ID + ":")).thenReturn(List.of("c1"));
         return closed;
     }
@@ -258,6 +260,28 @@ class AgentTestRunRecoveryTest {
         doNothing().when(purgeService).purgeAgentTestConversation("c1", RUN_ID);
         assertEquals(1, recovery.finishCleanups(afterCleanupDelay() + TimeUnit.MINUTES.toNanos(25 * 60)));
         verify(runStore).updateIfWithoutHeartbeat(any(), any());
+    }
+
+    @Test
+    @DisplayName("runs whose clean-up keeps failing do not hide the ones behind them")
+    void failingRunsDoNotHideOthers() throws Exception {
+        List<AgentTestRun> pending = new ArrayList<>();
+        for (int i = 0; i <= AgentTestRunRecovery.MAX_RUNS_PER_SWEEP + 100; i++) {
+            pending.add(owned(false, null, null).withId("run-" + i).aborted("closed", 2_000L));
+        }
+        String healthy = pending.getLast().id();
+        when(runStore.listAwaitingCleanup(anyInt())).thenAnswer(call -> pending.subList(0, Math.min(call.<Integer>getArgument(0), pending.size())));
+        when(memoryStore.getConversationIdsByUserIdPrefix(anyString())).thenReturn(List.of("c1"));
+        doThrow(new IllegalStateException("db down")).when(purgeService).purgeAgentTestConversation(eq("c1"), anyString());
+        doNothing().when(purgeService).purgeAgentTestConversation("c1", healthy);
+
+        int finished = 0;
+        for (int minute = 0; minute < 60; minute++) {
+            finished += recovery.finishCleanups(NOW + TimeUnit.MINUTES.toNanos(minute));
+        }
+
+        assertTrue(finished > 0, "the last run was never reached");
+        verify(purgeService, atLeastOnce()).purgeAgentTestConversation("c1", healthy);
     }
 
     @Test

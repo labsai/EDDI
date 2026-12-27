@@ -940,6 +940,16 @@ consequence of a deployment condition the guarantee states it relies on:
       brings a hidden conversation back.
    4. When nobody misses them, repeat the call with `?deletePermanently=true`. This cannot be undone.
 
+   **Before a rollback, let the clean-up of closed test runs finish.** A node of a release without this clean-up
+   does not know that the conversations of a run closed by an erasure still have to be deleted, so they would stay. Start
+   no more test runs, wait until the running ones have ended, and then until no run says
+   `"conversationCleanup": "PENDING"`. The field is in `GET /agenttests/runs/{runId}` and in the list of an agent's runs.
+   For all runs at once, count them in the database: MongoDB
+   `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
+   `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
+   If the count does not go down within an hour, the log of the nodes says for which run the delete fails and why. After a
+   rollback that did not wait, start a node of this release again: it finishes the runs whose records are still stored.
+
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
 document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 

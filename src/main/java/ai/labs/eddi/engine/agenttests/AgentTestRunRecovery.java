@@ -123,6 +123,7 @@ public class AgentTestRunRecovery {
     /** Since when this node has seen a closed run with conversations left. */
     private final Map<String, Long> awaitingCleanupSince = new ConcurrentHashMap<>();
     private final Map<String, CleanupPause> cleanupPauses = new ConcurrentHashMap<>();
+    private volatile Long fullPageLoggedAt;
 
     @Inject
     public AgentTestRunRecovery(IAgentTestRunStore runStore, IAgentTestSuiteStore suiteStore, IConversationMemoryStore conversationMemoryStore,
@@ -236,7 +237,16 @@ public class AgentTestRunRecovery {
      * @return how many runs have no conversation left
      */
     int finishCleanups(long nowNanos) throws Exception {
-        List<AgentTestRun> awaiting = runStore.listAwaitingCleanup(MAX_RUNS_PER_SWEEP);
+        // Runs whose clean-up fails stay listed; they must not take the place of
+        // others.
+        int limit = MAX_RUNS_PER_SWEEP + cleanupPauses.size();
+        List<AgentTestRun> awaiting = runStore.listAwaitingCleanup(limit);
+        if (awaiting.size() >= limit
+                && (fullPageLoggedAt == null || nowNanos - fullPageLoggedAt >= TimeUnit.MILLISECONDS.toNanos(MAX_CLEANUP_PAUSE_MS))) {
+            fullPageLoggedAt = nowNanos;
+            LOGGER.warnf("%d or more closed agent test runs still have test conversations to delete. The oldest ones follow when newer ones "
+                    + "are done. If this message comes again, look for the reason in the messages about single runs.", awaiting.size());
+        }
         Set<String> listed = new HashSet<>();
         int finished = 0;
         for (AgentTestRun run : awaiting) {
