@@ -38,7 +38,10 @@
   meanwhile (new field `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
 - **A permanent delete of a conversation that stops half-way can be finished.** The memory is now deleted last, so the
   retention sweep, an erasure and the clean-up of test runs still find the conversation, and its owner can repeat the
-  delete. How to find descriptors left by earlier releases is in [GDPR](../gdpr-compliance.md), under "A deletion is all or nothing".
+  delete. A GDPR erasure and export now also reach descriptors that earlier releases left without a memory. How an
+  administrator finds them is in [GDPR](../gdpr-compliance.md), under "A deletion is all or nothing".
+- **A test conversation that could not be deleted when its run ended is deleted later.** The run shows
+  `"conversationCleanup": "PENDING"` until then; its result does not change.
 - **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
   as `ABORTED` a few minutes later, also when its server did not restart.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type

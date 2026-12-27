@@ -461,6 +461,13 @@ each of their conversations, and every node drains its asynchronous writers — 
     the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 
+    **Conversation descriptors without a memory** (`strandedConversationDescriptors`) — **permanently
+    deleted**: a delete that stopped half-way in an earlier release could leave the descriptor of a
+    conversation. Current and soft-deleted descriptors are deleted when they name the erased user as
+    the user of the conversation and no memory is stored for it. While there is a memory, the
+    memory decides whose conversation it is. A conversation of somebody else that the user only
+    created or can read stays.
+
     **Agent test runs** (`agentTestRuns`) — **pseudonymized**: a run that names the erased user as
     the one who started or cancelled it names the keyed pseudonym instead. Its results describe the
     agent and stay. A run of theirs that is still executing is stopped (`ABORTED`), because its node
@@ -941,7 +948,8 @@ consequence of a deployment condition the guarantee states it relies on:
    4. When nobody misses them, repeat the call with `?deletePermanently=true`. This cannot be undone.
 
    **Before a rollback, let the clean-up of closed test runs finish.** A node of a release without this clean-up
-   does not know that the conversations of a run closed by an erasure still have to be deleted, so they would stay. Start
+   does not know that the conversations of a run closed by an erasure, or of a run that could not delete them itself,
+   still have to be deleted, so they would stay. Start
    no more test runs, wait until the running ones have ended, and then until no run says
    `"conversationCleanup": "PENDING"`. The field is in `GET /agenttests/runs/{runId}` and in the list of an agent's runs.
    For all runs at once, count them in the database: MongoDB
@@ -1054,6 +1062,8 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   blocks new ratings
 - Configuration changes the user made (`configChanges`: resource, version, kind, time,
   origin, client, note and changeset, under `changes`; capped at 10,000)
+- Descriptors of the user's conversations whose memory is gone (`strandedConversationDescriptors`: id,
+  title, pin, agent name and times, under `conversations`; capped at 1,000)
 - Agent test runs the user started or cancelled (`agentTestRuns`: run, suite, agent, which of the two
   (`you`), status and times, under `runs`; capped at 10,000; the other person is not named)
 - Spending-control changes the user proposed or decided (`spendControlChanges`: what changed, status,
@@ -1321,7 +1331,9 @@ The descriptor is deleted before the memory. When a delete stops between the two
 the retention sweep and a user erasure still find the conversation by its memory, and
 the user the memory names, or an administrator, can repeat the permanent delete.
 Earlier releases deleted the memory first, so a delete that stopped there left the
-descriptor, with its title and user id. No listing shows such a descriptor; the metric
+descriptor, with its title and user id. An erasure of that user deletes it too
+(`additionalDeleted.strandedConversationDescriptors`), and an export carries it.
+No listing shows such a descriptor; the metric
 `eddi.conversations.listing.orphaned_descriptors` counts those a listing skipped. An
 administrator finds the ids in the database: MongoDB
 `db.descriptors.aggregate([{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$lookup: {from: "conversationmemories", localField: "_id", foreignField: "_id", as: "memory"}}, {$match: {memory: []}}, {$project: {resource: 1}}])`,

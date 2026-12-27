@@ -620,6 +620,40 @@ class AgentTestRunnerTest {
     }
 
     @Test
+    @DisplayName("a test conversation that could not be deleted is noted on the record, and the result stays")
+    void failedDeleteIsNotedOnTheRecord() throws Exception {
+        var stored = storeBackedRunStore();
+        doThrow(new IllegalStateException("db down")).when(conversationStore).purgeAgentTestConversation(anyString(), anyString());
+
+        runner(engine(), 4).run(started(false), suite(null, null, happyPath()));
+
+        assertEquals(AgentTestRun.CLEANUP_PENDING, stored.get().conversationCleanup());
+        assertEquals(AgentTestRun.Status.PASSED, stored.get().status());
+        assertNull(stored.get().error());
+    }
+
+    @Test
+    @DisplayName("a delete that fails after the record was stored is noted on it as well")
+    void failedLateDeleteIsNotedOnTheRecord() throws Exception {
+        var stored = storeBackedRunStore();
+        doNothing().doThrow(new IllegalStateException("db down")).when(conversationStore).purgeAgentTestConversation(anyString(), anyString());
+        var engine = engine();
+        engine.neverAnswer = true;
+        var testCase = new TestCase("slow", null, null, null, List.of(new Turn("hello", null, null)));
+
+        AgentTestRun run = runner(engine, 4).run(started(false), suite(new Defaults(null, null, null, null, 1), null, testCase));
+        assertNull(stored.get().conversationCleanup());
+        long heartbeat = stored.get().heartbeatAt();
+        engine.unanswered.getFirst().onComplete(null);
+
+        verify(runStore, timeout(15_000)).updateIfHeartbeat(argThat(r -> AgentTestRun.CLEANUP_PENDING.equals(r.conversationCleanup())),
+                eq(heartbeat));
+        assertEquals(run.status(), stored.get().status());
+        assertEquals(run.cases(), stored.get().cases());
+        assertEquals(heartbeat + 1, stored.get().heartbeatAt());
+    }
+
+    @Test
     @DisplayName("if the result cannot be stored, a terminal ERROR record replaces RUNNING")
     void storeFailureLeavesATerminalRecord() throws Exception {
         doThrow(new IllegalStateException("document too large")).doNothing().when(runStore).update(any(AgentTestRun.class));

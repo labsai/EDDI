@@ -73,9 +73,11 @@ import java.util.Map;
  *            afterwards; absent when nobody did, and on runs recorded before
  *            this field, whose {@code error} alone names them
  * @param conversationCleanup
- *            {@link #CLEANUP_PENDING} on a run that was closed before its owner
- *            finished it, until its test conversations are deleted; absent on
- *            every other run, and when the conversations are to be kept
+ *            {@link #CLEANUP_PENDING} on a run that has ended but left test
+ *            conversations to delete, because it was closed before its owner
+ *            finished it or a delete failed; absent when none are left, and
+ *            when the conversations are to be kept. Says nothing about the
+ *            result of the run
  * @since 6.5.0
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -180,11 +182,20 @@ public record AgentTestRun(String id, String suiteId, Integer suiteVersion, Stri
                 keepConversations, error, ownerNode, now, cancelledBy, conversationCleanup);
     }
 
+    /** This run while test conversations of it still have to be deleted. */
+    public AgentTestRun withPendingCleanup() {
+        return withCleanup(CLEANUP_PENDING);
+    }
+
     /** This run once its test conversations are deleted. */
     public AgentTestRun withoutPendingCleanup() {
+        return withCleanup(null);
+    }
+
+    private AgentTestRun withCleanup(String cleanup) {
         return new AgentTestRun(id, suiteId, suiteVersion, suiteName, agentId, agentVersion, status, startedBy, startedAt, finishedAt,
                 durationMs, totalCostUsd, maxCostPerRun, costCeilingReached, models, casesTotal, casesPassed, casesFailed, cases,
-                keepConversations, error, ownerNode, heartbeatAt, cancelledBy, null);
+                keepConversations, error, ownerNode, heartbeatAt, cancelledBy, cleanup);
     }
 
     /**

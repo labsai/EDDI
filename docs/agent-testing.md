@@ -577,6 +577,9 @@ Metrics: `eddi_agent_tests_runs_total{status}`, `eddi_agent_tests_turns_total`,
   conversation, its result says so —
   `"reason":"no agent-test session on this node (…)"` — rather than *no mock
   defined in test mode*, so the two causes cannot be confused.
+- A run that could not delete one of its test conversations keeps its result and
+  shows `"conversationCleanup": "PENDING"`. The nodes keep trying to delete the
+  conversation, and the field goes away when that is done.
 - A run executes on the node that accepted it, and can be cancelled only there. If
   that node stops mid-run, the record is marked **`ABORTED`** (with the reason in
   `error`). The run's test conversations are deleted, also when its suite was deleted

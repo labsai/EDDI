@@ -64,7 +64,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * A run closed before its owner finished it — here, or because the person who
  * started it was erased — says on its record that its conversations still have
- * to be deleted ({@link AgentTestRun#CLEANUP_PENDING}). The owner deletes them
+ * to be deleted ({@link AgentTestRun#CLEANUP_PENDING}); so does a run whose
+ * owner finished it but could not delete one of them. The owner deletes them
  * when it notices; it may also stop before that. So every sweep looks for such
  * runs, and once the owner has had the time to stop ({@link #cleanupDelayMs})
  * deletes what is left. Only when nothing is left does the record stop saying
@@ -229,8 +230,8 @@ public class AgentTestRunRecovery {
     }
 
     /**
-     * Deletes the conversations left by runs that were closed before their owner
-     * finished them. See the class comment.
+     * Deletes the conversations left by runs that have ended. See the class
+     * comment.
      *
      * @param nowNanos
      *            this node's monotonic clock ({@link System#nanoTime})
@@ -268,7 +269,13 @@ public class AgentTestRunRecovery {
                     pauseCleanup(run.id(), nowNanos);
                     continue;
                 }
-                runStore.updateIfWithoutHeartbeat(run.withoutPendingCleanup(), run);
+                AgentTestRun done = run.withoutPendingCleanup();
+                if (run.heartbeatAt() != null) {
+                    // Ended by its owner; the heartbeat counts the changes since then.
+                    runStore.updateIfHeartbeat(done.withHeartbeat(run.heartbeatAt() + 1), run.heartbeatAt());
+                } else {
+                    runStore.updateIfWithoutHeartbeat(done, run);
+                }
                 listed.remove(run.id());
                 finished++;
             } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {

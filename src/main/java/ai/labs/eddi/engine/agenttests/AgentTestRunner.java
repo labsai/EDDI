@@ -211,12 +211,13 @@ public class AgentTestRunner {
     /** Everything one run shares across its parallel attempts. */
     record RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
             AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost,
-            LateChargeLedger lateCharges, AtomicLong recordBytesLeft, RunAuthority authority) {
+            LateChargeLedger lateCharges, AtomicLong recordBytesLeft, RunAuthority authority, AtomicBoolean cleanupFailed) {
 
         RunContext(AgentTestRun run, AgentTestSuite suite, AgentTestSuite.Defaults defaults, double maxCost, DoubleAdder cost,
                 AtomicBoolean costCeilingReached, Set<String> models, AtomicReference<String> cancelledBy, AtomicBoolean ownershipLost) {
             this(run, suite, defaults, maxCost, cost, costCeilingReached, models, cancelledBy, ownershipLost, new LateChargeLedger(),
-                    new AtomicLong(MAX_RECORD_BYTES_PER_RUN), RunAuthority.none(run != null ? run.startedBy() : null));
+                    new AtomicLong(MAX_RECORD_BYTES_PER_RUN), RunAuthority.none(run != null ? run.startedBy() : null),
+                    new AtomicBoolean());
         }
 
         boolean overBudget() {
@@ -329,7 +330,7 @@ public class AgentTestRunner {
         var ctx = new RunContext(started, suite, suite.effectiveDefaults(), suite.effectiveMaxCostPerRun(), new DoubleAdder(),
                 new AtomicBoolean(), Collections.synchronizedSet(new LinkedHashSet<>()), new AtomicReference<>(), new AtomicBoolean(),
                 new LateChargeLedger(), new AtomicLong(recordByteBudget),
-                authority != null ? authority : RunAuthority.none(started.startedBy()));
+                authority != null ? authority : RunAuthority.none(started.startedBy()), new AtomicBoolean());
         var heartbeat = new Heartbeat(ctx);
         if (started.id() != null) {
             activeRuns.put(started.id(), heartbeat);
@@ -389,6 +390,10 @@ public class AgentTestRunner {
             // From here on a late charge adjusts the stored record; any that arrived
             // since the record was built is collected now.
             settleLateCharges(ctx, true);
+            if (ctx.cleanupFailed().get() && finished.conversationCleanup() == null) {
+                // Failed after the record was built.
+                markCleanupPending(finished.id());
+            }
         }
         try {
             runStore.pruneOlderRuns(finished.agentId(), maxRunsPerAgent);
@@ -406,10 +411,11 @@ public class AgentTestRunner {
         double cost = ctx.cost().sum();
         List<String> models = List.copyOf(ctx.models());
         ctx.lateCharges().accounted(cost, models);
-        return new AgentTestRun(s.id(), s.suiteId(), s.suiteVersion(), s.suiteName(), s.agentId(), s.agentVersion(), status, s.startedBy(),
+        var finished = new AgentTestRun(s.id(), s.suiteId(), s.suiteVersion(), s.suiteName(), s.agentId(), s.agentVersion(), status, s.startedBy(),
                 s.startedAt(), now, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), round(cost), ctx.maxCost(),
                 ctx.costCeilingReached().get(), models, cases.size(), passed, cases.size() - passed, cases,
                 s.keepConversations(), error, s.ownerNode(), now);
+        return ctx.cleanupFailed().get() ? finished.withPendingCleanup() : finished;
     }
 
     /**
@@ -743,9 +749,9 @@ public class AgentTestRunner {
             error = "Could not run the conversation: " + safeMessage(e);
         } finally {
             if (conversationId != null) {
-                cleanUp(conversationId, run.id(), Boolean.TRUE.equals(run.keepConversations()));
+                cleanUp(ctx, conversationId, Boolean.TRUE.equals(run.keepConversations()));
                 if (!abandoned.isEmpty() && !Boolean.TRUE.equals(run.keepConversations())) {
-                    purgeAfterAbandonedTurns(conversationId, run.id(), abandoned, ctx.defaults().turnTimeoutSeconds());
+                    purgeAfterAbandonedTurns(ctx, conversationId, abandoned);
                 }
             }
             // Only after the conversation is ended: from here on any late call of it is
@@ -1437,9 +1443,11 @@ public class AgentTestRunner {
     /**
      * Ends the conversation — which resolves a pending approval and tells an
      * in-flight turn not to write back — and deletes it unless it is to be kept.
-     * Best effort: a test result is never lost to a cleanup failure.
+     * Best effort: a test result is never lost to a cleanup failure. A delete that
+     * fails is noted on the run's record ({@link AgentTestRun#CLEANUP_PENDING}),
+     * and {@link AgentTestRunRecovery} finishes it.
      */
-    private void cleanUp(String conversationId, String runId, boolean keep) {
+    private void cleanUp(RunContext ctx, String conversationId, boolean keep) {
         try {
             if (conversationService.getConversationState(conversationId) != ConversationState.ENDED) {
                 conversationService.endConversation(conversationId, AgentTestConversations.SYSTEM_ACTOR);
@@ -1451,8 +1459,9 @@ public class AgentTestRunner {
             return;
         }
         try {
-            purgeService.purgeAgentTestConversation(conversationId, runId);
+            purgeService.purgeAgentTestConversation(conversationId, ctx.run().id());
         } catch (Exception e) {
+            ctx.cleanupFailed().set(true);
             LOGGER.warnf("Could not delete test conversation %s: %s", sanitize(conversationId), e.getMessage());
         }
     }
@@ -1464,11 +1473,12 @@ public class AgentTestRunner {
      * write-back has had time to land, the conversation is deleted again. A no-op
      * when nothing came back. Runs in the background: it must not hold the run.
      */
-    private void purgeAfterAbandonedTurns(String conversationId, String runId, List<CompletableFuture<?>> abandoned, int turnTimeoutSeconds) {
+    private void purgeAfterAbandonedTurns(RunContext ctx, String conversationId, List<CompletableFuture<?>> abandoned) {
+        String runId = ctx.run().id();
         var pending = CompletableFuture.allOf(abandoned.toArray(CompletableFuture[]::new));
         Thread.ofVirtual().name("agent-test-repurge-" + conversationId).start(OrgPropagation.wrap(() -> {
             try {
-                pending.get(turnTimeoutSeconds + ABANDONED_TURN_GRACE_SECONDS, TimeUnit.SECONDS);
+                pending.get(ctx.defaults().turnTimeoutSeconds() + ABANDONED_TURN_GRACE_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -1482,6 +1492,11 @@ public class AgentTestRunner {
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
                 LOGGER.warnf("Could not delete test conversation %s after its abandoned turn: %s", sanitize(conversationId), e.getMessage());
+                // While the run is active, it looks at this once its record is stored.
+                ctx.cleanupFailed().set(true);
+                if (runId != null && !isActive(runId)) {
+                    markCleanupPending(runId);
+                }
             }
         }));
     }
@@ -1505,7 +1520,7 @@ public class AgentTestRunner {
             return;
         }
         try {
-            AgentTestRun adjusted = adjustStoredRun(ctx.run().id(), adjustment);
+            AgentTestRun adjusted = changeStoredRun(ctx.run().id(), current -> withLateCharge(current, adjustment));
             auditLateCharge(adjusted, adjustment);
         } catch (Exception e) {
             ctx.lateCharges().giveBack(adjustment);
@@ -1515,35 +1530,52 @@ public class AgentTestRunner {
     }
 
     /**
+     * Makes {@link AgentTestRunRecovery} delete what is left of the run's
+     * conversations.
+     */
+    private void markCleanupPending(String runId) {
+        try {
+            changeStoredRun(runId, AgentTestRun::withPendingCleanup);
+        } catch (Exception e) {
+            LOGGER.warnf("Could not record that agent test run %s left test conversations: %s", sanitize(runId), e.getMessage());
+        }
+    }
+
+    private static AgentTestRun withLateCharge(AgentTestRun current, LateAdjustment adjustment) {
+        var models = new LinkedHashSet<String>(current.models() != null ? current.models() : List.of());
+        models.addAll(adjustment.models());
+        double total = round((current.totalCostUsd() != null ? current.totalCostUsd() : 0.0) + adjustment.costUsd());
+        return new AgentTestRun(current.id(), current.suiteId(), current.suiteVersion(), current.suiteName(), current.agentId(),
+                current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(), current.durationMs(),
+                total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(), current.casesPassed(),
+                current.casesFailed(), current.cases(), current.keepConversations(), current.error(), current.ownerNode(),
+                current.heartbeatAt(), current.cancelledBy(), current.conversationCleanup());
+    }
+
+    /**
      * Compare-and-swap loop on the record's {@code heartbeatAt}: a terminal record
      * no longer has a heartbeat to keep, so it doubles as the version counter of
-     * these adjustments. Concurrent adjustments therefore never overwrite each
-     * other.
+     * these changes. Concurrent changes therefore never overwrite each other.
      */
-    private AgentTestRun adjustStoredRun(String runId, LateAdjustment adjustment) throws Exception {
+    private AgentTestRun changeStoredRun(String runId, UnaryOperator<AgentTestRun> change) throws Exception {
         for (int attempt = 0; attempt < LATE_CHARGE_CAS_ATTEMPTS; attempt++) {
             AgentTestRun current = runStore.read(runId);
             if (current.status() == AgentTestRun.Status.RUNNING) {
                 throw new IllegalStateException("the run is not finished");
             }
-            var models = new LinkedHashSet<String>(current.models() != null ? current.models() : List.of());
-            models.addAll(adjustment.models());
-            double total = round((current.totalCostUsd() != null ? current.totalCostUsd() : 0.0) + adjustment.costUsd());
             Long heartbeat = current.heartbeatAt();
-            AgentTestRun adjusted = new AgentTestRun(current.id(), current.suiteId(), current.suiteVersion(), current.suiteName(),
-                    current.agentId(), current.agentVersion(), current.status(), current.startedBy(), current.startedAt(), current.finishedAt(),
-                    current.durationMs(), total, current.maxCostPerRun(), current.costCeilingReached(), List.copyOf(models), current.casesTotal(),
-                    current.casesPassed(), current.casesFailed(), current.cases(), current.keepConversations(), current.error(),
-                    current.ownerNode(), heartbeat != null ? heartbeat + 1 : null, current.cancelledBy(), current.conversationCleanup());
-            if (heartbeat == null) {
-                runStore.update(adjusted); // a record without a heartbeat: nothing to compare
-                return adjusted;
-            }
+            AgentTestRun changed = change.apply(current);
             try {
-                runStore.updateIfHeartbeat(adjusted, heartbeat);
-                return adjusted;
+                if (heartbeat == null) {
+                    // Closed by another node.
+                    runStore.updateIfWithoutHeartbeat(changed, current);
+                    return changed;
+                }
+                changed = changed.withHeartbeat(heartbeat + 1);
+                runStore.updateIfHeartbeat(changed, heartbeat);
+                return changed;
             } catch (IResourceStore.ResourceModifiedException e) {
-                // another adjustment landed first: read again and add to that
+                // another change landed first: read again and change that
             }
         }
         throw new IllegalStateException("the record kept changing");

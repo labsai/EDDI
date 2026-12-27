@@ -236,6 +236,23 @@ class AgentTestRunRecoveryTest {
     }
 
     @Test
+    @DisplayName("a run its owner finished, with a conversation left, is cleaned up without touching its result")
+    void finishedRunIsCleanedUp() throws Exception {
+        AgentTestRun finished = new AgentTestRun(RUN_ID, SUITE_ID, 2, "s", "abcdefabcdefabcdefabcdef", 1, AgentTestRun.Status.PASSED, "alice",
+                1_000L, 2_000L, 1_000L, 0.0, 1.0, false, List.of(), 1, 1, 0, List.of(), false, null, "node-b/boot0001", 42L)
+                .withPendingCleanup();
+        when(runStore.listAwaitingCleanup(anyInt())).thenReturn(List.of(finished));
+        when(memoryStore.getConversationIdsByUserIdPrefix("agent-test:" + RUN_ID + ":")).thenReturn(List.of("c1"));
+
+        recovery.finishCleanups(NOW);
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
+
+        verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+        verify(runStore).updateIfHeartbeat(finished.withoutPendingCleanup().withHeartbeat(43L), 42L);
+        verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
+    }
+
+    @Test
     @DisplayName("a closed run stays listed while one of its conversations cannot be deleted")
     void closedRunIsTriedAgain() throws Exception {
         closedByErasure();
