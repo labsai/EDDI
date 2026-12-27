@@ -106,6 +106,7 @@ class SpaceResourcesTest {
 
         private ISecretProvider vault;
         private IGlobalVariableStore variables;
+        private SecretResolver resolver;
         private RestSpaceResources sut;
 
         @BeforeEach
@@ -114,7 +115,8 @@ class SpaceResourcesTest {
             when(vault.store(any(), any(), any(), any(), any())).thenReturn(new ISecretProvider.GrantWrite(null, null));
             when(vault.isAvailable()).thenReturn(true);
             variables = mock(IGlobalVariableStore.class);
-            sut = new RestSpaceResources(guard, vault, mock(SecretResolver.class), variables, mock(GlobalVariableResolver.class), "enforce");
+            resolver = mock(SecretResolver.class);
+            sut = new RestSpaceResources(guard, vault, resolver, variables, mock(GlobalVariableResolver.class), "enforce");
         }
 
         @Test
@@ -220,12 +222,26 @@ class SpaceResourcesTest {
             verify(grants, times(2)).recordGrantEdit(written, "alice", "space");
 
             doThrow(new ISecretProvider.SecretProviderException("read failed"))
-                    .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null))
+                    .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
                     .when(vault).store(any(), any(), any(), any(), any());
             assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
             verifyNoMoreInteractions(grants);
             assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
             verify(grants).recordAttemptedGrantEdit(new SecretReference(tenant, "openai"), List.of("agent-b"), null, "alice", "space");
+        }
+
+        @Test
+        @DisplayName("a store whose outcome is unknown drops the cached copies, and is what the caller hears of even if that fails")
+        void anUnknownOutcomeEvicts() throws Exception {
+            var unknown = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true);
+            doThrow(unknown).when(vault).store(any(), any(), any(), any(), any());
+            doThrow(new IllegalStateException("eviction failed")).when(resolver).invalidateCache(any());
+
+            assertThrows(InternalServerErrorException.class,
+                    () -> sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, List.of("*"), List.of("*"))));
+
+            verify(resolver).invalidateCache(new SecretReference(SpaceTenants.tenantFor(ENGINEERING), "openai"));
+            assertEquals(1, unknown.getSuppressed().length);
         }
 
         @Test

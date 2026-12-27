@@ -12,6 +12,8 @@ import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -88,6 +90,11 @@ public class VaultGrantService {
 
     /** Same cap the replacing endpoint enforces. */
     public static final int MAX_ALLOWED_AGENTS = 500;
+
+    /** Room for both lists of agents, before and after, at the cap above. */
+    static final int MAX_LOGGED_ENTRY = 32_768;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ISecretProvider secretProvider;
     private final AuditLedgerService auditLedgerService;
@@ -405,8 +412,26 @@ public class VaultGrantService {
             reason = e.toString();
         }
         auditLost.increment();
-        LOGGER.warnf("[SECURITY] The audit ledger holds no %s entry for %s (%s): %s. The entry: %s", taskId,
-                sanitize(secret.toReferenceString()), origin, sanitize(reason), sanitize(String.valueOf(output)));
+        LOGGER.warnf("[SECURITY] The audit ledger holds no %s entry for %s by '%s' (%s): %s. The entry: %s", taskId,
+                sanitize(secret.toReferenceString()), sanitize(actor != null ? actor : "unknown"), origin, sanitize(reason),
+                sanitize(asJson(output)));
         return false;
+    }
+
+    /**
+     * The entry for the log, as JSON, so that no text in a list can look like
+     * another field; cut at {@link #MAX_LOGGED_ENTRY} characters, which it then
+     * says.
+     */
+    private static String asJson(Map<String, Object> output) {
+        String json;
+        try {
+            json = MAPPER.writeValueAsString(output);
+        } catch (JsonProcessingException e) {
+            return "(cannot be written: " + e.getMessage() + ")"; // Strings and lists of strings: does not happen.
+        }
+        return json.length() <= MAX_LOGGED_ENTRY
+                ? json
+                : json.substring(0, MAX_LOGGED_ENTRY) + "… (cut, " + json.length() + " characters in all)";
     }
 }

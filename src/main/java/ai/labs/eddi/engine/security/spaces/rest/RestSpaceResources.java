@@ -163,8 +163,14 @@ public class RestSpaceResources implements IRestSpaceResources {
             try {
                 write = secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
             } catch (ISecretProvider.WriteOutcomeUnknownException e) {
-                if (sendsLists && before != null && grantService != null) {
+                if (sendsLists && e.isUpdate() && grantService != null) {
                     grantService.recordAttemptedGrantEdit(reference, allowedAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
+                }
+                // It may be stored: neither the old value nor the old lists may stay cached.
+                try {
+                    secretResolver.invalidateCache(reference);
+                } catch (RuntimeException eviction) {
+                    e.addSuppressed(eviction); // Logged with it; the caller must learn of the write.
                 }
                 throw e;
             }

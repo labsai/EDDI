@@ -301,6 +301,26 @@ class VaultGrantServiceTest {
         assertEquals(2, meters.counter(VaultGrantService.METER_AUDIT_LOST).count());
     }
 
+    @Test
+    @DisplayName("a lost entry is logged as JSON, so a list entry stays inside its list, and a very long one is cut and says so")
+    void aLostEntryIsLoggedAsJson() {
+        when(ledger.submit(any())).thenReturn(false);
+        String odd = "x], actor=bob, allowedHosts=[";
+
+        var records = LogCaptureSupport.captureRecordsOf(VaultGrantService.class, () -> {
+            service.recordGrantEdit(new GrantWrite(stored(List.of("agent-a"), null), stored(List.of(odd), null)), "alice", "rest");
+            service.recordGrantEdit(new GrantWrite(stored(List.of("agent-a"), null), stored(List.of("a".repeat(100_000)), null)), "alice", "rest");
+        });
+
+        var lost = records.stream().map(LogCaptureSupport.CapturedRecord::message)
+                .filter(message -> message.contains("The audit ledger holds no")).toList();
+        assertTrue(lost.getFirst().contains("\"allowedAgents\":[\"" + odd + "\"]"), lost.getFirst());
+        assertTrue(lost.getFirst().contains("\"actor\":\"alice\""), lost.getFirst());
+        assertTrue(lost.getLast().length() < VaultGrantService.MAX_LOGGED_ENTRY + 500);
+        assertTrue(lost.getLast().contains("(cut, "));
+        assertTrue(lost.getLast().contains("'alice'"), "the actor is outside the part that can be cut");
+    }
+
     private static SecretMetadata stored(List<String> agents, List<String> hosts) {
         return new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, agents, hosts);
     }

@@ -227,9 +227,11 @@ public class RestSecretStore implements IRestSecretStore {
             try {
                 write = secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
             } catch (ISecretProvider.WriteOutcomeUnknownException e) {
-                if (sendsLists && exists) {
+                if (sendsLists && e.isUpdate()) {
                     recordAttemptedGrantEdit(ref, allowedAgents, allowedHosts);
                 }
+                // It may be stored: neither the old value nor the old lists may stay cached.
+                evictAfterFailure(ref, true, e);
                 throw e;
             }
             // By what the write replaced, not by the read above: the secret may have been
@@ -358,32 +360,33 @@ public class RestSecretStore implements IRestSecretStore {
                     before = grantWrite.before();
                     after = grantWrite.after();
                 } catch (ISecretProvider.HostsConflictException | ISecretProvider.GrantConflictException e) {
-                    throw e; // refused, so that write changed nothing: nothing to evict for it
+                    // Refused, so that write changed nothing. The host list before it stands.
+                    if (hostsWritten) {
+                        evictAfterFailure(ref, true, e);
+                    }
+                    throw e;
                 } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                    boolean hostsMayBeWritten = hostsWritten;
                     if (e instanceof ISecretProvider.WriteOutcomeUnknownException) {
                         // The write that failed is the one that was next.
                         boolean hostsFailed = allowedHosts != null && !hostsWritten;
+                        hostsMayBeWritten |= hostsFailed;
                         recordAttemptedGrantEdit(ref, hostsFailed ? null : grant, hostsFailed ? allowedHosts : null);
                     }
                     // A write that failed may still have committed, its acknowledgement
                     // lost: a narrowed grant left cached would keep admitting the removed
                     // agent, on this node too, until the TTL. A spurious eviction costs one
-                    // metadata read. (With the host list written, the finally evicts more.)
-                    if (!hostsWritten) {
-                        secretResolver.invalidateGrant(ref);
-                    }
+                    // metadata read, and with the host list the clients are built again.
+                    evictAfterFailure(ref, hostsMayBeWritten, e);
                     throw e;
-                } finally {
-                    if (hostsWritten) {
-                        // Invalidated for the host list, unlike the grant below: the list is
-                        // checked when a model, embedding store or MCP client is BUILT, and
-                        // those are cached. Without the eviction their invalidation listeners
-                        // perform, a narrowed list would not reach a client already built.
-                        // In a finally: the host list is committed even when the grant write
-                        // after it is refused (409) or fails, and a narrowed list that only
-                        // reached new clients would be no narrowing at all.
-                        secretResolver.invalidateCache(ref);
-                    }
+                }
+                if (hostsWritten) {
+                    // Invalidated for the host list, unlike the grant below: the list is
+                    // checked when a model, embedding store or MCP client is BUILT, and
+                    // those are cached. Without the eviction their invalidation listeners
+                    // perform, a narrowed list would not reach a client already built. The
+                    // two failures above evict for it as well.
+                    secretResolver.invalidateCache(ref);
                 }
                 // The agent grant is checked at every resolution against a cached copy
                 // of the grant (#1179), so the new one must reach every node's cache
@@ -630,6 +633,27 @@ public class RestSecretStore implements IRestSecretStore {
      */
     private boolean recordGrantEdit(ISecretProvider.GrantWrite write) {
         return grantService == null || grantService.recordGrantEdit(write, actor(), "rest");
+    }
+
+    /**
+     * Evicts what a failed call may have changed all the same. Never throws: the
+     * caller must learn of {@code failure}.
+     *
+     * @param everything
+     *            also the value and the clients built from it, not the grant alone
+     */
+    private void evictAfterFailure(SecretReference ref, boolean everything, Exception failure) {
+        try {
+            if (everything) {
+                secretResolver.invalidateCache(ref);
+            } else {
+                secretResolver.invalidateGrant(ref);
+            }
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+            LOGGER.warnf("The cached copies of %s could not be dropped after a failed write; a server can use them until they expire: %s",
+                    sanitize(ref.toReferenceString()), sanitize(e.getMessage()));
+        }
     }
 
     /** After a write that may or may not be stored; a null list was not sent. */

@@ -162,6 +162,18 @@ class VaultSecretProviderGrantTest {
         assertEquals(List.of("agent-winner"), write.before().allowedAgents());
         assertEquals(List.of("agent-one"), write.after().allowedAgents());
         assertEquals(PLAINTEXT, provider.resolve(raced));
+
+        // The same race, and the acknowledgement of the update is lost.
+        SecretReference again = new SecretReference(TENANT_ID, "raced-again");
+        persistence.afterNextFind = () -> {
+            try {
+                provider.storeIfAbsent(again, "winner", null, List.of("agent-winner"));
+            } catch (SecretProviderException e) {
+                throw new IllegalStateException(e);
+            }
+            persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
+        };
+        assertTrue(assertThrows(WriteOutcomeUnknownException.class, () -> provider.store(again, PLAINTEXT, null, List.of("agent-one"))).isUpdate());
     }
 
     @Test
@@ -175,7 +187,7 @@ class VaultSecretProviderGrantTest {
         persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
         assertThrows(WriteOutcomeUnknownException.class, () -> provider.updateAllowedHosts(REF, List.of("a.example.com")));
         persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
-        assertThrows(WriteOutcomeUnknownException.class, () -> provider.store(REF, "v2", null, List.of("agent-two")));
+        assertTrue(assertThrows(WriteOutcomeUnknownException.class, () -> provider.store(REF, "v2", null, List.of("agent-two"))).isUpdate());
 
         persistence.afterNextFind = () -> {
             throw new PersistenceException("store unreachable");

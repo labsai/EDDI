@@ -41,8 +41,10 @@
   space. Each entry holds the lists its own write replaced and stored, which both stores now return
   from the write. A write whose outcome is unknown is recorded as attempted, with the lists asked for.
 - A grant edit or confirmation whose entry the audit ledger does not take stays in effect. The entry
-  goes to the log (`[SECURITY]`), `eddi_vault_grant_audit_lost_total` counts it and the answer has a
+  goes to the log (`[SECURITY]`, as JSON), `eddi_vault_grant_audit_lost_total` counts it and the answer has a
   warning.
+- Storing a secret, or its host list, with an unknown outcome drops the cached copies on every server,
+  since the write may be stored. A failure to drop them does not replace the original error.
 - `adopt-master-key` makes sure a record of the upgrade period exists before it replaces the key, so an
   adoption that is interrupted opens no acceptance window later.
 - The Manager's Workspaces page shows the warning that comes with a stored space secret, as the Secrets

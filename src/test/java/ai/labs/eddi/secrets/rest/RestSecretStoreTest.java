@@ -853,7 +853,7 @@ class RestSecretStoreTest {
         rest.grantService = mock(VaultGrantService.class);
         givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
         var hostsWrite = write(List.of("agent-x"), List.of("eu.example.com"));
-        var lost = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null);
+        var lost = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true);
         when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(hostsWrite, hostsWrite, hostsWrite).thenThrow(lost);
         when(secretProvider.updateGrant(any(), any(), any(), any()))
                 .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")))
@@ -892,7 +892,7 @@ class RestSecretStoreTest {
         verify(rest.grantService).recordGrantEdit(same(stored), any(), eq("rest"));
 
         doThrow(new ISecretProvider.SecretProviderException("read failed"))
-                .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null))
+                .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
                 .when(secretProvider).store(any(), any(), any(), any(), any());
         var hostsOnly = new IRestSecretStore.SecretRequest("v", null, null, List.of("eu.example.com"));
         assertEquals(500, rest.storeSecret("default", "changed", hostsOnly).getStatus());
@@ -900,6 +900,59 @@ class RestSecretStoreTest {
         assertEquals(500, rest.storeSecret("default", "changed", hostsOnly).getStatus());
         verify(rest.grantService).recordAttemptedGrantEdit(eq(CHANGED_KEY), isNull(), eq(List.of("eu.example.com")), any(), eq("rest"));
         verifyNoMoreInteractions(rest.grantService);
+    }
+
+    @Test
+    @DisplayName("a store whose outcome is unknown drops the cached copies; a failure before the write does not")
+    void store_unknownOutcomeEvicts() throws Exception {
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        doThrow(new ISecretProvider.SecretProviderException("read failed"))
+                .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
+                .when(secretProvider).store(any(), any(), any(), any(), any());
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateCache(any());
+        var request = new IRestSecretStore.SecretRequest("v", null, List.of("agent-b"), null);
+
+        assertEquals(500, rest.storeSecret("default", "changed", request).getStatus());
+        verify(secretResolver, never()).invalidateCache(any());
+
+        assertEquals(500, rest.storeSecret("default", "changed", request).getStatus());
+        verify(secretResolver).invalidateCache(CHANGED_KEY);
+    }
+
+    @Test
+    @DisplayName("a host list whose write has an unknown outcome reaches clients already built; an agent list needs the grant cache only")
+    void updateGrant_unknownHostWriteEvictsClients() throws Exception {
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        var unknown = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true);
+        when(secretProvider.updateAllowedHosts(any(), any())).thenThrow(unknown);
+        when(secretProvider.updateGrant(any(), any(), any())).thenThrow(unknown);
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateCache(any());
+
+        assertEquals(500, rest.updateGrant("default", "changed", false,
+                new IRestSecretStore.GrantRequest(List.of("agent-b"), null, null, List.of("eu.example.com"), null)).getStatus());
+        verify(secretResolver).invalidateCache(CHANGED_KEY);
+        verify(secretResolver, never()).invalidateGrant(any());
+
+        assertEquals(500, rest.updateGrant("default", "changed", false, new IRestSecretStore.GrantRequest(List.of("agent-b"), null)).getStatus());
+        verify(secretResolver).invalidateGrant(CHANGED_KEY);
+        verify(secretResolver, times(1)).invalidateCache(any());
+    }
+
+    @Test
+    @DisplayName("whether an unknown store is recorded as an attempted edit follows from the write, not from the read before it")
+    void store_attemptIsRecordedByWhatTheWriteWas() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not there yet"));
+        doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, false))
+                .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
+                .when(secretProvider).store(any(), any(), any(), any(), any());
+        var request = new IRestSecretStore.SecretRequest("v", null, List.of("*"), List.of("*"));
+
+        assertEquals(500, rest.storeSecret("default", "changed", request).getStatus());
+        verifyNoInteractions(rest.grantService);
+        assertEquals(500, rest.storeSecret("default", "changed", request).getStatus());
+        verify(rest.grantService).recordAttemptedGrantEdit(eq(CHANGED_KEY), eq(List.of("*")), any(), any(), eq("rest"));
     }
 
     @Test

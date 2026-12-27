@@ -495,8 +495,8 @@ public class VaultSecretProvider implements ISecretProvider {
             // A create that lost the race for the key is an update of the winner's row,
             // so what it replaces is known as well.
             EncryptedSecret replaced = null;
-            if (existingOpt.isPresent() || !written(reference, () -> persistence.insertSecretIfAbsent(secret))) {
-                replaced = written(reference, () -> persistence.updateSecretIfPresent(secret))
+            if (existingOpt.isPresent() || !written(reference, false, () -> persistence.insertSecretIfAbsent(secret))) {
+                replaced = written(reference, true, () -> persistence.updateSecretIfPresent(secret))
                         .orElseThrow(() -> new SecretProviderException(describe(reference)
                                 + " was deleted while it was being rotated; nothing was written. Store it again to create it anew."));
             }
@@ -524,12 +524,12 @@ public class VaultSecretProvider implements ISecretProvider {
      * Runs one write of a secret. A failure of it is told apart from every failure
      * before it, after which certainly nothing is stored.
      */
-    private <T> T written(SecretReference reference, Supplier<T> write) throws WriteOutcomeUnknownException {
+    private <T> T written(SecretReference reference, boolean update, Supplier<T> write) throws WriteOutcomeUnknownException {
         try {
             return write.get();
         } catch (PersistenceException e) {
             errorCounter.increment();
-            throw new WriteOutcomeUnknownException("Persistence failure while writing " + describe(reference), e);
+            throw new WriteOutcomeUnknownException("Persistence failure while writing " + describe(reference), e, update);
         }
     }
 
@@ -637,7 +637,7 @@ public class VaultSecretProvider implements ISecretProvider {
             if (expectedAllowedHosts != null) {
                 // The precondition is part of the write: a host somebody removed since
                 // the caller read the list must not be put back by this one.
-                replaced = written(reference, () -> persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(),
+                replaced = written(reference, true, () -> persistence.updateSecretAllowedHostsIfUnchanged(reference.tenantId(), reference.keyName(),
                         expectedAllowedHosts, hosts, hostsTag));
                 if (replaced.isEmpty()) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
@@ -649,7 +649,7 @@ public class VaultSecretProvider implements ISecretProvider {
                             + "the edit again.", now.get().getAllowedHosts());
                 }
             } else {
-                replaced = written(reference,
+                replaced = written(reference, true,
                         () -> persistence.updateSecretAllowedHosts(reference.tenantId(), reference.keyName(), hosts, hostsTag));
             }
             SecretMetadata before = metadataOf(
@@ -706,8 +706,9 @@ public class VaultSecretProvider implements ISecretProvider {
                 if (!SecretMetadata.sameGrant(existing.getAllowedAgents(), expected)) {
                     throw grantConflict(reference, existing.getAllowedAgents());
                 }
-                replaced = written(reference, () -> persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected,
-                        grant, description, grantTag));
+                replaced = written(reference, true,
+                        () -> persistence.updateSecretGrantIfUnchanged(reference.tenantId(), reference.keyName(), expected,
+                                grant, description, grantTag));
                 if (replaced.isEmpty()) {
                     var now = persistence.findSecret(reference.tenantId(), reference.keyName());
                     if (now.isEmpty()) {
@@ -716,7 +717,7 @@ public class VaultSecretProvider implements ISecretProvider {
                     throw grantConflict(reference, now.get().getAllowedAgents());
                 }
             } else {
-                replaced = written(reference, () -> persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant,
+                replaced = written(reference, true, () -> persistence.updateSecretGrant(reference.tenantId(), reference.keyName(), grant,
                         effectiveDescription, grantTag));
             }
             // The row was there a moment ago and is not now: a concurrent delete.

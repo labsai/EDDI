@@ -718,8 +718,20 @@ public interface ISecretProvider {
      * acknowledgement lost.
      */
     class WriteOutcomeUnknownException extends SecretProviderException {
-        public WriteOutcomeUnknownException(String message, Throwable cause) {
+        private final boolean update;
+
+        /**
+         * @param update
+         *            whether the write was one of an existing secret, not a create
+         */
+        public WriteOutcomeUnknownException(String message, Throwable cause, boolean update) {
             super(message, cause);
+            this.update = update;
+        }
+
+        /** Whether the write, if it is stored, replaced something. */
+        public boolean isUpdate() {
+            return update;
         }
     }
 
