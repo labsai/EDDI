@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
@@ -1794,6 +1795,15 @@ public class ConnectionResolver {
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED but names no staticAuth.headerName, so there is no "
                             + "header to send the caller's credential in. Re-save the connection to apply the current validation rules.");
         }
+        // Before anything about a missing header: attaching one would not help.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment,
+                resolutionPrincipalContext == null ? null : resolutionPrincipalContext.current())) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses the credential that came with a person's own request (CALLER_SUPPLIED), "
+                            + "and other people take part in this discussion: that credential is not used on what others wrote, nor is what "
+                            + "it opens shown to them. That person can ask for this in a private chat with the agent; an administrator can "
+                            + "bind the connection to a service account if the whole team should use it.");
+        }
         CallerIdentity caller = callerIdentityContext == null ? null : callerIdentityContext.current();
         String value = caller == null ? null : caller.connectionCredential(connection.getName());
         if (value == null) {
@@ -1910,6 +1920,15 @@ public class ConnectionResolver {
         // userId read from template data, so it agrees with the bound principal on
         // every path that has both; a disagreement means the two disagree about
         // whose call this is, and that is never a question to answer by picking one.
+        // ... except that a turn in a discussion other people take part in uses
+        // nobody's own account, whoever's call it is.
+        if (TeamLibraryEnvironment.refusesPersonalCredentials(teamLibraryEnvironment, principal)) {
+            throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                    "Connection '" + connection.getName() + "' uses each user's own linked account (PER_USER), and other people take part "
+                            + "in this discussion: the account of the person who started it is not used on what others wrote, nor shown "
+                            + "to them. That person can ask for this in a private chat with the agent; an administrator can bind the "
+                            + "connection to a service account if the whole team should use it.");
+        }
         if (principalOverride != null && !principalOverride.isBlank() && !principalOverride.equals(principal.userId())) {
             throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
                     "Connection '" + connection.getName() + "' is PER_USER and the turn's bound principal does not match the user the "
@@ -1928,6 +1947,15 @@ public class ConnectionResolver {
         }
         return principal.userId();
     }
+
+    /**
+     * Reads who takes part in a group discussion: the source the tool gates use.
+     * Field-injected like {@link #resolutionPrincipalContext}; a resolver built
+     * without a container has none, and a turn in a discussion then counts as read
+     * by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
 
     /**
      * Whether a request identity is bound here at all.

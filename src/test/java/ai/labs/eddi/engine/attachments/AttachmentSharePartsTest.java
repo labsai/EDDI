@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
+import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -204,6 +205,37 @@ class AttachmentSharePartsTest {
 
             assertTrue(result.shared().isEmpty());
             verify(store, never()).grantAccess(any(), any());
+        }
+
+        @Test
+        void aFileGrantedBefore_isGrantedOnceMore_notOncePerPart() {
+            var counter = TurnCounter.local();
+            counter.increment();
+            var oneLeft = new SharePolicy(5, 2, 3, 0, Set.of(), counter, null);
+            var selectors = List.of(AttachmentSelector.wholeFile(PDF), new AttachmentSelector(PDF, "1-2", null, null));
+
+            // The free place covers the first grant; that is the one repeat all the same.
+            ShareResult result = service.share(A, listingOf(A, List.of()), selectors, B, ShareReason.DELEGATION, oneLeft,
+                    ShareParties.UNKNOWN, List.of(PDF));
+
+            assertEquals(1, result.shared().size());
+            assertEquals(Refusal.SHARES_PER_TURN.text(), result.refused().get(0).reason());
+            assertEquals(2, counter.get());
+        }
+
+        @Test
+        void bothPartsGrantedBefore_areGrantedAgain() {
+            var counter = TurnCounter.local();
+            counter.increment();
+            counter.increment();
+            var usedUp = new SharePolicy(5, 2, 3, 0, Set.of(), counter, null);
+            var parts = List.of(new AttachmentSelector(PDF, "1-2", null, null), new AttachmentSelector(PDF, "3-4", null, null));
+
+            ShareResult result = service.share(A, listingOf(A, List.of()), parts, B, ShareReason.DELEGATION, usedUp, ShareParties.UNKNOWN,
+                    List.of(PDF, PDF));
+
+            assertEquals(2, result.shared().size(), result.refused().toString());
+            assertEquals(4, counter.get());
         }
 
         @Test

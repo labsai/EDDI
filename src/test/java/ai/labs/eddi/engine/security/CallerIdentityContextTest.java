@@ -20,9 +20,11 @@ import java.net.URI;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -172,6 +174,119 @@ class CallerIdentityContextTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("an approved call still sees the approver's token")
+    void approvedCallStillSeesApproverToken() throws Exception {
+        var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");
+        var resolver = new CallerIdentityResolver(context, true);
+
+        String header = context.withIdentity(null, context.withApprover(approver,
+                () -> context.callAsApprover(() -> resolver.resolveValue("Bearer ${caller:token}", URI.create("https://eddi.example/x")))))
+                .call();
+
+        assertEquals("Bearer admin-token", header);
+    }
+
+    @Test
+    @DisplayName("a started turn has no caller while an approver is bound, and the request's otherwise")
+    void startedTurnCallerUnderAnApprover() throws Exception {
+        var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");
+        var owner = new CallerIdentity("owner-token", "owner", "https://eddi.example:443");
+
+        assertNull(context.withIdentity(owner, context.withApprover(approver, context::callerForStartedTurn)).call());
+        assertEquals(owner, context.withIdentity(owner, context::callerForStartedTurn).call());
+        assertFalse(context.withIdentity(owner, CallerIdentityContext::approverBoundHere).call());
+        assertTrue(context.withApprover(approver, CallerIdentityContext::approverBoundHere).call());
+    }
+
+    @Test
+    @DisplayName("a request that carries the callerless header starts turns with no caller, whatever its value")
+    void requestHeaderTakesTheCallerAway() {
+        assertEquals("alice", requestWith(false).callerForStartedTurn().userId());
+
+        var marked = requestWithHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "false");
+        assertNotNull(marked.captureOrCurrent(), "the request itself is still authenticated");
+        assertNull(marked.callerForStartedTurn());
+    }
+
+    @Test
+    @DisplayName("what is started or resumed from an approved call, or from a request that says so, is callerless")
+    void startsTurnsCallerless() throws Exception {
+        var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");
+
+        assertFalse(context.startsTurnsCallerless());
+        assertTrue(context.withApprover(approver, context::startsTurnsCallerless).call());
+        assertTrue(requestWithHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true").startsTurnsCallerless());
+        assertFalse(requestWith(false).startsTurnsCallerless());
+    }
+
+    @Test
+    @DisplayName("a discussion started from a request that says so carries no caller either, though no approver is bound")
+    void discussionStartedFromACallerlessRequestIsCallerless() throws Exception {
+        var marked = requestWithHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+        var requestCaller = marked.captureOrCurrent();
+        assertNotNull(requestCaller);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            // On the worker thread there is no request: only what was carried counts.
+            Callable<CallerIdentity[]> onDiscussionThread = () -> new CallerIdentity[]{context.current(), context.approver(),
+                    context.callerForStartedTurn()};
+            CallerIdentity[] seen = marked
+                    .withIdentity(requestCaller, () -> submit(executor, marked.propagateToStartedDiscussion(onDiscussionThread)))
+                    .call();
+
+            assertArrayEquals(new CallerIdentity[]{null, null, null}, seen);
+            assertNull(marked.callerForStartedTurn(), "what its phases capture on the request thread");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a discussion started under an approver carries neither the caller nor the approver")
+    void discussionStartedUnderAnApproverIsCallerless() throws Exception {
+        var approver = new CallerIdentity("admin-token", "admin", "https://eddi.example:443");
+        var owner = new CallerIdentity("owner-token", "owner", "https://eddi.example:443");
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            Callable<CallerIdentity[]> onDiscussionThread = () -> new CallerIdentity[]{context.current(), context.approver(),
+                    context.callerForStartedTurn(), context.captureOrCurrent()};
+            CallerIdentity[] foreign = context.withIdentity(null, context.withApprover(approver,
+                    () -> context.callAsApprover(() -> submit(executor, context.propagateToStartedDiscussion(onDiscussionThread))))).call();
+            assertArrayEquals(new CallerIdentity[]{null, null, null, null}, foreign);
+
+            CallerIdentity[] own = context.withIdentity(owner,
+                    () -> submit(executor, context.propagateToStartedDiscussion(onDiscussionThread))).call();
+            assertArrayEquals(new CallerIdentity[]{owner, null, owner, owner}, own);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static <T> T submit(ExecutorService executor, Callable<T> work) {
+        try {
+            return executor.submit(work).get();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static CallerIdentityContext requestWithHeader(String name, String value) {
+        var securityIdentity = mock(SecurityIdentity.class);
+        when(securityIdentity.isAnonymous()).thenReturn(false);
+        when(securityIdentity.getPrincipal()).thenReturn(() -> "alice");
+        var headers = HttpHeaders.headers();
+        headers.add(name, value);
+        var request = mock(HttpServerRequest.class);
+        when(request.headers()).thenReturn(headers);
+        when(request.scheme()).thenReturn("https");
+        var routingContext = mock(RoutingContext.class);
+        when(routingContext.request()).thenReturn(request);
+        var currentVertxRequest = mock(CurrentVertxRequest.class);
+        when(currentVertxRequest.getCurrent()).thenReturn(routingContext);
+        return new CallerIdentityContext(securityIdentity, currentVertxRequest);
     }
 
     @Test

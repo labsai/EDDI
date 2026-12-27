@@ -789,6 +789,25 @@ public interface IConversationService {
             throws ResourceStoreException, ResourceNotFoundException;
 
     /**
+     * Whether a paused turn of a member's conversation must not be resumed for the
+     * discussion it belongs to: other people take part in it by now, and the
+     * conversation holds a turn, the paused one included, that ran for the starter
+     * alone. The question {@code say} answers for a new turn
+     * ({@code InputData#getHistoryAudience}), asked by the group before it resumes
+     * one. {@code true} when it cannot be told.
+     */
+    boolean memberHistoryIsNotFor(String conversationId, String groupConversationId);
+
+    /**
+     * Writes the long-term memories a conversation still owes its user, for one
+     * that runs no further turn: a turn that paused or whose write failed leaves
+     * them to the next one. Under the rules of that make-up write; a conversation
+     * that owes nothing, or whose turn is running, is left alone. Never throws:
+     * what could not be written is logged and stays owed.
+     */
+    void storeOwedMemories(String conversationId);
+
+    /**
      * As
      * {@link #resumeConversation(String, HitlDecision, ConversationResponseHandler)},
      * with the snapshot flags {@code say} takes, applied to the snapshot handed to
@@ -986,6 +1005,17 @@ public interface IConversationService {
 
         public int getLimit() {
             return limit;
+        }
+    }
+
+    /**
+     * A turn that may run only on a history written for a certain audience
+     * ({@code InputData#getHistoryAudience}) found a turn of another kind stored in
+     * the conversation. Nothing ran and the input was not consumed.
+     */
+    class ConversationHistoryAudienceException extends IllegalStateException {
+        public ConversationHistoryAudienceException(String conversationId) {
+            super("conversation " + conversationId + " holds a turn that the people in the discussion this turn answers into may not read");
         }
     }
 

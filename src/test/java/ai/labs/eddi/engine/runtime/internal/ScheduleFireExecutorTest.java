@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
@@ -286,6 +288,59 @@ class ScheduleFireExecutorTest {
         ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
         assertEquals(0.3, (double) input.getValue().getContext().get(ScheduleConfiguration.CONTEXT_MAX_COST_PER_FIRE).getValue(), 1e-9);
+    }
+
+    /**
+     * A fired check-back's turn is told that its input is the agent's own note, and
+     * which check-back in a row it is — on the start turn and the message turn.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void fire_checkBack_inputIsFramedAsTheAgentsNoteAndCarriesTheChainDepth() throws Exception {
+        var schedule = makeCronSchedule("sched-followup", "new");
+        schedule.setMessage("Check the approvals again");
+        schedule.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE,
+                FollowUpTools.METADATA_DEPTH, 2)));
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-followup", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals(FollowUpTools.FIRED_NOTE_HEADING + "\nCheck the approvals again", input.getValue().getInput());
+        assertEquals("2", input.getValue().getContext().get(ClientContextGuard.KEY_FOLLOW_UP_DEPTH).getValue());
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        assertEquals("2", startContext.getValue().get(ClientContextGuard.KEY_FOLLOW_UP_DEPTH).getValue());
+    }
+
+    /** A schedule a person wrote is sent as written, with no chain depth. */
+    @Test
+    void fire_ordinarySchedule_inputIsUnchanged() throws Exception {
+        var schedule = makeCronSchedule("sched-plain", "new");
+        schedule.setMessage("Good morning");
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-plain", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", 1);
+
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
+        assertEquals("Good morning", input.getValue().getInput());
+        assertFalse(input.getValue().getContext().containsKey(ClientContextGuard.KEY_FOLLOW_UP_DEPTH));
     }
 
     /**

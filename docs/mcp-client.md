@@ -209,7 +209,7 @@ server holds per-user state, that matters; if it is stateless, it does not.
 | --- | --- |
 | `${vault:name}` | A vault secret. **Use this.** |
 | `${vars:name}` | A global variable — for non-secret values. |
-| `${caller:token}` | The chatting user's own bearer token, released only to the **same origin** the caller addressed. |
+| `${caller:token}` | The chatting user's own bearer token, released only to the **same origin** the caller addressed, and not in a [group discussion other people take part in](group-conversations.md#discussions-other-people-take-part-in). |
 | `${connection:name}` | A managed connection — OAuth or static, `SERVICE` or `PER_USER`; resolved per request. See [connections](connections.md). Must be the whole value (`ConnectionReference.requireSole`). |
 
 A literal key is accepted: it sits in plaintext in MongoDB and in any export that

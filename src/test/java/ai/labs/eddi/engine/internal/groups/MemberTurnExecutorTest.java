@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
@@ -28,12 +34,14 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionExceptio
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -47,8 +55,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -1337,6 +1347,320 @@ class MemberTurnExecutorTest {
         assertEquals(0.35, gc.getTotalCost(), 1e-9);
     }
 
+    /**
+     * An executor for a member that already has {@code conv-old}; fresh
+     * conversations are {@code conv-1}, {@code conv-2}, …
+     */
+    private MemberTurnExecutor executorWithEarlierConversation(IConversationService conversationService, GroupConversationService facade,
+                                                               GroupConversation gc)
+            throws Exception {
+        var executor = firstTurnExecutor(conversationService, facade);
+        var started = new AtomicInteger();
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenAnswer(inv -> new IConversationService.ConversationResult("conv-" + started.incrementAndGet(), null));
+        gc.getMemberConversationIds().put(AGENT_A, "conv-old");
+        gc.getMemberCosts().put(AGENT_A, 0.30);
+        gc.setTotalCost(0.30);
+        return executor;
+    }
+
+    private static void answers(IConversationService conversationService, String conversationId, InputData[] sent) throws Exception {
+        var answered = new SimpleConversationMemorySnapshot();
+        answered.setConversationId(conversationId);
+        answered.setConversationState(ConversationState.READY);
+        answered.setConversationCost(0.05);
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(answered);
+            return null;
+        }).when(conversationService).say(any(), any(), eq(conversationId), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * Somebody joined after the member's earlier turns: the turn runs in a fresh
+     * conversation, given the files as a first turn is, and the earlier one stays
+     * on the discussion with its spend.
+     */
+    @Test
+    void executeAgentTurn_aHistoryMadeForTheStarterAlone_isLeftForAFreshConversation() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, a);
+        var executor = executorWithEarlierConversation(conversationService, facade, gc);
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-old"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        var sent = new InputData[1];
+        answers(conversationService, "conv-1", sent);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNotEquals(TranscriptEntryType.SKIPPED, entry.type());
+        assertEquals(Set.of("gc-1"), sent[0].getHistoryAudience(), "every member turn is held against the discussion's readers");
+        assertTrue(sent[0].getContext().containsKey("groupTranscript"));
+        assertTrue(sent[0].getContext().containsKey("attachment_0"), "files as on a first turn");
+        assertEquals(Map.of(AGENT_A, "conv-1", AGENT_A + ":conv-old", "conv-old"), gc.getMemberConversationIds());
+        assertEquals(0.30, gc.getMemberCosts().get(AGENT_A + ":conv-old"));
+        assertEquals(0.35, gc.getTotalCost(), 1e-9);
+    }
+
+    @Test
+    void replaceForFollowUp_keepsTheEarlierConversationAndGivesTheFilesAgain() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, a);
+        var executor = executorWithEarlierConversation(conversationService, facade, gc);
+        var context = new HashMap<String, Context>();
+
+        assertEquals("conv-1", executor.replaceForFollowUp(gc, member(), "conv-old", context, new ArrayList<>()));
+
+        assertTrue(context.containsKey("attachment_0"));
+        assertEquals(Map.of(AGENT_A, "conv-1", AGENT_A + ":conv-old", "conv-old"), gc.getMemberConversationIds());
+        assertEquals(0.30, gc.getMemberCosts().get(AGENT_A + ":conv-old"));
+        assertFalse(gc.getMemberCosts().containsKey(AGENT_A), "the fresh one starts from nothing");
+    }
+
+    /** The person joins while the turn waits: refused later, continued the same. */
+    @Test
+    void executeAgentTurn_refusedWhileQueued_movesToAFreshConversationWithoutARetry() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        var refused = new SimpleConversationMemorySnapshot();
+        refused.setConversationState(ConversationState.READY);
+        refused.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "not run"));
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onSkipped(refused);
+            return null;
+        }).when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        answers(conversationService, "conv-1", new InputData[1]);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNotEquals(TranscriptEntryType.SKIPPED, entry.type());
+        assertEquals("conv-1", gc.getMemberConversationIds().get(AGENT_A));
+    }
+
+    private static SimpleConversationMemorySnapshot spent(String conversationId, double cost) {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationId(conversationId);
+        snapshot.setConversationState(ConversationState.READY);
+        snapshot.setConversationCost(cost);
+        return snapshot;
+    }
+
+    /**
+     * The first fresh conversation spent something while it was started and is
+     * refused before any turn: counted once, beside the others.
+     */
+    @Test
+    void executeAgentTurn_aFreshConversationRefusedBeforeAnyTurn_keepsWhatItsStartSpent() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        for (String refused : List.of("conv-old", "conv-1")) {
+            doThrow(new IConversationService.ConversationHistoryAudienceException(refused))
+                    .when(conversationService).say(any(), any(), eq(refused), any(), any(), any(), any(), anyBoolean(), any());
+        }
+        when(conversationService.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(spent("conv-1", 0.02));
+        answers(conversationService, "conv-2", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals(Map.of(AGENT_A + ":conv-old", 0.30, AGENT_A + ":conv-1", 0.02, AGENT_A, 0.05), gc.getMemberCosts());
+        assertEquals(0.37, gc.getTotalCost(), 1e-9);
+        verify(conversationService, never()).readConversation(eq("conv-old"), any(), any(), any());
+    }
+
+    /**
+     * The start of the first fresh conversation created an agent and is refused
+     * before any turn: the discussion knows the agent, so its clean-up covers it.
+     */
+    @Test
+    void executeAgentTurn_aFreshConversationRefusedBeforeAnyTurn_keepsTheAgentsItsStartCreated() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        for (String refused : List.of("conv-old", "conv-1")) {
+            doThrow(new IConversationService.ConversationHistoryAudienceException(refused))
+                    .when(conversationService).say(any(), any(), eq(refused), any(), any(), any(), any(), anyBoolean(), any());
+        }
+        var step = new SimpleConversationMemorySnapshot.SimpleConversationStep();
+        step.setConversationStep(new ArrayList<>(List.of(new SimpleConversationMemorySnapshot.ConversationStepData(
+                MemoryKeys.DYNAMIC_CREATED_AGENT_IDS, List.of("agent-new"), null, null))));
+        // A start that ran no priced model still created the agent.
+        var detailed = spent("conv-1", 0.0);
+        detailed.setConversationCost(null);
+        detailed.setConversationSteps(new ArrayList<>(List.of(step)));
+        // Only the detailed view carries the tracking.
+        when(conversationService.readConversation(eq("conv-1"), eq(false), any(), any())).thenReturn(spent("conv-1", 0.02));
+        when(conversationService.readConversation(eq("conv-1"), eq(true), any(), any())).thenReturn(detailed);
+        answers(conversationService, "conv-2", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals(List.of("agent-new"), List.copyOf(gc.getCreatedAgentIds()));
+    }
+
+    @Test
+    void executeAgentTurn_spendThatCannotBeRead_doesNotStopTheTurn() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        gc.getMemberCosts().clear();
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-old"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        when(conversationService.readConversation(any(), any(), any(), any())).thenThrow(new IllegalStateException("db"));
+        answers(conversationService, "conv-1", new InputData[1]);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNotEquals(TranscriptEntryType.SKIPPED, entry.type());
+    }
+
+    /**
+     * Somebody joined while the member's tool call waited: the paused turn ran for
+     * the starter alone, so it is cancelled, not resumed into the discussion.
+     */
+    @Test
+    void aPausedTurnMadeForTheStarterAlone_isNotResumedOnceOthersRead() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        pausesOnATool(conversationService);
+        when(conversationService.memberHistoryIsNotFor("conv-old", "gc-1")).thenReturn(true);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertSkippedForReaders(entry);
+        verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+        verify(conversationService).cancelConversation("conv-old", ControlSignal.CANCEL_GRACEFUL, "system:group");
+        // What the starter told it before is still written for them, while it is
+        // paused.
+        var order = Mockito.inOrder(conversationService);
+        order.verify(conversationService).storeOwedMemories("conv-old");
+        order.verify(conversationService).cancelConversation("conv-old", ControlSignal.CANCEL_GRACEFUL, "system:group");
+    }
+
+    private static void pausesOnATool(IConversationService conversationService) throws Exception {
+        var paused = spent("conv-old", 0.30);
+        paused.setConversationState(ConversationState.AWAITING_HUMAN);
+        paused.setHitlPauseType("TOOL_CALL");
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(paused);
+            return null;
+        }).when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    private static void assertSkippedForReaders(TranscriptEntry entry) {
+        assertEquals(TranscriptEntryType.SKIPPED, entry.type());
+        assertNull(entry.content());
+        assertEquals(MemberTurnExecutor.REASON_SOMEBODY_JOINED, entry.errorReason());
+    }
+
+    /**
+     * Somebody joined while the turn went on after the group's rejection: its
+     * answer rests on the starter's history and is not used, its spend is booked.
+     */
+    @Test
+    void theAnswerOfAResumedTurn_isNotUsedOnceSomebodyJoined() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        pausesOnATool(conversationService);
+        var joined = new AtomicBoolean();
+        when(conversationService.memberHistoryIsNotFor("conv-old", "gc-1")).thenAnswer(inv -> joined.get());
+        var answer = spent("conv-old", 0.40);
+        var output = new ConversationOutput();
+        output.put("output", List.of("what the starter told me alone"));
+        answer.setConversationOutputs(new ArrayList<>(List.of(output)));
+        doAnswer(inv -> {
+            joined.set(true);
+            inv.getArgument(2, ConversationResponseHandler.class).onComplete(answer);
+            return null;
+        }).when(conversationService).resumeConversation(eq("conv-old"), any(), any(), any(), any(), any());
+        var listener = Mockito.mock(GroupDiscussionEventListener.class);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                listener, null);
+
+        assertSkippedForReaders(entry);
+        var event = ArgumentCaptor.forClass(GroupConversationEventSink.MemberPauseSkippedEvent.class);
+        verify(listener).onMemberPauseSkipped(event.capture());
+        assertTrue(event.getValue().toString().contains(MemberTurnExecutor.REASON_SOMEBODY_JOINED), "the discussion says why");
+        assertEquals(0.40, gc.getMemberCosts().get(AGENT_A), 1e-9);
+    }
+
+    /** The check of the resume itself, right before the turn goes on. */
+    @Test
+    void aResumeRefusedForTheReaders_isSkippedWithTheReason() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        pausesOnATool(conversationService);
+        var refused = new SimpleConversationMemorySnapshot();
+        refused.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+        refused.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "not for the readers"));
+        doAnswer(inv -> {
+            inv.getArgument(2, ConversationResponseHandler.class).onSkipped(refused);
+            return null;
+        }).when(conversationService).resumeConversation(eq("conv-old"), any(), any(), any(), any(), any());
+
+        assertSkippedForReaders(executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null));
+    }
+
+    /** A replaced conversation has no next turn that would write what it owes. */
+    @Test
+    void executeAgentTurn_aReplacedConversation_writesTheMemoriesItOwes() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-old"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        answers(conversationService, "conv-1", new InputData[1]);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        verify(conversationService).storeOwedMemories("conv-old");
+        verify(conversationService, never()).storeOwedMemories("conv-1");
+    }
+
+    @Test
+    void aPausedFollowUpMadeForTheStarterAlone_isNotResumedOnceOthersRead() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        when(conversationService.memberHistoryIsNotFor("conv-old", "gc-1")).thenReturn(true);
+
+        assertSkippedForReaders(executor.rejectFollowUpToolPause(member(), gc, "conv-old", 1, phase(PhaseType.OPINION)));
+
+        verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void executeAgentTurn_everyConversationRefused_isAFailureAfterTwoFreshOnes() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var gc = newGc();
+        var executor = executorWithEarlierConversation(conversationService, Mockito.mock(GroupConversationService.class), gc);
+        doThrow(new IConversationService.ConversationHistoryAudienceException("any"))
+                .when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNull(entry.content());
+        verify(conversationService, times(MemberTurnExecutor.MAX_REFUSED_HISTORIES)).startConversation(any(), eq(AGENT_A), any(), any());
+        assertEquals(Set.of("conv-old", "conv-1", "conv-2"), Set.copyOf(gc.getMemberConversationIds().values()), "none is lost to the clean-up");
+    }
+
     @Test
     void executeAgentTurn_freshConversationEndingToo_isAFailureNotALoop() throws Exception {
         var conversationService = Mockito.mock(IConversationService.class);
@@ -1391,6 +1715,34 @@ class MemberTurnExecutorTest {
         // later children add to — rather than replace — its earlier ones.
         assertEquals(0.42, gc.getMemberCosts().get("sub-group-1:sub-gc-1"));
         assertEquals(0.42, gc.getTotalCost());
+    }
+
+    @Test
+    void executeGroupMemberTurn_startsTheChildDiscussionFromThisOne() throws Exception {
+        var groupConversationService = Mockito.mock(GroupConversationService.class);
+        var subConversation = new GroupConversation();
+        subConversation.setId("sub-gc-1");
+        subConversation.setSynthesizedAnswer("Nested answer");
+        var startedFrom = new AtomicReference<String>();
+        when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                .thenAnswer(inv -> {
+                    // What the service records on the child it creates: its human members
+                    // count among the child's audience.
+                    startedFrom.set(DiscussionAudience.startedFrom());
+                    return subConversation;
+                });
+        var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null),
+                groupConversationService, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = new GroupConversation();
+        gc.setId("gc-1");
+        gc.setGroupId("group-1");
+
+        executor.executeAgentTurn(new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP), gc, "input",
+                protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals("gc-1", startedFrom.get());
+        assertNull(DiscussionAudience.startedFrom(), "the binding ends with the call");
     }
 
     @Test

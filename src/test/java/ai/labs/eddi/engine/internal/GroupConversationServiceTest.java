@@ -1072,6 +1072,24 @@ class GroupConversationServiceTest {
             assertEquals(GroupConversationState.COMPLETED, gc.getState());
         }
 
+        /**
+         * Somebody joined while the follow-up waited, or while it went on without the
+         * tool: its answer is not recorded and the pause ends.
+         */
+        @Test
+        void followUp_ofAGatedDiscussion_somebodyJoinedMeanwhile_failsAndCancelsThePause() throws Exception {
+            var gc = pausingFollowUp(true, "TOOL_CALL");
+            resumeEndsWith(answering("Answer from the starter's history"));
+            when(conversationService.memberHistoryIsNotFor("convA", "gc-1")).thenReturn(false, true);
+
+            assertThrows(IGroupConversationService.GroupExecutionException.class,
+                    () -> service.followUpWithMember("gc-1", "alice", "What now?"));
+
+            verify(conversationService).cancelConversation(eq("convA"), any(), eq("system:group"));
+            assertTrue(gc.getTranscript().isEmpty());
+            assertEquals(GroupConversationState.COMPLETED, gc.getState());
+        }
+
         @Test
         void followUp_ofAGatedDiscussion_blankAnswerAfterTheRejection_fails() throws Exception {
             var gc = pausingFollowUp(true, "TOOL_CALL");

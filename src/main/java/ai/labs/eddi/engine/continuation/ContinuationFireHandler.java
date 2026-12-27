@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.continuation;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -64,8 +65,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>What stops a continuation.</b> Answered {@code COMPLETED} (the schedule is
  * done, nothing is retried) and counted as refused: the conversation ended,
  * waits for a human, no longer exists, or is restricted (GDPR Art. 18); its
- * owner may no longer {@code USE} the agent (enforced workspaces); the
- * continuation already ran; a cancel or an end withdrew it
+ * owner may no longer {@code USE} the agent (enforced workspaces); the job was
+ * handed over from a discussion somebody else reads by now, or one that is
+ * gone; the continuation already ran; a cancel or an end withdrew it
  * ({@code ContinuationWithdrawal}, asked again when the turn is about to
  * start); the stored conversation's pending decision is no longer the one the
  * schedule was armed for and the newer decision is confirmed armed (it carries
@@ -76,7 +78,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * that read and the turn starting is not caught by it. Answered {@code FAILED}
  * — retried with the schedule backoff and finally dead-lettered, like any lost
  * turn — when it could not run for a reason that may pass: the agent is not
- * deployed, a quota or capacity refusal, a store failure, a turn that failed, a
+ * deployed, a quota or capacity refusal, a store failure (also one that hides
+ * who reads the discussion the job was handed over from), a turn that failed, a
  * conversation busy with another turn.
  * <p>
  * <b>Deferred.</b> Answered {@code SKIPPED} — the poller fires the schedule
@@ -242,6 +245,15 @@ public class ContinuationFireHandler {
                 case RUN -> LOGGER.warnf("Continuation %d of conversation %s runs: the newer decision that replaced it (%s) was never armed",
                         number, sanitize(conversationId), sanitize(newer.getDecisionId()));
             }
+        }
+        // A person can join the discussion between the booking and this fire.
+        Readers readers = continuations.readersOfJob(snapshot, number, decisionId);
+        if (readers == Readers.OTHERS) {
+            return stop(ConversationContinuations.REASON_SHARED_DISCUSSION, conversationId,
+                    "continuation " + number + " works for a discussion other people read, or whose participants nobody can name any more");
+        }
+        if (readers == Readers.UNKNOWN) {
+            return Result.failed("Could not read who takes part in the discussion continuation " + number + " works for");
         }
         Result revoked = refusalForAccess(conversationId, snapshot, bookedByAdmin);
         if (revoked != null) {

@@ -1672,7 +1672,7 @@ With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional 
 |---|---|---|
 | `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files on. Off: the tool keeps its three arguments |
 | `sharing.maxFilesPerShare` | `5` | Most files one call shares; never more than `eddi.attachments.max-per-turn`, since the delegate's turn takes no more |
-| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn |
+| `sharing.maxSharesPerTurn` | `10` | Most files the conversation shares in one turn, across every call and every LLM task of the turn. Every grant counts. One exception: when a [conversation is not continued](group-conversations.md#discussions-other-people-take-part-in) after files were already granted to it, the same call may grant those files once more, to the new conversation, past this limit |
 | `sharing.maxDepth` | `3` | How many hops a file may travel: with 3, A→B→C→D works and D cannot pass the file on. A delegate applies the stricter of its own value and the one the file arrived with, so A's 1 stops B even when B sets 3 |
 
 The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
@@ -2878,7 +2878,8 @@ nobody had added: under the default `user` scope, conversation B of the same use
 answered with conversation A's files for five minutes.) **A failed call is never
 cached either** — a built-in that cannot reach its upstream reports a failure, not a
 result, so the next call runs again instead of replaying the error for the tool's
-TTL (up to an hour for the web scraper). **HTTP-call, MCP and
+TTL (up to an hour for the web scraper). The same holds for an HTTP call that failed or was
+answered with a status other than 2xx. **HTTP-call, MCP and
 A2A tools are not cached unless the task names the tool in `toolCacheScopes`.**
 Those tools reach systems EDDI does not control and can have side effects — a POST,
 an MCP write, a request to another agent — and a cache hit does not execute the
@@ -2912,12 +2913,44 @@ resolved per tool call as `toolCacheScopes[<dispatch name>]` →
 
 Choose `global` **only** for tools whose result depends purely on their
 arguments and never on who is asking (pure computation, public reference data).
-It is the one setting that permits cross-user reuse.
+It is the one setting that permits cross-user reuse, and it does not lift the rules
+for HTTP calls below.
 
 When `user` scope applies but there is no user id, the entry falls back to the
 narrower conversation partition. When neither identity is available the cache is
 bypassed entirely for that call — nothing is read and nothing is stored, and the
 `eddi.tool.cache.bypassed` counter is incremented.
+
+**An HTTP call that carries, or may carry, one person's credential is never cached**, also
+when `toolCacheScopes` names it:
+
+- a `${caller:…}` value or a `${context:…}` secret anywhere in the request, or a
+  [connection](connections.md) that is not a `SERVICE` one. A `${vars:…}` value and a vault
+  secret are judged by what they hold; when that cannot be told, the call is not cached.
+- a property of the conversation that holds a secret EDDI vaulted for its user, anywhere in
+  the request.
+
+**An HTTP call that reads the conversation is never cached either.** That is any part of the
+request (server address, path, query parameters, headers, body) whose template reads
+`{properties.…}`, `{context.…}`, `{memory.…}`, `{userInfo.…}`, or any other name that is not a
+declared parameter of the call, and a call repeated by `forEach` or `batchRequests` when the
+array, or something its filter reads, is not a declared parameter's. The cache key holds the
+parameters, not what the conversation held at the time, so after a property changed an earlier
+answer would be the answer to another request. A parameter counts as the conversation's while
+the turn has a context entry of the same name, which a template reads when the model leaves the
+parameter out.
+
+Every other HTTP call is cached as named: the parameters the model fills in are part of the
+cache key, and `{vars.…}`, a plain vault secret and a `SERVICE` connection belong to the
+deployment. To have a call cached that takes a value from the conversation, make the value a
+declared parameter or a global variable. MCP and A2A tools follow the first rule for a
+caller's or a personal credential.
+
+**In a group discussion that people other than its starter read**, `user` and
+`conversation` entries are additionally kept per discussion: the tool is not answered
+from the starter's private chats, nor from what was cached before somebody joined, and
+those chats are not answered from the discussion. The `global` scope is unaffected. See
+[Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in).
 
 An unrecognized token never fails the agent load, and it never widens a tool's
 audience either. A `toolCacheScopes` entry whose value does not parse

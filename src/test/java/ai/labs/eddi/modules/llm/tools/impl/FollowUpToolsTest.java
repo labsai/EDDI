@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import java.util.Set;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -279,6 +281,98 @@ class FollowUpToolsTest {
         assertEquals(List.of("kb_search"), body.getMetadata().get(TurnToolCeiling.CONTEXT_KEY));
     }
 
+    private FollowUpTools toolsAtDepth(int depth, AgentOpsConfig.FollowUp limits) {
+        return new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "conv-1", false, List.of("team-a")).withChainDepth(depth), limits,
+                store, CLOCK);
+    }
+
+    @Test
+    void aTurnNoCheckBackStartedBooksTheFirstOfAChain() throws Exception {
+        assertTrue(parse(toolsAtDepth(0, null).scheduleFollowup(SOON, "look again", null)).get("booked").asBoolean());
+
+        assertEquals(1, stored.get(0).getMetadata().get(FollowUpTools.METADATA_DEPTH));
+        assertEquals(1, FollowUpTools.chainDepthOf(stored.get(0)));
+    }
+
+    @Test
+    void aTurnACheckBackStartedBooksTheNextUntilTheChainIsFull() throws Exception {
+        assertTrue(parse(toolsAtDepth(2, null).scheduleFollowup(SOON, "look again", null)).get("booked").asBoolean());
+        assertEquals(3, stored.get(0).getMetadata().get(FollowUpTools.METADATA_DEPTH));
+
+        JsonNode refused = parse(toolsAtDepth(AgentOpsConfig.DEFAULT_MAX_CHAIN_LENGTH, null).scheduleFollowup(SOON, "look again", null));
+
+        assertFalse(refused.get("booked").asBoolean(), refused.toString());
+        assertEquals(1, stored.size(), "nothing is scheduled past the limit");
+        String message = refused.get("message").asText();
+        assertTrue(message.contains("at most 3"), message);
+        assertTrue(message.contains("once they write again"), message);
+    }
+
+    @Test
+    void theChainLengthIsConfigurableAndZeroStillLetsAPersonsTurnBook() throws Exception {
+        var limits = new AgentOpsConfig.FollowUp();
+        limits.setMaxChainLength(1);
+        assertFalse(parse(toolsAtDepth(1, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertTrue(parse(toolsAtDepth(0, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+
+        limits.setMaxChainLength(0);
+        assertTrue(parse(toolsAtDepth(0, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertFalse(parse(toolsAtDepth(1, limits).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
+        assertEquals(3, new AgentOpsConfig.FollowUp().effectiveMaxChainLength(), "a stored config without the field keeps the default");
+    }
+
+    @Test
+    void carryCheckBackMarkers_keepsTheStoredDepthAndIgnoresTheBodys() {
+        ScheduleConfiguration storedRow = new ScheduleConfiguration();
+        storedRow.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE,
+                FollowUpTools.METADATA_DEPTH, 3)));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_DEPTH, 1)));
+
+        FollowUpTools.carryCheckBackMarkers(storedRow, body);
+        assertEquals(3, body.getMetadata().get(FollowUpTools.METADATA_DEPTH));
+
+        ScheduleConfiguration plain = new ScheduleConfiguration();
+        plain.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_DEPTH, 1)));
+        FollowUpTools.stripCheckBackMarkers(plain);
+        assertFalse(plain.getMetadata().containsKey(FollowUpTools.METADATA_DEPTH));
+    }
+
+    @Test
+    void theChainDepthOfATurnIsReadFromItsOwnStepOnly() {
+        var memory = new ConversationMemory("conv-1", "agent-1", 1, "alice");
+        assertEquals(0, FollowUpTools.chainDepthOf(memory));
+
+        memory.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "2")));
+        assertEquals(2, FollowUpTools.chainDepthOf(memory));
+
+        // The next turn, a person's message, carries no depth: it starts afresh.
+        memory.startNextStep();
+        assertEquals(0, FollowUpTools.chainDepthOf(memory));
+
+        // A turn the agent continued by itself counts like the turn it continues.
+        memory.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "2")));
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>("context:selfContinuation", new Context(Context.ContextType.object, Map.of("number", 1))));
+        assertEquals(2, FollowUpTools.chainDepthOf(memory));
+    }
+
+    @Test
+    void aMemberOfADiscussionStartedFromTheThirdCheckBackCannotBookAnother() throws Exception {
+        // What a member's turn of such a discussion carries (CheckBackChain).
+        var memberTurn = new ConversationMemory("conv-1", "agent-1", 1, "alice");
+        memberTurn.getCurrentStep().storeData(new Data<>("context:followUpDepth", new Context(Context.ContextType.string, "3")));
+        var tools = new FollowUpTools(
+                new FollowUpTools.Booker("agent-1", "alice", "conv-1", true, List.of("team-a"))
+                        .withChainDepth(FollowUpTools.chainDepthOf(memberTurn)),
+                null, store, CLOCK);
+
+        JsonNode refused = parse(tools.scheduleFollowup(SOON, "look again", "agent"));
+
+        assertFalse(refused.get("booked").asBoolean(), refused.toString());
+        assertTrue(stored.isEmpty());
+    }
+
     @Test
     void inAGroupDiscussionOnlyTheAgentTargetIsOffered() throws Exception {
         assertFalse(parse(tools(null, true).scheduleFollowup(SOON, "again", null)).get("booked").asBoolean());
@@ -440,6 +534,74 @@ class FollowUpToolsTest {
         assertEquals(0, parse(bob.listFollowups()).get("followups").size());
         assertFalse(parse(bob.cancelFollowup("sched-1")).has("cancelled"));
         verify(store, never()).deleteSchedule(anyString());
+    }
+
+    @Test
+    void whileOthersReadTheDiscussion_onlyThisConversationsCheckBacksAreListedAndCancelled() throws Exception {
+        var privately = new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "private-conv", false, List.of()), null, store, CLOCK);
+        privately.scheduleFollowup(SOON, "ask about the salary", null);
+        privately.scheduleFollowup(SOON, "private too", "agent");
+        // Booked while the discussion was still the starter's alone.
+        tools(null, true).scheduleFollowup(SOON, "check the vote", "agent");
+        var shared = tools(null, true).refuseBookingWhen(() -> true);
+
+        JsonNode listed = parse(shared.listFollowups());
+
+        assertEquals(1, listed.get("followups").size(), listed.toString());
+        assertEquals("check the vote", listed.get("followups").get(0).get("message").asText());
+        assertTrue(listed.get("note").asText().contains("not shown here"), listed.toString());
+        assertEquals(parse(shared.cancelFollowup("no-such-id")), parse(shared.cancelFollowup("sched-1")), "answers like an unknown id");
+        assertFalse(parse(shared.cancelFollowup("sched-2")).has("cancelled"));
+        verify(store, never()).deleteSchedule(anyString());
+        assertTrue(parse(shared.cancelFollowup("sched-3")).get("cancelled").asBoolean());
+    }
+
+    @Test
+    void whileOthersReadTheDiscussion_theNoteIsThereWithNothingLeftOut() throws Exception {
+        var shared = tools(null, true).refuseBookingWhen(() -> true);
+
+        assertTrue(parse(shared.listFollowups()).has("note"), "its presence must not say whether something was left out");
+    }
+
+    @Test
+    void inTheUsersOwnConversation_everyCheckBackIsListedAndCancellable() throws Exception {
+        tools(null, true).scheduleFollowup(SOON, "booked elsewhere", "agent");
+        var own = new FollowUpTools(new FollowUpTools.Booker("agent-1", "alice", "conv-2", false, List.of()), null, store, CLOCK)
+                .refuseBookingWhen(() -> false);
+
+        JsonNode listed = parse(own.listFollowups());
+
+        assertEquals(1, listed.get("followups").size());
+        assertFalse(listed.has("note"));
+        assertTrue(parse(own.cancelFollowup("sched-1")).get("cancelled").asBoolean());
+    }
+
+    /** One booked before the booking conversation was kept. */
+    @Test
+    void whileOthersReadTheDiscussion_aCheckBackOfUnknownOriginIsLeftOut() throws Exception {
+        tools(null, true).scheduleFollowup(SOON, "older", "agent");
+        stored.get(0).getMetadata().remove(FollowUpTools.METADATA_BOOKED_IN);
+
+        assertEquals(0, parse(tools(null, true).refuseBookingWhen(() -> true).listFollowups()).get("followups").size());
+    }
+
+    @Test
+    void theBookingConversationIsNeverTakenFromARequest() {
+        ScheduleConfiguration plain = new ScheduleConfiguration();
+        plain.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_BOOKED_IN, "conv-1")));
+        FollowUpTools.stripCheckBackMarkers(plain);
+        assertFalse(plain.getMetadata().containsKey(FollowUpTools.METADATA_BOOKED_IN));
+
+        ScheduleConfiguration older = new ScheduleConfiguration();
+        older.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE)));
+        ScheduleConfiguration body = new ScheduleConfiguration();
+        body.setMetadata(new LinkedHashMap<>(Map.of(FollowUpTools.METADATA_BOOKED_IN, "conv-1")));
+        FollowUpTools.carryCheckBackMarkers(older, body);
+        assertFalse(body.getMetadata().containsKey(FollowUpTools.METADATA_BOOKED_IN));
+
+        older.getMetadata().put(FollowUpTools.METADATA_BOOKED_IN, "private-conv");
+        FollowUpTools.carryCheckBackMarkers(older, body);
+        assertEquals("private-conv", body.getMetadata().get(FollowUpTools.METADATA_BOOKED_IN));
     }
 
     @Test

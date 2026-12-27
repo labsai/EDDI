@@ -31,6 +31,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -1730,6 +1731,12 @@ public class ScheduleFireExecutor {
         }
         // ... and under the sender role's tool ceiling it was booked under (§9).
         context = TurnToolCeiling.withCeiling(context, TurnToolCeiling.fromMetadata(schedule.getMetadata()));
+        // ... and, for a check-back, as the check-back in a row it is: a startup turn
+        // with tools counts its own bookings on from it, like the message turn.
+        if (FollowUpTools.isCheckBack(schedule)) {
+            context.put(ClientContextGuard.KEY_FOLLOW_UP_DEPTH,
+                    new Context(Context.ContextType.string, String.valueOf(FollowUpTools.chainDepthOf(schedule))));
+        }
 
         // An administrator's schedule hands its authority to the startup turn too: a
         // continuation CONVERSATION_START arms is booked as the administrator's, as the
@@ -2350,9 +2357,17 @@ public class ScheduleFireExecutor {
         if ((message == null || message.isBlank()) && schedule.getTriggerType() == TriggerType.HEARTBEAT) {
             message = "heartbeat";
         }
-        inputData.setInput(message);
+        // A check-back's message is a note a model wrote for itself: the turn it starts
+        // is told so, instead of receiving it like something the user typed.
+        boolean checkBack = FollowUpTools.isCheckBack(schedule);
+        inputData.setInput(checkBack ? FollowUpTools.firedInput(message) : message);
 
         Map<String, Context> contextMap = new HashMap<>();
+        if (checkBack) {
+            // Which check-back in a row this is: the turn's own bookings count on from it.
+            contextMap.put(ClientContextGuard.KEY_FOLLOW_UP_DEPTH,
+                    new Context(Context.ContextType.string, String.valueOf(FollowUpTools.chainDepthOf(schedule))));
+        }
 
         // Inject schedule context so the Agent knows this is a scheduled trigger
         Map<String, Object> scheduleContext = new LinkedHashMap<>();

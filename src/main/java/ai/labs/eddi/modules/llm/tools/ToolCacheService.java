@@ -224,6 +224,21 @@ public class ToolCacheService {
         return tag;
     }
 
+    /**
+     * Narrows a scope tag from {@link #resolveScopeTag} to one group discussion,
+     * for a turn other people read. What the user's own chats stored, and what this
+     * discussion stored while its starter was the only reader, may be the starter's
+     * own; none of it answers such a turn. The {@code global} scope is left alone:
+     * the task states that such a result does not depend on who asks.
+     *
+     * @return null when {@code scopeTag} is null (the cache stays bypassed)
+     */
+    public static String withinDiscussion(String scopeTag, String discussionId) {
+        return scopeTag == null || GLOBAL_SCOPE_TAG.equals(scopeTag) || isBlank(discussionId)
+                ? scopeTag
+                : scopeTag + SCOPE_SEPARATOR + "discussion:" + discussionId;
+    }
+
     @Inject
     ICacheFactory cacheFactory;
 

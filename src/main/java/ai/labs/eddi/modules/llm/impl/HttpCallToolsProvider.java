@@ -129,10 +129,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * {@code {vars.<key>}} — leaving it unreserved let a prompt-injected tool
      * argument named {@code vars} shadow the whole namespace for that call.
      */
-    private static final Set<String> RESERVED_TEMPLATE_KEYS = Set.of(
-            "context", "properties", "memory",
-            "snippets", "vars",
-            "userInfo", "conversationInfo", "conversationLog");
+    private static final Set<String> RESERVED_TEMPLATE_KEYS = IApiCallExecutor.CONVERSATION_TEMPLATE_KEYS;
 
     /**
      * A body template that is nothing but one Qute variable — the shape
@@ -293,6 +290,19 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                         @Override
                         public Outcome executeJudged(ToolExecutionRequest toolRequest, ToolMockRegistry.MockResult mock) {
                             return executeHttpCallTool(apiCall, memory, toolRequest, targetServerUrl, mock);
+                        }
+
+                        @Override
+                        public String requireGrant() {
+                            // Only the result cache asks. The call checks its own references.
+                            return apiCallExecutor.resultAudience(apiCall, targetServerUrl, memory) == IApiCallExecutor.ResultAudience.AS_SCOPED
+                                    ? null
+                                    : NOT_CACHED;
+                        }
+
+                        @Override
+                        public boolean cacheable(String checkedBinding) {
+                            return !NOT_CACHED.equals(checkedBinding);
                         }
                     });
                 }
@@ -457,9 +467,19 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
         return guard;
     }
 
-    /** An httpcall tool: mock-aware and able to judge its arguments up front. */
-    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor {
+    /**
+     * An httpcall tool: mock-aware, able to judge its arguments up front, and able
+     * to say that its result must not be cached.
+     */
+    private interface HttpCallToolExecutor extends MockAwareToolExecutor, ToolArgumentValidator, RefusalAwareToolExecutor, GrantCheckedToolExecutor {
     }
+
+    /**
+     * What an httpcall tool answers {@link GrantCheckedToolExecutor#requireGrant()}
+     * when its request carries one person's credential or reads the conversation
+     * ({@link IApiCallExecutor#resultAudience}).
+     */
+    private static final String NOT_CACHED = "not cached";
 
     /**
      * Whether the call declares a non-empty {@code argumentSchema}. Every typed

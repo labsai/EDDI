@@ -682,6 +682,16 @@ class ConversationStepRunner {
                 }
                 return null;
             }
+            if (processingTurn != null && processingTurn.refusesHistory(conversationMemory)) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.infof("Skipping queued turn for conversation %s: its history may not be read by the discussion the turn answers "
+                        + "into; the input was not consumed", sanitize(conversationId));
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
             if (lease != null && lease.fence() != null) {
                 // Cluster mode (inside the try for the reason given below): every write of
                 // this turn carries the lease's fencing token, so the store refuses it if

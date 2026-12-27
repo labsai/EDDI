@@ -540,6 +540,61 @@ public interface IUserMemoryStore {
     }
 
     /**
+     * The entries the given groups share, and nothing else: of what
+     * {@link #getVisibleEntries} (or, for {@code verifyingReader},
+     * {@link #getVisibleEntriesForVerifyingReader}) would return, only those with
+     * {@code group} visibility — the user's own group entries and the team's
+     * lessons. What a turn recalls when somebody other than the user reads its
+     * answer.
+     * <p>
+     * The restriction is part of the query, so the recall window — the limit, and
+     * for {@code most_accessed} its recency reservation and the access counts it
+     * raises — is computed over the group's entries alone: a personal entry never
+     * takes the place of a group one, and is never counted as accessed by a turn
+     * that was not shown it. No groups: nothing.
+     * <p>
+     * This default serves a store that cannot put the restriction into its query:
+     * it filters the bounded result, which may show too little and never too much.
+     * Both shipped stores override it.
+     */
+    default List<UserMemoryEntry> getGroupEntries(String userId, String agentId, List<String> groupIds, String recallOrder, int maxEntries,
+                                                  boolean includeTainted, boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<UserMemoryEntry> visible = verifyingReader
+                ? getVisibleEntriesForVerifyingReader(userId, agentId, groupIds, recallOrder, maxEntries, includeTainted)
+                : getVisibleEntries(userId, agentId, groupIds, recallOrder, maxEntries, includeTainted);
+        return visible.stream().filter(entry -> entry.visibility() == Visibility.group).toList();
+    }
+
+    /**
+     * {@link #filterEntries} over the entries the given groups share (see
+     * {@link #getGroupEntries}): the same search rule, newest first, with the
+     * restriction in the query so the page counts group entries only. A search is
+     * not a recall: it raises no access count. A blank query matches every such
+     * entry; one without a letter or digit matches nothing, as in
+     * {@link #filterEntries}. Never more than {@link #MAX_FILTER_RESULTS}, a blank
+     * query included. No groups: nothing.
+     * <p>
+     * This default filters {@link #filterEntries}' page (too little, never too
+     * much); both shipped stores override it.
+     */
+    default List<UserMemoryEntry> searchGroupEntries(String userId, String agentId, List<String> groupIds, String query, boolean includeTainted,
+                                                     boolean verifyingReader)
+            throws IResourceStore.ResourceStoreException {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        return filterEntries(userId, query).stream()
+                .filter(entry -> entry.visibility() == Visibility.group && entry.groupIds() != null
+                        && entry.groupIds().stream().anyMatch(groupIds::contains))
+                .filter(entry -> includeTainted || !entry.isTainted()).filter(entry -> !verifyingReader || !entry.writtenByAgentOtherThan(agentId))
+                .filter(entry -> !UserMemoryWriteRules.isDocumentCategory(entry.category())).limit(MAX_FILTER_RESULTS).toList();
+    }
+
+    /**
      * Owner prefix for TEAM-OWNED memory (I8): a group's retro lessons are stored
      * under the synthetic user {@code "group:"+groupId} so they belong to the team,
      * not to whichever human happened to run the discussion — and survive that

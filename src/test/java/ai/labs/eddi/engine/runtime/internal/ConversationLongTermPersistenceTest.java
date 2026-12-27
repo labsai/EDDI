@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
@@ -361,6 +362,41 @@ class ConversationLongTermPersistenceTest {
         verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
         verify(propertiesHandler).countLongTermWrite("skipped_newer");
         assertTrue(memory.getPendingLongTermWrites().isEmpty());
+    }
+
+    @Test
+    @DisplayName("an owed memory of a user erased since is given up, with and without a turn; an unreadable record leaves it owed")
+    void makeUpWriteOfAnErasedUserIsNotMade() throws Exception {
+        var changedAt = Instant.ofEpochMilli(System.currentTimeMillis() - 60_000);
+        var writer = mock(OwedMemoryWriter.class);
+        when(propertiesHandler.getOwedMemoryWriter()).thenReturn(writer);
+        when(writer.write(any(), isNull(), eq(changedAt))).thenReturn(OwedMemoryWriter.Outcome.ERASED);
+
+        owe(changedAt);
+        nextTurn().say("thanks", new LinkedHashMap<>());
+        commit();
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+
+        owe(changedAt);
+        assertTrue(nextTurn().storeOwedMemories());
+        assertTrue(memory.getPendingLongTermWrites().isEmpty());
+
+        verify(propertiesHandler, times(2)).countLongTermWrite("skipped_erased");
+        verify(propertiesHandler, never()).countLongTermWrite("skipped_newer");
+        verify(userMemoryStore, never()).upsertIfUnchanged(any(UserMemoryEntry.class), any());
+        verify(userMemoryStore, never()).upsert(any(UserMemoryEntry.class));
+
+        doThrow(new ResourceStoreException("unreadable")).when(writer).write(any(), isNull(), eq(changedAt));
+        owe(changedAt);
+        assertThrows(ResourceStoreException.class, () -> nextTurn().storeOwedMemories());
+        assertEquals(Set.of("K"), memory.getPendingLongTermWrites());
+    }
+
+    private void owe(Instant changedAt) {
+        memory.setConversationState(ConversationState.READY);
+        memory.getConversationProperties().put("K", new Property("K", "1", Scope.longTerm));
+        memory.setPendingLongTermWrites(Set.of("K"));
+        memory.setPendingLongTermWritesSince(Map.of("K", changedAt.toEpochMilli()));
     }
 
     @Test

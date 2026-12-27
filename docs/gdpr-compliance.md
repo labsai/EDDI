@@ -700,7 +700,8 @@ How it holds:
    the user; a failure keeps the conversations, which is how a re-run finds them. And
    last, no pending removal of the user may be left, **whatever writer recorded it**
    (`asyncWritePending`) — one of a writer without a participant, or of one no longer
-   deployed, keeps the erasure failed rather than being overlooked. A re-run first
+   deployed, keeps the erasure failed rather than being overlooked. For a long-term
+   memory a turn still owed, `userMemoriesResweep` fails as well. A re-run first
    retries the pending removals, so it completes once the store accepts the removal.
 
 **How long an erasure can take.** The barrier adds at most one drain timeout on the
@@ -892,8 +893,9 @@ consequence of a deployment condition the guarantee states it relies on:
    queued there, so finish the rollout before erasing, and before a rollback let the
    outbox drain.
 
-**For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
-document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
+**For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health,
+document spend and the [long-term memories a turn still owes](conversation-memory.md) so far; Agent Health's
+covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every

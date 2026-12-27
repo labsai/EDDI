@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.internal.groups.PendingHumanInputView;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.OwnershipValidator;
@@ -723,7 +724,11 @@ public class RestGroupConversation implements IRestGroupConversation {
         // I6: NOT the approve guard — speaking as a member is impersonation unless
         // the caller IS that member (or an admin); an eddi-approver may decide
         // approvals but not talk for people.
-        hitlAccessGuard.requireGroupHumanInputAccess(groupId, gcId, request.memberId());
+        try {
+            hitlAccessGuard.requireGroupHumanInputAccess(groupId, gcId, request.memberId());
+        } catch (ForbiddenException e) {
+            return removedMemberOrRethrow(e);
+        }
         String submittedBy = identity != null && identity.getPrincipal() != null
                 ? identity.getPrincipal().getName()
                 : "anonymous";
@@ -917,7 +922,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             // scope is gone, so the member turns' own capture finds nobody and every
             // ${caller:...} reference fails closed — on this path alone, since
             // startAndDiscussAsync captures for a streamed start the same way.
-            final CallerIdentity caller = callerIdentityContext.captureOrCurrent();
+            // Nobody when the request says the turns it starts run without a caller.
+            final CallerIdentity caller = callerIdentityContext.callerForStartedTurn();
             // The origin taint likewise (email plan v3 §5.3): read from the request here,
             // bound again around the continuation, which taints the discussion with it.
             final String origin = TurnOrigin.current();
@@ -1103,12 +1109,27 @@ public class RestGroupConversation implements IRestGroupConversation {
                 toJson(new GroupConversationEventSink.GroupErrorEvent(message)));
     }
 
+    /**
+     * The plain answer for a person who was taken out of the group while a turn
+     * waited on them; any other refusal is rethrown for the usual 403.
+     */
+    private static Response removedMemberOrRethrow(ForbiddenException e) {
+        if (GroupHumanMembers.REMOVED_MESSAGE.equals(e.getMessage()) || GroupHumanMembers.UNCHECKED_MESSAGE.equals(e.getMessage())) {
+            return Response.status(Response.Status.FORBIDDEN).type(TEXT_PLAIN).entity(e.getMessage()).build();
+        }
+        throw e;
+    }
+
     @Override
     public Response getGroupApprovalStatus(String groupId, String gcId, String detail) {
         // I6: the READ guard, not the strict HITL guard — the pending HUMAN
         // member must be able to see the status of the turn they owe (their
         // rendered prompt lives in the summary below).
-        hitlAccessGuard.requireGroupConversationReadAccess(groupId, gcId);
+        try {
+            hitlAccessGuard.requireGroupConversationReadAccess(groupId, gcId);
+        } catch (ForbiddenException e) {
+            return removedMemberOrRethrow(e);
+        }
         try {
             var gc = groupConversationService.readGroupConversation(gcId);
             boolean paused = gc.getState() == GroupConversation.GroupConversationState.AWAITING_APPROVAL
@@ -1168,6 +1189,11 @@ public class RestGroupConversation implements IRestGroupConversation {
             if (gc.getPendingHumanInput() != null) {
                 summary.put("pendingMemberId", gc.getPendingHumanInput().memberId());
                 summary.put("pendingMemberDisplayName", gc.getPendingHumanInput().displayName());
+                // Whoever may read this (the owner, an administrator, an approver) learns
+                // that the person the turn waits on can no longer answer it.
+                if (groupConversationService.isPendingMemberRemoved(gc)) {
+                    summary.put("pendingMemberRemoved", true);
+                }
                 boolean mayReadPrompt = hitlAccessGuard.mayReadPendingHumanPrompt(gc);
                 if (mayReadPrompt) {
                     summary.put("pendingHumanPrompt", gc.getPendingHumanInput().renderedPrompt());

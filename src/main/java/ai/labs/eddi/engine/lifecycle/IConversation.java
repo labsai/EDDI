@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.lifecycle;
 
+import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -50,6 +51,18 @@ public interface IConversation {
      *             if the conversation is not in a resumable state
      */
     void resume(HitlDecision decision) throws LifecycleException, ConversationNotReadyException;
+
+    /**
+     * Writes the long-term memories earlier turns still owe, without running a
+     * turn: for a conversation that will not have another one. A value the store
+     * holds that is newer stands.
+     *
+     * @return whether any were owed; the memory then no longer names the ones that
+     *         are settled
+     * @throws ResourceStoreException
+     *             when the store failed; what was not written stays owed
+     */
+    boolean storeOwedMemories() throws ResourceStoreException;
 
     interface IConversationOutputRenderer {
         void renderOutput(IConversationMemory conversationMemory);

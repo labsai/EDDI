@@ -552,7 +552,8 @@ eddi_continuation_deferred_total            # Fires deferred behind a newer deci
 
 `reason` is one of `disabled` (the agent sets no `maxContinuations`), `limit`,
 `cost_ceiling`, `not_settled` (the asking turn failed, ended or paused),
-`group_member`, `schedule_failed`, and — decided when the schedule fires —
+`group_member`, `shared_discussion` (the turn works for a discussion other people
+read; also decided when the schedule fires), `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
 18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
 the schedule was armed), `withdrawn` (a cancel or an end withdrew it, and its schedule was still there or already claimed)
@@ -684,7 +685,7 @@ eddi_runtime_executor_max_threads           # Worker pool size (quarkus.thread-p
 eddi_turn_rejected_total                    # Turns refused before they were queued; tag: reason (in_flight_limit|conversation_queue = 503 capacity_exceeded, caller_timed_out = 408)
 eddi_turn_skipped_total                     # Queued turns dropped unrun; tag: reason (caller_timed_out)
 eddi_turn_not_stored_total                  # Turns that ran but are not (verifiably) stored; tag: reason (conversation_too_large|data_rejected|conflict|fenced|conversation_ended|store_failure|outcome_unknown)
-eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer)
+eddi_turn_long_term_writes_total            # Deferred long-term memory writes that failed after a stored turn, or were dropped with an unstored one; tag: outcome (failed|discarded|skipped_newer|skipped_erased|skipped_shared_discussion|dropped_shared_discussion)
 eddi_conversation_max_in_flight_turns       # The node's resolved eddi.conversation.max-in-flight-turns (gauge; heap-derived with auto)
 eddi_datastore_pool_wait_seconds            # Wait for a pooled MongoDB connection, per checkout (timer; PostgreSQL: agroal_blocking_time_*)
 eddi_datastore_pool_wait_timeouts_total     # Checkouts that gave up waiting for a connection
@@ -764,7 +765,15 @@ up, which can fail again while the long-term store is unavailable);
 `outcome="skipped_newer"` counts make-up writes left out because the stored entry is
 newer (another conversation wrote it, possibly between the make-up write's read of the
 entry and its conditional write), already holds the same value, or was removed after
-that read.
+that read. `outcome="skipped_erased"` counts make-up writes left out because the user's
+data was erased after the conversation changed the memory. `outcome="skipped_shared_discussion"` counts `longTerm` properties that were
+not written because the turn answered into a group discussion other people take part in
+and the property was not shared with the group
+([group-conversations.md](group-conversations.md#discussions-other-people-take-part-in)).
+`outcome="dropped_shared_discussion"` counts memories an earlier turn still owed its user
+that could not be written when other people joined the discussion; they are lost, and the
+log names the conversation. `failed` also counts a member's conversation that gets no
+further turn and whose owed memories could not be written.
 
 ### Pipeline Metrics
 
@@ -1035,7 +1044,7 @@ eddi_hitl_timeout_count_total               # Approvals that expired unanswered
 eddi_hitl_timeout_arm_failures_total        # Timeouts that could not be scheduled at pause time, or that crash recovery could not re-arm because reading the pause's timeout rows kept failing (nothing written; an armed timeout for the pause still fires, and without one the pause waits for a human); tag: surface (regular, group, group-human) — a later recovery pass re-creates them
 eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed, or a group discussion lost its email approval gate); tags: surface (regular, group, group-human), reason (email_gate_lost: the paused discussion was cancelled; unbound_email_gate_lost: an older build's row names no pause, so it was NOT cancelled; plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
 eddi_hitl_timeout_rearmed_spent_total       # Timeouts that fired and completed while their pause still waits, re-armed an hour later by crash recovery; tag: surface
-eddi_hitl_decision_not_applied_total        # Accepted decisions that were not, or not completely, carried out, so their pause was put back; tags: surface (regular), reason (store_failed: the database or the execution journal failed; lease_lost: the resume lost its cluster lease; dropped: it was dropped before it ran), decider (timeout: an expired AUTO_APPROVE/AUTO_REJECT; other: anyone else)
+eddi_hitl_decision_not_applied_total        # Accepted decisions that were not, or not completely, carried out, so their pause was put back (audience_changed: ended); tags: surface (regular), reason (store_failed: the database or the execution journal failed; lease_lost: the resume lost its cluster lease; dropped: it was dropped before it ran; audience_changed: somebody joined the group discussion while a member's turn waited, so the turn ended), decider (timeout: an expired AUTO_APPROVE/AUTO_REJECT; other: anyone else)
 eddi_hitl_tool_pause_count_total            # Per-tool-call pauses
 eddi_hitl_tool_resume_count_total           # Per-tool-call resumes; tag: verdict
 eddi_hitl_tool_guard_count_total            # Guard evaluations; tag: guard

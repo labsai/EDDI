@@ -28,7 +28,11 @@ public class ConnectionException extends RuntimeException {
         NOT_FOUND,
         /** The connection exists but its document cannot be honoured. */
         INVALID_CONFIGURATION,
-        /** {@code PER_USER} with no verified principal — see the class comment. */
+        /**
+         * {@code PER_USER} with no verified principal — see the class comment. Also a
+         * person's own credential ({@code PER_USER} or {@code CALLER_SUPPLIED}) in a
+         * group discussion other people take part in.
+         */
         NO_VERIFIED_PRINCIPAL,
         /** {@code PER_USER} and this user has not connected yet. */
         NOT_CONNECTED,

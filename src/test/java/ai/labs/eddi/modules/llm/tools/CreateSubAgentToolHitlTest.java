@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.tools;
 
 import java.util.concurrent.atomic.AtomicReference;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
@@ -18,6 +20,7 @@ import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.internal.TurnNotStored;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -37,10 +40,12 @@ import org.mockito.stubbing.Answer;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -339,6 +344,29 @@ class CreateSubAgentToolHitlTest {
         assertFalse(result.contains("PAUSED_FOR_APPROVAL"), result);
     }
 
+    /**
+     * Somebody joined after say() had queued the message: the same instructions as
+     * for a refusal at once, whatever state the skipped turn reports.
+     */
+    @Test
+    void initialTurnSkipped_becauseSomebodyJoined_saysWhatToDo() throws Exception {
+        for (var state : List.of(ConversationState.IN_PROGRESS, ConversationState.READY, ConversationState.AWAITING_HUMAN)) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(state);
+            snapshot.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "not for the readers"));
+            doAnswer(invocation -> {
+                ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onSkipped(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+
+            String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+            assertTrue(result.contains("not delivered") && result.contains("converse_with_agent"), result);
+            assertFalse(result.contains("busy") || result.contains("PAUSED_FOR_APPROVAL"), result);
+        }
+    }
+
     @Test
     void initialTurnNotStored_isNeverReportedAsTheInitialResponse() throws Exception {
         // S4: the initial turn ran but was not stored in the sub-agent's conversation.
@@ -413,5 +441,24 @@ class CreateSubAgentToolHitlTest {
         assertTrue(result.contains("PAUSED_FOR_APPROVAL"), result);
         assertTrue(result.contains("conv-init"), result);
         assertTrue(result.contains("/resume"), result);
+    }
+
+    @Test
+    void messageFromADiscussion_carriesTheHistoryAudience_andARefusalSaysWhatToDo() throws Exception {
+        Map<String, Context> handOver = new HashMap<>();
+        DiscussionAudience.mark(handOver, "gc-1");
+        tool.withHandOverContext(handOver);
+        ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
+        doThrow(new IConversationService.ConversationHistoryAudienceException("conv-init")).when(conversationService).say(any(), eq("sub-1"),
+                eq("conv-init"), any(), any(), any(), input.capture(), anyBoolean(), any());
+
+        String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        assertEquals(Set.of("gc-1"), input.getValue().getHistoryAudience());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> start = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), eq("sub-1"), any(), start.capture());
+        assertEquals("gc-1", DiscussionAudience.idOf(start.getValue()), "the start turn names the discussion as well, or it would never qualify");
+        assertTrue(result.contains("not delivered") && result.contains("converse_with_agent"), result);
     }
 }

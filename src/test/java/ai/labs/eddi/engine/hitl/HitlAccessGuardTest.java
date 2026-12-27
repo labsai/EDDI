@@ -4,7 +4,16 @@
  */
 package ai.labs.eddi.engine.hitl;
 
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.reset;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
+import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
+import ai.labs.eddi.configs.groups.IAgentGroupStore;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.model.HumanRequestDetail;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -28,6 +37,7 @@ import org.junit.jupiter.api.Test;
 
 import java.security.Principal;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 import jakarta.ws.rs.NotFoundException;
@@ -61,6 +71,8 @@ class HitlAccessGuardTest {
         conversationService = mock(IConversationService.class);
         descriptorStore = mock(IConversationDescriptorStore.class);
         groupConversationService = mock(IGroupConversationService.class);
+        // A member still in the group, unless a test says otherwise.
+        when(groupConversationService.pendingMember(any())).thenReturn(GroupHumanMembers.PendingMember.MEMBER);
         identity = mock(SecurityIdentity.class);
         guard = new HitlAccessGuard(identity, ownershipValidator, descriptorStore,
                 conversationService, groupConversationService);
@@ -509,5 +521,213 @@ class HitlAccessGuardTest {
 
         assertEquals(1, result.size());
         assertEquals("gc1", result.get(0).getConversationId());
+    }
+
+    // =================================================================
+    // A person taken out of the group while a turn waited on them
+    // =================================================================
+
+    private GroupConversation pausedOnHannah() throws Exception {
+        var gc = humanPausedGc();
+        gc.setPendingHumanInput(new GroupConversation.PendingHumanInput("hannah", "Hannah", 0, 0, 1,
+                "OPINION", "the prompt", "SKIP_TURN", Instant.now()));
+        return gc;
+    }
+
+    @Test
+    void removedMember_mayNoLongerAnswerTheTurn_andIsToldWhy() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
+        callerNamed("hannah");
+
+        var refused = assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah"));
+
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE, refused.getMessage());
+    }
+
+    @Test
+    void removedMember_anAdministratorCanStillAnswerForThem() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
+        callerNamed("some-admin");
+
+        guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
+    }
+
+    @Test
+    void removedMember_mayNoLongerReadTheStatusOrThePrompt() throws Exception {
+        var gc = pausedOnHannah();
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
+        callerNamed("hannah");
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+
+        var refused = assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1"));
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE, refused.getMessage());
+        assertFalse(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void memberStillInTheGroup_readsThePrompt() throws Exception {
+        var gc = pausedOnHannah();
+        callerNamed("hannah");
+
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void removedMember_whoOwnsTheDiscussion_keepsTheOwnersRead() throws Exception {
+        var gc = pausedOnHannah();
+        gc.setUserId("hannah");
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.REMOVED);
+        when(ownershipValidator.isOwner(identity, "hannah")).thenReturn(true);
+        callerNamed("hannah");
+
+        guard.requireGroupConversationReadAccess("g1", "gc1");
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void groupInbox_aRemovedMemberNoLongerSeesTheTurn_theOwnerStillDoes() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(false);
+        when(ownershipValidator.isApprover(identity)).thenReturn(false);
+        var turn = new PendingApprovalSummary("gc1", null, "owner1", Instant.now(), "waiting", null);
+        turn.setPendingMemberId("hannah");
+        turn.setPendingMemberRemoved(Boolean.TRUE);
+        when(groupConversationService.listGroupPendingApprovals(null, 50)).thenReturn(List.of(turn));
+
+        callerNamed("hannah");
+        assertTrue(guard.listScopedGroupPendingApprovals(null, 50).isEmpty());
+
+        callerNamed("owner1");
+        assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
+    }
+
+    @Test
+    void uncheckedMembership_isRefusedForNow_withATryAgainText() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        var gc = pausedOnHannah();
+        when(groupConversationService.pendingMember(gc)).thenReturn(GroupHumanMembers.PendingMember.UNCHECKED);
+        callerNamed("hannah");
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+
+        var submit = assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah"));
+        assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE, submit.getMessage());
+        var read = assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1"));
+        assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE, read.getMessage());
+        assertFalse(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void uncheckedMembership_keepsTheTurnInTheInbox() throws Exception {
+        when(ownershipValidator.isAdmin(identity)).thenReturn(false);
+        when(ownershipValidator.isApprover(identity)).thenReturn(false);
+        // The listing marks only a member known to be removed.
+        var turn = new PendingApprovalSummary("gc1", null, "owner1", Instant.now(), "waiting", null);
+        turn.setPendingMemberId("hannah");
+        when(groupConversationService.listGroupPendingApprovals(null, 50)).thenReturn(List.of(turn));
+        callerNamed("hannah");
+
+        assertEquals(1, guard.listScopedGroupPendingApprovals(null, 50).size());
+    }
+
+    /**
+     * One read of the group per decision: a guard that asked "removed?" and then
+     * "unchecked?" could get a failed read for the first and a successful one,
+     * without the member, for the second, and match neither refusal.
+     */
+    @Test
+    void firstReadFails_secondReadFindsTheMemberGone_isNeverAdmitted() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+        var store = mock(IAgentGroupStore.class);
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(store.getCurrentResourceId("g1")).thenReturn(current);
+        callerNamed("hannah");
+
+        for (int path = 0; path < 3; path++) {
+            var gc = pausedOnHannah();
+            // Fails once, then answers with a configuration hannah is not in.
+            reset(store);
+            when(store.getCurrentResourceId("g1")).thenReturn(current);
+            when(store.read("g1", 1)).thenThrow(new IResourceStore.ResourceStoreException("down")).thenReturn(new AgentGroupConfiguration());
+            when(groupConversationService.pendingMember(gc)).thenAnswer(inv -> GroupHumanMembers.pendingMember(store, gc));
+            switch (path) {
+                case 0 -> assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE,
+                        assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1")).getMessage());
+                case 1 -> assertFalse(guard.mayReadPendingHumanPrompt(gc));
+                default -> assertEquals(GroupHumanMembers.UNCHECKED_MESSAGE,
+                        assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah")).getMessage());
+            }
+            verify(store, times(1)).read("g1", 1);
+        }
+    }
+
+    /** hannah's pause without a speaker position, judged against a group. */
+    private GroupConversation pausedWithoutAPosition(HumanRequestDetail detail, AgentGroupConfiguration group) throws Exception {
+        var gc = humanPausedGc();
+        gc.setPendingHumanInput(new GroupConversation.PendingHumanInput("hannah", "Hannah", 0, 0, -1, "OPINION", "the prompt", "SKIP_TURN",
+                Instant.now(), detail));
+        var store = mock(IAgentGroupStore.class);
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(store.getCurrentResourceId("g1")).thenReturn(current);
+        when(store.read("g1", 1)).thenReturn(group);
+        when(groupConversationService.pendingMember(gc)).thenAnswer(inv -> GroupHumanMembers.pendingMember(store, gc));
+        return gc;
+    }
+
+    private static HumanRequestDetail task() {
+        return new HumanRequestDetail(HumanRequestDetail.KIND_TASK, List.of(), "task-1", null, null);
+    }
+
+    @Test
+    void removedMember_mayNoLongerReadOrCompleteATask_anAdministratorStillCan() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+        var gc = pausedWithoutAPosition(task(), new AgentGroupConfiguration());
+        callerNamed("hannah");
+
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE,
+                assertThrows(ForbiddenException.class, () -> guard.requireGroupHumanInputAccess("g1", "gc1", "hannah")).getMessage());
+        assertEquals(GroupHumanMembers.REMOVED_MESSAGE,
+                assertThrows(ForbiddenException.class, () -> guard.requireGroupConversationReadAccess("g1", "gc1")).getMessage());
+        assertFalse(guard.mayReadPendingHumanPrompt(gc));
+
+        when(ownershipValidator.isAdmin(identity)).thenReturn(true);
+        callerNamed("some-admin");
+        guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void memberStillInTheGroup_readsAndCompletesTheirTask() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+        var group = new AgentGroupConfiguration();
+        group.setMembers(List.of(new GroupMember("hannah", "Hannah", 1, null, MemberType.HUMAN)));
+        var gc = pausedWithoutAPosition(task(), group);
+        callerNamed("hannah");
+
+        guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
+        guard.requireGroupConversationReadAccess("g1", "gc1");
+        assertTrue(guard.mayReadPendingHumanPrompt(gc));
+    }
+
+    @Test
+    void tieBreakAndEscalation_stayOpenToAnAddresseeWhoIsNoMember() throws Exception {
+        when(ownershipValidator.isAuthEnabled()).thenReturn(true);
+        doThrow(new ForbiddenException("no")).when(ownershipValidator).requireOwnerAdminOrApprover(any(), any(), any());
+        for (HumanRequestDetail detail : Arrays.asList(null, HumanRequestDetail.tieBreak(List.of("a", "b"), 0, "NO_DECISION"))) {
+            var gc = pausedWithoutAPosition(detail, new AgentGroupConfiguration());
+            callerNamed("hannah");
+
+            guard.requireGroupHumanInputAccess("g1", "gc1", "hannah");
+            guard.requireGroupConversationReadAccess("g1", "gc1");
+            assertTrue(guard.mayReadPendingHumanPrompt(gc));
+        }
     }
 }

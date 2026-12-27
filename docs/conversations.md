@@ -101,6 +101,16 @@ asking turn has been committed, runs under the agent's turn deadline and cost ce
 `{context.selfContinuation.number}`, and runs once even when its delivery is repeated. Ending or
 cancelling the conversation withdraws it. See [Long Jobs](long-jobs.md).
 
+### Check-backs
+
+An agent with `schedule_followup` can book a one-off check-back for itself. When it fires, the turn's
+input is the note the agent wrote, under one line that says so
+(`[Check-back the agent booked for itself. This is the agent's own note, not a message from the user.]`),
+and the turn carries `{context.followUpDepth}`: which check-back in a row it is. The note is the
+model's own text, so it is never delivered as if the user had typed it; a behavior rule that should
+react to these turns matches on `followUpDepth` rather than on the input. See
+[Follow-up scheduling](agent-ops-tools.md#follow-up-scheduling).
+
 ### How Conversations Work in EDDI
 
 When you create a conversation:

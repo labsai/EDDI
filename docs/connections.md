@@ -369,6 +369,18 @@ not survive a HITL pause, so the system releasing an approved tool call must att
 again. Where approvals surface in the integrating platform's own UI — and its backend
 makes the resume call — this is the request it was already going to send.
 
+**Not in a group discussion other people take part in.** In a turn that answers into
+such a discussion the connection is refused (`NO_VERIFIED_PRINCIPAL`), as a `PER_USER`
+connection is, even when the request carried the credential: what the others wrote
+steers the call, and they read its result. A discussion whose participants cannot be
+read counts as one. When the agent called an `httpcalls` tool, the refusal comes back
+to it as that tool's error, with the reason, and the turn goes on. A call that a
+behavior rule triggers fails its turn like any other failed call. Only where the
+refusal itself reaches a REST caller is it
+[HTTP 409](#when-a-refusal-escapes-to-a-rest-caller). The person can ask in a private chat with the agent, or an
+administrator binds the connection to `SERVICE`. See
+[Group Conversations](group-conversations.md#discussions-other-people-take-part-in).
+
 **Withheld from discovery.** An MCP `initialize`/`tools/list` handshake or an A2A
 agent-card fetch is cached and replayed for every conversation that follows, so a
 `CALLER_SUPPLIED` connection resolves to nothing there. Whichever caller happened to
@@ -1641,7 +1653,10 @@ Three of those are worth knowing by name:
   a parent turn for the same user, `SELF_ASSERTED` — and therefore refused — on an
   asynchronous or scheduled discussion, where nobody is present to verify anything.
   That is an accident of when the discussion starts rather than a decision about
-  whose authority a debating agent carries. Decide before relying on it.
+  whose authority a debating agent carries. Decide before relying on it. What is
+  settled: once somebody other than the starter takes part, neither `PER_USER` nor
+  `CALLER_SUPPLIED` is used
+  ([details](group-conversations.md#discussions-other-people-take-part-in)).
 * **No dynamic client registration** (RFC 7591). An admin registers the client
   once and stores the id and secret.
 * **Live sync does not carry connections.** Agent ZIP export and import do (see
