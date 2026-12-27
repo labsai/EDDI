@@ -45,6 +45,33 @@ class TemplateReadsTest {
         assertEquals(render(template, "alice"), render(template, "bob"), template);
     }
 
+    @Test
+    @DisplayName("a request body over several lines is read like one on a single line")
+    void bodyOverSeveralLines() throws Exception {
+        String body = """
+                {
+                  "city": "{city}",
+                  "region": "{vars.region}",
+                  "filter": {
+                    "ids": [
+                      {#for item in items}
+                      "{item.id}"{#if item_hasNext},{/if}
+                      {/for}
+                    ]
+                  }
+                }
+                """;
+
+        for (String template : List.of(body, body.replace("\n", "\r\n"))) {
+            assertFalse(engine.readsOtherThan(template, KNOWN), template);
+            assertTrue(render(template, "alice").contains("\"city\": \"Vienna\""), "the expression must be rendered");
+            assertEquals(render(template, "alice"), render(template, "bob"));
+
+            String personal = template.replace("{vars.region}", "{properties.x}");
+            assertTrue(engine.readsOtherThan(personal, KNOWN), personal);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{properties.x}", "{memory.current.input}", "{city} {userInfo.userId}",
             "Bearer \\{! {properties.x} !}", "\\{| {properties.x} |}", "{!}{properties.x}!}", "{|a|}{properties.x}{|b|}",
