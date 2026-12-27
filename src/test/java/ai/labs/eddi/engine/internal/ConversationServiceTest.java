@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
@@ -376,6 +377,42 @@ class ConversationServiceTest {
             }
             assertEquals(List.of(true, false), seen);
             assertFalse(CallerIdentityContext.isCredentialsWithheld());
+        }
+
+        @Test
+        @DisplayName("whether the first turn is withheld is asked once: its caller and its mark cannot differ")
+        void startDecidesTheWithholdingOnce() throws Exception {
+            var policy = mock(CallerTokenChainPolicy.class);
+            conversationService.callerTokenChainPolicy = policy;
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+            var memory = new ConversationMemory(AGENT_ID, 1, USER_ID);
+            memory.setConversationState(ConversationState.READY);
+            doReturn(memory).when(conversation).getConversationMemory();
+            var callers = new CallerIdentityContext(null, null);
+            var seen = new ArrayList<CallerIdentity>();
+            doAnswer(inv -> {
+                seen.add(callers.current());
+                return conversation;
+            }).when(agent).startConversation(eq(USER_ID), anyMap(), any(), isNull());
+            // The chain is judged differently a moment later.
+            doReturn(true, false).when(policy).outerChainWithholds();
+
+            callers.bind(new CallerIdentity("token", USER_ID, null, Map.of(), false));
+            try {
+                conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            } finally {
+                callers.clear();
+            }
+
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory));
+            assertFalse(seen.getFirst().hasToken());
+            assertTrue(seen.getFirst().credentialsWithheld());
+            assertEquals(USER_ID, seen.getFirst().userId());
         }
 
         /**

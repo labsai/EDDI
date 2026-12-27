@@ -364,7 +364,6 @@ class ConversationServiceResumeTest {
             // knows nothing of the group, and the resumed turn is still that member's.
             CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
             doReturn(true).when(policy).isActive();
-            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
             doReturn(false).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
             conversationService.callerTokenChainPolicy = policy;
             // No leg of the discussion runs: it is established from the stored discussion.
@@ -571,7 +570,6 @@ class ConversationServiceResumeTest {
         void resumeOfGroupMember_decidedAgainWhenBound() throws Exception {
             CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
             doReturn(true).when(policy).isActive();
-            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
             // When the resume is queued the group releases.
             doReturn(true).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
             conversationService.callerTokenChainPolicy = policy;

@@ -823,26 +823,14 @@ public class CallerTokenChainPolicy {
     }
 
     /**
-     * The identity a conversation turn starting <em>now, on this thread</em> should
-     * carry. Without credentials when it is started from inside another agent's
-     * pipeline (an agent calling an agent) and that pipeline's chain was not
+     * Whether a turn starting <em>now, on this thread</em> is started from inside
+     * another agent's pipeline (an agent calling an agent) whose chain was not
      * assembled by an author, judged both as for {@code ${caller:token}} and as for
      * a connection: the calling agent decides where the called agent's answer goes,
-     * exactly as a group does. "Without credentials" also marks the identity
-     * ({@link CallerIdentity#credentialsWithheld()}), which the connection resolver
-     * reads before it uses a per-user account in the inner turn.
-     */
-    public CallerIdentity forNestedTurn(CallerIdentity identity) {
-        // An identity that carries no credential is judged too: the mark it gets is
-        // what stops the inner turn from using the person's linked accounts, which
-        // are looked up by who they are, not by anything this identity holds.
-        return identity != null && outerChainWithholds() ? identity.withoutCredentials() : identity;
-    }
-
-    /**
-     * Whether a turn starting <em>now, on this thread</em> is started from inside
-     * an agent's pipeline that no author assembled; {@link #forNestedTurn} says
-     * what is judged. Asked apart from the identity, because a turn without a
+     * exactly as a group does. Such a turn runs without the caller's credentials
+     * ({@link CallerIdentity#withoutCredentials()}), an identity that carries none
+     * included: its mark is what keeps the inner turn from using the person's
+     * linked accounts. Asked apart from the identity, because a turn without a
      * caller has none to carry the mark.
      */
     public boolean outerChainWithholds() {

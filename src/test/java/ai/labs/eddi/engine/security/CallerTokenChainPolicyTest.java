@@ -449,20 +449,19 @@ class CallerTokenChainPolicyTest {
         }
 
         @Test
-        @DisplayName("a turn started from an agent no author assembled is marked even when its identity carries no credential")
-        void nestedTurnIsMarkedWithoutCredentials() throws Exception {
+        @DisplayName("a turn started from an agent no author assembled runs withheld")
+        void nestedTurnIsWithheld() throws Exception {
             stored(false, false);
             var policy = policy(true);
-            var bare = new CallerIdentity(null, "alice", "https://eddi.example");
             CallerIdentityContext.bindExecutingChain(CHAIN);
 
-            assertTrue(policy.forNestedTurn(bare).credentialsWithheld());
+            assertTrue(policy.outerChainWithholds());
 
             reset(agentStore, workflowStore);
             stored(true, true);
-            assertFalse(policy(true).forNestedTurn(bare).credentialsWithheld());
+            assertFalse(policy(true).outerChainWithholds());
             CallerIdentityContext.bindExecutingChain(null);
-            assertFalse(policy.forNestedTurn(bare).credentialsWithheld(), "no outer chain: an ordinary turn");
+            assertFalse(policy.outerChainWithholds(), "no outer chain: an ordinary turn");
         }
 
         @Test
@@ -473,7 +472,6 @@ class CallerTokenChainPolicyTest {
             assertFalse(policy.outerChainWithholds(), "no outer chain: an ordinary turn");
             CallerIdentityContext.bindExecutingChain(CHAIN);
 
-            assertNull(policy.forNestedTurn(null), "a turn without a caller stays one");
             assertTrue(policy.outerChainWithholds());
             assertTrue(CallerTokenChainPolicy.withholdsHere(policy));
             assertFalse(policy(false).outerChainWithholds(), "authorization disabled judges nothing");
@@ -567,21 +565,20 @@ class CallerTokenChainPolicyTest {
         @Test
         @DisplayName("a nested turn is judged by the connection rule too: another workflow no author saved counts once it names a connection")
         void nestedTurnFollowsTheConnectionRule() throws Exception {
-            var bare = new CallerIdentity(null, "alice", "https://eddi.example");
             CallerIdentityContext.bindExecutingChain(CHAIN);
             var agent = stored(true, true);
             sibling(agent, false, CONNECTION_CALL);
-            assertTrue(policy(true).forNestedTurn(bare).credentialsWithheld());
+            assertTrue(policy(true).outerChainWithholds());
 
             // Approved: every workflow was saved by an author.
             reset(agentStore, workflowStore);
             sibling(stored(true, true), true, CONNECTION_CALL);
-            assertFalse(policy(true).forNestedTurn(bare).credentialsWithheld());
+            assertFalse(policy(true).outerChainWithholds());
 
             // An unmarked workflow that names no connection changes nothing.
             reset(agentStore, workflowStore);
             sibling(stored(true, true), false, PLAIN_CALL);
-            assertFalse(policy(true).forNestedTurn(bare).credentialsWithheld());
+            assertFalse(policy(true).outerChainWithholds());
         }
     }
 

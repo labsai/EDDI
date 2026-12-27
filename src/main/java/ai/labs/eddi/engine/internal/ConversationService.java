@@ -202,16 +202,18 @@ public class ConversationService implements IConversationService, UserErasurePar
     /**
      * The caller a turn starting now should run as: whatever
      * {@link CallerIdentityContext#captureOrCurrent()} finds, without credentials
-     * when this turn is started from inside the pipeline of an agent no author
-     * assembled ({@link CallerTokenChainPolicy#forNestedTurn}) — an agent calling
-     * an agent passes the chatting user's token on only from an author's chain.
+     * when the turn runs {@code withheld}.
+     *
+     * @param withheld
+     *            what {@link #turnRunsWithheld()} answered for this turn: asked
+     *            once, so the identity and the mark of the turn cannot differ
      */
-    CallerIdentity callerForTurn() {
+    CallerIdentity callerForTurn(boolean withheld) {
         if (callerIdentityContext == null) {
             return null;
         }
         CallerIdentity identity = callerIdentityContext.captureOrCurrent();
-        return callerTokenChainPolicy == null ? identity : callerTokenChainPolicy.forNestedTurn(identity);
+        return withheld && identity != null ? identity.withoutCredentials() : identity;
     }
 
     /**
@@ -997,8 +999,8 @@ public class ConversationService implements IConversationService, UserErasurePar
             // with no caller bound at all — so ${caller:token} and every
             // CALLER_SUPPLIED connection failed closed on turn 0 with a message
             // blaming a "scheduled run".
-            CallerIdentity startCaller = callerForTurn();
             final boolean startWithheld = turnRunsWithheld();
+            CallerIdentity startCaller = callerForTurn(startWithheld);
             ResolutionPrincipal resolutionPrincipal = deriveResolutionPrincipal(userId, startCaller, TurnOrigin.fromContext(context),
                     TurnToolCeiling.fromContext(context));
             // An A2A peer is no verified user for the document library: a conversation it

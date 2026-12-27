@@ -202,9 +202,13 @@ class ConversationStepRunner {
         //
         // The captured identity is kept (not just the bound callable) because a turn
         // rebuilt over a reloaded memory on the pool thread needs the same binding.
-        final CallerIdentity callerIdentity = conversationService.callerForTurn();
-        // Kept apart from the identity: a turn without a caller can be withheld too.
+        // Decided once, for the identity, the turn and its dead letter. Kept apart from
+        // the identity: a turn without a caller can be withheld too.
         final boolean withheld = conversationService.turnRunsWithheld();
+        final CallerIdentity callerIdentity = conversationService.callerForTurn(withheld);
+        if (withheld && turnDescriptor != null) {
+            turnDescriptor.put("credentialsWithheld", true);
+        }
         final UnaryOperator<Callable<Void>> bindIdentity = work -> conversationService.callerIdentityContext.withIdentity(callerIdentity,
                 () -> CallerIdentityContext.withCredentialsWithheldIf(withheld, work::call));
         final Callable<Void> identityBoundExecution = bindIdentity.apply(executeConversation);
