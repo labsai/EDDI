@@ -16,8 +16,8 @@
   deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
   so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
   The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
-  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet,
-  or that the agent is no longer in service if it was undeployed meanwhile.
+  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
+  If the agent was undeployed meanwhile, `error` says instead that it is no longer in service.
   The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
   Four exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
@@ -34,8 +34,8 @@
   in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
   erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
   was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
-  it ended is remembered until its temporary conversations are deleted, also when its server stops first (new field
-  `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
+  it ended is remembered until its temporary conversations are deleted, also when its server stops first or its suite is deleted
+  meanwhile (new field `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
 - **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
   as `ABORTED` a few minutes later, also when its server did not restart.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
@@ -80,7 +80,8 @@
 - **Repeat every erasure made during the upgrade.** A server of the previous version does not erase agent test runs,
   spending changes and version 5 user data, and it can write back a spending change it had read before the erasure,
   with the erased name.
-- **Start no agent test runs during the upgrade.** When a run ends on a server of the previous version, it removes the
+- **Before you upgrade the first server, start no more agent test runs and wait until the running ones have ended.**
+  Start new ones only when all servers run this release. When a run ends on a server of the previous version, it removes the
   agent's oldest run records without looking whether their test conversations still have to be deleted. How to find
   conversations left that way, and what to check before deleting one, is in [GDPR](../gdpr-compliance.md), under
   "Rolling upgrades".

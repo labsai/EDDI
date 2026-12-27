@@ -579,7 +579,8 @@ Metrics: `eddi_agent_tests_runs_total{status}`, `eddi_agent_tests_turns_total`,
   defined in test mode*, so the two causes cannot be confused.
 - A run executes on the node that accepted it, and can be cancelled only there. If
   that node stops mid-run, the record is marked **`ABORTED`** (with the reason in
-  `error`) and the run's test conversations are deleted. Start the run again.
+  `error`) and the run's test conversations are deleted, also when its suite was deleted
+  meanwhile. Start the run again.
   Every node sharing the database checks, every minute, whether the `heartbeatAt`
   of each `RUNNING` run it does not execute itself has *changed* since it last
   looked; a run whose heartbeat has stood still for three minutes (90 seconds when

@@ -914,7 +914,8 @@ consequence of a deployment condition the guarantee states it relies on:
    version 5 user data, too: an erasure handled by a node of a release without their erasure leaves all three as
    they are, and such a node can write a spending-control change it read before an erasure back with the
    person's name. **Repeat every erasure made during the upgrade once all nodes run the new release.**
-   **Start no agent test runs until then, either.** An erasure stops a run of the person's and
+   **Before you upgrade the first node, start no more agent test runs and wait until the running ones have ended**
+   (status `RUNNING` in the list of an agent's runs). Start new ones only when all nodes run the new release. An erasure stops a run of the person's and
    remembers on its record that the run's test conversations still have to be deleted. When a test run
    ends on a node of an older release, that node removes the agent's oldest run records beyond
    `eddi.agent-tests.max-runs-per-agent` without looking at this. The test conversations of a removed record stay,
@@ -925,11 +926,14 @@ consequence of a deployment condition the guarantee states it relies on:
    order:
    1. As an administrator, ask `GET /agenttests/runs/{runId}` for each run. Only `404` means that the record is gone.
       With any other answer (`200`, `403`, `500`) do not delete the run's conversations.
-   2. **A `404` alone is not enough.** A run started with `keepConversations: true` keeps its conversations on purpose,
-      and its record is removed like any other when the agent has newer runs. Ask the people who run the tests which
-      conversations they keep. If nobody can say, take only conversations from the time of the upgrade (`createdOn` in
-      `GET /conversationstore/conversations`).
-   3. Delete these with `DELETE /conversationstore/conversations/{conversationId}` first. It ends and hides the
+   2. **A `404` alone is not enough.** A run started with `keepConversations: true` keeps its conversations on purpose.
+      Only the run record holds that choice, and it is removed like any other when the agent has newer runs. The
+      conversation itself shows that it belongs to a test (its user id starts with `agent-test:` and the run id), of
+      which agent and from when, but not whether it was to be kept. The time does not tell, either: a run during the
+      upgrade can have kept its conversations. So ask the people who started the tests, and look at the scripts that start
+      them (`keepConversations` in the body of `POST /agenttests/runs`). **Delete only the conversations of runs for which
+      they confirm that nothing was to be kept. Leave all others where they are.**
+   3. Delete the confirmed ones with `DELETE /conversationstore/conversations/{conversationId}` first. It ends and hides the
       conversation, but its data stays in the database until the retention period for ended conversations is over
       (`eddi.conversations.deleteEndedConversationsOnceOlderThanDays`, 365 days unless changed, counted from the last
       interaction). An old conversation can therefore be deleted for good by the next clean-up. No button or endpoint
