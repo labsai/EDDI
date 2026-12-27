@@ -1072,7 +1072,10 @@ public class CallerTokenChainPolicy {
         try {
             verdict = connectionVerdict(chain);
         } catch (CallerIdentityResolver.CallerIdentityException e) {
-            throw personalAccountRefused(connectionName, "the agent and workflow running this call could not be checked");
+            // Nothing says an approval is missing, so none is asked for.
+            throw new PersonalAccountRefusedException("Connection '" + connectionName + "' was not used: it could not be checked just now "
+                    + "whether this assistant may act with people's own accounts. Please try again in a moment.",
+                    "the agent and workflow running this call could not be checked; the warning logged with it says what could not be read");
         }
         if (!verdict.allowed()) {
             if (accountOwner != null && !accountOwner.isBlank() && writtenEntirelyBy(chain, accountOwner)) {
@@ -1320,6 +1323,9 @@ public class CallerTokenChainPolicy {
      * {@link #firstCallerTokenReference} reads for the token. {@code variables} is
      * given the {@code ${vars:…}} references of the documents before it: each may
      * stand for a connection too.
+     *
+     * @throws UnreadableReferenceException
+     *             when a document could not be read
      */
     private URI firstConnectionReference(WorkflowConfiguration workflow, Consumer<String> variables) {
         return firstReference(workflow, document -> {
@@ -1348,7 +1354,9 @@ public class CallerTokenChainPolicy {
             // so an author's chain costs no configuration reads.
             for (URI workflowUri : agent.getWorkflows() == null ? List.<URI>of() : agent.getWorkflows()) {
                 WorkflowConfiguration sibling = readWorkflow(workflowUri);
-                if (sibling != null && !isAuthorWritten(sibling.getCallerTokenAuthor()) && firstCallerTokenReference(sibling) != null) {
+                // One that cannot be read is no verdict: it throws, and is not cached.
+                if (sibling != null && !isAuthorWritten(sibling.getCallerTokenAuthor())
+                        && firstReference(sibling, authorPolicy::containsCallerToken, CALLER_TOKEN) != null) {
                     return new Verdict(false, notAssembledByAuthor("workflow " + withoutQuery(workflowUri) + " (version "
                             + RestUtilities.extractResourceId(workflowUri).getVersion() + ")", sibling.getCallerTokenAuthor()));
                 }
@@ -1393,7 +1401,24 @@ public class CallerTokenChainPolicy {
      * hit, so a store error cannot wave a workflow through.
      */
     URI firstCallerTokenReference(WorkflowConfiguration workflow) {
-        return firstReference(workflow, authorPolicy::containsCallerToken, "${caller:token}");
+        try {
+            return firstReference(workflow, authorPolicy::containsCallerToken, CALLER_TOKEN);
+        } catch (UnreadableReferenceException e) {
+            return e.reference;
+        }
+    }
+
+    private static final String CALLER_TOKEN = "${caller:token}";
+
+    /** A document a workflow names could not be read, so nothing is known of it. */
+    private static final class UnreadableReferenceException extends RuntimeException {
+
+        private final transient URI reference;
+
+        private UnreadableReferenceException(URI reference) {
+            super("could not read " + reference);
+            this.reference = reference;
+        }
     }
 
     private URI firstReference(WorkflowConfiguration workflow, Predicate<Object> contains, String lookedFor) {
@@ -1414,7 +1439,7 @@ public class CallerTokenChainPolicy {
                     continue;
                 }
                 LOGGER.warnf("Could not read %s to check it for %s: %s", withoutQuery(uri), lookedFor, sanitize(e.getMessage()));
-                return withoutQuery(uri);
+                throw new UnreadableReferenceException(withoutQuery(uri));
             }
             if (document != null && contains.test(document)) {
                 return withoutQuery(uri);

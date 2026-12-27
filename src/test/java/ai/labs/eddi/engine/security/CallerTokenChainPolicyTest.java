@@ -362,6 +362,22 @@ class CallerTokenChainPolicyTest {
         }
 
         @Test
+        @DisplayName("a configuration that cannot be read refuses this attempt, asks for no approval, and is not remembered")
+        void unreadableConfigurationIsNotCached() throws Exception {
+            sibling(stored(true, true), false, PLAIN_CALL);
+            var policy = policy(true);
+            doThrow(new IllegalStateException("db down")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.getMessage().contains("try again") && !refused.getMessage().contains("administrator"), refused.getMessage());
+            assertFalse(refused.detail().contains("personal-accounts/approval"), refused.detail());
+
+            doReturn(Map.of("path", "/")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
         @DisplayName("refused outside any agent or workflow, and inactive without authorization")
         void noChainIsRefused() throws Exception {
             var policy = policy(true);
@@ -679,6 +695,22 @@ class CallerTokenChainPolicyTest {
 
             reset(agentStore);
             stored(true, true);
+            assertDoesNotThrow(() -> policy.requireAuthorAssembled(CHAIN));
+        }
+
+        @Test
+        @DisplayName("a configuration of another workflow that cannot be read refuses this release but is not remembered either")
+        void unreadableConfigurationIsNotCached() throws Exception {
+            stored(true, true);
+            String other = "0000000000000000000000f2";
+            agentStore.read(AGENT_ID, 3).getWorkflows()
+                    .add(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + other + "?version=1"));
+            when(workflowStore.read(other, 1)).thenReturn(workflowRunning(PLAIN_CALL));
+            var policy = policy(true);
+            doThrow(new IllegalStateException("db down")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+            assertThrows(CallerIdentityResolver.CallerIdentityException.class, () -> policy.requireAuthorAssembled(CHAIN));
+
+            doReturn(Map.of("path", "/")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
             assertDoesNotThrow(() -> policy.requireAuthorAssembled(CHAIN));
         }
 

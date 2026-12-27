@@ -845,7 +845,11 @@ workflows. A `${vars:…}` reference that stands for a connection counts too, al
 through another variable. The variable is read at each call: a change applies at
 once, except that one which stood for a connection still counts for up to an hour
 after its last use. Other variables, such as a base URL or a model name, are no
-reason to refuse; the server log names the workflow and the variable that is. A turn that runs with the caller's credentials withheld — a member turn
+reason to refuse; the server log names the workflow and the variable that is.
+The credential of an MCP server or an A2A peer is bound when the turn starts, so
+a changed variable reaches it with the next turn, not in a later call of the same
+one. When a configuration cannot be read at the moment, the call is refused with
+a request to try again; nothing is remembered and no approval is needed. A turn that runs with the caller's credentials withheld — a member turn
 of a group nobody vouched for, an agent called by such an agent — uses no linked
 account either. That is decided where the turn is started, also when nobody is
 signed in at that moment (a self-continuation, an approval somebody else decided,
