@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.continuation;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
@@ -580,50 +581,61 @@ public class ConversationContinuations {
         // Last, because it may read the discussion.
         var snapshot = ConversationMemoryUtilities.convertConversationMemory(memory);
         List<ConversationStepSnapshot> steps = snapshot.getConversationSteps();
-        return !steps.isEmpty() && sharedDiscussionBehind(steps, List.of(steps.getLast())) ? REASON_SHARED_DISCUSSION : null;
+        // A store that does not answer now does not end the job: the fire asks again
+        // before anything runs.
+        return !steps.isEmpty() && readersBehind(steps, List.of(steps.getLast())) == Readers.OTHERS ? REASON_SHARED_DISCUSSION : null;
     }
 
     /**
-     * Whether the job that continues with {@code number} works for a discussion
-     * other people read — asked when its schedule fires. The step that booked it is
-     * the one with the schedule's decision id; a schedule without one is matched by
-     * the number.
+     * Who reads the discussion the job that continues with {@code number} works for
+     * ({@link Readers#STARTER_ONLY} when it works for none) — asked when its
+     * schedule fires. The step that booked it is the one with the schedule's
+     * decision id; a schedule without one is matched by the number.
      */
-    boolean worksForSharedDiscussion(ConversationMemorySnapshot snapshot, int number, String decisionId) {
+    Readers readersOfJob(ConversationMemorySnapshot snapshot, int number, String decisionId) {
         List<ConversationStepSnapshot> steps = snapshot.getConversationSteps();
         if (steps == null) {
-            return false;
+            return Readers.STARTER_ONLY;
         }
         List<ConversationStepSnapshot> booked = decisionId == null
                 ? List.of()
                 : steps.stream().filter(step -> step != null && decisionId.equals(DiscussionAudience.stored(step, STEP_DECISION))).toList();
-        return sharedDiscussionBehind(steps, booked.isEmpty() ? bookedBy(steps, number) : booked);
+        return readersBehind(steps, booked.isEmpty() ? bookedBy(steps, number) : booked);
     }
 
     /**
-     * Whether a job that is at one of the steps {@code at} was handed over from a
-     * discussion other people read. Only the turn that was handed over names the
-     * discussion; a continuation turn names none, so the chain is followed back to
-     * it. The same number can have been decided by more than one step (a decision
-     * replaced by a newer turn's): all of them are followed, so the answer never
-     * misses the one that counts.
+     * Who reads the discussion that a job at one of the steps {@code at} was handed
+     * over from. Only the turn that was handed over names the discussion; a
+     * continuation turn names none, so the chain is followed back to it. The same
+     * number can have been decided by more than one step (a decision replaced by a
+     * newer turn's): all of them are followed, so the answer never misses the one
+     * that counts.
      */
-    private boolean sharedDiscussionBehind(List<ConversationStepSnapshot> steps, List<ConversationStepSnapshot> at) {
+    private Readers readersBehind(List<ConversationStepSnapshot> steps, List<ConversationStepSnapshot> at) {
+        Readers readers = Readers.STARTER_ONLY;
         Deque<ConversationStepSnapshot> open = new ArrayDeque<>(at);
         Set<Integer> followed = new HashSet<>();
         Set<String> asked = new HashSet<>();
         while (!open.isEmpty()) {
             ConversationStepSnapshot step = open.pop();
             String discussionId = DiscussionAudience.handedOverFrom(step);
-            if (discussionId != null && (DiscussionAudience.recordedShared(step)
-                    || asked.add(discussionId) && TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId))) {
-                return true;
+            if (discussionId != null && DiscussionAudience.recordedShared(step)) {
+                return Readers.OTHERS;
+            }
+            if (discussionId != null && asked.add(discussionId)) {
+                Readers now = TeamLibraryEnvironment.readersOf(teamLibraryEnvironment, discussionId);
+                if (now == Readers.OTHERS) {
+                    return now;
+                }
+                if (now == Readers.UNKNOWN) {
+                    readers = now;
+                }
             }
             if (DiscussionAudience.stored(step, STEP_NUMBER) instanceof Number ranAs && followed.add(ranAs.intValue())) {
                 open.addAll(bookedBy(steps, ranAs.intValue()));
             }
         }
-        return false;
+        return readers;
     }
 
     /** The stored steps that decided to continue with {@code number}. */
@@ -640,7 +652,7 @@ public class ConversationContinuations {
             case REASON_COST_CEILING -> "the conversation's cost ceiling (maxCostPerConversationUsd) is reached";
             case REASON_NOT_SETTLED -> "the turn did not settle READY";
             case REASON_GROUP_MEMBER -> "a group member's turn cannot continue itself; the group orchestrates its members";
-            case REASON_SHARED_DISCUSSION -> "the turn works for a discussion other people read, or whose participants could not be read; "
+            case REASON_SHARED_DISCUSSION -> "the turn works for a discussion other people read, or whose participants nobody can name any more; "
                     + "the next turn would be a private one of the conversation's user";
             default -> reason;
         };

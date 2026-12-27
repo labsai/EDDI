@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.continuation;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -237,8 +238,12 @@ class ConversationContinuationsTest {
         }
 
         private void rosterSays(boolean shared) {
+            rosterSays(shared ? Readers.OTHERS : Readers.STARTER_ONLY);
+        }
+
+        private void rosterSays(Readers readers) {
             var roster = mock(TeamLibraryEnvironment.class);
-            when(roster.isShared("gc-1")).thenReturn(shared);
+            when(roster.readersOf("gc-1")).thenReturn(readers);
             @SuppressWarnings("unchecked")
             Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
             when(instance.isResolvable()).thenReturn(true);
@@ -265,6 +270,16 @@ class ConversationContinuationsTest {
             var unreadable = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
             handedOver(unreadable);
             assertRefusedAsShared(unreadable);
+        }
+
+        @Test
+        @DisplayName("a discussion that could not be read when the turn asked does not end the job: the fire asks again")
+        void aFailedReadLeavesTheDecisionToTheFire() {
+            rosterSays(Readers.UNKNOWN);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+
+            assertEquals(1, continuations.decide(memory));
         }
 
         @Test

@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.VoteConfig;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.HumanTieBreakConfig;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -40,6 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -420,6 +423,36 @@ class TeamLibraryEnvironmentTest {
         parent.setOriginGroupConversationId(GC);
         discussion.setOriginGroupConversationId(PARENT_GC);
         assertTrue(env.group(GC).orElseThrow().rosterUnreadable(), "a chain that returns to itself is not followed");
+    }
+
+    @Test
+    void aReadThatFailed_isToldFromADiscussionThatIsGone() throws Exception {
+        var down = new IResourceStore.ResourceStoreException("down");
+        var gone = new IResourceStore.ResourceNotFoundException("gone");
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        assertEquals(Readers.STARTER_ONLY, env.readersOf(GC));
+        assertEquals(Readers.STARTER_ONLY, env.readersOf(null));
+
+        doThrow(down).when(discussions).read(GC);
+        assertEquals(Readers.UNKNOWN, env.readersOf(GC), "the discussion");
+        doThrow(new IllegalStateException("no connection")).when(discussions).read(GC);
+        assertEquals(Readers.UNKNOWN, env.readersOf(GC), "a driver's own exception");
+        assertTrue(env.isShared(GC), "whoever cannot ask again treats it as shared");
+        doThrow(gone).when(discussions).read(GC);
+        assertEquals(Readers.OTHERS, env.readersOf(GC));
+
+        doReturn(discussion).when(discussions).read(GC);
+        discussion.setOriginGroupConversationId(PARENT_GC);
+        doThrow(down).when(discussions).read(PARENT_GC);
+        assertEquals(Readers.UNKNOWN, env.readersOf(GC), "the discussion it came from");
+        doThrow(gone).when(discussions).read(PARENT_GC);
+        assertEquals(Readers.OTHERS, env.readersOf(GC));
+
+        discussion.setOriginGroupConversationId(null);
+        doThrow(down).when(groups).read(GROUP, 1);
+        assertEquals(Readers.UNKNOWN, env.readersOf(GC), "the group's configuration");
+        discussion.getDynamicMembers().add(new GroupMember("erin", "Erin", 2, null, MemberType.HUMAN));
+        assertEquals(Readers.OTHERS, env.readersOf(GC), "one reader is known, whatever else could not be read");
     }
 
     @Test

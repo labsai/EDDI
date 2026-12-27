@@ -8,6 +8,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.gdpr.ProcessingRestrictedException;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -317,8 +318,12 @@ class ContinuationFireHandlerTest {
         }
 
         private void readersOf(String discussionId, boolean shared) {
+            readersOf(discussionId, shared ? Readers.OTHERS : Readers.STARTER_ONLY);
+        }
+
+        private void readersOf(String discussionId, Readers first, Readers... later) {
             var roster = mock(TeamLibraryEnvironment.class);
-            when(roster.isShared(discussionId)).thenReturn(shared);
+            when(roster.readersOf(discussionId)).thenReturn(first, later);
             @SuppressWarnings("unchecked")
             Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
             when(instance.isResolvable()).thenReturn(true);
@@ -353,6 +358,28 @@ class ContinuationFireHandlerTest {
 
             assertEquals(2.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
             verifyNoInteractions(conversationService);
+        }
+
+        @Test
+        @DisplayName("a discussion that could not be read fails the fire; the retry runs the turn, and a further one does not run it again")
+        void aFailedReadIsRetried() throws Exception {
+            var stored = stored(ConversationState.READY);
+            bookedBy(stored, 1, "decision-1", "gc-1");
+            doReturn(stored).when(memoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            turnSettles(ConversationState.READY, false);
+            readersOf("gc-1", Readers.UNKNOWN, Readers.STARTER_ONLY);
+
+            var failed = handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT);
+            assertEquals(FireStatus.FAILED.name(), failed.status());
+            assertEquals(0.0, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+            verifyNoInteractions(conversationService);
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, run());
+
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(bookedAs(1, "decision-1"), SCHEDULE_ID, null, "", TIMEOUT).status());
+            assertEquals(1.0, refused(ConversationContinuations.REASON_DUPLICATE));
+            verify(conversationService, times(1)).say(any(), any(), any(), any(), any(), anyBoolean(), any());
         }
 
         @Test
