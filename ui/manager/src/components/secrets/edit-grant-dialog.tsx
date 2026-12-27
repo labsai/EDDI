@@ -267,9 +267,11 @@ function GrantEditor({
   const hostsKey = draftHosts.join(",");
   const hostsAcknowledged = hostsAcknowledgedFor === hostsKey;
   /* Entries that cannot be read were left out. If that leaves nothing, saving
-   * would lift the restriction, which has to be chosen, not inherited. */
+   * would lift the restriction, which has to be chosen, not inherited. The same
+   * for a list changed outside EDDI: saving confirms an empty one. */
   const hostsLeftOut = readableHosts(storedHosts).length < storedHosts.length;
-  const needsAnyHostChoice = hostsLeftOut && draftHosts.length === 0;
+  const needsAnyHostChoice =
+    (hostsLeftOut || secret.grantUnverified === true) && draftHosts.length === 0;
 
   const canSave =
     !emptyList &&
@@ -617,17 +619,16 @@ function GrantEditor({
             ? t("secrets.allowedHostsAny", "No restriction: an agent allowed to use this secret may send it to any host. Add hosts to refuse every other destination.")
             : t("secrets.allowedHostsHint", "A request, model, knowledge base or MCP/A2A server that would send this secret to any other host is refused. A host without a port matches every port.")}
         </p>
-        {hostsLeftOut && (
-          <div
-            className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
-            data-testid="grant-hosts-left-out"
-          >
-            <p>
-              {t(
-                "secrets.allowedHostsLeftOut",
-                "Some stored destinations could not be read and were left out. Add the hosts this secret may be sent to.",
-              )}
-            </p>
+        {(hostsLeftOut || needsAnyHostChoice) && (
+          <div className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+            {hostsLeftOut && (
+              <p data-testid="grant-hosts-left-out">
+                {t(
+                  "secrets.allowedHostsLeftOut",
+                  "Some stored destinations could not be read and were left out. Add the hosts this secret may be sent to.",
+                )}
+              </p>
+            )}
             {needsAnyHostChoice && (
               <label className="flex cursor-pointer items-start gap-2">
                 <input

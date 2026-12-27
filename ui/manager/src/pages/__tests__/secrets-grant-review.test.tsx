@@ -133,6 +133,34 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await waitFor(() => expect(saved).toMatchObject({ allowedHosts: [], expectedAllowedHosts: [null] }));
   });
 
+  it("asks for the choice too when a secret awaiting review has no destinations", async () => {
+    let saved: unknown = null;
+    server.use(
+      http.get("*/secretstore/secrets/default", () =>
+        HttpResponse.json([secret("open-key", { grantUnverified: true, allowedAgents: ["agent-a"], allowedHosts: [] })]),
+      ),
+      http.put("*/secretstore/secrets/default/open-key/grant", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("dryRun") === "true") {
+          return HttpResponse.json({ agentsLosingAccess: [], complete: true });
+        }
+        saved = await request.json();
+        return HttpResponse.json(secret("open-key"));
+      }),
+    );
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-open-key"));
+    const dialog = await screen.findByRole("dialog");
+    const save = within(dialog).getByRole("button", { name: /save/i });
+    const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
+    expect(within(dialog).queryByTestId("grant-hosts-left-out")).not.toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    await userEvent.click(choice);
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    await waitFor(() => expect(saved).toMatchObject({ allowedHosts: [] }));
+  });
+
   it("asks for no choice when the stored destinations are readable", async () => {
     server.use(
       http.get("*/secretstore/secrets/default", () => HttpResponse.json([secret("open-key", { allowedHosts: [] })])),
