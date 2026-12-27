@@ -30,9 +30,9 @@ import java.util.regex.Pattern;
  * {@code trustedBounceDomains}. A domain belongs with another when it is the
  * same, above it or below it ({@code mx.supplier.com} and
  * {@code supplier.com}): two names side by side below one domain may be two
- * customers of a provider. The SMTP provider's servers do write from such
- * names, so there the organisational domain counts; below a domain known to be
- * shared ({@code contoso.onmicrosoft.com}) always the whole name.</li>
+ * customers of a provider. Below a domain known to be shared
+ * ({@code contoso.onmicrosoft.com}) and at a mailbox service only the whole
+ * name counts.</li>
  * </ul>
  */
 public final class DeliveryReportProof {
@@ -58,7 +58,8 @@ public final class DeliveryReportProof {
     /**
      * Providers whose reports carry another domain than their mail server's name.
      */
-    private static final Map<String, List<String>> PROVIDER_DOMAINS = Map.of("gmail.com", List.of("googlemail.com", "google.com"));
+    private static final Map<String, List<String>> PROVIDER_DOMAINS = Map.of("gmail.com", List.of("googlemail.com", "google.com"), "zoho.com",
+            List.of("mail.zoho.com"), "zoho.eu", List.of("mail.zoho.eu"));
 
     private DeliveryReportProof() {
     }
@@ -80,7 +81,7 @@ public final class DeliveryReportProof {
         String reporting = organisation(domain);
         Matcher sender = MAIL_SYSTEM.matcher(address.substring(0, at).toLowerCase(Locale.ROOT));
         if (reporting.isEmpty() || !sender.matches()
-                || sender.group("exchange") != null && MAILBOX_SERVICES.contains(reporting.split("\\.")[0])) {
+                || sender.group("exchange") != null && isMailboxService(reporting)) {
             return failed -> false;
         }
         // A signature may align with the From by the organisational domain alone, so
@@ -88,11 +89,28 @@ public final class DeliveryReportProof {
         // own domain is held to the same rule.
         String signer = report.authentication().signingDomain();
         Predicate<String> reports = other -> belongsWith(domain, other) && belongsWith(signer, other);
-        String provider = organizationalDomain(settings.smtpHost());
-        boolean trusted = reporting.equals(organisation(signer))
-                && (reporting.equals(provider) || PROVIDER_DOMAINS.getOrDefault(provider, List.of()).contains(reporting))
+        boolean trusted = isProvider(domain, settings.smtpHost()) && isProvider(signer, settings.smtpHost())
                 || reports.test(domainOf(settings.address())) || settings.trustedBounceDomains().stream().anyMatch(reports);
         return failed -> trusted || reports.test(domainOf(failed));
+    }
+
+    /**
+     * Whether a domain is the provider's own: its organisational domain, a name
+     * between that and its SMTP host, or one of {@link #PROVIDER_DOMAINS}. A name
+     * beside the host may be a customer's.
+     */
+    private static boolean isProvider(String domain, String smtpHost) {
+        String provider = organizationalDomain(smtpHost);
+        if (domain == null || provider.isEmpty()) {
+            return false;
+        }
+        String name = plain(domain);
+        return name.equals(provider) || PROVIDER_DOMAINS.getOrDefault(provider, List.of()).contains(name)
+                || !isMailboxService(provider) && provider.equals(organizationalDomain(name)) && ("." + plain(smtpHost)).endsWith("." + name);
+    }
+
+    private static boolean isMailboxService(String organisation) {
+        return MAILBOX_SERVICES.contains(organisation.split("\\.")[0]);
     }
 
     /** Whether one domain is the other or below it, within one organisation. */
@@ -102,7 +120,7 @@ public final class DeliveryReportProof {
         }
         String one = plain(domain);
         String two = plain(other);
-        return one.equals(two) || one.endsWith("." + two) || two.endsWith("." + one);
+        return one.equals(two) || !isMailboxService(organisation(one)) && (one.endsWith("." + two) || two.endsWith("." + one));
     }
 
     private static String plain(String domain) {

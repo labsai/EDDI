@@ -68,7 +68,7 @@ class DeliveryReportProofTest {
             "postmaster@other.onmicrosoft.com, a@supplier.com, false", "postmaster@contoso.onmicrosoft.com, a@supplier.com, true",
             "postmaster@Contoso.OnMicrosoft.com, a@supplier.com, true", "mailer-daemon@other.mailgun.org, a@supplier.mailgun.org, false",
             "mailer-daemon@supplier.mailgun.org, a@supplier.mailgun.org, true", "mailer-daemon@u1.sendgrid.net, a@supplier.com, false",
-            "mailer-daemon@sendgrid.net, a@supplier.com, true", "mailer-daemon@smtp.sendgrid.net, a@supplier.com, false"})
+            "mailer-daemon@sendgrid.net, a@supplier.com, true", "mailer-daemon@smtp.sendgrid.net, a@supplier.com, true"})
     void sharedDomains(String from, String failed, boolean expected) {
         assertEquals(expected,
                 believed(from, true, Map.of("trustedBounceDomains", "contoso.onmicrosoft.com", "smtpHost", "smtp.sendgrid.net"), failed));
@@ -81,7 +81,8 @@ class DeliveryReportProofTest {
             "mailer-daemon@mx1.supplier.com, a@supplier.com, true", "postmaster@supplier.com, a@sales.supplier.com, true",
             "postmaster@notsupplier.com, a@supplier.com, false", "postmaster@desk.provider.example, a@supplier.com, true",
             "postmaster@out.desk.provider.example, a@supplier.com, true", "postmaster@other.provider.example, a@supplier.com, false",
-            "mailer-daemon@out7.relay.example, a@supplier.com, true"})
+            "mailer-daemon@out7.relay.example, a@supplier.com, false", "mailer-daemon@relay.example, a@supplier.com, true",
+            "mailer-daemon@smtp.relay.example, a@supplier.com, true", "mailer-daemon@p.relay.example, a@supplier.com, false"})
     void besideEachOther(String from, String failed, boolean expected) {
         assertEquals(expected,
                 believed(from, true, Map.of("trustedBounceDomains", "desk.provider.example", "smtpHost", "smtp.relay.example"), failed));
@@ -106,6 +107,28 @@ class DeliveryReportProofTest {
             "postmaster@outlook.com, true", "mailer-daemon@outlook.com, true", "postmaster@hotmail.co.uk, true"})
     void mailboxServices(String from, boolean expected) {
         assertEquals(expected, believed(from, true, Map.of(), "someone@" + from.substring(from.indexOf('@') + 1)));
+    }
+
+    @ParameterizedTest(name = "{0} signed by {1}, sent through {2}: {3}")
+    @DisplayName("of a mailbox service the exact domain counts, for the SMTP provider")
+    @CsvSource({"mailer-daemon@googlemail.com, googlemail.com, smtp.gmail.com, true",
+            "mailer-daemon@evil.gmail.com, evil.gmail.com, smtp.gmail.com, false",
+            "mailer-daemon@evil.fastmail.com, evil.fastmail.com, smtp.fastmail.com, false",
+            "mailer-daemon@fastmail.com, evil.fastmail.com, smtp.fastmail.com, false",
+            "mailer-daemon@fastmail.com, fastmail.com, smtp.fastmail.com, true",
+            "mailer-daemon@evil.googlemail.com, evil.googlemail.com, smtp.gmail.com, false",
+            "postmaster@outlook.com, outlook.com, smtp-mail.outlook.com, true", "mailer-daemon@yahoo.com, yahoo.com, smtp.mail.yahoo.com, true",
+            "mailer-daemon@mail.zoho.com, mail.zoho.com, smtp.zoho.com, true", "mailer-daemon@gmx.net, gmx.net, mail.gmx.net, true"})
+    void mailboxServiceDomains(String from, String signer, String smtpHost, boolean expected) {
+        assertEquals(expected, believed(from, signer, Map.of("smtpHost", smtpHost), FAILED));
+    }
+
+    @ParameterizedTest(name = "{0} signed by {1}: {2}")
+    @DisplayName("and for a recipient there")
+    @CsvSource({"mailer-daemon@evil.gmail.com, evil.gmail.com, false", "mailer-daemon@gmail.com, evil.gmail.com, false",
+            "mailer-daemon@gmail.com, gmail.com, true"})
+    void mailboxServiceRecipient(String from, String signer, boolean expected) {
+        assertEquals(expected, believed(from, signer, Map.of(), "alice@gmail.com"));
     }
 
     @ParameterizedTest(name = "{0}: {1}")
