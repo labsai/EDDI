@@ -2360,7 +2360,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   (`400`) names the configuration and says what to change. An agent that could not be read is looked at again after
   half a minute at the latest, and at once when you approve it. A server reads four agents at a time, two of them for one person. When more are
   asked for, the list and an approval answer `503` after two seconds: try again in a moment. Questions that are being
-  answered do not fail because of it.
+  answered do not fail because of it. Taking back one version while no read is free takes back every approval of the agent.
 - **Within one question** the values the prompts were rendered with and the current ones both have to be approved
   before anything is searched. A variable or snippet that is changed after that, while the same question is still being
   answered, is noticed at the next question.
