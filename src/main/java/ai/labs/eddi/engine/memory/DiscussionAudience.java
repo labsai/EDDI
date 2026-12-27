@@ -67,8 +67,16 @@ public final class DiscussionAudience {
         if (memory == null || memory.getCurrentStep() == null) {
             return null;
         }
-        String member = text(memory.getCurrentStep().getData(MEMBER_OF));
+        String member = memberTurnOf(memory);
         return member != null ? member : text(memory.getCurrentStep().getData(HANDED_FROM));
+    }
+
+    /**
+     * The discussion the current step is a member's turn of, or {@code null}. The
+     * answer of such a turn goes into the discussion itself.
+     */
+    public static String memberTurnOf(IConversationMemory memory) {
+        return memory == null || memory.getCurrentStep() == null ? null : text(memory.getCurrentStep().getData(MEMBER_OF));
     }
 
     /** As {@link #idOf(IConversationMemory)}, from a start or turn context. */

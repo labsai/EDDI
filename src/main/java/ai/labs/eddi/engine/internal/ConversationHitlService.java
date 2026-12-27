@@ -45,8 +45,10 @@ import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.runtime.IDiscardableTask;
 import ai.labs.eddi.engine.runtime.ILeaseAwareTask;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -1162,6 +1164,9 @@ class ConversationHitlService {
             // it could be carried out: nothing of it is stored and the pause is restored,
             // so the decision can be given again.
             final AtomicBoolean resumeNotApplied = new AtomicBoolean(false);
+            // Set when the paused turn is no longer for everybody who reads its
+            // discussion: it does not go on, and its pause ends.
+            final AtomicBoolean notForReaders = new AtomicBoolean(false);
             // While the resumed pipeline runs, its answer waits until the pipeline has
             // returned: a state rendered before that may be one the resume never stores.
             final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
@@ -1332,6 +1337,19 @@ class ConversationHitlService {
                     // Nothing will render this resume, so a waiting client is told it was
                     // dropped (ENDED -> 410, otherwise 409), as a dropped say turn is.
                     reply.skipped(persistedNow == ConversationState.ENDED ? ConversationState.ENDED : null);
+                    return null;
+                }
+                // A member's turn that waited goes on with what it gave the model before. When
+                // somebody joined its discussion since, that was for the starter alone. Asked
+                // here, right before the turn goes on, so it holds for every decision (a
+                // person's, a timeout's, the group's own) on whichever node carries it out.
+                String discussionId = DiscussionAudience.memberTurnOf(memory);
+                if (discussionId != null && conversationService.memberHistoryIsNotFor(conversationId, discussionId)) {
+                    LOGGER.infof("Resume of conversation %s not started: its paused turn ran before other people took part in discussion %s",
+                            sanitize(conversationId), sanitize(discussionId));
+                    notForReaders.set(true);
+                    // Settled as a cancelled resume: the turn ends without running.
+                    memory.setCancelled(true);
                     return null;
                 }
                 // The handle a disconnect cancel of this resume is bound to (the memory,
@@ -1694,6 +1712,12 @@ class ConversationHitlService {
                         recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_STORE);
                         reply.skipped(null);
                     }
+                    if (notForReaders.get()) {
+                        // What the starter told the member before that is still theirs to keep.
+                        conversationService.storeOwedMemories(conversationId);
+                        recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_AUDIENCE);
+                        reply.notForReaders();
+                    }
                     if (held != null && lostUnderItsLease()) {
                         rethrowLostResume(held.fence());
                     }
@@ -1908,6 +1932,21 @@ class ConversationHitlService {
             } else {
                 give(true, snapshot);
             }
+        }
+
+        /**
+         * Tells the client that the paused turn has ended without going on. Without the
+         * conversation: what it holds is what the readers may not see.
+         */
+        void notForReaders() {
+            if (handler == null) {
+                return;
+            }
+            var snapshot = withoutTurn(ConversationState.EXECUTION_INTERRUPTED);
+            snapshot.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null,
+                    "The decision was not applied: other people take part in the discussion by now, and the waiting turn was made for "
+                            + "the person who started it. The turn has ended; the agent's next turn starts afresh."));
+            give(true, snapshot);
         }
 
         /**
@@ -3120,6 +3159,10 @@ class ConversationHitlService {
     static final String NOT_APPLIED_LEASE_LOST = "lease_lost";
     /** The resume was dropped before it ran. */
     static final String NOT_APPLIED_DROPPED = "dropped";
+    /**
+     * Somebody joined the discussion while a member's turn waited; the turn ended.
+     */
+    static final String NOT_APPLIED_AUDIENCE = "audience_changed";
 
     /**
      * {@code taskId} of the audit entry of a decision that was accepted and then
@@ -3132,12 +3175,13 @@ class ConversationHitlService {
 
     /**
      * An accepted decision was not, or not completely, carried out and its pause is
-     * open again: counts it and adds an entry to the audit trail, which already
-     * holds the {@code hitl.approval} entry of the decision itself. Not for a
-     * cancelled resume — there the cancel is the outcome. Never throws.
+     * open again (or, for {@link #NOT_APPLIED_AUDIENCE}, has ended): counts it and
+     * adds an entry to the audit trail, which already holds the
+     * {@code hitl.approval} entry of the decision itself. Not for a cancelled
+     * resume — there the cancel is the outcome. Never throws.
      */
     private void recordDecisionNotApplied(OwedPause owed, Integer agentVersion, Environment environment, HitlDecision decision, String reason) {
-        if (owed.cancelRequested()) {
+        if (owed.cancelRequested() && !NOT_APPLIED_AUDIENCE.equals(reason)) {
             return;
         }
         String conversationId = owed.conversationId;

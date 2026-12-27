@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
@@ -422,6 +423,7 @@ class ConversationServiceResumeTest {
             IGroupConversationStore discussions = mock(IGroupConversationStore.class);
             doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
             conversationService.groupConversationStore = discussions;
+            readersAreAskedOf(mock(TeamLibraryEnvironment.class));
             doReturn(true).when(conversationMemoryStore).compareAndSetState(
                     CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
 
@@ -620,6 +622,7 @@ class ConversationServiceResumeTest {
             IGroupConversationStore discussions = mock(IGroupConversationStore.class);
             doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
             conversationService.groupConversationStore = discussions;
+            readersAreAskedOf(mock(TeamLibraryEnvironment.class));
             doReturn(true).when(conversationMemoryStore).compareAndSetState(
                     CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
 
@@ -1444,6 +1447,118 @@ class ConversationServiceResumeTest {
             // ended) and the unconditional full store is never used on the resume path.
             verify(scheduleStore, never()).createSchedule(any());
             verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+    }
+
+    /** A mock answers that nobody but the starter reads the discussion. */
+    private void readersAreAskedOf(TeamLibraryEnvironment roster) {
+        @SuppressWarnings("unchecked")
+        Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(roster);
+        conversationService.teamLibraryEnvironment = instance;
+    }
+
+    // =========================================================================
+    // A paused turn of a discussion member whose readers changed while it waited
+    // =========================================================================
+
+    @Nested
+    @DisplayName("resumeConversation — a member's paused turn, asked again who reads the discussion")
+    class MemberTurnReaders {
+
+        private final IConversation conversation = mock(IConversation.class);
+        private final TeamLibraryEnvironment roster = mock(TeamLibraryEnvironment.class);
+
+        @BeforeEach
+        void aMembersPausedTurn() throws Exception {
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doAnswer(inv -> ranForTheStarter()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            doReturn(conversation).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            readersAreAskedOf(roster);
+        }
+
+        private ConversationMemorySnapshot ranForTheStarter() {
+            var snapshot = createResumeSnapshot();
+            snapshot.setConversationState(ConversationState.IN_PROGRESS);
+            var data = snapshot.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks();
+            data.add(
+                    new ResultSnapshot("context:groupConversationId", new Context(Context.ContextType.string, "gc-1"), null, new Date(), null, true));
+            data.add(new ResultSnapshot("discussion:sharedWithOtherHumans", false, null, new Date(), null, false));
+            data.add(new ResultSnapshot("discussion:ranForStarterAlone", true, null, new Date(), null, false));
+            return snapshot;
+        }
+
+        private void resumeAndRun(HitlVerdict verdict, String decidedBy, IConversationService.ConversationResponseHandler handler)
+                throws Exception {
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(verdict);
+            decision.setDecidedBy(decidedBy);
+            conversationService.resumeConversation(CONVERSATION_ID, decision, handler);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> submitted = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), submitted.capture());
+            submitted.getValue().call();
+        }
+
+        private void assertEndedWithoutRunning() throws Exception {
+            verify(conversation, never()).resume(any());
+            // The pause has ended, and nothing of the turn is stored.
+            verify(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+        }
+
+        @Test
+        @DisplayName("somebody joined, a person decides: the turn does not go on and the answer says why, without the conversation")
+        void decidedByAPerson() throws Exception {
+            when(roster.isShared("gc-1")).thenReturn(true);
+            var handler = mock(IConversationService.ConversationResponseHandler.class);
+
+            resumeAndRun(HitlVerdict.APPROVED, "reviewer-1", handler);
+
+            assertEndedWithoutRunning();
+            ArgumentCaptor<SimpleConversationMemorySnapshot> answer = ArgumentCaptor.forClass(SimpleConversationMemorySnapshot.class);
+            verify(handler, timeout(2000)).onSkipped(answer.capture());
+            assertEquals(TurnError.HISTORY_NOT_FOR_AUDIENCE, answer.getValue().getError().code());
+            assertTrue(answer.getValue().getConversationOutputs() == null || answer.getValue().getConversationOutputs().isEmpty());
+            verify(handler, never()).onComplete(any());
+        }
+
+        @Test
+        @DisplayName("somebody joined, the timeout decides (nobody waits for an answer): the turn does not go on either")
+        void decidedByTheTimeout() throws Exception {
+            when(roster.isShared("gc-1")).thenReturn(true);
+
+            resumeAndRun(HitlVerdict.APPROVED, "system:timeout", null);
+
+            assertEndedWithoutRunning();
+        }
+
+        @Test
+        @DisplayName("somebody joined between the decision and the start of the resumed turn")
+        void joinedWhileTheResumeWasQueued() throws Exception {
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+            when(roster.isShared("gc-1")).thenReturn(true);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> submitted = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), submitted.capture());
+            submitted.getValue().call();
+
+            assertEndedWithoutRunning();
+        }
+
+        @Test
+        @DisplayName("nobody joined: resumed as before")
+        void nobodyJoined() throws Exception {
+            resumeAndRun(HitlVerdict.APPROVED, "reviewer-1", null);
+
+            verify(conversation).resume(any());
         }
     }
 

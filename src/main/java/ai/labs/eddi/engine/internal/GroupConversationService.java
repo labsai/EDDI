@@ -3484,7 +3484,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // The resumed run spent on this discussion after the turn's own spend was
             // charged.
             chargeTeamBudget(gc);
-            if (answer != null) {
+            if (answer != null && !MemberTurnExecutor.endedForReaders(answer)) {
                 boolean answered = answer.outcome() != TurnOutcome.FAILED && answer.content() != null && !answer.content().isBlank();
                 return answered ? answer : null;
             }

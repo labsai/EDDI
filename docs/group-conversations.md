@@ -505,9 +505,12 @@ a conversation stored by a version that did not record this counts as not shared
 discussion (`memberConversationIds`, key `<member key>:<conversationId>`, its spend in `memberCosts` under the same key;
 the member key is the agent id, or the engine's own key for a role such as the facilitator, `__facilitator`),
 so the cost ceiling and the team budget still count it, and closing, deleting or erasing covers it. A turn that is
-running while somebody joins is finished. One that waits on a gated tool call at that moment is not resumed: it is
-skipped, and the member's next turn is a fresh one. A discussion shared from the start, or read by its starter alone, keeps one
-conversation per member.
+running while somebody joins is finished. One that waits for an approval at that moment does not go on, whoever
+decides it (a person, a timeout, the group itself) and on whichever server: who reads the discussion is asked again
+right before the turn would go on, and once more before its answer is taken into the discussion. The turn is skipped,
+the transcript entry says why, and the discussion continues; the member's next turn is a fresh one. Somebody who
+decided the approval over REST and waits for the reply gets a `409` with the reason. A discussion shared from the
+start, or read by its starter alone, keeps one conversation per member.
 
 **No self-continuation.** A conversation the discussion handed work to does not
 [continue by itself](long-jobs.md#when-a-continuation-does-not-run) while other people read the discussion: that next

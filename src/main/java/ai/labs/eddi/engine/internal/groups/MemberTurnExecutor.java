@@ -62,6 +62,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -111,6 +112,13 @@ public class MemberTurnExecutor {
      */
     /** The member agent is not deployed. */
     public static final String REASON_NOT_DEPLOYED = "Agent not deployed";
+    /**
+     * Somebody joined while the member's turn waited on a tool call: what it had
+     * done was for the starter alone, so it does not go on or its answer is not
+     * used.
+     */
+    public static final String REASON_SOMEBODY_JOINED = "Somebody joined the discussion while this turn was waiting, and what it had done "
+            + "until then was for the person who started the discussion. The agent takes part again from its next turn";
     /** The deployment lookup for the member agent failed. */
     public static final String REASON_UNAVAILABLE = "Agent unavailable";
     /**
@@ -720,6 +728,9 @@ public class MemberTurnExecutor {
                     if (pausedSnapshot[0] != null && "TOOL_CALL".equals(pausedSnapshot[0].getHitlPauseType())) {
                         TranscriptEntry graceful = tryResolveMemberToolPause(
                                 member, gc, convId, timeout, phaseIdx, phase, entryType, targetAgentId, convKey, cancellation);
+                        if (graceful != null && endedForReaders(graceful)) {
+                            return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener, REASON_SOMEBODY_JOINED);
+                        }
                         if (graceful != null) {
                             // The resumed run failed: the same member failure as an ERROR
                             // without a pause, under the same policy — ABORT stops the phase,
@@ -1120,12 +1131,16 @@ public class MemberTurnExecutor {
      * still {@code AWAITING_HUMAN}), this returns {@code null} — the caller then
      * falls back to the existing member-pause handling (SKIP + cancel). A resume
      * infrastructure failure likewise returns {@code null} so the fallback still
-     * terminates the turn cleanly. So does a turn that ran for the starter alone
-     * once other people read the discussion
-     * ({@code IConversationService#memberHistoryIsNotFor}).
+     * terminates the turn cleanly.
+     * <p>
+     * A turn that ran for the starter alone is not used once other people read the
+     * discussion ({@code IConversationService#memberHistoryIsNotFor}): asked before
+     * the resume, by the resume itself, and before its answer is taken.
      *
-     * @return a real contribution entry on graceful success, or {@code null} to
-     *         signal "fall back to SKIP + cancel"
+     * @return a real contribution entry on graceful success, {@code null} to signal
+     *         "fall back to SKIP + cancel", or for a turn that is no longer for its
+     *         readers an entry {@link #endedForReaders} recognises (the caller
+     *         cancels then too)
      */
     public TranscriptEntry tryResolveMemberToolPause(GroupMember member, GroupConversation gc, String convId,
                                                      int timeoutSeconds, int phaseIdx,
@@ -1203,7 +1218,7 @@ public class MemberTurnExecutor {
                     LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
             // What the starter told it before that is still theirs to keep.
             conversationService.storeOwedMemories(convId);
-            return null;
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
         }
 
         var decision = new HitlDecision();
@@ -1212,6 +1227,7 @@ public class MemberTurnExecutor {
         decision.setNote(MEMBER_TOOL_REJECTION_NOTE);
 
         var resumeFuture = new CompletableFuture<SimpleConversationMemorySnapshot>();
+        var refusedForReaders = new AtomicBoolean();
         try {
             // Detailed, as the member's say: the default summary projection drops the
             // dynamic-agent tracking keys, so agents created during the resumed run
@@ -1229,6 +1245,9 @@ public class MemberTurnExecutor {
 
                         @Override
                         public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                            // The resume asks again when it starts to run.
+                            refusedForReaders.set(snapshot != null && snapshot.getError() != null
+                                    && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code()));
                             try {
                                 book(snapshot);
                             } finally {
@@ -1285,11 +1304,23 @@ public class MemberTurnExecutor {
             }
         }
 
+        if (refusedForReaders.get()) {
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
+        }
         // Re-paused (still awaiting a human) → the graceful attempt did not resolve.
         if (resumed == null || resumed.getConversationState() == ConversationState.AWAITING_HUMAN) {
             LOGGER.warnf("Member '%s' re-paused after graceful tool rejection (conv %s) — falling back to SKIP+cancel",
                     member.agentId(), convId);
             return null;
+        }
+
+        // Somebody joined while the resumed turn ran: its answer rests on what was for
+        // the
+        // starter alone.
+        if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
+            LOGGER.infof("The answer of member %s in discussion %s is not used: its turn began before other people took part",
+                    LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
         }
 
         String response = contextBuilder.extractResponse(resumed);
@@ -1334,6 +1365,19 @@ public class MemberTurnExecutor {
 
         return signingGuard.sign(gc, new TranscriptEntry(member.agentId(), member.displayName(), response,
                 phaseIdx, phase.name(), entryType, Instant.now(), null, targetAgentId));
+    }
+
+    private static TranscriptEntry somebodyJoined(GroupMember member, int phaseIdx, DiscussionPhase phase, String targetAgentId) {
+        return TranscriptEntry.notAnswered(member.agentId(), member.displayName(), phaseIdx, phase.name(), TranscriptEntryType.SKIPPED,
+                TurnOutcome.SKIPPED, REASON_SOMEBODY_JOINED, targetAgentId);
+    }
+
+    /**
+     * Whether {@link #tryResolveMemberToolPause} gave the turn up because other
+     * people read the discussion by now.
+     */
+    public static boolean endedForReaders(TranscriptEntry entry) {
+        return REASON_SOMEBODY_JOINED.equals(entry.errorReason());
     }
 
     /** Asks a timed-out resume to stop and waits, bounded, for it to be booked. */
@@ -1412,6 +1456,12 @@ public class MemberTurnExecutor {
         LOGGER.warnf("Member agent '%s' paused for human approval during group discussion %s (phase %d) — "
                 + "member-level HITL is unsupported inside a group; skipping the turn and cancelling the pause",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
+        return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener, MEMBER_PAUSE_NOTE);
+    }
+
+    /** As above, with the reason the discussion shows for the skipped turn. */
+    private TranscriptEntry handleMemberPause(GroupMember member, GroupConversation gc, String convId, int phaseIdx, DiscussionPhase phase,
+                                              String targetAgentId, GroupDiscussionEventListener listener, String reason) {
         try {
             conversationService.cancelConversation(convId, ControlSignal.CANCEL_GRACEFUL, "system:group");
         } catch (Exception e) {
@@ -1421,10 +1471,10 @@ public class MemberTurnExecutor {
         counterGroupMemberPauseSkipped.increment();
         if (listener != null) {
             listener.onMemberPauseSkipped(new GroupConversationEventSink.MemberPauseSkippedEvent(
-                    member.agentId(), member.displayName(), phaseIdx, phase.name(), MEMBER_PAUSE_NOTE));
+                    member.agentId(), member.displayName(), phaseIdx, phase.name(), reason));
         }
         return new TranscriptEntry(member.agentId(), member.displayName(), null, phaseIdx, phase.name(),
-                TranscriptEntryType.SKIPPED, Instant.now(), MEMBER_PAUSE_NOTE, targetAgentId);
+                TranscriptEntryType.SKIPPED, Instant.now(), reason, targetAgentId);
     }
 
     /**

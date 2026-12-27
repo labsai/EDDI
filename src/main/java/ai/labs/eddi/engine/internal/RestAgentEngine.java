@@ -707,7 +707,10 @@ public class RestAgentEngine implements IRestAgentEngine {
             return Response.status(Response.Status.GONE).entity("Conversation has ended").build();
         }
         String reason;
-        if (state == ConversationState.AWAITING_HUMAN) {
+        if (snapshot.getError() != null && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code())) {
+            // Says itself why nothing ran and what comes next; repeating it cannot help.
+            reason = snapshot.getError().message();
+        } else if (state == ConversationState.AWAITING_HUMAN) {
             reason = resume
                     ? "Conversation is awaiting human approval — your decision was not applied, or only in part"
                             + " (a call that already ran is not run again); decide again via POST /agents/" + conversationId + "/resume (or cancel)"
