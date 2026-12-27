@@ -170,6 +170,19 @@ class A2AOutboundFilesTest {
         }
 
         @Test
+        @DisplayName("a file call whose task is not finished yet still reports the peer's state and that the files left")
+        void unfinishedTaskKeepsItsTextAndTheSentMark() throws Exception {
+            when(http.send(any(), any())).thenReturn((OutboundResponse) ok(
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"task\":{\"id\":\"t-1\",\"status\":{\"state\":\"TASK_STATE_WORKING\"}}}}"));
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+
+            A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "review", List.of(file()));
+
+            assertTrue(result.sent());
+            assertEquals("A2A agent task is still working (task id t-1); no result yet", result.text());
+        }
+
+        @Test
         @DisplayName("a plain tool call is unchanged: one text part, the reply as before")
         void textCallUnchanged() throws Exception {
             when(http.send(any(), any())).thenReturn((OutboundResponse) ok(

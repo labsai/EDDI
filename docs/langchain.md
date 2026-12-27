@@ -2880,7 +2880,7 @@ cached either** — a built-in that cannot reach its upstream reports a failure,
 result, so the next call runs again instead of replaying the error for the tool's
 TTL (up to an hour for the web scraper). The same holds for an HTTP call that failed or was
 answered with a status other than 2xx, for a `forEach` call with failed items (its `httpCode` is
-`207`), and for an A2A call that failed. **HTTP-call, MCP and
+`207`), and for an A2A call that failed or whose task has no final answer yet. **HTTP-call, MCP and
 A2A tools are not cached unless the task names the tool in `toolCacheScopes`.**
 Those tools reach systems EDDI does not control and can have side effects — a POST,
 an MCP write, a request to another agent — and a cache hit does not execute the

@@ -244,10 +244,12 @@ public class ToolExecutionService {
 
     /**
      * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
-     * the tool ran and part of its work failed (an httpcall repeated by
-     * {@code forEach} with failed items). The call is accounted, and its result
-     * handed to the model, exactly like a returned one; only the result cache does
-     * not keep it, so the next call tries the failed part again.
+     * the tool ran but its result is not the final one: part of its work failed (an
+     * httpcall repeated by {@code forEach} with failed items), or the work is not
+     * finished (an A2A peer's task that is still running or waits for input). The
+     * call is accounted, and its result handed to the model, exactly like a
+     * returned one; only the result cache does not keep it, so the next call runs
+     * again.
      */
     public static final class RanIncompletely extends RuntimeException {
         private static final long serialVersionUID = 1L;

@@ -27,6 +27,7 @@ import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
@@ -1445,7 +1446,7 @@ public class A2AToolProviderManager {
         public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
             try {
                 return executeA2ATask(endpoint, config, request, access, checkedBinding);
-            } catch (A2ACredentialRefusedException e) {
+            } catch (A2ACredentialRefusedException | ToolExecutionService.RanIncompletely e) {
                 throw e;
             } catch (Exception e) {
                 LOGGER.errorf("A2A tool execution failed for %s: %s", endpoint.url(), e.getMessage());
@@ -1679,6 +1680,9 @@ public class A2AToolProviderManager {
         try {
             return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent, peer.access(), null),
                     sent[0]);
+        } catch (ToolExecutionService.RanIncompletely unfinished) {
+            // A call that can send files is never cached; the text and the mark matter.
+            return new FileCallResult(unfinished.getMessage(), sent[0]);
         } catch (Exception e) {
             LOGGER.errorf("A2A tool execution with files failed for %s: %s", peer.endpoint().url(), e.getClass().getSimpleName());
             return new FileCallResult("Error calling A2A agent: the request could not be completed. See the server log for details.",
@@ -1782,6 +1786,10 @@ public class A2AToolProviderManager {
      * A task that did not complete is reported as such: a failed or rejected task's
      * status message is an explanation, not an answer, and handing it to the model
      * as one is how a failure turned into a confident wrong reply.
+     *
+     * @throws ToolExecutionService.RanIncompletely
+     *             the task has no final answer yet: the message is for the model,
+     *             and the next call asks the peer again instead of the result cache
      */
     @SuppressWarnings("unchecked")
     static String readResult(Map<String, Object> result) throws JsonProcessingException {
@@ -1818,11 +1826,12 @@ public class A2AToolProviderManager {
                 return "Error: A2A agent task " + normalized + (statusText == null ? "" : ": " + statusText);
             }
             case "input_required", "auth_required" -> {
-                return "A2A agent task needs " + (normalized.equals("auth_required") ? "authentication" : "more input")
-                        + (statusText == null ? "" : ": " + statusText);
+                throw new ToolExecutionService.RanIncompletely("A2A agent task needs "
+                        + (normalized.equals("auth_required") ? "authentication" : "more input") + (statusText == null ? "" : ": " + statusText));
             }
             case "submitted", "working" -> {
-                return "A2A agent task is still " + normalized + " (task id " + payload.get("id") + "); no result yet";
+                throw new ToolExecutionService.RanIncompletely(
+                        "A2A agent task is still " + normalized + " (task id " + payload.get("id") + "); no result yet");
             }
             default -> {
                 // completed, or a shape without a state

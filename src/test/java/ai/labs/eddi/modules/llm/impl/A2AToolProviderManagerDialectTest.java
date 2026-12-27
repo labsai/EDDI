@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteDialect;
 import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -83,8 +84,13 @@ class A2AToolProviderManagerDialectTest {
 
         @Test
         void v10Working_saysThereIsNoResultYet() throws Exception {
-            String text = A2AToolProviderManager.readResult(fixture("v1_0-working"));
+            String text = notFinal(fixture("v1_0-working"));
             assertTrue(text.startsWith("A2A agent task is still working"), text);
+        }
+
+        /** The text of a result that is no final answer: not one to cache. */
+        private String notFinal(Map<String, Object> result) {
+            return assertThrows(ToolExecutionService.RanIncompletely.class, () -> A2AToolProviderManager.readResult(result)).getMessage();
         }
 
         @Test
@@ -94,7 +100,12 @@ class A2AToolProviderManagerDialectTest {
 
         @Test
         void v03InputRequired_saysSo() throws Exception {
-            assertEquals("A2A agent task needs more input: Which order?", A2AToolProviderManager.readResult(fixture("v0_3-input-required")));
+            assertEquals("A2A agent task needs more input: Which order?", notFinal(fixture("v0_3-input-required")));
+        }
+
+        @Test
+        void authRequired_saysSo() {
+            assertEquals("A2A agent task needs authentication", notFinal(Map.of("status", Map.of("state", "auth-required"))));
         }
 
         @Test
@@ -359,6 +370,17 @@ class A2AToolProviderManagerDialectTest {
             status.set(200);
             body.set(Map.of("jsonrpc", "2.0", "result", fixture("v0_3-completed")));
             assertEquals(ToolOutcomeClassifier.Outcome.SUCCESS, ToolOutcomeClassifier.classify(call(url)));
+        }
+
+        @Test
+        @DisplayName("a task without a final answer yet: the tool says so in a way the cache does not keep, and it is no failure")
+        void unfinishedTask() throws Exception {
+            String url = peer("card-v0_3", "v0_3-input-required", false);
+
+            var unfinished = assertThrows(ToolExecutionService.RanIncompletely.class, () -> call(url));
+
+            assertEquals("A2A agent task needs more input: Which order?", unfinished.getMessage());
+            assertEquals(ToolOutcomeClassifier.Outcome.SUCCESS, ToolOutcomeClassifier.classify(unfinished.getMessage()));
         }
 
         @Test
