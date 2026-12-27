@@ -43,6 +43,7 @@ import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
@@ -544,6 +545,67 @@ class RagSourceTypeChangeCleanupTest {
 
         assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
         assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    /**
+     * The old run ends, after a run of the new type, while the configuration cannot
+     * be read; the read works again afterwards.
+     */
+    private String oldRunEndsUnread() throws Exception {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB_ID);
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+        doReturn(resourceId(2)).when(ragStore).getCurrentResourceId(KB_ID);
+        return oldRun;
+    }
+
+    @Test
+    @DisplayName("what a run left while the configuration could not be read is removed later without the replacement's chunks, which may run meanwhile")
+    void anUnreadCleanupKeepsTheReplacementsChunks() throws Exception {
+        String oldRun = oldRunEndsUnread();
+        PendingCleanup owed = stateStore.pendingCleanups(KB_ID).getFirst();
+        assertTrue(owed.cleanupKey().endsWith("#run:" + oldRun), owed.cleanupKey());
+        service.requireNoConflictAt(KB_ID, newTypeSource(), owed.destination());
+
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "still owed");
+
+        embeddingStore.beforeRemove = () -> {
+        };
+        service.retryAllPendingCleanups();
+
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the replacement's");
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(stateStore.activeRun(key()).isEmpty());
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    @Test
+    @DisplayName("the same record removes everything under the key once the source is gone, and is closed where the store cannot delete one run")
+    void anUnreadCleanupEnds() throws Exception {
+        oldRunEndsUnread();
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        service.retryAllPendingCleanups();
+        assertTrue(chunks.segments().isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+
+        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(newTypeSource()));
+        oldRunEndsUnread();
+        embeddingStore.beforeRemove = () -> {
+            throw new UnsupportedFeatureException("no delete by metadata");
+        };
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "another try would only embed the replacement again");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
     }
 
     // === a removal announced before its update is stored ===

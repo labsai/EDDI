@@ -354,6 +354,21 @@ class KnowledgeBaseErasureGrantTest {
     }
 
     @Test
+    @DisplayName("the store a late removal failed at is the one on record, also when a variable is changed meanwhile")
+    void recordedWhereTheRemovalWasTried() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        storeFails();
+        Map<String, String> tried = Map.of("host", "db.example");
+        doReturn(tried, Map.of("host", "elsewhere.example")).when(stores).credentialBinding(any());
+
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        verify(stores).getOrCreate(anyString(), any(RagConfiguration.class), eq(tried), any());
+        assertEquals(pipeline.destinationOf(KB, personal(crawl()), tried), stateStore.pendingCleanups(KB).get(0).destination());
+    }
+
+    @Test
     @DisplayName("a run that ends while its owner is being erased takes back what it wrote, though the source is still listed")
     void runEndingDuringTheErasureKeepsNothing() throws Exception {
         tokens();

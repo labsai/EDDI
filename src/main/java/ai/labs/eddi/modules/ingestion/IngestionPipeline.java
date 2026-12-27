@@ -2237,14 +2237,19 @@ public class IngestionPipeline {
      * that wrote it, so the filter is the fence; nothing in the ingestion state is
      * touched.
      *
+     * @param pinned
+     *            the store to act at, from {@link #pinDestination}; {@code null}
+     *            for the configuration as it expands now
      * @return whether the run's chunks are gone; after a
      *         {@link ForgetOutcome#FAILED} the caller records them as owed
      */
-    public ForgetOutcome forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId) {
+    public ForgetOutcome forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId,
+                                   PinnedDestination pinned) {
         String sourceKey = stateKey(ragConfigId, source);
         try {
-            embeddingStoreFactory.requireGranted(knowledgeBase, null, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
-            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+            Map<String, String> binding = (pinned != null ? pinned : pinDestination(ragConfigId, knowledgeBase)).binding();
+            embeddingStoreFactory.requireGranted(knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
                             .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
             return ForgetOutcome.REMOVED;

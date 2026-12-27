@@ -3094,11 +3094,11 @@ class RagSourceIngestionServiceTest {
             String key = keyOf(source);
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 
-            verify(pipeline).forgetRun(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), eq("run-ended"));
+            verify(pipeline).forgetRun(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), eq("run-ended"), any());
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
             assertTrue(stateStore.activeRun(key).isEmpty(), "the cleanup's claim went with the purge");
             // The purge took the claim's row; releasing it again only logs a "reaped"
@@ -3116,7 +3116,7 @@ class RagSourceIngestionServiceTest {
             stateStore.recordIngested(key, "late.md", "hash", null, null, "run-ended");
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 
