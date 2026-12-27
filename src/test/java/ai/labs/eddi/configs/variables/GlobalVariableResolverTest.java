@@ -163,6 +163,37 @@ class GlobalVariableResolverTest {
             assertTrue(resolver.namesConnection("${vars:outer}"));
             assertTrue(resolver.namesConnection("${vars:inner}"));
         }
+
+        @Test
+        @DisplayName("only the variables that supplied the connection are remembered, not the ones written beside them")
+        void neighboursAreNotRemembered() {
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("prefix", "", "inner", "${connection:mail}", "auth", "${vars:inner}"));
+            assertEquals("${connection:mail}", GlobalVariableResolver.expandFully(resolver, "${vars:prefix}${vars:auth}"));
+
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("prefix", "", "inner", "x", "auth", "x"));
+            resolver.invalidateLocal();
+            assertTrue(resolver.namesConnection("${vars:auth}"));
+            assertTrue(resolver.namesConnection("${vars:inner}"));
+            assertFalse(resolver.namesConnection("${vars:prefix}"));
+        }
+
+        @Test
+        @DisplayName("a connection no variable supplies on its own marks every variable that took part")
+        void suppliedTogether() {
+            // Joining these is refused; should such a value come about all the same, for
+            // one because a variable changed meanwhile, none of them is left out.
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("a", "${connection:", "b", "mail}", "c", "${connection:other}"));
+
+            resolver.rememberConnectionVariables("${vars:a}${vars:b}", "${connection:mail}");
+            assertTrue(resolver.namesConnection("${vars:a}"));
+            assertTrue(resolver.namesConnection("${vars:b}"));
+
+            // Nor when one of two connections is accounted for.
+            when(store.getAll(DEFAULT)).thenReturn(Map.of("c", "${connection:other}", "d", "x"));
+            resolver.invalidateLocal();
+            resolver.rememberConnectionVariables("${vars:c}${vars:d}", "${connection:other}${connection:mail}");
+            assertTrue(resolver.namesConnection("${vars:d}"));
+        }
     }
 
     // ====================== Short Form (default tenant) ======================
