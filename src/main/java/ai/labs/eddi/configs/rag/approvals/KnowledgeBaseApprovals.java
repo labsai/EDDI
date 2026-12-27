@@ -52,6 +52,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -84,6 +87,12 @@ public class KnowledgeBaseApprovals {
     static final int MAX_LISTED = 50;
     /** Versions of a knowledge base and of its workflows followed to the agents. */
     private static final int MAX_FOLLOWED = 1_000;
+    /**
+     * Agents read at the same time, each up to {@link ReadBudget#MAX_LOADED}
+     * characters.
+     */
+    static final int MAX_READS = 4;
+    private static final Duration WAIT_FOR_A_READ = Duration.ofSeconds(2);
     public static final Duration KEPT_UNREADABLE = Duration.ofSeconds(30);
     private static final String WORKFLOW_URI = "eddi://ai.labs.workflow/workflowstore/workflows/";
 
@@ -101,6 +110,17 @@ public class KnowledgeBaseApprovals {
     private final ResourceAccessGuard accessGuard;
     private final SpaceReferenceGuard spaces;
     private final MeterRegistry meterRegistry;
+
+    private final Semaphore reads = new Semaphore(MAX_READS, true);
+
+    /** Says that a read did not start. */
+    private static final class BusyException extends ChainUnreadableException {
+        private static final long serialVersionUID = 1L;
+
+        private BusyException() {
+            super("other agents are being read at the moment", new IResourceStore.ResourceStoreException("too many reads at a time"));
+        }
+    }
 
     private record AgentVersion(String agentId, int version) {
     }
@@ -162,7 +182,7 @@ public class KnowledgeBaseApprovals {
         }
         String result = "unreadable";
         try {
-            AgentContent content = contentOf(agentId, agentVersion);
+            AgentContent content = contentOf(agentId, agentVersion, true);
             String current = content.with(namedValues.forAgent(agentId)).digest().total();
             String rendered = templateData == null || content.names().isEmpty()
                     ? current
@@ -176,7 +196,36 @@ public class KnowledgeBaseApprovals {
         }
     }
 
-    private AgentContent contentOf(String agentId, int version) {
+    /**
+     * Runs a read when it is its turn.
+     *
+     * @param anyway
+     *            whether it goes on after waiting in vain: a question that is being
+     *            answered and an approval that is taken back do not fail because
+     *            others read
+     * @throws BusyException
+     *             else
+     */
+    private <T> T reading(boolean anyway, Supplier<T> read) {
+        boolean admitted = false;
+        try {
+            admitted = reads.tryAcquire(WAIT_FOR_A_READ.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!admitted && !anyway) {
+            throw new BusyException();
+        }
+        try {
+            return read.get();
+        } finally {
+            if (admitted) {
+                reads.release();
+            }
+        }
+    }
+
+    private AgentContent contentOf(String agentId, int version, boolean anyway) {
         AgentVersion agent = new AgentVersion(agentId, version);
         AgentContent content = known.getIfPresent(agent);
         if (content != null) {
@@ -187,7 +236,8 @@ public class KnowledgeBaseApprovals {
             throw before;
         }
         try {
-            return known.get(agent, key -> chains.read(key.agentId(), key.version()));
+            // Inside, so that those who wait for the same agent take one turn together.
+            return known.get(agent, key -> reading(anyway, () -> chains.read(key.agentId(), key.version())));
         } catch (ChainUnreadableException e) {
             if (isLasting(e)) {
                 unreadable.put(agent, e);
@@ -202,7 +252,7 @@ public class KnowledgeBaseApprovals {
     }
 
     private AgentChain chainOf(String agentId, int version) {
-        return contentOf(agentId, version).with(namedValues.forAgent(agentId));
+        return contentOf(agentId, version, false).with(namedValues.forAgent(agentId));
     }
 
     /**
@@ -246,7 +296,7 @@ public class KnowledgeBaseApprovals {
         AgentChain chain;
         try {
             // Read now: what is approved is what is there, not what was a moment ago.
-            content = chains.read(agentId, agentVersion);
+            content = reading(false, () -> chains.read(agentId, agentVersion));
             chain = content.with(namedValues.forAgent(agentId));
         } catch (ChainUnreadableException e) {
             throw refusal(agentId, agentVersion, e);
@@ -303,7 +353,7 @@ public class KnowledgeBaseApprovals {
             contents.add(remembered.content());
         }
         try {
-            contents.add(chains.read(agentId, agentVersion).content());
+            contents.add(reading(true, () -> chains.read(agentId, agentVersion)).content());
         } catch (ChainUnreadableException e) {
             // Which of the approvals cover this version cannot be told, so none stays.
             LOGGER.infof("Every approval of agent %s for knowledge base %s is taken back: %s", sanitize(agentId), sanitize(ragId),
@@ -435,6 +485,9 @@ public class KnowledgeBaseApprovals {
         AgentChain chain;
         try {
             chain = chainOf(agent.agentId(), agent.version());
+        } catch (BusyException e) {
+            // Not one agent after the other, each after a wait.
+            throw new ServiceUnavailableException("Many agents are being read at the moment. Try again in a moment.");
         } catch (ChainUnreadableException e) {
             LOGGER.debugf("Agent %s v%d cannot be judged for knowledge base %s: %s", sanitize(agent.agentId()), agent.version(), sanitize(ragId),
                     sanitize(e.getMessage()));
@@ -472,7 +525,8 @@ public class KnowledgeBaseApprovals {
         }
         List<DeploymentPreflight.Notice> notices = new ArrayList<>();
         try {
-            if (known.getIfPresent(new AgentVersion(agentId, version)) == null && !chains.searchesPersonalKnowledgeBase(agentId, version)) {
+            if (known.getIfPresent(new AgentVersion(agentId, version)) == null
+                    && !reading(false, () -> chains.searchesPersonalKnowledgeBase(agentId, version))) {
                 return List.of();
             }
             AgentChain chain = chainOf(agentId, version);

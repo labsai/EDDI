@@ -47,6 +47,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -504,6 +507,43 @@ class KnowledgeBaseApprovalEndpointsTest {
         String others = approvals.notices(AGENT, 1).getFirst().message();
         assertTrue(others.contains("only with its owner's approval") && !others.contains("you cannot approve"), others);
         assertTrue(before.problem().contains("not a member of (" + tenant + ")") && before.problem().contains("Take it back"), before.problem());
+    }
+
+    @Test
+    @DisplayName("when many agents are read, who looks or approves is told to try again; a question and a take-back go on")
+    void manyReadsAtATime() throws Exception {
+        rest.approveAgent(KB, AGENT, 1, null);
+        chain.put(AGENT, 2, agent(1));
+        when(chain.agentStore.getCurrentResourceId(AGENT)).thenReturn(id(AGENT, 2));
+        var started = new CountDownLatch(4);
+        var end = new CountDownLatch(1);
+        for (int version = 11; version <= 14; version++) {
+            doAnswer(call -> {
+                started.countDown();
+                end.await();
+                return agent(1);
+            }).when(chain.agentStore).read(AGENT, version);
+        }
+        try (var others = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                for (int version = 11; version <= 14; version++) {
+                    int one = version;
+                    others.submit(() -> approved(one));
+                }
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+
+                assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 2, null));
+                assertTrue(assertThrows(ServiceUnavailableException.class, () -> rest.readApprovals(KB, AGENT, 2)).getMessage()
+                        .contains("Try again"));
+                assertTrue(approved(2));
+                rest.revokeAgentApproval(KB, AGENT, 1);
+                assertFalse(approved(1));
+            } finally {
+                end.countDown();
+            }
+        }
+        rest.approveAgent(KB, AGENT, 2, null);
+        assertTrue(approved(2));
     }
 
     @Test
