@@ -19,11 +19,12 @@
   it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet,
   or that the agent is no longer in service if it was undeployed meanwhile.
   The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
-  Three exceptions: in a cluster, while the
+  Four exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
   a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
-  and an agent that serves without a record is no longer counted by the other nodes once the database took no writes
-  for more than 10 minutes.
+  an agent that serves without a record is no longer counted by the other nodes once the database took no writes
+  for more than 10 minutes; and an update of a deployed agent that overlaps with a new deployment and an undeploy of
+  the earlier version can exceed it by one.
 - **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
   to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
 - **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while

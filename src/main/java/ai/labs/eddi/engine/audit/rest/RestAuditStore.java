@@ -304,12 +304,13 @@ public class RestAuditStore implements IRestAuditStore {
 
     /**
      * The lowest sequence number among the entries that carries a signature, per
-     * conversation.
+     * conversation. Numbers start at 0; one below was never given out and says
+     * nothing about the order.
      */
     private static Map<String, Long> firstSignedSequences(List<AuditEntry> entries) {
         Map<String, Long> first = new HashMap<>();
         for (AuditEntry entry : entries) {
-            if (entry.conversationId() != null && entry.sequence() != AuditEntry.UNSEQUENCED && entry.hmac() != null && !entry.hmac().isBlank()) {
+            if (entry.conversationId() != null && entry.sequence() >= 0 && entry.hmac() != null && !entry.hmac().isBlank()) {
                 first.merge(entry.conversationId(), entry.sequence(), Math::min);
             }
         }

@@ -930,7 +930,10 @@ consequence of a deployment condition the guarantee states it relies on:
       conversations they keep. If nobody can say, take only conversations from the time of the upgrade (`createdOn` in
       `GET /conversationstore/conversations`).
    3. Delete these with `DELETE /conversationstore/conversations/{conversationId}` first. It ends and hides the
-      conversation, but its data stays in the database.
+      conversation, but its data stays in the database until the retention period for ended conversations is over
+      (`eddi.conversations.deleteEndedConversationsOnceOlderThanDays`, 365 days unless changed, counted from the last
+      interaction). An old conversation can therefore be deleted for good by the next clean-up. No button or endpoint
+      brings a hidden conversation back.
    4. When nobody misses them, repeat the call with `?deletePermanently=true`. This cannot be undone.
 
 **For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and

@@ -201,6 +201,19 @@ class RestAuditStoreTest {
     }
 
     @Test
+    @DisplayName("a signed row with a sequence number that is never given out does not make older rows suspicious")
+    void impossibleSequenceNumberSaysNothing() {
+        verifyBySignature();
+        when(auditStore.getEntries("conv-1", 0, 1000))
+                .thenReturn(List.of(entryAt("id-odd", -5), unsignedAt("id-old", AuditEntry.UNSEQUENCED, Instant.EPOCH)));
+
+        var report = restAuditStore.verifyConversation("conv-1", 0, 1000);
+
+        assertEquals(1, report.unsigned());
+        assertEquals(0, report.invalid());
+    }
+
+    @Test
     @DisplayName("an entry without a signature written after signing began is reported, an older one is not")
     void unsignedAfterSigningBegan() {
         verifyBySignature();
