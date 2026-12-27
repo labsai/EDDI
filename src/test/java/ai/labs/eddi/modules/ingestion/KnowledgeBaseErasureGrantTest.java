@@ -612,6 +612,39 @@ class KnowledgeBaseErasureGrantTest {
     }
 
     @Test
+    @DisplayName("held while the id is an ordinary knowledge base or its newest version cannot be read; made once it is personal or gone")
+    void wholeRemovalIsHeldForAnOrdinaryKnowledgeBase() throws Exception {
+        tokens();
+        grantRefuses();
+        service.eraseContent(KB, personal());
+        clearInvocations(stores);
+        grantAllows();
+        var ordinary = personal();
+        ordinary.setAudience(null);
+        ordinary.setOwner(null);
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(ordinary);
+        service.retryAllPendingCleanups();
+        doThrow(new IResourceStore.ResourceStoreException("database down")).when(ragStore).readNewestIncludingDeleted(KB);
+        service.retryAllPendingCleanups();
+
+        verify(stores, never()).removeKnowledgeBaseVectors(anyString(), any(), any());
+        assertEquals(List.of(KB), service.knowledgeBasesOwedARemoval());
+        assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
+
+        doReturn(personal()).when(ragStore).readNewestIncludingDeleted(KB);
+        service.retryAllPendingCleanups();
+        verify(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+        assertEquals(List.of(), service.knowledgeBasesOwedARemoval());
+    }
+
+    @Test
+    @DisplayName("a pinned destination prints no store parameter")
+    void pinnedDestinationPrintsNoParameter() {
+        String printed = new IngestionPipeline.PinnedDestination("digest", Map.of("password", "expanded")).toString();
+        assertTrue(printed.contains("digest") && !printed.contains("expanded"), printed);
+    }
+
+    @Test
     @DisplayName("the caller is judged by the very store parameters the removal would use, and nothing opens when those are not theirs")
     void owedByHandIsJudgedByTheBindingUsed() {
         tokens();

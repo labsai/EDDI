@@ -2271,10 +2271,11 @@ public class RagSourceIngestionService {
      * allows it. Only personal knowledge bases have such a record, and only once
      * they are deleted or held for an erasure ({@link #eraseContent}): nobody may
      * give one new settings or content from then on
-     * ({@code KnowledgeBaseOwnerGuard#requireOwner}), and a late removal has
-     * nothing newer to meet. The removal still runs under a claim of its own, one
-     * per knowledge base, and only while the record is there when read under that
-     * claim.
+     * ({@code KnowledgeBaseOwnerGuard#requireOwner}). A server of an earlier
+     * version does not know that rule, and its save turns the knowledge base into
+     * an ordinary one under the same id: then the removal is held
+     * ({@link #isInOrdinaryUse}). It runs under a claim of its own, one per
+     * knowledge base, and only while the record is there when read under that claim.
      * <p>
      * What one direct ingestion left ({@link PendingCleanup#ingestionId}) is
      * settled the same way, by its own id as well as the tag: its knowledge base
@@ -2357,10 +2358,13 @@ public class RagSourceIngestionService {
             // the knowledge base's new content.
             return null;
         }
+        String ingestionId = recorded.ingestionId();
+        if (ingestionId == null && isInOrdinaryUse(ragConfigId)) {
+            return recorded;
+        }
         if (!lease.held()) {
             return recorded;
         }
-        String ingestionId = recorded.ingestionId();
         if (ingestionId != null) {
             pipeline.removeIngestion(ragConfigId, target, pinned, ingestionId);
         } else {
@@ -2378,6 +2382,32 @@ public class RagSourceIngestionService {
             clearOwedByHandAt(ragConfigId, pinned.destination());
         }
         return null;
+    }
+
+    /**
+     * Whether the newest version of a knowledge base that owes the removal of
+     * everything it held is no personal one any more. What carries its tag may then
+     * be newer content, which that removal must not take. {@code false} for a
+     * knowledge base that no longer exists; deleting it for good is also what lets
+     * a held removal go on.
+     *
+     * @throws IllegalStateException
+     *             when it cannot be read; nothing may be removed then
+     */
+    private boolean isInOrdinaryUse(String ragConfigId) {
+        RagConfiguration newest;
+        try {
+            newest = ragStore.readNewestIncludingDeleted(ragConfigId);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new IllegalStateException("The newest version of knowledge base " + ragConfigId + " could not be read", e);
+        }
+        if (newest == null || KnowledgeBaseAudience.isOwnerOnly(newest)) {
+            return false;
+        }
+        LOGGER.errorf("The owed removal of what knowledge base %s held is held: it was erased or deleted as a personal knowledge base, but "
+                + "a server of an earlier version has stored it as an ordinary one since, and the removal would take what was added. It "
+                + "stays owed until that knowledge base is deleted permanently.", LogSanitizer.sanitize(ragConfigId));
+        return true;
     }
 
     /**
