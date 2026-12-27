@@ -1,0 +1,48 @@
+## Vault and MCP sessions: when a check cannot be made (2026-12-27)
+
+**Repo:** EDDI. **Branch:** `fix/vault-grant-check-failures`. Follows the vault binding and API session checks.
+
+### What changed
+
+- Whether a store keeps vault metadata is now a property of the store
+  (`ISecretPersistence.keepsMetadata`), no longer concluded from what was read. MongoDB and
+  PostgreSQL both keep it, so in `auto` every secret is refused whenever the tag key cannot
+  be had: the database does not answer, the key or the master key check does not open, or a
+  metadata entry holds no text. The message names which of these it is and what to do. A
+  server that has loaded the key keeps checking with it through a database failure.
+- A MongoDB document with fields of another type is one marked and refused secret instead of
+  a failed listing. PostgreSQL treats a list it cannot parse the same way.
+- Whenever a row is handed out without a check (`off`, or a store that keeps no metadata) the
+  log says so once with the reason.
+- `adopt-master-key` tags what is stored once, returns it, and opens no new acceptance
+  window. A server whose key is not the stored one writes neither the record nor tags over
+  the new ones.
+- A provisional claim on a session of the older MCP transport ends with its request and after
+  a minute at the latest, and an accepted message takes over nobody else's session.
+- `PUT …/grant` is audited (`vault.grant.update`) with the actor and both lists before and
+  after. Edits and confirmations are recorded before cached values are dropped.
+- The Manager's access dialog says when stored destinations could not be read and were left
+  out, and saves "no restriction" for such a secret only when that is chosen.
+- Storing a value for a space secret whose grant awaits confirmation works and says so in the
+  warnings header. Agent setup and `POST …/grant/agents/{agentId}` answer such a secret with
+  the reason and the way to confirm it instead of an internal error.
+- Inside the upgrade period a tag that cannot be written no longer fails the read that the
+  period allows; the row is tagged at a later read or pass.
+- `grantsNeedConfirmation` in the answer of `adopt-master-key` follows from the stored secrets,
+  so repeating an interrupted adoption still says what is left to confirm.
+- Both stores' guarded writes agree that a list holding `null` is neither an absent nor an
+  empty list.
+
+### Design decisions
+
+- **Refuse, say why, and recover without help where possible.** A database that does not answer ends by itself and is
+  reported as that. A damaged key or record names the call that repairs it (`adopt-master-key`, `accept-stored-grants`,
+  or storing the secret again).
+- **A new installation and an upgrade are as before.** Secrets from before the tags are accepted during the upgrade period;
+  only a key or record that is there and cannot be used is a reason to refuse.
+- **One damaged row never blocks the others.** It is marked in the list and refused alone.
+
+### Upgrade
+
+Finish the upgrade on all servers before adopting a master key: a server of the earlier release opens a new acceptance
+window when it adopts one.
