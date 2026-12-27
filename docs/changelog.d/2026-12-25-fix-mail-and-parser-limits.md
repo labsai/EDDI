@@ -8,7 +8,8 @@
 
 - **Hidden text is looked for in bounded time.** A mail whose style blocks are too elaborate to tell hidden from
   visible text with a set amount of work is refused as `parse_error:TOO_COMPLEX`, with a plain explanation in the mail log.
-  The work is counted, not timed, and all HTML parts of a mail share it. While a mail waits for DNS only its header is read again.
+  The work is counted, not timed, and all HTML parts of a mail share it. Cascade layers, animations and long
+  values count for each element they are read for. While a mail waits for DNS only its header is read again.
 - **Waiting mail no longer hides the mail behind it.** A poll lists on past mail that waits for a limit (at most ten
   listings), and the daily limits count turns by when they started, not by when the mail arrived.
 - **A Message-ID belongs to the mail that is proven to carry it.** Mail without an aligned signature over its
@@ -88,7 +89,8 @@
   rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is not
   known to hold. Such a condition may name any property current browsers know, and a made-up one is known not to hold.
 - **What shows hidden text again has to do so for certain**: an animation by its last frame, under its exact name, when that frame
-  stays or the animation runs for ten seconds or without end; a rule in another cascade layer never. A background picture that cannot be
+  stays or the animation runs for ten seconds or without end; a rule in another cascade layer never. An
+  important declaration stands against an animation, and one that runs by scrolling (`animation-timeline`) does not count. A background picture that cannot be
   seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is

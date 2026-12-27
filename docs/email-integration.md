@@ -2253,7 +2253,7 @@ provider's, or one of `trustedBounceDomains`. It belongs with a domain when it i
 speaks for `supplier.com`, and `supplier.com` for `sales.supplier.com`, but `mx.supplier.com` not for `sales.supplier.com`, since two
 names side by side may be two customers of one provider; the domain that signed the report is held to the same rule. Of the SMTP provider
 its own domain counts and the names between it and `smtpHost` (`relay.example` for `smtp.relay.example`), but not a name beside the host
-(`out7.relay.example`). At a mailbox service such as `gmail.com` or `fastmail.com` only that exact domain counts, for a recipient there as
+(`out7.relay.example`). An `smtpHost` that is an IP address or a name without a dot vouches for nobody. At a mailbox service such as `gmail.com` or `fastmail.com` only that exact domain counts, for a recipient there as
 well; Gmail's `googlemail.com` and Zoho's `mail.zoho.com` are known. Below a domain a provider shares among its customers (`onmicrosoft.com`,
 `mailgun.org`, `sendgrid.net` and the like) the whole name must be the same, because each name there is another
 organisation; and a report under Exchange's own address is not believed from a public mailbox service such as
