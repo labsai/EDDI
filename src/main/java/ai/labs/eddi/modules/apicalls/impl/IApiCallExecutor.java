@@ -110,9 +110,10 @@ public interface IApiCallExecutor {
     enum ResultAudience {
         /** Nothing in the request is one person's: whoever the cache scope says. */
         AS_SCOPED,
-        /** The request reads the conversation it runs in: its own user only. */
-        SAME_USER,
-        /** The request carries, or may carry, one person's credential: nobody. */
+        /**
+         * The request carries, or may carry, one person's credential, or it reads the
+         * conversation it runs in: no later call, not even the same user's.
+         */
         NOBODY
     }
 
@@ -125,19 +126,18 @@ public interface IApiCallExecutor {
      * <li>a {@code ${caller:…}} value or {@code ${context:…}} secret, also inside
      * the value of a vault secret the request names; a connection that is not a
      * {@code SERVICE} one;</li>
-     * <li>a header, a query parameter with a credential's name or the server
-     * address whose template reads anything but the call's declared arguments and
-     * {@code {vars.…}}: that is where credentials are sent, and a conversation can
-     * hold one under any name;</li>
+     * <li>any part of the request whose template reads something else than the
+     * call's declared arguments and {@code {vars.…}}, and a call repeated for
+     * elements of the conversation ({@code forEach}, {@code batchRequests}). The
+     * cache key holds the arguments and not the values the conversation has at the
+     * time, so an earlier answer may be another request's. Those values are not
+     * known before the call: its own {@code preRequest} can still change them;</li>
      * <li>a property of this conversation that holds a secret vaulted for its user,
      * anywhere in the request;</li>
      * <li>whatever cannot be told.</li>
      * </ul>
-     * {@link ResultAudience#SAME_USER} when the path, another query parameter or
-     * the body reads conversation data, or the call is repeated for elements of it
-     * ({@code forEach}, {@code batchRequests}). The arguments need neither: they
-     * are part of the cache key. One the model may leave out counts as conversation
-     * data while the turn has a context entry of its name.
+     * An argument the model may leave out counts as conversation data while the
+     * turn has a context entry of its name.
      */
     ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory);
 

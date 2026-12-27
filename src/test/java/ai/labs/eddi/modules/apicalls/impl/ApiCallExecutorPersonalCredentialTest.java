@@ -206,20 +206,20 @@ class ApiCallExecutorPersonalCredentialTest {
     }
 
     @Test
-    @DisplayName("other conversation data in the path, query or body: kept for the same user")
+    @DisplayName("other conversation data in the path, query or body: kept for nobody, it can change before the next call")
     void conversationDataOutsideACredential() {
         for (String template : new String[]{"{properties.city}", "{context.language}", "{userInfo.userId}", "{memory.current.input}"}) {
             ApiCall path = callWithHeader("Bearer ${vault:api-key}");
             path.getRequest().setPath("/orders/" + template);
-            assertEquals(ResultAudience.SAME_USER, audience(path), template);
+            assertEquals(ResultAudience.NOBODY, audience(path), template);
 
             ApiCall query = callWithHeader("Bearer ${vault:api-key}");
             query.getRequest().setQueryParams(Map.of("q", template));
-            assertEquals(ResultAudience.SAME_USER, audience(query), template);
+            assertEquals(ResultAudience.NOBODY, audience(query), template);
 
             ApiCall body = callWithHeader("Bearer ${vault:api-key}");
             body.getRequest().setBody("{\"q\":\"" + template + "\"}");
-            assertEquals(ResultAudience.SAME_USER, audience(body), template);
+            assertEquals(ResultAudience.NOBODY, audience(body), template);
         }
     }
 
@@ -270,16 +270,8 @@ class ApiCallExecutorPersonalCredentialTest {
             "item-orders"})
     @DisplayName("a call repeated for elements of the conversation reads it, also under an argument's name")
     void repeatedForTheConversation(String path) {
-        assertEquals(ResultAudience.SAME_USER, audience(perElement(forEach(path, "item", null))));
-        assertEquals(ResultAudience.SAME_USER, audience(batch(path, "item", "")));
-
-        ApiCall header = perElement(forEach(path, "item", null));
-        header.getRequest().setHeaders(Map.of("Authorization", "Bearer {item.key}"));
-        assertEquals(ResultAudience.NOBODY, audience(header));
-
-        ApiCall variables = perElement(forEach(path, "vars", null));
-        variables.getRequest().setHeaders(Map.of("Authorization", "Bearer {vars.key}"));
-        assertEquals(ResultAudience.NOBODY, audience(variables), "the element hides the variables");
+        assertEquals(ResultAudience.NOBODY, audience(perElement(forEach(path, "item", null))));
+        assertEquals(ResultAudience.NOBODY, audience(batch(path, "item", "")));
     }
 
     @Test
@@ -289,8 +281,8 @@ class ApiCallExecutorPersonalCredentialTest {
         assertEquals(ResultAudience.AS_SCOPED, audience(perElement(forEach("orders[0].lines", "item", "item.open && vars.region == 'eu'"))));
         assertEquals(ResultAudience.AS_SCOPED, audience(batch("orders", "item", "item.open")));
 
-        assertEquals(ResultAudience.SAME_USER, audience(perElement(forEach("orders", "item", "item.owner == userInfo.userId"))));
-        assertEquals(ResultAudience.SAME_USER, audience(batch("orders", "item", "item.owner == userInfo.userId")));
+        assertEquals(ResultAudience.NOBODY, audience(perElement(forEach("orders", "item", "item.owner == userInfo.userId"))));
+        assertEquals(ResultAudience.NOBODY, audience(batch("orders", "item", "item.owner == userInfo.userId")));
     }
 
     @Test
@@ -301,7 +293,7 @@ class ApiCallExecutorPersonalCredentialTest {
 
         memory.getCurrentStep().storeData(new Data<>("context:orderId", new Context(Context.ContextType.string, "o-1")));
 
-        assertEquals(ResultAudience.SAME_USER, audience(call));
+        assertEquals(ResultAudience.NOBODY, audience(call));
     }
 
     @Test

@@ -2878,7 +2878,8 @@ nobody had added: under the default `user` scope, conversation B of the same use
 answered with conversation A's files for five minutes.) **A failed call is never
 cached either** — a built-in that cannot reach its upstream reports a failure, not a
 result, so the next call runs again instead of replaying the error for the tool's
-TTL (up to an hour for the web scraper). **HTTP-call, MCP and
+TTL (up to an hour for the web scraper). The same holds for an HTTP call that failed or was
+answered with a status other than 2xx. **HTTP-call, MCP and
 A2A tools are not cached unless the task names the tool in `toolCacheScopes`.**
 Those tools reach systems EDDI does not control and can have side effects — a POST,
 an MCP write, a request to another agent — and a cache hit does not execute the
@@ -2926,31 +2927,29 @@ when `toolCacheScopes` names it:
 - a `${caller:…}` value or a `${context:…}` secret anywhere in the request, or a
   [connection](connections.md) that is not a `SERVICE` one. A `${vars:…}` value and a vault
   secret are judged by what they hold; when that cannot be told, the call is not cached.
-- a **header**, a **query parameter with a credential's name** (such as `api_key` or `token`)
-  or the **server address** whose template reads the conversation: `{properties.…}`,
-  `{context.…}`, `{memory.…}`, `{userInfo.…}`, or any other name that is not a declared
-  parameter of the call. Credentials are sent there, and a conversation can hold one under
-  any name.
 - a property of the conversation that holds a secret EDDI vaulted for its user, anywhere in
   the request.
 
-**An HTTP call whose path, other query parameters or body read the conversation** is cached
-for the same user only, also under the `global` scope. So is a call repeated by `forEach` or
-`batchRequests` when the array, or something its filter reads, is not a declared parameter's.
-A parameter counts as the conversation's while the turn has a context entry of the same name,
-which a template reads when the model leaves the parameter out.
+**An HTTP call that reads the conversation is never cached either.** That is any part of the
+request (server address, path, query parameters, headers, body) whose template reads
+`{properties.…}`, `{context.…}`, `{memory.…}`, `{userInfo.…}`, or any other name that is not a
+declared parameter of the call, and a call repeated by `forEach` or `batchRequests` when the
+array, or something its filter reads, is not a declared parameter's. The cache key holds the
+parameters, not what the conversation held at the time, so after a property changed an earlier
+answer would be the answer to another request. A parameter counts as the conversation's while
+the turn has a context entry of the same name, which a template reads when the model leaves the
+parameter out.
 
 Every other HTTP call is cached as named: the parameters the model fills in are part of the
 cache key, and `{vars.…}`, a plain vault secret and a `SERVICE` connection belong to the
-deployment. To have a call with a header from the conversation cached, make the value a
+deployment. To have a call cached that takes a value from the conversation, make the value a
 declared parameter or a global variable. MCP and A2A tools follow the first rule for a
 caller's or a personal credential.
 
 **In a group discussion that people other than its starter read**, `user` and
 `conversation` entries are additionally kept per discussion: the tool is not answered
 from the starter's private chats, nor from what was cached before somebody joined, and
-those chats are not answered from the discussion. The `global` scope is unaffected, except
-for HTTP calls that read the conversation: they are kept apart in the same way. See
+those chats are not answered from the discussion. The `global` scope is unaffected. See
 [Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in).
 
 An unrecognized token never fails the agent load, and it never widens a tool's

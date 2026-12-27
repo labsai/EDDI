@@ -77,7 +77,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import java.io.IOException;
 import static ai.labs.eddi.utils.MatchingUtilities.executeValuePath;
@@ -2669,33 +2668,28 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         .forEach(entry -> known.remove(entry.getKey().substring(CONTEXT_DATA_PREFIX.length())));
             }
             known.add("vars");
-            boolean repeatedForConversation = repeatsForConversationData(httpCall, known);
-            // Where a credential is sent, and the rest of the request.
-            List<String> credentialPositions = new ArrayList<>();
-            List<String> others = new ArrayList<>();
-            credentialPositions.add(targetServerUrl);
+            if (repeatsForConversationData(httpCall, known)) {
+                return ResultAudience.NOBODY;
+            }
+            List<String> parts = new ArrayList<>();
+            parts.add(targetServerUrl);
             Request request = httpCall.getRequest();
             if (request != null) {
                 // Rendered as one text with the server.
-                others.add(targetDestination(targetServerUrl, request.getPath()));
-                others.add(request.getBody());
+                parts.add(targetDestination(targetServerUrl, request.getPath()));
+                parts.add(request.getBody());
                 if (request.getHeaders() != null) {
-                    credentialPositions.addAll(request.getHeaders().values());
+                    parts.addAll(request.getHeaders().values());
                 }
                 if (request.getQueryParams() != null) {
-                    request.getQueryParams()
-                            .forEach((name, value) -> (RequestRedactor.isSensitiveHeaderName(name) ? credentialPositions : others).add(value));
+                    parts.addAll(request.getQueryParams().values());
                 }
             }
             Map<String, Property> properties = memory != null ? memory.getConversationProperties() : null;
-            if (credentialPositions.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known))
-                    || Stream.concat(credentialPositions.stream(), others.stream())
-                            .anyMatch(value -> ConfigReferenceGuard.namesAutoVaulted(value, properties) || namesPersonalCredential(value, memory))) {
-                return ResultAudience.NOBODY;
-            }
-            return repeatedForConversation || others.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known))
-                    ? ResultAudience.SAME_USER
-                    : ResultAudience.AS_SCOPED;
+            return parts.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known)
+                    || ConfigReferenceGuard.namesAutoVaulted(value, properties) || namesPersonalCredential(value, memory))
+                            ? ResultAudience.NOBODY
+                            : ResultAudience.AS_SCOPED;
         } catch (RuntimeException e) {
             LOGGER.debugf("ApiCall (%s): cannot tell whose credential it carries: %s", LogSanitizer.sanitize(httpCall.getName()),
                     LogSanitizer.sanitize(e.getMessage()));
@@ -2717,35 +2711,28 @@ public class ApiCallExecutor implements IApiCallExecutor {
 
     /**
      * Whether the call runs once per element of something in the conversation, or
-     * picks its elements by it. An element's name then stands for conversation data
-     * and is taken out of {@code known}.
+     * picks its elements by it.
      */
     private boolean repeatsForConversationData(ApiCall httpCall, Set<String> known) {
-        boolean conversation = false;
         ForEachInstruction forEach = httpCall.getForEach();
-        if (forEach != null) {
-            conversation = elementsFromConversation(forEach.getPathToTargetArray(), ForEachItems.iterationName(forEach),
-                    forEach.getTemplateFilterExpression(), known);
+        if (forEach != null && elementsFromConversation(forEach.getPathToTargetArray(), ForEachItems.iterationName(forEach),
+                forEach.getTemplateFilterExpression(), known)) {
+            return true;
         }
         BatchRequestBuildingInstruction batch = httpCall.getPreRequest() != null ? httpCall.getPreRequest().getBatchRequests() : null;
-        if (batch != null) {
-            conversation |= elementsFromConversation(batch.getPathToTargetArray(), batch.getIterationObjectName(),
-                    batch.getTemplateFilterExpression(), known);
-        }
-        return conversation;
+        return batch != null && elementsFromConversation(batch.getPathToTargetArray(), batch.getIterationObjectName(),
+                batch.getTemplateFilterExpression(), known);
     }
 
     private boolean elementsFromConversation(String path, String elementName, String filter, Set<String> known) {
-        String element = elementName != null ? elementName.trim() : "";
         if (path == null || !PLAIN_ARRAY_PATH.matcher(path.trim()).matches() || !known.contains(ToolArgumentBodyEscaper.rootKey(path))) {
-            known.remove(element);
             return true;
         }
         if (filter == null || filter.isBlank()) {
             return false;
         }
         Set<String> withElement = new HashSet<>(known);
-        withElement.add(element);
+        withElement.add(elementName != null ? elementName.trim() : "");
         return prePostUtils.readsOtherThan("{#if " + filter.trim() + "}true{/if}", withElement);
     }
 
