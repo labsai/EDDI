@@ -178,6 +178,13 @@ class DeliveryReportProofTest {
         return DeliveryReportProof.of(mail.withAuthentication(authenticator.authenticate(raw, mail)), settings(Map.of())).test(FAILED);
     }
 
+    @ParameterizedTest
+    @CsvSource({"192.168.1.5, 1.5", "192.168.1.5, 192.168.1.5", "10.0.0.7, 0.7", "2001:db8::1, 2001:db8::1", "relay, relay", "localhost, localhost"})
+    @DisplayName("an SMTP host given as an IP address or a bare name has no domain whose reports count")
+    void hostWithoutDomain(String smtpHost, String domain) {
+        assertFalse(believed("mailer-daemon@" + domain, true, Map.of("smtpHost", smtpHost)));
+    }
+
     @Test
     @DisplayName("a configured relay domain and Gmail's own report domain are believed")
     void configuredAndProvider() {

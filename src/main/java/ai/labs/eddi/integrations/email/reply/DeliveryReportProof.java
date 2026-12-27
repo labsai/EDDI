@@ -61,6 +61,9 @@ public final class DeliveryReportProof {
     private static final Map<String, List<String>> PROVIDER_DOMAINS = Map.of("gmail.com", List.of("googlemail.com", "google.com"), "zoho.com",
             List.of("mail.zoho.com"), "zoho.eu", List.of("mail.zoho.eu"));
 
+    /** An IP address, or a name without a dot. */
+    private static final Pattern NO_DOMAIN = Pattern.compile("[^.]*|.*:.*|(?:.*\\.)?\\d+\\.?");
+
     private DeliveryReportProof() {
     }
 
@@ -100,8 +103,11 @@ public final class DeliveryReportProof {
      * beside the host may be a customer's.
      */
     private static boolean isProvider(String domain, String smtpHost) {
+        if (domain == null || smtpHost == null || NO_DOMAIN.matcher(smtpHost.strip()).matches()) {
+            return false;
+        }
         String provider = organizationalDomain(smtpHost);
-        if (domain == null || provider.isEmpty()) {
+        if (provider.isEmpty()) {
             return false;
         }
         String name = plain(domain);
