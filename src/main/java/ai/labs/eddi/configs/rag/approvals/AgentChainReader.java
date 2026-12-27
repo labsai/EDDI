@@ -287,7 +287,9 @@ public class AgentChainReader {
             }
             // Its prompts can be long and name no server, so only the rest is kept.
             Document rest = references.names().isEmpty() ? part : part.withTree(withoutPrompts(part.tree()));
-            Set<NamedValue> inSettings = rest == part ? Set.of() : NamedValueReferences.in(rest.tree(), budget).names();
+            Set<NamedValue> inSettings = rest.tree().equals(part.tree())
+                    ? references.names()
+                    : NamedValueReferences.in(rest.tree(), budget).names();
             boolean variable = !inSettings.isEmpty();
             if (variable) {
                 settings.add(new AgentContent.Settings(rest, inSettings));

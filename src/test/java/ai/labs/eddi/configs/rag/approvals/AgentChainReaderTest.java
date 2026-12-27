@@ -529,6 +529,12 @@ class AgentChainReaderTest {
         chain.put(LLM, 1, llmWith("systemMessage", "{context.a} ".repeat(800_000)));
         assertTrue(assertThrows(ChainUnreadableException.class, () -> chain.read(1)).getMessage().contains("longer than can be checked"));
 
+        // Once each: this fits, twice it would not.
+        chain.variables.put("small", "x");
+        chain.put(LLM, 1, llm(parameters()));
+        chain.put(API, 1, apiCalls("https://api.example.com/{vars.small}" + " {vars.small}".repeat(200_000)));
+        assertNull(chain.read(1).obstacle());
+
         chain.variables.put("big", "x".repeat(1_000_000));
         chain.put(LLM, 1, llmWith("other", "${vars:big}".repeat(1_000)));
         assertThrows(ChainUnreadableException.class, () -> chain.read(1));
