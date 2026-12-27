@@ -37,6 +37,7 @@ import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
+import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -76,9 +77,13 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -606,6 +611,99 @@ class RagSourceTypeChangeCleanupTest {
         service.retryAllPendingCleanups();
         assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "another try would only embed the replacement again");
         assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    private IngestionReport runOfFile1() {
+        return runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+    }
+
+    @Test
+    @DisplayName("while the removal of what a run left keeps failing, the replacement embeds its documents again once, not after every retry")
+    void aFailingRunCleanupForgetsTheContentOnce() throws Exception {
+        String oldRun = oldRunEndsUnread();
+        clearInvocations(stateStore);
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        embeddingStore.beforeRemove = () -> {
+        };
+        assertEquals(1, runOfFile1().documentsIngested(), "forgotten, so embedded again");
+
+        for (int retry = 0; retry < 3; retry++) {
+            embeddingStore.beforeRemove = () -> {
+                throw new IllegalStateException("vector store is unwell");
+            };
+            service.retryAllPendingCleanups();
+            embeddingStore.beforeRemove = () -> {
+            };
+            assertEquals(0, runOfFile1().documentsIngested(), "unchanged");
+        }
+        verify(stateStore, times(1)).invalidateContent(key());
+        assertEquals(4, stateStore.pendingCleanups(KB_ID).getFirst().attempts());
+
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(chunks.segments().stream().noneMatch(segment -> oldRun.equals(segment.metadata().getString(IngestionPipeline.METADATA_RUN_ID))));
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        verify(stateStore, times(1)).invalidateContent(key());
+    }
+
+    @Test
+    @DisplayName("a retry that stops before it noted the forgotten content removes nothing, and only the next one forgets it again")
+    void aStopBeforeTheNoteRepeatsTheForgettingOnce() throws Exception {
+        oldRunEndsUnread();
+        clearInvocations(stateStore);
+        int before = chunks.segments().size();
+        doThrow(new IllegalStateException("database down")).when(stateStore).markPendingCleanupContentForgotten(any());
+        service.retryAllPendingCleanups();
+        assertEquals(before, chunks.segments().size());
+
+        doCallRealMethod().when(stateStore).markPendingCleanupContentForgotten(any());
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        service.retryAllPendingCleanups();
+        verify(stateStore, times(2)).invalidateContent(key());
+    }
+
+    @Test
+    @DisplayName("when only the files of the replaced source could not be deleted, the next retry deals with the files alone")
+    void aRunCleanupWithFilesLeftRetriesTheFilesAlone() throws Exception {
+        List<String> failures = new ArrayList<>(List.of("file store unwell"));
+        var files = new InMemoryIngestedFileStore() {
+            @Override
+            public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
+                if (!failures.isEmpty()) {
+                    throw new IllegalStateException(failures.removeFirst());
+                }
+                return super.deleteVersion(sourceKey, listed);
+            }
+        };
+        service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore, files, JSON);
+        // An upload source replaced by a crawl, this time.
+        stored(2, knowledgeBase(oldTypeSource()));
+        files.store(key(), "a.txt", "text/plain", "a".getBytes(StandardCharsets.UTF_8));
+        String run = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(run, "a.txt");
+        stateStore.finishRun(new IngestionRun(run, key(), IngestionRun.Status.COMPLETED, null, null, 0, 0, 0, 0, 0, 0, 0.0, null));
+        doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB_ID);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(newTypeSource()), newTypeSource(), run);
+        doReturn(resourceId(2)).when(ragStore).getCurrentResourceId(KB_ID);
+        clearInvocations(stateStore);
+
+        service.retryAllPendingCleanups();
+        assertTrue(chunks.segments().isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).getFirst().vectorsRemoved());
+
+        List<String> deletes = new ArrayList<>();
+        embeddingStore.beforeRemove = () -> deletes.add("delete");
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(files.list(key()).isEmpty());
+        assertEquals(List.of(), deletes);
+        verify(stateStore, times(1)).invalidateContent(key());
     }
 
     // === a removal announced before its update is stored ===

@@ -3374,7 +3374,7 @@ public class RagSourceIngestionService {
         IngestionPipeline.DestinationMatch match = IngestionPipeline.compareDestinations(pinned.destination(),
                 pipeline.destinationOf(ragConfigId, knowledgeBase));
         if (runOf(cleanup) != null && !now.sameTypeAs(source) && match != IngestionPipeline.DestinationMatch.DIFFERENT) {
-            return removeOwedOfRun(cleanup, target, pinned, source, files, lease);
+            return removeOwedOfRun(cleanup, current.get(), target, pinned, source, files, lease);
         }
         switch (match) {
             case DIFFERENT -> {
@@ -3409,21 +3409,31 @@ public class RagSourceIngestionService {
     /**
      * Removes what one run wrote, and the files of its source, beside a source of
      * another kind that uses the same key: its own chunks stay. The content is
-     * forgotten first, as {@link #withdrawWhatTheRunWrote} explains.
+     * forgotten first, as {@link #withdrawWhatTheRunWrote} explains, and once: that
+     * source embeds everything again each time.
      *
+     * @param current
+     *            the record as it is stored now
      * @return the record when it is still owed, {@code null} once it is settled
      */
-    private PendingCleanup removeOwedOfRun(PendingCleanup cleanup, RagConfiguration target, IngestionPipeline.PinnedDestination pinned,
-                                           IngestionSource source, List<StoredFile> files, MaintenanceClaimLease lease) {
+    private PendingCleanup removeOwedOfRun(PendingCleanup cleanup, PendingCleanup current, RagConfiguration target,
+                                           IngestionPipeline.PinnedDestination pinned, IngestionSource source, List<StoredFile> files,
+                                           MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
         if (!lease.held()) {
             return cleanup;
         }
-        stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
+        if (!forgetContentOnce(current, IngestionPipeline.stateKey(ragConfigId, source))) {
+            return null;
+        }
         IngestionPipeline.ForgetOutcome outcome = pipeline.forgetRun(ragConfigId, target, source, runOf(cleanup), pinned);
-        if (outcome == IngestionPipeline.ForgetOutcome.FAILED || !lease.confirm()
-                || !deleteFiles(ragConfigId, source, files, lease.claimId())) {
+        if (outcome == IngestionPipeline.ForgetOutcome.FAILED || !lease.confirm()) {
             return cleanup;
+        }
+        // Before the files, as in removeOwed: a retry after this deals with them alone.
+        PendingCleanup owed = cleanup.withVectorsRemoved();
+        if (!stateStore.markPendingCleanupVectorsRemoved(owed)) {
+            return null;
         }
         if (outcome == IngestionPipeline.ForgetOutcome.REMOVED) {
             LOGGER.infof("Removed what run %s of the replaced source %s had left in knowledge base %s",
@@ -3435,8 +3445,25 @@ public class RagSourceIngestionService {
                     + "vector store cannot delete by metadata; those chunks stay retrievable",
                     LogSanitizer.sanitize(runOf(cleanup)), LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        clearPendingCleanup(cleanup);
+        if (!deleteFiles(ragConfigId, source, files, lease.claimId())) {
+            return owed;
+        }
+        clearPendingCleanup(owed);
         return null;
+    }
+
+    /**
+     * Forgets the source's content unless that was done for this record before.
+     * Noted right after, so a stop in between only repeats it.
+     *
+     * @return {@code false} when the record is gone
+     */
+    private boolean forgetContentOnce(PendingCleanup current, String sourceKey) {
+        if (current.contentForgotten()) {
+            return true;
+        }
+        stateStore.invalidateContent(sourceKey);
+        return stateStore.markPendingCleanupContentForgotten(current);
     }
 
     /**
@@ -3489,14 +3516,14 @@ public class RagSourceIngestionService {
         // touch (#1179).
         // A record with no generation is one whose generation could not be told when it
         // was written (the read failed): the state now present may be the very one that
-        // vouches for the vectors about to go, so its content is forgotten too. The
-        // cost
-        // is a re-embed, never a document reported "unchanged" over deleted chunks.
-        // So is a newer generation at this destination: the source purged and rebuilt
-        // after an announced removal read the generation and before its update was
-        // stored. The delete matches by source key and takes its chunks too.
-        if (cleanup.stateGeneration() == null || Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())
-                || !stateIsElsewhere(sourceKey, pinned)) {
+        // vouches for the vectors about to go, so its content is forgotten too, unless
+        // it was written elsewhere: a source running there would embed everything again
+        // at every retry. So is a newer generation at this destination: the source
+        // purged and rebuilt after an announced removal read the generation and before
+        // its update was stored. The delete matches by source key and takes its chunks
+        // too.
+        if (!stateIsElsewhere(sourceKey, pinned) || cleanup.stateGeneration() != null
+                && cleanup.stateGeneration().equals(currentGeneration(sourceKey))) {
             stateStore.invalidateContent(sourceKey);
         }
         boolean removed;
@@ -3615,7 +3642,8 @@ public class RagSourceIngestionService {
      */
     private PendingCleanup settleFilesUnderClaim(PendingCleanup cleanup, IngestionSource source, MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
-        if (stillRecorded(cleanup).isEmpty()) {
+        Optional<PendingCleanup> current = stillRecorded(cleanup);
+        if (current.isEmpty()) {
             return null;
         }
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
@@ -3624,12 +3652,12 @@ public class RagSourceIngestionService {
                 : List.of();
         RagConfiguration knowledgeBase = keepingItsSources(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
-        if (cleanup.recordId() == null) {
+        if (cleanup.recordId() == null && !forgetContentOnce(current.get(), sourceKey)) {
             // Written before records carried ids — and before the state was purged with
             // the vectors rather than after the files: the state under the key may still
             // vouch for the removed vectors. Not purged, since it may be a re-added
             // source's by now; forgotten as content, which re-embeds rather than loses.
-            stateStore.invalidateContent(sourceKey);
+            return null;
         }
         if (now != null && now.isUpload() && source.isUpload()) {
             LOGGER.infof("Source %s is part of knowledge base %s again; the uploaded files a removal still owed are its own "

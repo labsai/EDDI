@@ -178,6 +178,29 @@ class GlobalVariableResolverTest {
         }
 
         @Test
+        @DisplayName("up to 50 variables of a value are told apart; above that all of them are remembered")
+        void manyVariables() {
+            for (int count : new int[]{GlobalVariableResolver.MAX_ATTRIBUTED, GlobalVariableResolver.MAX_ATTRIBUTED + 1}) {
+                Map<String, String> variables = new HashMap<>();
+                StringBuilder value = new StringBuilder();
+                for (int i = 0; i < count; i++) {
+                    variables.put("v" + count + "-" + i, i == 0 ? "${connection:mail}" : "x");
+                    // Named twice, counted once.
+                    value.append("${vars:v").append(count).append('-').append(i).append("}${vars:default/v").append(count).append('-')
+                            .append(i).append('}');
+                }
+                when(store.getAll(DEFAULT)).thenReturn(variables);
+                resolver.invalidateLocal();
+                GlobalVariableResolver.expandFully(resolver, value.toString());
+
+                variables.replaceAll((key, held) -> "x");
+                resolver.invalidateLocal();
+                assertTrue(resolver.namesConnection("${vars:v" + count + "-0}"));
+                assertEquals(count > GlobalVariableResolver.MAX_ATTRIBUTED, resolver.namesConnection("${vars:v" + count + "-1}"));
+            }
+        }
+
+        @Test
         @DisplayName("a connection no variable supplies on its own marks every variable that took part")
         void suppliedTogether() {
             // Joining these is refused; should such a value come about all the same, for

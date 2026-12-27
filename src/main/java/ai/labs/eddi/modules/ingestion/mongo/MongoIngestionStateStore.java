@@ -115,6 +115,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_CLEANUP_STATE_GENERATION = "stateGeneration";
     /** The keyed token of the person whose erasure still owes the removal. */
     private static final String FIELD_ERASURE_TOKEN = "erasureToken";
+    private static final String FIELD_CONTENT_FORGOTTEN = "contentForgotten";
     /** On the per-source row: the generation of the source's state. */
     private static final String FIELD_STATE_GENERATION = "stateGeneration";
     /** On the per-source row: where that generation's vectors are. */
@@ -1006,7 +1007,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_LAST_ATTEMPT_AT, cleanup.lastAttemptAt() == null ? null : Date.from(cleanup.lastAttemptAt())),
                 Updates.set(FIELD_VECTORS_REMOVED, cleanup.vectorsRemoved()),
                 Updates.set(FIELD_RECORD_ID, cleanup.recordId()),
-                Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration())));
+                Updates.set(FIELD_CLEANUP_STATE_GENERATION, cleanup.stateGeneration()),
+                Updates.set(FIELD_CONTENT_FORGOTTEN, cleanup.contentForgotten())));
         if (cleanup.erasureToken() != null) {
             fields.add(Updates.set(FIELD_ERASURE_TOKEN, cleanup.erasureToken()));
         }
@@ -1057,6 +1059,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.or(Filters.eq(FIELD_DESTINATION, null), Filters.eq(FIELD_DESTINATION, cleanup.destination()))),
                 List.of(new Document("$set", new Document(FIELD_VECTORS_REMOVED, true).append(FIELD_DESTINATION, pinned(cleanup)))))
                 .getMatchedCount() > 0);
+    }
+
+    @Override
+    public boolean markPendingCleanupContentForgotten(PendingCleanup cleanup) {
+        return translating("note that content was forgotten for a pending cleanup",
+                () -> pendingCleanups.updateOne(sameRecord(cleanup), Updates.set(FIELD_CONTENT_FORGOTTEN, true)).getMatchedCount() > 0);
     }
 
     /**
@@ -1179,7 +1187,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     recordedAt != null ? recordedAt.toInstant() : null, row.getString(FIELD_DESTINATION),
                     attempts == null ? 0 : attempts.intValue(), lastAttemptAt != null ? lastAttemptAt.toInstant() : null,
                     Boolean.TRUE.equals(row.getBoolean(FIELD_VECTORS_REMOVED)), row.getString(FIELD_RECORD_ID),
-                    row.getString(FIELD_CLEANUP_STATE_GENERATION), row.getString(FIELD_ERASURE_TOKEN)));
+                    row.getString(FIELD_CLEANUP_STATE_GENERATION), row.getString(FIELD_ERASURE_TOKEN),
+                    Boolean.TRUE.equals(row.getBoolean(FIELD_CONTENT_FORGOTTEN))));
         }
         return found;
     }

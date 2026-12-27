@@ -165,36 +165,43 @@ public class GlobalVariableResolver {
     private final Cache<String, Boolean> connectionVariables = Caffeine.newBuilder().maximumSize(10_000)
             .expireAfterWrite(Duration.ofHours(1)).build();
 
+    /** Up to this many variables of one value are looked at one by one. */
+    static final int MAX_ATTRIBUTED = 50;
+
     /**
      * Remembers the variables of {@code value} that supplied a connection reference
      * of {@code expanded}: those that expand to one on their own, or all of them
      * when that does not account for every reference — several supplied one
-     * together, or a variable was changed meanwhile.
+     * together, or a variable was changed meanwhile. More than
+     * {@link #MAX_ATTRIBUTED} are all remembered, without expanding each.
      */
     // Not private: expandFully is handed the CDI proxy.
     void rememberConnectionVariables(String value, String expanded) {
-        Set<ConnectionReference> unaccounted = connectionsIn(expanded);
-        unaccounted.removeAll(connectionsIn(value));
-        Set<String> all = new HashSet<>();
-        Set<String> suppliers = new HashSet<>();
+        Map<String, String> all = new HashMap<>();
         Matcher matcher = VARS_PATTERN.matcher(value);
         while (matcher.find()) {
-            String id = variableId(matcher, GlobalVariable.DEFAULT_TENANT);
-            if (!all.add(id)) {
-                continue;
-            }
+            all.putIfAbsent(variableId(matcher, GlobalVariable.DEFAULT_TENANT), matcher.group());
+        }
+        if (all.size() > MAX_ATTRIBUTED) {
+            all.keySet().forEach(id -> connectionVariables.put(id, Boolean.TRUE));
+            return;
+        }
+        Set<ConnectionReference> unaccounted = connectionsIn(expanded);
+        unaccounted.removeAll(connectionsIn(value));
+        Set<String> suppliers = new HashSet<>();
+        for (Map.Entry<String, String> variable : all.entrySet()) {
             Set<ConnectionReference> own;
             try {
-                own = connectionsIn(expand(this, matcher.group()));
+                own = connectionsIn(expand(this, variable.getValue()));
             } catch (AssembledReferenceException e) {
                 own = Set.of(); // changed since: then a reference stays unaccounted for
             }
             if (!own.isEmpty()) {
-                suppliers.add(id);
+                suppliers.add(variable.getKey());
                 unaccounted.removeAll(own);
             }
         }
-        for (String id : unaccounted.isEmpty() ? suppliers : all) {
+        for (String id : unaccounted.isEmpty() ? suppliers : all.keySet()) {
             connectionVariables.put(id, Boolean.TRUE);
         }
     }

@@ -29,6 +29,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -58,6 +59,18 @@ class MongoIngestionStateStoreTest extends MongoTestBase
     @Override
     public IIngestionStateStore store() {
         return store;
+    }
+
+    @Test
+    @DisplayName("a pending cleanup written before forgotten content was noted reads as not noted, and takes the note")
+    void aCleanupWithoutTheNoteReads() {
+        getDatabase().getCollection("rag_ingestion_pending_cleanups").insertOne(new Document("cleanupKey", "kb-1:a@loc")
+                .append("ragConfigId", "kb-1").append("recordId", "r").append("vectorsRemoved", false));
+
+        var owed = store.pendingCleanup("kb-1:a@loc").orElseThrow();
+        assertFalse(owed.contentForgotten());
+        assertTrue(store.markPendingCleanupContentForgotten(owed));
+        assertTrue(store.pendingCleanup("kb-1:a@loc").orElseThrow().contentForgotten());
     }
 
     @Test

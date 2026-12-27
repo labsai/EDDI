@@ -17,6 +17,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1405,6 +1406,34 @@ public interface IngestionStateStoreContract {
         PendingCleanup read = store().pendingCleanup("kb-1:a@d").orElseThrow();
         assertTrue(read.vectorsRemoved(), "an attempt does not write the removal's progress");
         assertEquals(2, read.attempts(), "both attempts count");
+    }
+
+    @Test
+    @DisplayName("forgotten content is noted on that record only, survives every other write to it, and a record written again starts without it")
+    default void forgottenContentIsNotedOncePerRecord() {
+        // As long as the key of what one run left gets.
+        String key = "5a8b1c2d3e4f5a6b7c8d9e0f:" + UUID.randomUUID() + "@sha256:" + "a".repeat(64) + ":" + "b".repeat(64) + ":q#run:"
+                + UUID.randomUUID();
+        store().recordPendingCleanup(identified(key, "record-1", "gen-1"));
+        PendingCleanup read = store().pendingCleanup(key).orElseThrow();
+        assertFalse(read.contentForgotten());
+
+        assertTrue(store().markPendingCleanupContentForgotten(read));
+        // From the read before the note.
+        assertTrue(store().notePendingCleanupAttempt(read, Instant.now()));
+        assertTrue(store().markPendingCleanupVectorsRemoved(read.withVectorsRemoved()));
+        store().linkPendingCleanupsToErasure("kb-1", "token-1");
+        PendingCleanup noted = store().pendingCleanup(key).orElseThrow();
+        assertTrue(noted.contentForgotten());
+        assertTrue(noted.vectorsRemoved());
+        assertEquals(1, noted.attempts());
+
+        store().recordPendingCleanup(identified(key, "record-2", "gen-1"));
+        assertFalse(store().markPendingCleanupContentForgotten(read), "another record by now");
+        assertFalse(store().pendingCleanup(key).orElseThrow().contentForgotten());
+        store().clearPendingCleanup(key, "record-2");
+        assertFalse(store().markPendingCleanupContentForgotten(noted));
+        assertTrue(store().pendingCleanup(key).isEmpty());
     }
 
     @Test
