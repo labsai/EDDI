@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -460,6 +461,25 @@ class ConverseWithAgentToolDepthPropagationTest {
         String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "hi", null);
 
         assertTrue(answer.contains("joined this discussion"), answer);
+        assertTrue(answer.contains("conversationId: conv-b"), answer);
+        assertFalse(answer.contains("busy"), answer);
+    }
+
+    @Test
+    @DisplayName("...and when the skipped turn itself says the history is not for the readers, whatever a second look at the conversation shows")
+    void aSkipThatNamesTheReadersNeedsNoSecondLook() throws Exception {
+        when(conversationService.getConversationMemorySnapshot("conv-ours")).thenReturn(ownConversation("gc-1"));
+        doAnswer(invocation -> {
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            var refused = new SimpleConversationMemorySnapshot();
+            refused.setConversationState(ConversationState.IN_PROGRESS);
+            refused.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "not for the readers"));
+            handler.onSkipped(refused);
+            return null;
+        }).when(conversationService).say(any(), anyString(), eq("conv-ours"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        String answer = toolInASharedDiscussion().converseWithAgent("agent-b", "more", "conv-ours");
+
         assertTrue(answer.contains("conversationId: conv-b"), answer);
         assertFalse(answer.contains("busy"), answer);
     }

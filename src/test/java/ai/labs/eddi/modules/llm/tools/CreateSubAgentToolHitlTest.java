@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.tools;
 import java.util.concurrent.atomic.AtomicReference;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
@@ -341,6 +342,29 @@ class CreateSubAgentToolHitlTest {
         assertTrue(result.contains("busy"), result);
         assertTrue(result.contains("not delivered"), result);
         assertFalse(result.contains("PAUSED_FOR_APPROVAL"), result);
+    }
+
+    /**
+     * Somebody joined after say() had queued the message: the same instructions as
+     * for a refusal at once, whatever state the skipped turn reports.
+     */
+    @Test
+    void initialTurnSkipped_becauseSomebodyJoined_saysWhatToDo() throws Exception {
+        for (var state : List.of(ConversationState.IN_PROGRESS, ConversationState.READY, ConversationState.AWAITING_HUMAN)) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(state);
+            snapshot.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null, "not for the readers"));
+            doAnswer(invocation -> {
+                ConversationResponseHandler handler = invocation.getArgument(8);
+                handler.onSkipped(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+
+            String result = tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+            assertTrue(result.contains("not delivered") && result.contains("converse_with_agent"), result);
+            assertFalse(result.contains("busy") || result.contains("PAUSED_FOR_APPROVAL"), result);
+        }
     }
 
     @Test

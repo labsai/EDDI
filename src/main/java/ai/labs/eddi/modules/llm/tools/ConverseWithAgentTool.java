@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -876,6 +877,12 @@ public class ConverseWithAgentTool {
             // about a pause or an ended conversation below: when that state comes from a
             // turn outside the discussion, it is not this caller's to be told about.
             if (skipped.get()) {
+                // Refused by the check on the history itself: that answer needs no second
+                // look at whose turns the conversation holds.
+                if (snapshot != null && snapshot.getError() != null
+                        && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code())) {
+                    return CONTINUE_IN_NEW_CONVERSATION;
+                }
                 OutsideTurn outside = turnFromOutside(convId, agentId);
                 if (outside == OutsideTurn.YES) {
                     return CONTINUE_IN_NEW_CONVERSATION;

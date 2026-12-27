@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.setup.AgentSetupService;
 import ai.labs.eddi.engine.setup.AgentSetupService.AgentSetupException;
 import ai.labs.eddi.engine.setup.SetupAgentRequest;
@@ -76,6 +77,13 @@ public class CreateSubAgentTool {
 
     private static final Logger LOGGER = Logger.getLogger(CreateSubAgentTool.class);
     private static final Environment DEFAULT_ENV = Environment.production;
+
+    /**
+     * The first message was refused because somebody joined the discussion while
+     * the sub-agent was started, at once or when its turn came up.
+     */
+    private static final String NOT_FOR_AUDIENCE = "[Initial message not delivered: another person joined this discussion while the "
+            + "sub-agent was being started. Send it with converse_with_agent, without a conversationId]";
 
     private volatile BooleanSupplier peerOrigin = () -> false;
     private final AgentSetupService agentSetupService;
@@ -867,7 +875,11 @@ public class CreateSubAgentTool {
                     charged = true;
                     // Finding 25: a sub-agent that pauses for approval on its first
                     // message must report the pending approval, not "[no response]".
-                    if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                    if (skipped.get() && refusedForAudience(snapshot)) {
+                        // Refused when its turn came up, as say() refuses it at once: neither
+                        // busy nor worth a retry in this conversation.
+                        response = NOT_FOR_AUDIENCE;
+                    } else if (snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
                         response = "PAUSED_FOR_APPROVAL: the sub-agent's conversation " + conversationId
                                 + " requires human approval before it can continue. A reviewer must decide via "
                                 + "POST /agents/" + conversationId + "/resume." + toolPauseSuffix(snapshot);
@@ -914,8 +926,7 @@ public class CreateSubAgentTool {
                     LOGGER.warnf("[SUB-AGENT] Initial message failed for agent '%s': %s",
                             agentId, e.getMessage());
                     response = e instanceof IConversationService.ConversationHistoryAudienceException
-                            ? "[Initial message not delivered: another person joined this discussion while the sub-agent was being started. "
-                                    + "Send it with converse_with_agent, without a conversationId]"
+                            ? NOT_FOR_AUDIENCE
                             : "[Initial message failed: " + e.getMessage() + "]";
                 }
             }
@@ -969,6 +980,11 @@ public class CreateSubAgentTool {
      */
     private String extractResponse(SimpleConversationMemorySnapshot snapshot) {
         return ConversationOutputExtractor.extractResponse(snapshot);
+    }
+
+    private static boolean refusedForAudience(SimpleConversationMemorySnapshot snapshot) {
+        return snapshot != null && snapshot.getError() != null
+                && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code());
     }
 
     /**
