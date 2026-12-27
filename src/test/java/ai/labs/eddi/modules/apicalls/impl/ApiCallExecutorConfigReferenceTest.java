@@ -37,6 +37,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.CallerNamespaceResolver;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.qute.Engine;
@@ -44,6 +45,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -856,6 +859,21 @@ class ApiCallExecutorConfigReferenceTest {
         @DisplayName("nor when two properties make one together")
         void putTogether() throws Exception {
             refused("see {properties.a}{properties.b}", dataWith(Map.of("a", "$", "b", "{vars:host}"), ""));
+        }
+
+        @ParameterizedTest
+        @DisplayName("nor when the functions of a template make one")
+        @ValueSource(strings = {"see ${json:serialize(context).charAt(0)}vars:host}", "see ${json:serialize(context).substring(0,1)}vars:host}",
+                "see ${str:concat('{va','rs:host}')}", "see ${str:fmt('%cvars:host}',123)}", "see ${json:deserialize('\"\\u007bvars:host}\"')}",
+                "see ${properties.a.replace('(','{')}vars:host}"})
+        void madeByFunctions(String body) throws Exception {
+            var templating = new TemplatingEngine(
+                    TemplateHelperStandIns.source().addNamespaceResolver(new ConfigReferenceNamespaceResolvers.GlobalVariable()).build());
+            when(prePostUtils.templateValues(any(), any())).thenAnswer(inv -> templating.processTemplate(inv.getArgument(0), inv.getArgument(1)));
+            var data = dataWith(Map.of("a", "("), "");
+            data.put("context", Map.of("k", "v"));
+            String message = refused(body, data);
+            assertTrue(message.contains("${vars:host}"), message);
         }
 
         @Test

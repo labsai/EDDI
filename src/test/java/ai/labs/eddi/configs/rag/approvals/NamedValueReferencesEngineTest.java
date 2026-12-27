@@ -67,7 +67,7 @@ class NamedValueReferencesEngineTest {
             "{#for e in %s}{e_count}{e.value}{/for}", "{#each %s}{it_index}{it.value ?: it}{/each}", "{#let x=this}{x.%s}{/let}",
             "{#with this}{%s}{/with}", "{#with context}{%s}{vars.a}{/with}", "$\n{#if true}\n{%s}\n{/if}", "$\\{vars:{%s}\\}", "${'{vars:a'}}",
             "{@java.lang.String p=%s}{p}{p.a}", "${data:%s}", "${|{%s}|}", "${! x !}{%s}", "${%s.orEmpty}", "${#if true}{%s}{/if}",
-            "${%s.replace('vault','vars')}", "{'$'}{%s}", "{#let v=%s}${v}{/let}", "${str:concat('{va','rs:a}')}{%s}"};
+            "${%s.replace('vault','vars')}", "{'$'}{%s}", "{#let v=%s}${v}{/let}"};
     private static final String[] BITS = {" ", ".", "(", ")", "'", "\"", "[", "]", "?", ":", "\n", "\t", "#", "this.", "!", "|", "{", "}", "$",
             "vars",
             " : ", "\\", "{|", "|}", "{!", "!}", "??"};

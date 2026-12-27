@@ -23,8 +23,9 @@ import java.util.concurrent.CompletionStage;
  * The runtime template engine with EDDI's helper namespaces, for unit tests.
  * <p>
  * In production the {@code encoder:}, {@code uuidUtils:}, {@code json:} and
- * {@code str:} namespaces and {@code String.replace} are resolvers Quarkus
- * generates at build time from {@code @TemplateExtension} methods, so a plain
+ * {@code str:} namespaces and the methods of a string, such as
+ * {@code String.replace}, are resolvers Quarkus generates at build time from
+ * {@code @TemplateExtension} methods, so a plain
  * {@code Engine.builder().addDefaults()} does not have them and a body using
  * one cannot be rendered in a unit test. The resolvers here dispatch to the
  * same methods ({@link EddiTemplateExtensions},
@@ -53,6 +54,17 @@ public final class TemplateHelperStandIns {
                         .appliesTo(ctx -> ctx.getBase() instanceof String && "replace".equals(ctx.getName()) && ctx.getParams().size() == 2)
                         .resolveAsync(ctx -> evaluate(ctx).thenApply(values -> (Object) StringTemplateExtensions.replace((String) ctx.getBase(),
                                 String.valueOf(values.get(0)), String.valueOf(values.get(1)))))
+                        .build())
+                .addValueResolver(ValueResolver.builder()
+                        .appliesTo(ctx -> ctx.getBase() instanceof String && "charAt".equals(ctx.getName()) && ctx.getParams().size() == 1)
+                        .resolveAsync(ctx -> evaluate(ctx).thenApply(values -> (Object) StringTemplateExtensions.charAt((String) ctx.getBase(),
+                                (Integer) values.get(0))))
+                        .build())
+                .addValueResolver(ValueResolver.builder()
+                        .appliesTo(ctx -> ctx.getBase() instanceof String && "substring".equals(ctx.getName()) && ctx.getParams().size() == 2)
+                        .resolveAsync(
+                                ctx -> evaluate(ctx).thenApply(values -> (Object) StringTemplateExtensions.substringRange((String) ctx.getBase(),
+                                        (Integer) values.get(0), (Integer) values.get(1))))
                         .build());
     }
 

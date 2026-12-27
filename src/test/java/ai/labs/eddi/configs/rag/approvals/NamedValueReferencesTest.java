@@ -88,9 +88,9 @@ class NamedValueReferencesTest {
             "{json:stringify(snippets)}", "{this.get('snippets')}", "{#let vars?=1}{/let}", "{vars.get(context.a)}",
             "{vars.values}", "{vars['keys']}", "{snippets.size}", "${vars:{context.a}}", "${vars:a ?: context.b}",
             "${vars:a.}", "${context.none}{vars:a}", "${data:vars:a}", "${data:data:vars:a}", "${data:caller:token}",
-            "${vars:a.orEmpty}", "${vault:a.replace('vault','vars')}", "${str:concat('{va','rs:a}')}", "${str:fmt('%cvars:a}',123)}",
-            "{str:concat('$',vars:a)}", "{str:concat('$','')}{|{vars:a}|}", "{#let v=vars:a}${v}{/let}", "${json:deserialize('\"\\u007bvars:a}\"')}",
-            "{#if true}${/if}\\{vars:a\\}", "${#if true}{vars:a}{/if}", "{x ?: '{'}", "{this.}", "{#for e in this.}{e.value}{/for}",
+            "${vars:a.orEmpty}", "${vault:a.replace('vault','vars')}",
+            "{str:concat('$',vars:a)}", "{str:concat('$','')}{|{vars:a}|}", "{#let v=vars:a}${v}{/let}",
+            "{#if true}${/if}\\{vars:a\\}", "${#if true}{vars:a}{/if}", "{this.}", "{#for e in this.}{e.value}{/for}",
             "{#for e in this. x}{e.value}{/for}",
             "{#each this.}{it.value}{/each}", "{#let v=this.}{v}{/let}", "{str:concat(this. , '')}", "{#for e in data:this. x}{e}{/for}",
             "{#if (vars)}a{/if}", "{mappedKeys}", "{unknown(vars)}"})
@@ -210,6 +210,17 @@ class NamedValueReferencesTest {
         NamedValueReferences found = NamedValueReferences.in(Map.of("fromObjectPath", path));
         assertFalse(found.unnamed(), path);
         assertEquals(Set.of(), found.names(), path);
+    }
+
+    @ParameterizedTest
+    @DisplayName("ordinary texts in an expression, and what only the resolver can tell")
+    @ValueSource(strings = {"{properties.name ?: '{unknown}'}", "{properties.a ?: 'n/a {x}'}", "{properties.text.replace('{', '(')}",
+            "{properties.a ?: 'vars: none'}", "{str:fmt('%c', properties.n)}", "{properties.path.replace('\\\\u', '')}", "{x ?: '{'}",
+            "${properties.price}{properties.currency}", "${str:concat('{va','rs:a}')}", "${json:serialize(context).charAt(0)}vars:note}"})
+    void literals(String text) {
+        NamedValueReferences found = NamedValueReferences.in(text);
+        assertNull(found.unnamedIn(), text);
+        assertEquals(Set.of(), found.names(), text);
     }
 
     @Test

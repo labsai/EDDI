@@ -92,11 +92,6 @@ final class NamedValueReferences {
      */
     private static final Pattern REFERENCE = Pattern
             .compile("\\$(?:\\{\\|)?\\{(?:vars|vault|eddivault|connection|context|caller):[^{}]*+}(?:\\|})?");
-    /**
-     * What a reference can be made of in a string of an expression, where functions
-     * can change and join it.
-     */
-    private static final Pattern PIECE_OF_A_REFERENCE = Pattern.compile("vars:|\\{(?![}\"\\s])|\\\\u|%[^a-zA-Z%]*[cC]");
 
     /** One expression that is a named value and nothing else, or its default. */
     private static final Pattern WHOLE = Pattern.compile("(?<!\\\\)\\{(?:this\\.)?(vars|snippets)(?:\\.([\\w\\-]+)|\\[['\"]([^'\"\\]]+)['\"]])"
@@ -337,6 +332,9 @@ final class NamedValueReferences {
 
     /**
      * What is resolved after the render is looked for in what a render puts out.
+     * What functions can make of a text is not told here: whoever resolves
+     * references then resolves only named ones ({@code ApiCallExecutor}, and
+     * {@code ConfigReferenceGuard} for model parameters).
      */
     private void addOutput(Template template, String text) {
         StringBuilder output = new StringBuilder();
@@ -380,10 +378,6 @@ final class NamedValueReferences {
 
     private void add(Expression expression, String text) {
         if (expression.isLiteral()) {
-            if (expression.getLiteral() instanceof String string
-                    && PIECE_OF_A_REFERENCE.matcher(REFERENCE.matcher(string).replaceAll(" ")).find()) {
-                refuse("'" + string + "'");
-            }
             return;
         }
         List<Expression.Part> parts = expression.getParts();
