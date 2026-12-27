@@ -88,7 +88,6 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -2468,8 +2467,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * @throws VaultHostAllowlist.HostNotAllowedException
      *             if those hosts could not be read (a refusal gives null)
      * @throws RuntimeException
-     *             if the vault could not be read; a secret that does not exist, a
-     *             reserved one and a deployment without a vault give null
+     *             if the vault could not read a secret the token names; one that
+     *             does not exist, a reserved one, one whose value is a reference
+     *             itself and a deployment without a vault give null
      */
     private String resolvedSlackBotToken(ChannelIntegrationConfiguration config) {
         String configured = blankToNull(config.getPlatformConfig().get("botToken"));
@@ -2487,17 +2487,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // A channel integration is not an agent and the agent grant has never
         // governed its credentials; the value is only handed to Slack's auth.test.
         String resolved = secretResolver == null ? configured : secretResolver.resolveValue(configured, CHANNEL_SECRET_ACCESS);
-        Set<SecretReference> unresolved = vaultReferences(resolved);
-        if (secretResolver != null && !unresolved.isEmpty()) {
-            Set<SecretResolver.UnresolvedReason> reasons = unresolved.stream().map(secretResolver::diagnoseUnresolved)
-                    .collect(Collectors.toSet());
-            if (reasons.equals(Set.of(SecretResolver.UnresolvedReason.PROVIDER_FAILED))) {
-                throw new IllegalStateException("the secret exists or may exist, but could not be read");
-            }
+        if (secretResolver != null && !vaultReferences(resolved).isEmpty()) {
+            // Either a reference was left in place, or a value that was read holds one
+            // itself. Each configured reference is read again on its own, by the call
+            // that throws when the vault could not read it.
+            resolved = SecretReference.scanner().replaceAll(configured,
+                    match -> secretResolver.resolveWithBinding(match.text(), CHANNEL_SECRET_ACCESS).value());
         }
-        // A reference that never resolves (no vault here, or no such secret) is no
-        // token, whatever else the value names.
-        return resolved == null || resolved.isBlank() || !unresolved.isEmpty() ? null : resolved;
+        // What still holds a reference (no vault here, no such secret, or a value that
+        // is one) is no token.
+        return resolved == null || resolved.isBlank() || !vaultReferences(resolved).isEmpty() ? null : resolved;
     }
 
     /**
