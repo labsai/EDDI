@@ -183,8 +183,7 @@ class AgentTestRunRecoveryTest {
     @DisplayName("an orphaned RUNNING run is ABORTED with a reason, and its conversations are deleted")
     void orphanIsAbortedAndCleanedUp() throws Exception {
         when(runStore.listByStatus(AgentTestRun.Status.RUNNING, AgentTestRunRecovery.MAX_RUNS_PER_SWEEP)).thenReturn(List.of(running(false)));
-        when(memoryStore.getConversationIdsByUserId(AgentTestConversations.userIdFor(RUN_ID, 0, 1))).thenReturn(List.of("c1"));
-        when(memoryStore.getConversationIdsByUserId(AgentTestConversations.userIdFor(RUN_ID, 0, 2))).thenReturn(List.of("c2"));
+        when(memoryStore.getConversationIdsByUserIdPrefix("agent-test:" + RUN_ID + ":")).thenReturn(List.of("c1", "c2"));
 
         assertEquals(1, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1), "a legacy run without a heartbeat counts as stopped");
 
@@ -201,7 +200,7 @@ class AgentTestRunRecoveryTest {
     private AgentTestRun closedByErasure() throws Exception {
         AgentTestRun closed = owned(false, "node-b/boot0001", 42L).withoutPerson("alice", "pseudonym").aborted("closed", 2_000L);
         when(runStore.listAwaitingCleanup(AgentTestRunRecovery.MAX_RUNS_PER_SWEEP)).thenReturn(List.of(closed));
-        when(memoryStore.getConversationIdsByUserId(AgentTestConversations.userIdFor(RUN_ID, 0, 1))).thenReturn(List.of("c1"));
+        when(memoryStore.getConversationIdsByUserIdPrefix("agent-test:" + RUN_ID + ":")).thenReturn(List.of("c1"));
         return closed;
     }
 
@@ -256,7 +255,7 @@ class AgentTestRunRecoveryTest {
     }
 
     @Test
-    @DisplayName("a closed run whose suite cannot be read stays listed, one whose suite is gone does not")
+    @DisplayName("the conversations of a closed run are deleted although its suite is gone; while the suite cannot be read, the run stays listed")
     void closedRunWithoutItsSuite() throws Exception {
         closedByErasure();
         when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceStoreException("down"));
@@ -265,7 +264,21 @@ class AgentTestRunRecoveryTest {
 
         reset(suiteStore);
         when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
-        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()), "its last turn may have been a long one");
+        verifyNoInteractions(purgeService);
+        assertEquals(1, recovery.finishCleanups(NOW + ms(AgentTestRunRecovery.cleanupDelayMs(null) + 1)));
+        verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+    }
+
+    @Test
+    @DisplayName("a closed run stays listed while its conversations cannot be looked up")
+    void closedRunWhoseConversationsCannotBeListed() throws Exception {
+        closedByErasure();
+        when(memoryStore.getConversationIdsByUserIdPrefix(anyString())).thenThrow(new IllegalStateException("db down"));
+
+        recovery.finishCleanups(NOW);
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+        verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
     }
 
     @Test
@@ -282,7 +295,7 @@ class AgentTestRunRecoveryTest {
     @DisplayName("a cleanup failure never stops the sweep")
     void cleanupFailureIsContained() throws Exception {
         when(runStore.listByStatus(AgentTestRun.Status.RUNNING, AgentTestRunRecovery.MAX_RUNS_PER_SWEEP)).thenReturn(List.of(running(false)));
-        when(memoryStore.getConversationIdsByUserId(anyString())).thenThrow(new IllegalStateException("db down"));
+        when(memoryStore.getConversationIdsByUserIdPrefix(anyString())).thenThrow(new IllegalStateException("db down"));
 
         assertEquals(1, sweepTwice(AgentTestRunRecovery.STALE_AFTER_MS + 1));
     }

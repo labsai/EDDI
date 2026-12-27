@@ -218,7 +218,7 @@ public class ConversationPurgeService {
             return; // the store answers null for a conversation that does not exist
         }
         String userId = snapshot.getUserId();
-        String expectedPrefix = AgentTestConversations.USER_ID_PREFIX + runId + ":";
+        String expectedPrefix = AgentTestConversations.userIdPrefixOf(runId);
         if (userId == null || !userId.startsWith(expectedPrefix)) {
             throw new PurgeRefusedException("Conversation " + sanitize(conversationId) + " is not a conversation of agent test run "
                     + sanitize(runId) + "; refusing to delete it.");

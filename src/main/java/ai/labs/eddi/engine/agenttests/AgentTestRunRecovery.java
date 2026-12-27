@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.agenttests;
 
+import ai.labs.eddi.configs.agenttests.AgentTestSuiteValidator;
 import ai.labs.eddi.configs.agenttests.IAgentTestSuiteStore;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -237,8 +238,7 @@ public class AgentTestRunRecovery {
                 continue;
             }
             try {
-                AgentTestSuite suite = suiteOf(run);
-                if (nowNanos - since <= TimeUnit.MILLISECONDS.toNanos(cleanupDelayMs(suite)) || !deleteConversations(run, suite)) {
+                if (nowNanos - since <= TimeUnit.MILLISECONDS.toNanos(cleanupDelayMs(suiteOf(run))) || !deleteConversationsOf(run)) {
                     continue;
                 }
                 runStore.updateIfWithoutHeartbeat(run.withoutPendingCleanup(), run);
@@ -259,14 +259,15 @@ public class AgentTestRunRecovery {
 
     /**
      * How long the owner of a closed run may still write a conversation: until it
-     * notices, and then until the last turn it gave up on has ended.
+     * notices, and then until the last turn it gave up on has ended. A suite that
+     * is gone may have allowed the longest turn there is.
      */
     static long cleanupDelayMs(AgentTestSuite suite) {
-        long lastTurnSeconds = suite == null
-                ? 0
-                : suite.effectiveDefaults().turnTimeoutSeconds() + AgentTestRunner.ABANDONED_TURN_GRACE_SECONDS
-                        + AgentTestRunner.STORED_STEP_WAIT_SECONDS;
-        return STALE_AFTER_MS + TimeUnit.SECONDS.toMillis(lastTurnSeconds);
+        long turnTimeoutSeconds = suite == null
+                ? AgentTestSuiteValidator.MAX_TURN_TIMEOUT_SECONDS
+                : suite.effectiveDefaults().turnTimeoutSeconds();
+        return STALE_AFTER_MS + TimeUnit.SECONDS.toMillis(turnTimeoutSeconds + AgentTestRunner.ABANDONED_TURN_GRACE_SECONDS
+                + AgentTestRunner.STORED_STEP_WAIT_SECONDS);
     }
 
     /** The suite version the run used, or null when it is gone. */
@@ -274,46 +275,31 @@ public class AgentTestRunRecovery {
         try {
             return suiteStore.read(run.suiteId(), run.suiteVersion());
         } catch (IResourceStore.ResourceNotFoundException e) {
-            LOGGER.warnf("Suite %s of closed run %s is gone; its test conversations are left to retention", sanitize(run.suiteId()),
-                    sanitize(run.id()));
             return null;
         }
     }
 
-    private void deleteConversationsOf(AgentTestRun run) {
-        try {
-            deleteConversations(run, suiteOf(run));
-        } catch (Exception e) {
-            LOGGER.warnf("Could not read suite %s of aborted run %s; its test conversations are deleted later: %s", sanitize(run.suiteId()),
-                    sanitize(run.id()), e.getMessage());
-        }
-    }
-
     /**
-     * The run's conversations are found by their deterministic user ids, so the
-     * suite version the run used tells which ones can exist.
+     * The run's conversations are found by what their user ids start with, so
+     * nothing else has to be left of the run: its suite may be gone.
      *
      * @return whether none is left
      */
-    private boolean deleteConversations(AgentTestRun run, AgentTestSuite suite) {
-        if (suite == null || suite.cases() == null) {
-            return true;
+    private boolean deleteConversationsOf(AgentTestRun run) {
+        List<String> conversationIds;
+        try {
+            conversationIds = conversationMemoryStore.getConversationIdsByUserIdPrefix(AgentTestConversations.userIdPrefixOf(run.id()));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not find the test conversations of run %s; they are deleted later: %s", sanitize(run.id()), e.getMessage());
+            return false;
         }
         boolean allDeleted = true;
-        int defaultRepetitions = suite.effectiveDefaults().repetitions();
-        for (int c = 0; c < suite.cases().size(); c++) {
-            var testCase = suite.cases().get(c);
-            int repetitions = testCase.repetitions() != null ? testCase.repetitions() : defaultRepetitions;
-            for (int r = 1; r <= repetitions; r++) {
-                String userId = AgentTestConversations.userIdFor(run.id(), c, r);
-                try {
-                    for (String conversationId : conversationMemoryStore.getConversationIdsByUserId(userId)) {
-                        purgeService.purgeAgentTestConversation(conversationId, run.id());
-                    }
-                } catch (Exception e) {
-                    allDeleted = false;
-                    LOGGER.warnf("Could not delete the test conversations of %s: %s", sanitize(userId), e.getMessage());
-                }
+        for (String conversationId : conversationIds) {
+            try {
+                purgeService.purgeAgentTestConversation(conversationId, run.id());
+            } catch (Exception e) {
+                allDeleted = false;
+                LOGGER.warnf("Could not delete test conversation %s of run %s: %s", sanitize(conversationId), sanitize(run.id()), e.getMessage());
             }
         }
         return allDeleted;

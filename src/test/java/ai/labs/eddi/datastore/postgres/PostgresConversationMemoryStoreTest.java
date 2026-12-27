@@ -393,6 +393,18 @@ class PostgresConversationMemoryStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("getConversationIdsByUserIdPrefix — finds what starts with it, compared literally")
+        void getByUserIdPrefix() throws Exception {
+            String first = store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, "agent-test:r.1:0:1", ConversationState.ENDED));
+            String second = store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, "agent-test:r.1:12:3", ConversationState.READY));
+            for (String other : List.of("agent-test:r.10:0:1", "agent-test:rx1:0:1", "x-agent-test:r.1:0:1", "AGENT-TEST:r.1:0:1")) {
+                store.storeConversationMemorySnapshot(createSnapshot(null, "a", 1, other, ConversationState.ENDED));
+            }
+
+            assertEquals(Set.of(first, second), Set.copyOf(store.getConversationIdsByUserIdPrefix("agent-test:r.1:")));
+        }
+
+        @Test
         @DisplayName("deleteConversationsByUserId — removes all for user")
         void deleteByUserId() throws Exception {
             store.storeConversationMemorySnapshot(

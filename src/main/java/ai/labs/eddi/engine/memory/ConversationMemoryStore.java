@@ -76,6 +76,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import com.mongodb.client.FindIterable;
 import static ai.labs.eddi.engine.model.Context.ContextType.valueOf;
@@ -2123,8 +2124,17 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
     @Override
     public List<String> getConversationIdsByUserId(String userId) {
+        return conversationIdsWhere(new Document("userId", userId));
+    }
+
+    @Override
+    public List<String> getConversationIdsByUserIdPrefix(String prefix) {
+        return conversationIdsWhere(new Document("userId", Pattern.compile("^" + Pattern.quote(prefix))));
+    }
+
+    private List<String> conversationIdsWhere(Document filter) {
         List<String> ids = new ArrayList<>();
-        conversationCollectionDocument.find(scoped(new Document("userId", userId)))
+        conversationCollectionDocument.find(scoped(filter))
                 .projection(new Document(OBJECT_ID, 1))
                 .forEach(document -> ids.add(document.get(OBJECT_ID).toString()));
         return ids;
