@@ -245,30 +245,28 @@ public class KnowledgeBaseApprovals {
             return before;
         }
         ChainUnreadableException failed = unreadable.getIfPresent(agent);
-        if (failed != null && !isUnapprovable(failed)) {
-            throw failed;
-        }
-        boolean searches;
-        try {
-            searches = reading(userId, true, () -> chains.searchesPersonalKnowledgeBase(agent.agentId(), agent.version()));
-        } catch (ChainUnreadableException e) {
-            if (!isUnapprovable(e)) {
+        if (failed == null) {
+            try {
+                boolean searches = reading(userId, true, () -> chains.searchesPersonalKnowledgeBase(agent.agentId(), agent.version()));
+                searching.put(agent, searches);
+                return searches;
+            } catch (ChainUnreadableException e) {
                 if (isLasting(e)) {
                     unreadable.put(agent, e);
                 }
-                throw e;
+                failed = e;
             }
-            searches = false;
         }
-        searching.put(agent, searches);
-        return searches;
+        // An agent that is written in a way nobody can approve goes on as before. Any
+        // version counts: an approval of one holds for others with the same content.
+        if (!isByItsForm(failed) || store.hasApproval(agent.agentId())) {
+            throw failed;
+        }
+        return false;
     }
 
-    /**
-     * Whether the way it is written keeps this version from ever being read, and so
-     * from being approved: no personal knowledge base has answered it.
-     */
-    private static boolean isUnapprovable(ChainUnreadableException e) {
+    /** Whether it is how the agent is written that cannot be read. */
+    private static boolean isByItsForm(ChainUnreadableException e) {
         return e.getCause() == null || e.getCause() instanceof IllegalArgumentException;
     }
 
@@ -337,7 +335,7 @@ public class KnowledgeBaseApprovals {
 
     /** Whether the same read gives the same answer until somebody repairs it. */
     private static boolean isLasting(ChainUnreadableException e) {
-        return e.getCause() == null || e.getCause() instanceof IllegalArgumentException || isMissing(e);
+        return isByItsForm(e) || isMissing(e);
     }
 
     private AgentChain chainOf(String agentId, int version) {

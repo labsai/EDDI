@@ -28,6 +28,12 @@ public interface IKnowledgeBaseApprovalStore {
      */
     boolean isApproved(String ragId, String ownerUserId, String agentId, String digest);
 
+    /**
+     * Whether an approval of any version of {@code agentId} is stored, whoever gave
+     * it and for whichever knowledge base.
+     */
+    boolean hasApproval(String agentId);
+
     /** An owner's approvals for one knowledge base, newest first. */
     List<KnowledgeBaseApproval> findByKnowledgeBase(String ragId, String ownerUserId, int limit);
 

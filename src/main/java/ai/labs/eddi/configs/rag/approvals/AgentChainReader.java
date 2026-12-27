@@ -732,7 +732,7 @@ public class AgentChainReader {
                     ? workflowStore.get().getCurrentResourceId(reference.id())
                     : resourceClientLibrary.get().getCurrentResourceId(uriOf(reference, 0));
             if (current == null || current.getVersion() == null) {
-                throw unreadable(part, null);
+                throw unreadable(part, new IResourceStore.ResourceNotFoundException("it has no current version"));
             }
             return current.getVersion();
         } catch (ChainUnreadableException e) {

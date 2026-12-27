@@ -73,6 +73,7 @@ public class PostgresKnowledgeBaseApprovalStore implements IKnowledgeBaseApprova
         PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresKnowledgeBaseApprovalStore", statement -> {
             statement.execute(CREATE_TABLE);
             statement.execute("CREATE INDEX IF NOT EXISTS idx_kb_approvals_owner ON knowledge_base_approvals (owner_user_id)");
+            statement.execute("CREATE INDEX IF NOT EXISTS idx_kb_approvals_agent ON knowledge_base_approvals (agent_id)");
         });
         schemaInitialized = true;
     }
@@ -135,12 +136,20 @@ public class PostgresKnowledgeBaseApprovalStore implements IKnowledgeBaseApprova
         if (digest == null) {
             return false;
         }
-        return with("SELECT 1 FROM knowledge_base_approvals", OF_AGENT + " AND digest = ?", " LIMIT 1",
-                List.of(ragId, ownerUserId, agentId, digest), statement -> {
-                    try (ResultSet rows = statement.executeQuery()) {
-                        return rows.next();
-                    }
-                });
+        return exists(OF_AGENT + " AND digest = ?", List.of(ragId, ownerUserId, agentId, digest));
+    }
+
+    @Override
+    public boolean hasApproval(String agentId) {
+        return exists("agent_id = ?", List.of(agentId));
+    }
+
+    private boolean exists(String where, List<Object> params) {
+        return with("SELECT 1 FROM knowledge_base_approvals", where, " LIMIT 1", params, statement -> {
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        });
     }
 
     @Override
