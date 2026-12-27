@@ -848,7 +848,7 @@ class RestConversationStoreTest {
         void deleteIsGuarded() {
             // Delete uses the strict owner guard (finding 10).
             doThrow(new ForbiddenException("Access denied: you do not own this conversation"))
-                    .when(conversationAccessGuard).requireConversationOwnerStrict(eq("conv-of-user-a"), any());
+                    .when(conversationAccessGuard).requireConversationOwnerForPermanentDelete("conv-of-user-a");
 
             assertThrows(ForbiddenException.class,
                     () -> restConversationStore.deleteConversationLog("conv-of-user-a", true));
@@ -876,6 +876,7 @@ class RestConversationStoreTest {
             verify(conversationAccessGuard, times(1)).requireConversationOwner("conv-1");
             verify(conversationAccessGuard, times(1)).requireConversationRead("conv-1");
             verify(conversationAccessGuard, times(1)).requireConversationOwnerStrict(eq("conv-1"), any());
+            verify(conversationAccessGuard, never()).requireConversationOwnerForPermanentDelete(anyString());
         }
 
         @Test

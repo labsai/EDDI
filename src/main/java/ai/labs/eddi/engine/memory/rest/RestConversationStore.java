@@ -1150,16 +1150,16 @@ public class RestConversationStore implements IRestConversationStore {
         // A pre-v5.1.6 descriptor without a userId resolves its owner from the
         // snapshot (the same fallback the listing uses), so
         // the recorded owner can still delete their own legacy conversation.
-        conversationAccessGuard.requireConversationOwnerStrict(conversationId, id -> {
-            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(id);
-            return snapshot != null ? snapshot.getUserId() : null;
-        });
-
         if (deletePermanently) {
-            // The caller was checked above; the delete itself lives outside the REST
-            // layer, so this resource exposes no unchecked purge.
+            // The delete itself lives outside the REST layer, so this resource exposes
+            // no unchecked purge.
+            conversationAccessGuard.requireConversationOwnerForPermanentDelete(conversationId);
             purgeService().purge(conversationId);
         } else {
+            conversationAccessGuard.requireConversationOwnerStrict(conversationId, id -> {
+                var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(id);
+                return snapshot != null ? snapshot.getUserId() : null;
+            });
             softDelete(conversationId);
         }
     }

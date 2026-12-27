@@ -36,6 +36,9 @@
   was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
   it ended is remembered until its temporary conversations are deleted, also when its server stops first or its suite is deleted
   meanwhile (new field `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
+- **A permanent delete of a conversation that stops half-way can be finished.** The memory is now deleted last, so the
+  retention sweep, an erasure and the clean-up of test runs still find the conversation, and its owner can repeat the
+  delete. How to find descriptors left by earlier releases is in [GDPR](../gdpr-compliance.md), under "A deletion is all or nothing".
 - **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
   as `ABORTED` a few minutes later, also when its server did not restart.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type

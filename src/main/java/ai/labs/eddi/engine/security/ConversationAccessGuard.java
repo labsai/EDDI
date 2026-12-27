@@ -391,6 +391,38 @@ public class ConversationAccessGuard {
         return requireOwner(conversationId, true, legacyOwnerLookup, false);
     }
 
+    /**
+     * As {@link #requireConversationOwnerStrict(String)}, for the permanent delete
+     * only: a delete that stopped after the descriptor leaves the snapshot, and the
+     * user the snapshot names may repeat it. Everyone else, and a snapshot without
+     * a user id, gets the {@link NotFoundException} of a conversation that does not
+     * exist.
+     *
+     * @throws ForbiddenException
+     *             also when the snapshot could not be read
+     */
+    public String requireConversationOwnerForPermanentDelete(String conversationId) {
+        try {
+            return requireConversationOwnerStrict(conversationId);
+        } catch (NotFoundException noDescriptor) {
+            LegacyOwnerLookup snapshot = memoryOwnerLookup();
+            if (snapshot == null) {
+                throw noDescriptor;
+            }
+            String owner;
+            try {
+                owner = snapshot.ownerOf(conversationId);
+            } catch (Exception e) {
+                LOGGER.warnf("Could not load the owner of conversation %s from its memory: %s", sanitize(conversationId), sanitize(e.getMessage()));
+                throw new ForbiddenException("Access denied: unable to verify conversation ownership");
+            }
+            if (!ownershipValidator.isOwner(identity, owner)) {
+                throw noDescriptor;
+            }
+            return owner;
+        }
+    }
+
     private static String lookUpLegacyOwner(String conversationId, LegacyOwnerLookup legacyOwnerLookup) {
         try {
             return legacyOwnerLookup.ownerOf(conversationId);

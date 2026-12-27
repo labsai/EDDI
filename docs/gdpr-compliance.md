@@ -1317,6 +1317,19 @@ skip checkpoints and tool-journal entries entirely, and both paths used to delet
 the memory after a failed attachment or checkpoint delete, which left those copies
 with nothing pointing at them.)
 
+The descriptor is deleted before the memory. When a delete stops between the two,
+the retention sweep and a user erasure still find the conversation by its memory, and
+the user the memory names, or an administrator, can repeat the permanent delete.
+Earlier releases deleted the memory first, so a delete that stopped there left the
+descriptor, with its title and user id. No listing shows such a descriptor; the metric
+`eddi.conversations.listing.orphaned_descriptors` counts those a listing skipped. An
+administrator finds the ids in the database: MongoDB
+`db.descriptors.aggregate([{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$lookup: {from: "conversationmemories", localField: "_id", foreignField: "_id", as: "memory"}}, {$match: {memory: []}}, {$project: {resource: 1}}])`,
+PostgreSQL
+`SELECT d.id FROM resources d WHERE d.collection_name = 'descriptors' AND d.data->>'resource' LIKE 'eddi://ai.labs.conversation/%' AND NOT EXISTS (SELECT 1 FROM conversation_memories m WHERE m.id = d.id)`.
+`DELETE /conversationstore/conversations/{conversationId}?deletePermanently=true`
+removes each.
+
 **A turn still running is stopped.** A conversation that has not ended yet is
 ended through the conversation service before anything is deleted, which signals
 its running turn (on this node or on the one holding its lease) to stop before its
