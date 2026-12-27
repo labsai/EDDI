@@ -1245,7 +1245,8 @@ operator removes them from the vector store by hand.
   minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
   state for that destination embeds again. What no lease can do is recall a delete already sent: a
   node frozen, or cut off from the state store, for a whole lease while its delete still runs can
-  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  still race a run admitted after the claim was reaped. (The owed removal of a *whole* personal
+  knowledge base has nothing newer to meet: one that was deleted or erased is never written to again.) The same limit applies to the files: the
   claim is checked before each uploaded file is deleted; on MongoDB there is a short window between
   that check and the delete itself (PostgreSQL does both in one transaction), so a claim that expires
   inside it can still lose one file's delete race, and an in-flight vector delete is not recalled.

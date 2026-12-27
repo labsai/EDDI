@@ -58,6 +58,7 @@ import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.IConversationSetup;
+import ai.labs.eddi.engine.runtime.IDescribedTask;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -686,6 +687,42 @@ class ConversationServiceContinuationTest {
             assertEquals(List.of("Bearer own-token", "Bearer own-token"), personal.subList(3, 5));
             assertEquals(Boolean.FALSE, callerWithheld.getLast());
             assertNull(stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+        }
+
+        @Test
+        @DisplayName("is not used in a continuation that waited while a withheld turn asked for the same number, and its dead letter says so")
+        void decidedAgainOverTheNewerConversation() throws Exception {
+            sayFromInside(new ExecutingChain(CALLING_AGENT, 3, CALLING_WORKFLOW, 2));
+            runQueuedTurns(1);
+            var askedWithheld = persistedSnapshot();
+            askedWithheld.setRevision(2L);
+            var before = snapshot(1);
+            before.setResolutionProvenance(ResolutionPrincipal.Provenance.VERIFIED);
+            doReturn(before).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            say(new InputData("my own question", new HashMap<>()));
+            runQueuedTurns(1);
+            var askedByThePerson = persistedSnapshot();
+            askedByThePerson.setRevision(1L);
+            assertEquals(List.of("NOT_PERMITTED", "Bearer own-token"), personal);
+
+            doReturn(askedByThePerson).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            clearInvocations(conversationCoordinator);
+            say(continuationInput(1));
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> queued = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), queued.capture());
+            var described = (IDescribedTask) queued.getValue();
+            assertNull(described.describe().get("credentialsWithheld"), "as admitted");
+
+            doReturn(askedWithheld).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            doReturn(2L).when(conversationMemoryStore).getRevision(CONVERSATION_ID);
+            queued.getValue().call();
+
+            assertEquals("NOT_PERMITTED", personal.getLast());
+            assertEquals(3, personal.size());
+            assertEquals(true, stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+            assertEquals(true, described.describe().get("credentialsWithheld"));
         }
 
         /** The person's next request, over what the last turn stored. */

@@ -519,7 +519,7 @@ class KnowledgeBaseOwnerGuardTest {
             return null;
         }).when(ragStore).delete(KB, 1);
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
-        doThrow(new IllegalStateException("down")).doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any());
+        doThrow(new IllegalStateException("down")).doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any(), any());
 
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         assertTrue(deleted.get());
@@ -563,11 +563,11 @@ class KnowledgeBaseOwnerGuardTest {
     void permanentDeleteRemovesContentFirst() throws Exception {
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
-        doThrow(new IllegalStateException("down")).when(sources).eraseContent(any(), any());
+        doThrow(new IllegalStateException("down")).when(sources).eraseContent(any(), any(), any());
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         verify(ragStore, never()).deleteAllPermanently(any());
 
-        doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any());
+        doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any(), any());
         rest.deleteRag(KB, 1, true, true);
         verify(ragStore).deleteAllPermanently(KB);
     }
@@ -591,7 +591,7 @@ class KnowledgeBaseOwnerGuardTest {
                     });
             assertThrows(WebApplicationException.class, () -> rest.deleteRag(KB, 1, true, false));
         }
-        verify(sources, never()).eraseContent(any(), any());
+        verify(sources, never()).eraseContent(any(), any(), any());
         verify(ragStore, never()).delete(anyString(), anyInt());
     }
 

@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -190,18 +191,24 @@ class PersonalIngestionInFlightTest {
         verify(owed, times(1)).oweIngestionRemoval(eq(KB), argThat(ran -> "alice".equals(ran.getOwner())), any(), anyString());
 
         // The configuration cannot be read at all.
+        var current = ragStore.getCurrentResourceId(KB);
         doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB);
         assertTrue(ingest().startsWith("failed"));
         verify(owed, times(2)).oweIngestionRemoval(eq(KB), any(), any(), anyString());
 
-        // Refused by the check that runs right after the write.
+        // Refused by the check that runs right after the write, and by nothing else:
+        // the knowledge base is there and still the owner's.
+        doReturn(current).when(ragStore).getCurrentResourceId(KB);
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
         service.vectorSpaceGuard = mock(VectorSpaceGuard.class);
         doNothing().doThrow(new IllegalStateException("removal owed")).when(service.vectorSpaceGuard).requireCompatibleForWrite(any(), any(), any());
         assertTrue(ingest().startsWith("failed"));
+        verify(service.vectorSpaceGuard, times(2)).requireCompatibleForWrite(any(), any(), any());
         verify(owed, times(3)).oweIngestionRemoval(eq(KB), any(), any(), anyString());
         service.vectorSpaceGuard = null;
 
-        // The write failed part way.
+        // The write failed part way, for a knowledge base erased meanwhile.
+        when(ragStore.read(KB, 1)).thenReturn(new RagConfiguration());
         doThrow(new IllegalStateException("connection lost")).when(vectors).addAll(anyList(), anyList());
         assertTrue(ingest().startsWith("failed"));
         verify(owed, times(4)).oweIngestionRemoval(eq(KB), any(), any(), anyString());

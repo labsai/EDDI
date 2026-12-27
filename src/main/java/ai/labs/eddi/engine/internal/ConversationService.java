@@ -2047,9 +2047,17 @@ public class ConversationService implements IConversationService, UserErasurePar
             rerun.call();
             return;
         }
+        callWithheld(rerun);
+    }
+
+    /**
+     * Runs {@code turn} here with the bound caller's credentials withheld, whatever
+     * the turn was dispatched with.
+     */
+    private void callWithheld(Callable<Void> turn) throws Exception {
         CallerIdentity caller = callerIdentityContext.current();
         callerIdentityContext.withIdentity(caller == null ? null : caller.withoutCredentials(),
-                () -> CallerIdentityContext.withCredentialsWithheldIf(true, rerun::call)).call();
+                () -> CallerIdentityContext.withCredentialsWithheldIf(true, turn::call)).call();
     }
 
     /**
@@ -4414,12 +4422,35 @@ public class ConversationService implements IConversationService, UserErasurePar
             throws Exception {
         // A continuation carries on the turn that asked for it, withheld if that one
         // was.
-        boolean continuesWithheld = inputData != null && inputData.getContinuationNumber() != null
-                && ConversationContinuations.decidedWithheld(conversationMemory, inputData.getContinuationNumber());
-        return CallerIdentityContext.withCredentialsWithheldIf(continuesWithheld,
-                () -> conversationStepRunner.processConversationStep(environment, conversationMemory, conversationId,
-                        loggingContext, turnBuilder, rebuildWhenSuperseded, skipNotifier, processingTurn,
-                        describeTurn(environment, conversationMemory, conversationId, inputData, rerun, agent)));
+        Integer continuation = inputData == null ? null : inputData.getContinuationNumber();
+        boolean continuesWithheld = continuation != null && ConversationContinuations.decidedWithheld(conversationMemory, continuation);
+        return CallerIdentityContext.withCredentialsWithheldIf(continuesWithheld, () -> {
+            Map<String, Object> descriptor = describeTurn(environment, conversationMemory, conversationId, inputData, rerun, agent);
+            return conversationStepRunner.processConversationStep(environment, conversationMemory, conversationId, loggingContext,
+                    continuation == null ? turnBuilder : continuationBuilder(turnBuilder, continuation, descriptor),
+                    rebuildWhenSuperseded, skipNotifier, processingTurn, descriptor);
+        });
+    }
+
+    /**
+     * Decides again, over the memory each build is given, whether a continuation
+     * runs withheld: one that waited in the queue is rebuilt over a newer
+     * conversation, whose step for this number may have run differently. A turn
+     * already withheld when it was admitted stays so.
+     */
+    private ConversationStepRunner.TurnBuilder continuationBuilder(ConversationStepRunner.TurnBuilder turnBuilder, int continuation,
+                                                                   Map<String, Object> descriptor) {
+        return memory -> {
+            Callable<Void> turn = turnBuilder.build(memory);
+            if (!ConversationContinuations.decidedWithheld(memory, continuation)) {
+                return turn;
+            }
+            descriptor.put("credentialsWithheld", true);
+            return () -> {
+                callWithheld(turn);
+                return null;
+            };
+        };
     }
 
     /**

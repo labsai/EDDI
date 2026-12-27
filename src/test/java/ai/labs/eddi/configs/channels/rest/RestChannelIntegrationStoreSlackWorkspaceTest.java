@@ -201,19 +201,21 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     }
 
     @Test
-    @DisplayName("an edit that leaves the token and the missing workspace as stored is saved; one that changes the token is asked for the id")
+    @DisplayName("an edit that leaves the token and the missing workspace as stored is saved; one that changes the token or the signing secret is asked for the id")
     void ordinaryEditIsNotAskedForTheTeamId() throws Exception {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
         when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", null, "${vault:sales-bot}"));
         var verifier = slackSays(Map.of());
 
-        var renamed = slack("sales two", "CSALES01", null, "${vault:sales-bot}");
-        renamed.getPlatformConfig().put("signingSecret", "${vault:sales-signing}");
+        var renamed = signedWith(slack("sales two", "CSALES01", null, "${vault:sales-bot}"), "${vault:sales-signing}");
         assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, renamed));
         verify(channelStore).update(eq(MALLORY_ID), eq(1), any());
 
         assertThrows(BadRequestException.class,
                 () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:another-bot}")));
+        var signedByAnother = signedWith(slack("sales", "CSALES01", null, "${vault:sales-bot}"), "${vault:another-signing}");
+        assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED,
+                assertThrows(BadRequestException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, signedByAnother)).getMessage());
         // The rule for another integration's references holds for every edit.
         assertThrows(BadRequestException.class,
                 () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:slack-bot-token}")));
@@ -288,6 +290,63 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
 
         verify(channelStore, never()).create(any());
         verify(secrets, never()).resolveValue(any(), any());
+    }
+
+    @Test
+    @DisplayName("another integration's token that cannot be read now is no answer (503, nothing stored); one that never resolves blocks nobody")
+    void unreadableTokenRefusesForNow() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "${vault:slack-bot-token}"));
+        var secrets = secretsBehindTheHostCheck(null);
+        slackSays(Map.of());
+        when(secrets.resolveValue(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+        when(secrets.diagnoseUnresolved(any())).thenReturn(SecretResolver.UnresolvedReason.PROVIDER_FAILED);
+        var mine = slack("mallory", "CMALLORY01", "TMALLORY01", "${vault:mallory-bot}");
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(mine));
+
+        when(secrets.resolveValue(any(), any())).thenThrow(new IllegalStateException("vault down"));
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(mine));
+        verify(channelStore, never()).create(any());
+
+        doAnswer(inv -> inv.getArgument(0)).when(secrets).resolveValue(any(), any());
+        for (var never : List.of(SecretResolver.UnresolvedReason.NOT_FOUND, SecretResolver.UnresolvedReason.VAULT_NOT_CONFIGURED,
+                SecretResolver.UnresolvedReason.RESERVED)) {
+            when(secrets.diagnoseUnresolved(any())).thenReturn(never);
+            assertEquals(201, sut.createChannel(mine).getStatus(), never.name());
+        }
+    }
+
+    @Test
+    @DisplayName("an unreadable token does not stop a save that has nothing to compare: the administrator gets the warning")
+    void unreadableTokenOnlyWarnsAfterASave() throws Exception {
+        when(accessGuard.isAdmin()).thenReturn(true);
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        var secrets = secretsBehindTheHostCheck(null);
+        slackSays(Map.of());
+        when(secrets.resolveValue(any(), any())).thenThrow(new IllegalStateException("vault down"));
+
+        var response = sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:fresh-bot}"));
+
+        assertEquals(201, response.getStatus());
+        assertEquals(RestChannelIntegrationStore.WARNING_SLACK_WORKSPACE_UNCONFIRMED,
+                response.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
+    }
+
+    @Test
+    @DisplayName("another spelling of the stored references is no change; other text around them is")
+    void spellingOfAReferenceIsNoChange() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", null, "${vault:sales-bot}"));
+        slackSays(Map.of());
+
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null,
+                signedWith(slack("sales", "CSALES01", null, "${vault:default/sales-bot}"), "${eddivault:sales-signing}")));
+        verify(channelStore).update(eq(MALLORY_ID), eq(1), any());
+
+        for (String changed : List.of("x${vault:sales-bot}", "${vault:other/sales-bot}")) {
+            assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED, assertThrows(BadRequestException.class,
+                    () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, changed))).getMessage(), changed);
+        }
     }
 
     @Test

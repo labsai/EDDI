@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -63,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -607,6 +609,25 @@ class KnowledgeBaseErasureGrantTest {
         verify(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
         assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
         assertEquals(List.of(), service.knowledgeBasesOwedByHand());
+    }
+
+    @Test
+    @DisplayName("the caller is judged by the very store parameters the removal would use, and nothing opens when those are not theirs")
+    void owedByHandIsJudgedByTheBindingUsed() {
+        tokens();
+        doReturn(Map.of("host", "db.example", "password", "${vault:own}")).when(stores).credentialBinding(any());
+        service.oweRemovalByHand(KB, personal());
+        doReturn(Map.of("host", "db.example", "password", "${vault:t.finance/key}")).when(stores).credentialBinding(any());
+        // As a guard that judged the parameters before the variable was changed.
+        Predicate<RagConfiguration> notFinance = target -> !target.getStoreParameters().containsValue("${vault:t.finance/key}");
+
+        assertEquals(1, service.settleOwedByHand(KB, notFinance).size());
+        verify(stores, never()).removeKnowledgeBaseVectors(anyString(), any(), any());
+
+        doReturn(Map.of("host", "db.example", "password", "${vault:own}"), Map.of("host", "db.example", "password", "${vault:t.finance/key}"))
+                .when(stores).credentialBinding(any());
+        assertEquals(List.of(), service.settleOwedByHand(KB, notFinance));
+        verify(stores).removeKnowledgeBaseVectors(anyString(), any(), eq(Map.of("host", "db.example", "password", "${vault:own}")));
     }
 
     @Test

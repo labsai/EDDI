@@ -68,7 +68,14 @@ the cascade actually finished:
 > | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
 >
 > The erasure need not be repeated for the removal to happen; repeat it to see
-> whether anything is left, and report it as fulfilled when `outstanding` is empty.
+> whether anything is left. Report it as fulfilled only when all of this holds:
+>
+> - `complete` is `true` (then `outstanding` is empty too);
+> - somebody has gone through `reviewItems`, retained team documents included, and
+>   removed what holds the person's data;
+> - the person's ingestions that were running when the erasure was made have ended
+>   (see "What no answer can show" below).
+>
 > Every removal owed for a personal knowledge base is recorded with a keyed token of
 > its owner, never their id, whoever records it and when: also one that a source's
 > run, or the ingestion of a single document (`POST /ragstore/rags/{id}/ingest`),

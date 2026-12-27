@@ -2193,8 +2193,9 @@ public class EmbeddingStoreFactory {
      * driver gets exactly the addresses that were judged. A refused one is reported
      * to the driver as unknown, and nothing connects to it.
      * <p>
-     * Not covered: a connection through {@code proxyHost}, where the proxy resolves
-     * the names (the proxy itself is checked as a destination).
+     * Not covered: a connection through {@code proxyHost}, where the driver hands
+     * the proxy the names unresolved, so the proxy has to enforce the policy itself
+     * (the proxy is checked as a destination, the written hosts by their name).
      *
      * @param ports
      *            the ports the client dials on that host. The driver asks for a

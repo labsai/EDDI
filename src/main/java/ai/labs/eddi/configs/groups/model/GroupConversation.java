@@ -339,8 +339,9 @@ public class GroupConversation {
      * Whether the discussion was started, or continued, from work that runs with
      * the person's credentials withheld ({@code CallerTokenChainPolicy}): its
      * member turns then do too, also after a resume by somebody else. Without a
-     * schema version of its own: a node that does not know it drops it, and the
-     * discussion is then judged by its group alone, as before.
+     * schema version of its own: a node of the version before it drops it with the
+     * first write, for good, and the discussion is then judged by its group alone,
+     * as before.
      */
     private boolean credentialsWithheld;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */

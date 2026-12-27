@@ -1826,7 +1826,16 @@ public class IngestionPipeline {
      *             trying again, unlike a store that cannot delete at all
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        return forgetSourceChecked(ragConfigId, knowledgeBase, source);
+        return forgetSourceChecked(ragConfigId, knowledgeBase, source, null);
+    }
+
+    /**
+     * {@link #forgetSource(String, RagConfiguration, IngestionSource)} at the store
+     * {@code pinned} names, for a caller that was authorised for exactly that
+     * binding; {@code null} expands the parameters now.
+     */
+    public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, PinnedDestination pinned) {
+        return forgetSourceChecked(ragConfigId, knowledgeBase, source, pinned);
     }
 
     /**
@@ -1939,12 +1948,13 @@ public class IngestionPipeline {
         }
     }
 
-    private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+    private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                        PinnedDestination authorised) {
         String sourceKey = stateKey(ragConfigId, source);
         // One expansion of the store parameters: the destination, the grant check and
         // the
         // deletion all use it, so a refusal can say exactly where the removal is owed.
-        PinnedDestination pinned = pinDestination(ragConfigId, knowledgeBase);
+        PinnedDestination pinned = authorised != null ? authorised : pinDestination(ragConfigId, knowledgeBase);
         // Forgotten as content before the chunks go, not only purged after: a purge
         // that
         // fails once the delete has succeeded must not leave hashes that vouch for
