@@ -194,13 +194,13 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
                             }
                         }
                         case "r", "fld" -> {
-                            if (DRAWING_NS.contains(xml.getNamespaceURI())) {
+                            if (isDrawing(xml)) {
                                 runDepth = depth;
                                 tinyRun = false;
                             }
                         }
                         case "rPr" -> {
-                            if (visibleOnly && runDepth > 0 && depth == runDepth + 1 && DRAWING_NS.contains(xml.getNamespaceURI())) {
+                            if (visibleOnly && runDepth > 0 && depth == runDepth + 1 && isDrawing(xml)) {
                                 tinyRun = isTiny(OpenXmlPackage.attribute(xml, "sz"));
                             }
                         }
@@ -237,6 +237,10 @@ public class PowerPointTextExtractor implements DocumentTextExtractor {
         }
         appendLine(text, paragraph.toString());
         return text.toString().strip();
+    }
+
+    private static boolean isDrawing(XMLStreamReader xml) {
+        return xml.getNamespaceURI() != null && DRAWING_NS.contains(xml.getNamespaceURI());
     }
 
     /**

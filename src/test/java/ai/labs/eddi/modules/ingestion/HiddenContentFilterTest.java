@@ -9,6 +9,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
@@ -560,7 +561,8 @@ class HiddenContentFilterTest {
         @ValueSource(strings = {"(nosuch:thing)", "not (display:block)", "(-webkit-touch-callout:none)", "(display:block) and (nosuch:thing)",
                 "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "",
                 "(display:block) and", "not (-webkit-touch-callout:none)", "(-webkit-overflow-scrolling:touch)", "(gap:)", "(gap:1px!)",
-                "(width:-webkit-fill-available)", "(mso-line-height-rule:exactly)", "(text-wrap:balance)", "not (gap:1px)"})
+                "(width:-webkit-fill-available)", "(mso-line-height-rule:exactly)", "(text-wrap:balance)", "not (gap:1px)",
+                "(display:-ms-grid)", "(display:-moz-box)", "not (display:-ms-flexbox)", "not (selector(p:first-child))", "(selector(:nosuch))"})
         @DisplayName("a block for programs that know something hides nothing unless the condition is known to hold")
         void conditionNotKnownToHold(String condition) {
             String out = mail("<style>@supports " + condition + "{p{display:none}}</style><p>KEPT</p>");
@@ -568,7 +570,8 @@ class HiddenContentFilterTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(Display : Block)", "not (display:bogus)", "((color:red))",
+        @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(selector(p:first-child))", "(display:-webkit-box)",
+                "(Display : Block)", "not (display:bogus)", "((color:red))",
                 "(--x:y)", "not (nosuch:thing)", "(gap:1px)", "(aspect-ratio:1 / 1)", "(object-fit:cover)", "(width:calc(100% - 10px))",
                 "(scroll-margin-top:1px)", "(background-image:url(a.png))",
                 "(display:block) and (color:red)", "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)",
@@ -1122,6 +1125,23 @@ class HiddenContentFilterTest {
             String out = styled(selector + "{display:none}",
                     "<section lang=en><p class=a data-n=1>FIRST</p><p class=b data-n=2>SECOND</p></section>");
             assertTrue(out.contains("FIRST") && out.contains("SECOND"), out);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"[data-kind=\"Promo\"],false", "[data-kind=Promo],false", "[data-kind=\"Promo\" i],true", "[data-kind=PROMO I],true",
+                "[data-kind=promo],true", "[data-kind=\"\\50romo\"],false", "[data-kind=\"\\70romo\"],true", "[data-kind^=PRO],false",
+                "[data-kind^=PRO i],true", "[title*=ELLO],false", "[class=x],false", "[id=y],false",
+                "[type=text],true", "[type=\"text\" s],false", "[type=\"Text\" s],true", "[align=CENTER],true", "[lang|=DE],true", "[dir=RTL],true",
+                "[title~=\"Hello you\"],false", "[title~=Hello],true", "[title=\"\u212Aelvin\" i],false"})
+        @DisplayName("an attribute's value counts as written, but for the i flag and the attributes HTML compares without case")
+        void caseOfAttributeValues(String selector, boolean hides) {
+            String element = "<p data-kind=promo title='Hello you there' class=X id=Y type=Text align=center lang=de-AT dir=rtl>TEXT</p>"
+                    + "<p title=kelvin>OTHER</p>";
+            for (String doctype : List.of("<!DOCTYPE html>", "")) {
+                String out = converter.convertMail(doctype + "<style>" + selector + "{display:none}</style>" + element, 0);
+                assertEquals(!hides, out.contains("TEXT"), selector);
+                assertTrue(out.contains("OTHER"), selector);
+            }
         }
 
         @Test

@@ -323,7 +323,7 @@ final class HiddenStylesheetRules {
             for (List<TextRule> rules : text.candidates(element, matching)) {
                 for (TextRule rule : rules) {
                     if (rule.selector().matches(element, matching)) {
-                        matching.tick(4 * rule.declarations().size());
+                        matching.tick(4L * rule.declarations().size());
                         rule.declarations().keySet()
                                 .forEach(property -> perLayer.computeIfAbsent(property, p -> new HashMap<>())
                                         .merge(rule.layer(), rule, (a, b) -> b.beats(a, property) ? b : a));
@@ -578,7 +578,7 @@ final class HiddenStylesheetRules {
         }
         String inner = HiddenContentFilter.normalised(term.substring(1, term.length() - 1));
         int colon = inner.indexOf(':');
-        if (inner.startsWith("(") || inner.startsWith("not ") || colon < 0) {
+        if (inner.startsWith("(") || inner.startsWith("not ") || inner.startsWith("selector(") || colon < 0) {
             return supports(inner, nesting + 1);
         }
         return CssProperties.supported(HiddenContentFilter.normalised(inner.substring(0, colon)),
@@ -899,9 +899,7 @@ final class HiddenStylesheetRules {
         return name.toString();
     }
 
-    /**
-     * The text of a CSS string without its quotes, escapes decoded, lower-cased.
-     */
+    /** The text of a CSS string without its quotes, escapes decoded. */
     static String unescapedString(String text) {
         StringBuilder out = new StringBuilder();
         int[] end = new int[1];
@@ -909,12 +907,12 @@ final class HiddenStylesheetRules {
         while (i < text.length()) {
             if (text.charAt(i) == '\\') {
                 // One escape and the name characters after it.
-                out.append(readName(text, i, end));
+                out.append(readIdentifier(text, i, end));
                 i = Math.max(end[0], i + 1);
             } else {
                 out.append(text.charAt(i++));
             }
         }
-        return out.toString().toLowerCase(Locale.ROOT);
+        return out.toString();
     }
 }

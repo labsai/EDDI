@@ -703,8 +703,18 @@ class HtmlToMarkdownConverterTest {
         assertEquals("x\n\ny", converter.convertMail(html, Integer.MAX_VALUE));
     }
 
+    @Test
+    @DisplayName("the language of a code block is written unless it is too long to be one")
+    void codeLanguage() {
+        String html = "<pre><code class='language-%s'>a</code></pre>";
+
+        assertTrue(converter.convert(html.formatted("java"), null).contains("```java\n"));
+        assertFalse(converter.render(Jsoup.parse(html.formatted("x".repeat(100_000))).body(), null, 1000).indexOf("xx") >= 0);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"<a href=x></a>", "<img src=x alt=y>", "<b>a</b>", "<h6></h6>", "<hr>", "<code>`````````</code>", "<pre></pre>",
+            "<pre><code class=language-abcdefghijklmnopqrstuvwxyz></code></pre>",
             "<table><tr><td><td><td></table>", "<table><tr>%s</table>", "<dl><dt>a<dd>b</dl>", "<details><summary>a</summary></details>",
             "<ul><li><div><ul><li><div><ul><li><div><ul><li>%s</ul></div></ul></div></ul></div></ul>",
             "<blockquote><blockquote><blockquote><blockquote>%s</blockquote></blockquote></blockquote></blockquote>"})

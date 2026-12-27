@@ -436,6 +436,9 @@ public class HtmlToMarkdownConverter {
         output.append("\n\n");
     }
 
+    /** A longer name after {@code language-} is no language. */
+    private static final int MAX_LANGUAGE_LENGTH = 50;
+
     private void appendPreBlock(StringBuilder output, Element element, Walk walk) {
         output.append("\n```");
         walk.chargeMarkup(11);
@@ -444,7 +447,8 @@ public class HtmlToMarkdownConverter {
         Element source = code != null ? code : element;
         if (code != null) {
             String lang = extractLanguage(code.className());
-            if (!lang.isBlank()) {
+            if (!lang.isBlank() && lang.length() <= MAX_LANGUAGE_LENGTH) {
+                walk.chargeMarkup(lang.length());
                 output.append(lang);
             }
         }

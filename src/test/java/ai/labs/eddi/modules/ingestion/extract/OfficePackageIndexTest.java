@@ -192,6 +192,16 @@ class OfficePackageIndexTest {
         }
 
         @Test
+        @DisplayName("a style without a type is a paragraph style")
+        void styleWithoutType() {
+            String body = "<w:p><w:pPr><w:pStyle w:val=\"H\"/></w:pPr>" + r("", "GONE") + "</w:p>" + p("Rest");
+            assertEquals("Rest", withStyles("<w:style w:styleId=\"H\"><w:rPr><w:vanish/></w:rPr></w:style>", body).strip());
+            assertEquals("Rest", withStyles("<w:style w:styleId=\"B\"><w:rPr><w:sz w:val=\"2\"/></w:rPr></w:style>"
+                    + "<w:style w:type=\"paragraph\" w:styleId=\"H\"><w:basedOn w:val=\"B\"/></w:style>", body).strip());
+            assertTrue(withStyles("<w:style w:type=\"numbering\" w:styleId=\"H\"><w:rPr><w:vanish/></w:rPr></w:style>", body).contains("GONE"));
+        }
+
+        @Test
         @DisplayName("a table's style hides its text unless that says otherwise, and not the text of a text box in it")
         void tableStyle() {
             String styles = "<w:style w:type=\"table\" w:styleId=\"T\"><w:rPr><w:vanish/></w:rPr></w:style>"
@@ -378,6 +388,15 @@ class OfficePackageIndexTest {
         }
 
         @Test
+        @DisplayName("elements without a namespace are no runs of the slide")
+        void withoutNamespace() {
+            String text = extractor.extract(OfficeFixtures.zip(Map.of("ppt/slides/slide1.xml", slide(
+                    "<r/><fld/><a:r><rPr sz=\"100\"/><a:t>Kept</a:t></a:r><a:r><a:rPr sz=\"100\"/><a:t>GONE</a:t></a:r>"))), LIMITS);
+
+            assertEquals("## Slide 1\n\nKept", text.strip());
+        }
+
+        @Test
         @DisplayName("what stands in an extension list neither hides a slide, lists one, nor is its text")
         void extensionLists() {
             String extension = "<p:extLst><p:ext><p:sld show=\"0\"><a:r><a:t>EXTRA</a:t></a:r></p:sld></p:ext></p:extLst>";
@@ -470,6 +489,28 @@ class OfficePackageIndexTest {
 
             assertTrue(text.contains("## Data") && text.contains("Header") && text.contains("Filtered"), text);
             assertFalse(text.contains("DECOY") || text.contains("TUCKED"), text);
+        }
+
+        @Test
+        @DisplayName("a table only the last walk brings up is not read, so a row it may have filtered is refused, not dropped")
+        void tableNamedInTheLastWalk() {
+            Map<String, String> file = new LinkedHashMap<>();
+            for (int i = 1; i <= 17; i++) {
+                file.put("xl/worksheets/sheet" + i + ".xml", sheet(""));
+            }
+            file.putAll(parts("_rels/.rels", relationships("a|" + STRICT + "officeDocument|book/main.xml"),
+                    "book/main.xml", workbook("<sheet name=\"Data\" r:id=\"a\"/>"),
+                    "book/_rels/main.xml.rels", relationships("a|" + STRICT + "worksheet|tabs/data.xml"),
+                    "book/tabs/data.xml", sheet(row(1, "", inline("Header")) + row(2, "hidden=\"1\"", inline("Filtered"))),
+                    "book/tabs/_rels/data.xml.rels", relationships("a|" + STRICT + "table|../t/one.xml"),
+                    "book/t/one.xml", "<table " + NS + "><autoFilter ref=\"A1:A2\"/></table>"));
+            var onePart = new ExtractionLimits(LIMITS.maxCharacters(), 1, LIMITS.maxRowsPerSheet(), LIMITS.maxColumnsPerSheet(),
+                    LIMITS.maxUncompressedBytes(), LIMITS.maxDuration(), true);
+
+            assertThrows(UnreadableDocumentException.class, () -> extractor.extract(OfficeFixtures.zip(file), onePart));
+
+            file.put("book/tabs/data.xml", sheet(row(1, "", inline("Header"))));
+            assertTrue(extractor.extract(OfficeFixtures.zip(file), onePart).contains("Header"), "nothing hidden, nothing to decide");
         }
 
         @Test

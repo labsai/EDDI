@@ -89,6 +89,9 @@ final class CssProperties {
     /** {@code -webkit-box} and the like, also inside a value. */
     private static final Pattern PREFIXED = Pattern.compile("(?:^|[ (,/])-[a-z]+-");
 
+    /** Values of these vendors differ from browser to browser. */
+    private static final Pattern VENDOR_ONLY = Pattern.compile("(?:^|[ (,/])-(?:ms|moz)-");
+
     private static final Pattern PLAUSIBLE = Pattern.compile("[-\\w .,%#()/+*\"'\\u0080-\\uFFFF]+");
 
     private CssProperties() {
@@ -110,6 +113,9 @@ final class CssProperties {
         boolean standard = STANDARD.contains(property) || PARTS.matcher(property).matches();
         if (!standard) {
             return property.isEmpty() || property.startsWith("-") || property.startsWith("mso-") || SOME.contains(property) ? null : Boolean.FALSE;
+        }
+        if (VENDOR_ONLY.matcher(value).find()) {
+            return null;
         }
         Boolean valid = HiddenContentFilter.validValue(property, value);
         if (valid != null && (valid || !PREFIXED.matcher(value).find())) {

@@ -429,8 +429,8 @@ public class ExcelTextExtractor implements DocumentTextExtractor {
                 if (filtersIncomplete) {
                     // A table part that was not read may hold the filter that hides this
                     // row: it can be neither kept nor dropped on good grounds.
-                    throw new UnreadableDocumentException("This workbook has more sheet relationship and table parts than are read ("
-                            + metadataCeiling + "), so a row it hides cannot be told apart from a row a table filter hides; it was not "
+                    throw new UnreadableDocumentException("Not all sheet relationship and table parts of this workbook were read (at most "
+                            + metadataCeiling + " are), so a row it hides cannot be told apart from a row a table filter hides; it was not "
                             + "read. Set visibleTextOnly to false on the source to read it whole.");
                 }
                 rows.remove(i);

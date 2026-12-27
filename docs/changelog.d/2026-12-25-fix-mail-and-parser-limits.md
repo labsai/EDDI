@@ -39,9 +39,9 @@
   `OUTCOME_UNKNOWN`, and the owners get the notice `reply_unconfirmed`.
 - **A send-out reads the recipient's stop again right before it is submitted.** An address stopped meanwhile gets no
   mail, and neither does anybody while that list cannot be read; the row says why. The requester's stop is read again too,
-  right before the copy goes out; the mail itself does not depend on it.
+  right before the copy goes out; the mail itself does not depend on it, at the check before the approval either.
 - **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
-  a report and a decision come in at the same time, and it names the first copy that is proven to have bounced.
+  a report and a decision come in at the same time, and it names a copy as bounced only when that is proven.
 - **The audit ledger records a refusal only when the mail was refused**, not when it was put on hold or settled meanwhile.
 - **Whose delivery report counts is told apart below shared provider domains.** Under `onmicrosoft.com`, `mailgun.org`,
   `sendgrid.net` and the like the whole name must be the same. Elsewhere a report counts from the recipient's domain and the names
@@ -53,11 +53,12 @@
   `failed:<exception>` then if other mail got through meanwhile, else after three days. An outage counts against no mail: the poll
   backs off as before.
 - **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
-  `alice@example.com`, and a stop or list entry stored in quotes keeps working. An address with a plus-tag stays one of its own.
+  `alice@example.com`, and a stop, list entry or waiting mail stored in quotes keeps working. A stop stored
+  for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again. An address with a plus-tag stays one of its own.
 - **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
   quotes and on one line.
 - **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
-  copies.
+  copies, and among at most 1,000 mails that name that id. Where a limit ends the search, it says so instead of "not found".
 
 **Document ingestion**
 
@@ -81,7 +82,7 @@
   defaults and table styles count when Word text is hidden, and only a run's own properties say so. What a table's style hides
   ends at a text box in the table.
 - **Style rules in mail are matched as a browser matches them**: by position, `:not()`, `:is()`, `:link` and attributes, with
-  escapes. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
+  escapes. An attribute's value counts as it is written, unless the selector says `i` or HTML compares that attribute without case. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
   colour count when a rule sets them, and the element's own style or a stronger rule wins. What stands beside an off-screen
   indent keeps the text only when it moves it. Lengths without a unit
   are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
@@ -95,10 +96,10 @@
   seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
-  refused with a reason. A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
+  refused with a reason (UTF-16 and UTF-32 with a byte-order mark are read). A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
   refused with a reason as well, and PNG text chunks are no longer inflated.
 - **Office attributes and styles are read by namespace and kind**: an attribute of another namespace changes nothing, a style
-  that is missing or of the wrong kind falls back to the default one, and a workbook without relationships is read in its own order.
+  that is missing or of the wrong kind falls back to the default one, one without a type is a paragraph style, and a workbook without relationships is read in its own order.
 - **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
   mail.
 - **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer

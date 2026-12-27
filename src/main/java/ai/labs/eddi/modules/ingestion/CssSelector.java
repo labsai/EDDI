@@ -103,19 +103,21 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
 
     /**
      * {@code [name]} or {@code [name=value]}; {@code operator} is 0 for the first.
+     * {@code value} is in lower case when {@code ignoreCase}.
      */
-    record Attribute(String name, char operator, String value) implements Condition {
+    record Attribute(String name, char operator, String value, boolean ignoreCase) implements Condition {
         @Override
         public boolean matches(Element element, Matching matching) {
             if (operator == 0 || !element.hasAttr(name)) {
                 return element.hasAttr(name);
             }
-            String actual = element.attr(name).toLowerCase(Locale.ROOT);
+            String actual = inCase(element.attr(name), ignoreCase);
             matching.tick(actual.length() / 16);
             return switch (operator) {
                 case '=' -> actual.equals(value);
                 case '|' -> actual.equals(value) || actual.startsWith(value + "-");
-                case '~' -> !value.isEmpty() && (" " + SPACES.matcher(actual).replaceAll(" ") + " ").contains(" " + value + " ");
+                case '~' -> !value.isEmpty() && !SPACES.matcher(value).find()
+                        && (" " + SPACES.matcher(actual).replaceAll(" ") + " ").contains(" " + value + " ");
                 case '^' -> !value.isEmpty() && actual.startsWith(value);
                 case '$' -> !value.isEmpty() && actual.endsWith(value);
                 default -> !value.isEmpty() && actual.contains(value);
@@ -303,10 +305,30 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         return element.parent() instanceof Document ? null : element.parent();
     }
 
-    /** A class name or an id as it is compared. */
-    private static String inCase(String name, boolean quirks) {
-        return quirks ? name.toLowerCase(Locale.ROOT) : name;
+    /**
+     * A class name, an id or an attribute value as it is compared. A browser
+     * ignores the case of ASCII letters only.
+     */
+    private static String inCase(String text, boolean ignoreCase) {
+        if (!ignoreCase) {
+            return text;
+        }
+        StringBuilder lower = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            lower.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return lower.toString();
     }
+
+    /**
+     * The attributes whose values selectors compare without case in HTML, unless
+     * they say {@code s} (HTML, "Case-sensitivity of selectors").
+     */
+    private static final Set<String> CASELESS_ATTRIBUTES = Set.of(("accept accept-charset align alink axis bgcolor charset checked clear codetype "
+            + "color compact declare defer dir direction disabled enctype face frame hreflang http-equiv lang language link media method multiple "
+            + "nohref noresize noshade nowrap readonly rel rev rules scope scrolling selected shape target text type valign valuetype vlink")
+            .split(" "));
 
     /** The selectors of a list, each read by itself. */
     static List<CssSelector> readList(String selectors, boolean quirks) {
@@ -471,6 +493,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             }
             char operator = 0;
             String value = "";
+            boolean ignoreCase = CASELESS_ATTRIBUTES.contains(name);
             if (!isAt(']')) {
                 operator = at < text.length() ? text.charAt(at++) : 0;
                 if (operator != '=' && ("~|^$*".indexOf(operator) < 0 || !isAt('=') || at++ < 0)) {
@@ -482,10 +505,11 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
                     value = HiddenStylesheetRules.unescapedString(text.substring(at + 1, Math.max(at + 1, close - 1)));
                     at = close;
                 } else {
-                    value = name();
+                    value = identifier();
                 }
                 skipSpaces();
                 if (isAt('i') || isAt('I') || isAt('s') || isAt('S')) {
+                    ignoreCase = isAt('i') || isAt('I');
                     at++;
                     skipSpaces();
                 }
@@ -494,7 +518,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             if (value == null || at < text.length() && text.charAt(at++) != ']') {
                 return null;
             }
-            return new Attribute(name, operator, value);
+            return new Attribute(name, operator, inCase(value, ignoreCase), ignoreCase);
         }
 
         /** Reads what follows a colon; false when the selector is of no use. */

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
@@ -83,7 +84,8 @@ final class WordStyles {
                         current = defaults;
                         styleDepth = depth;
                     } else if ("style".equals(name)) {
-                        kind = OpenXmlPackage.attribute(xml, "type");
+                        // Without a type it is a paragraph style (ECMA-376 Part 1, 17.7.4.17).
+                        kind = Objects.requireNonNullElse(OpenXmlPackage.attribute(xml, "type"), PARAGRAPH);
                         String id = OpenXmlPackage.attribute(xml, "styleId");
                         current = null;
                         if (id != null && (PARAGRAPH.equals(kind) || CHARACTER.equals(kind) || TABLE.equals(kind))) {

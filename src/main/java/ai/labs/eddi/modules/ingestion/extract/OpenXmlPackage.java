@@ -138,15 +138,19 @@ final class OpenXmlPackage {
      */
     static OpenXmlPackage read(byte[] content, Predicate<String> usual, Predicate<String> usualMetadata, Index index, ExtractionLimits limits) {
         OpenXmlPackage archive = read(content, usual, usualMetadata, limits);
-        for (int pass = 1; pass < MAX_PASSES; pass++) {
+        for (int pass = 1;; pass++) {
             Set<String> pages = names(index.pages(archive));
             Set<String> metadata = names(index.metadata(archive));
-            if (pages.stream().allMatch(archive::settled) && metadata.stream().allMatch(archive::settled)) {
-                break;
+            boolean metadataSettled = metadata.stream().allMatch(archive::settled);
+            if (pages.stream().allMatch(archive::settled) && metadataSettled) {
+                return archive;
+            }
+            if (pass == MAX_PASSES) {
+                // What the last walk brought up is not read any more, and that is said.
+                return metadataSettled ? archive : new OpenXmlPackage(archive.parts, true, archive.asked, archive.pagesSkipped);
             }
             archive = read(content, pages::contains, metadata.isEmpty() ? NO_METADATA : metadata::contains, limits);
         }
-        return archive;
     }
 
     /** Whether another walk would not change what is known of this part. */
