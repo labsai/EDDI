@@ -4215,6 +4215,7 @@
     "version": "Versión",
     "duplicated": "Canal duplicado",
     "warning": {
+      "slackWorkspaceFromToken": "Guardado. El espacio de trabajo se toma del token de bot: los mensajes llegarán en cuanto Slack lo confirme. También puede introducir el ID del espacio de trabajo (empieza por T); en cualquier caso, el token de bot debe ser válido.",
       "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: Slack no confirmó ningún espacio de trabajo para su token de bot. Corrija el token de bot y guarde de nuevo. También puede introducir el ID del espacio de trabajo (empieza por T), pero no sustituye a un token que funcione."
     }
   },

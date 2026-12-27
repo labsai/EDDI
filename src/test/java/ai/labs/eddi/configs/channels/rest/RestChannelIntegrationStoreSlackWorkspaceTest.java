@@ -142,14 +142,83 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
         // The stored integration declares nothing; its token belongs to TVICTIM01.
         when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "xoxb-victim"));
-        slackSays(Map.of("xoxb-victim", "TVICTIM01", "xoxb-mallory", "TVICTIM01", "xoxb-elsewhere", "TOTHER01"));
+        var verifier = slackSays(Map.of("xoxb-victim", "TVICTIM01", "xoxb-mallory", "TVICTIM01"));
 
         assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-mallory")));
         assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", "TVICTIM01", "xoxb-mallory")));
         verify(channelStore, never()).create(any());
 
         // Another workspace is nobody else's business.
-        assertEquals(201, sut.createChannel(slack("elsewhere", "CELSE01", null, "xoxb-elsewhere")).getStatus());
+        assertEquals(201, sut.createChannel(slack("elsewhere", "CELSE01", "TOTHER01", "xoxb-elsewhere")).getStatus());
+        // Only the stored integration is looked up, never the one being saved.
+        verify(verifier, never()).workspaceOf("xoxb-mallory");
+        verify(verifier, never()).workspaceOf("xoxb-elsewhere");
+    }
+
+    @Test
+    @DisplayName("somebody who is no administrator gets the same hint whatever the token is, and Slack and the vault are not asked")
+    void hintWithoutLookingAtTheToken() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+        var secrets = secretsBehindTheHostCheck(null);
+        Map<String, String> answers = new HashMap<>();
+        answers.put("xoxb-unanswered", null);
+        answers.put("xoxb-good", "TFRESH01");
+        var verifier = slackSays(answers);
+
+        for (String token : List.of("xoxb-good", "xoxb-refused", "xoxb-unanswered", "${vault:some-secret}")) {
+            var response = sut.createChannel(slack("fresh", "CFRESH01", null, token));
+
+            assertEquals(201, response.getStatus(), token);
+            assertEquals("slack-workspace-from-token", response.getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER), token);
+            assertEquals(Map.of("warnings", List.of(RestChannelIntegrationStore.SLACK_WORKSPACE_FROM_TOKEN)), response.getEntity(), token);
+        }
+        verify(verifier, never()).workspaceOf(any());
+        verify(secrets, never()).resolveValue(any(), any());
+
+        assertNull(sut.createChannel(slack("fresh", "CFRESH01", "TFRESH01", "xoxb-good"))
+                .getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER), "a named workspace needs no hint");
+    }
+
+    @Test
+    @DisplayName("a new workspace that has to be compared is asked for (400), whatever the token is, and Slack is not asked")
+    void teamIdIsAskedForWhenItIsNeeded() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        Map<String, String> answers = new HashMap<>();
+        answers.put("xoxb-unanswered", null);
+        answers.put("xoxb-elsewhere", "TOTHER01");
+        var verifier = slackSays(answers);
+
+        for (String token : List.of("xoxb-elsewhere", "xoxb-refused", "xoxb-unanswered", "${vault:some-secret}")) {
+            var refused = assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, token)));
+            assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED, refused.getMessage(), token);
+        }
+        verify(verifier, never()).workspaceOf(any());
+        verify(channelStore, never()).create(any());
+
+        // Nothing there that serves a workspace: nothing to ask for.
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, null));
+        assertEquals(201, sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-elsewhere")).getStatus());
+    }
+
+    @Test
+    @DisplayName("an edit that leaves the token and the missing workspace as stored is saved; one that changes the token is asked for the id")
+    void ordinaryEditIsNotAskedForTheTeamId() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", null, "${vault:sales-bot}"));
+        var verifier = slackSays(Map.of());
+
+        var renamed = slack("sales two", "CSALES01", null, "${vault:sales-bot}");
+        renamed.getPlatformConfig().put("signingSecret", "${vault:sales-signing}");
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, renamed));
+        verify(channelStore).update(eq(MALLORY_ID), eq(1), any());
+
+        assertThrows(BadRequestException.class,
+                () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:another-bot}")));
+        // The rule for another integration's references holds for every edit.
+        assertThrows(BadRequestException.class,
+                () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:slack-bot-token}")));
+        verify(channelStore, times(1)).update(any(), any(), any());
+        verify(verifier, never()).workspaceOf(any());
     }
 
     @Test
@@ -158,10 +227,10 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
         when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "xoxb-victim"));
         Map<String, String> answers = new HashMap<>();
-        answers.put("xoxb-mallory", null);
+        answers.put("xoxb-victim", null);
         slackSays(answers);
 
-        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "xoxb-mallory")));
+        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", "TMALLORY01", "xoxb-mallory")));
 
         verify(channelStore, never()).create(any());
     }
@@ -185,6 +254,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     @Test
     @DisplayName("a token whose secret may not be sent to Slack is neither resolved nor sent when its workspace is looked up")
     void hostsAreCheckedBeforeTheTokenIsUsed() throws Exception {
+        when(accessGuard.isAdmin()).thenReturn(true);
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
         var secrets = secretsBehindTheHostCheck(new VaultHostAllowlist.HostRefusedException("allowedHosts does not list slack.com"));
         var verifier = slackSays(Map.of("xoxb-resolved", "TFRESH01"));
@@ -209,10 +279,12 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     @DisplayName("hosts that cannot be read are no answer about the workspace: 503, nothing stored, nothing resolved")
     void unreadableHostsRefuseForNow() throws Exception {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "${vault:slack-bot-token}"));
         var secrets = secretsBehindTheHostCheck(new VaultHostAllowlist.HostNotAllowedException("vault unreadable"));
         slackSays(Map.of("xoxb-resolved", "TFRESH01"));
 
-        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, "${vault:mallory-bot}")));
+        assertThrows(ServiceUnavailableException.class,
+                () -> sut.createChannel(slack("mallory", "CMALLORY01", "TMALLORY01", "${vault:mallory-bot}")));
 
         verify(channelStore, never()).create(any());
         verify(secrets, never()).resolveValue(any(), any());
@@ -221,6 +293,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     @Test
     @DisplayName("an integration without a workspace whose token Slack does not accept is saved, and the answer says what is missing")
     void unconfirmedWorkspaceIsSavedWithAWarning() throws Exception {
+        when(accessGuard.isAdmin()).thenReturn(true);
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
         slackSays(Map.of());
 
@@ -239,6 +312,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     @Test
     @DisplayName("a missing secret, a token Slack refuses, no answer from Slack and a failed lookup read the same")
     void unconfirmedWorkspaceReadsTheSameWhateverTheReason() throws Exception {
+        when(accessGuard.isAdmin()).thenReturn(true);
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
         Map<String, String> answers = new HashMap<>();
         answers.put("xoxb-unanswered", null);
@@ -424,6 +498,22 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             when(accessGuard.hasAccess(AGENT_ID, AccessLevel.EDIT)).thenReturn(true);
             assertDoesNotThrow(
                     () -> store.createChannel(signedWith(slack("sales", "CSALES01", null, "xoxb-own-app"), "${vault:sales-signing}")));
+        }
+
+        @Test
+        @DisplayName("an integration without a workspace is asked for it before it is compared with a connector, an ordinary edit of it is not")
+        void teamIdIsAskedForWhenItIsNeeded() throws Exception {
+            var verifier = mock(SlackWorkspaceVerifier.class);
+            store.slackWorkspaceVerifier = verifier;
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            var config = signedWith(slack("sales", "CSALES01", null, "${vault:sales-bot}"), "${vault:sales-signing}");
+
+            var refused = assertThrows(BadRequestException.class, () -> store.createChannel(config));
+            assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED, refused.getMessage());
+
+            stored(signedWith(slack("before", "CSALES01", null, "${vault:sales-bot}"), "${vault:sales-signing}"));
+            assertDoesNotThrow(() -> store.updateChannel(MALLORY_ID, 1, null, config));
+            verify(verifier, never()).workspaceOf(any());
         }
 
         @Test

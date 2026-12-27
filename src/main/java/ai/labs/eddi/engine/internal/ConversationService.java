@@ -2015,6 +2015,44 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * A turn that failed can be rerun, so its step says how it ran too. A turn
+     * refused before it started has no step of its own to mark.
+     */
+    private static void recordWithheldOfFailedTurn(IConversationMemory memory, Exception failure) {
+        if (failure instanceof LifecycleException) {
+            CallerTokenChainPolicy.recordWithheld(memory, CallerIdentityContext.isCredentialsWithheld());
+        }
+    }
+
+    /**
+     * Whether a rerun of the memory's current step runs with credentials withheld:
+     * the step's input was written for a turn that ran that way, whoever asks for
+     * the rerun.
+     */
+    private boolean rerunRunsWithheld(IConversationMemory memory) {
+        return callerTokenChainPolicy != null && callerTokenChainPolicy.isActive() && CallerTokenChainPolicy.ranWithheld(memory);
+    }
+
+    /**
+     * Runs the current step again, on this thread, withheld as a resume of it would
+     * be ({@link #rerunRunsWithheld}).
+     */
+    private void rerunStep(IConversation conversation, IConversationMemory memory, InputData inputData) throws Exception {
+        Callable<Void> rerun = () -> {
+            conversation.rerun(inputData.getContext());
+            recordBookingCaller(memory, inputData);
+            return null;
+        };
+        if (!rerunRunsWithheld(memory)) {
+            rerun.call();
+            return;
+        }
+        CallerIdentity caller = callerIdentityContext.current();
+        callerIdentityContext.withIdentity(caller == null ? null : caller.withoutCredentials(),
+                () -> CallerIdentityContext.withCredentialsWithheldIf(true, rerun::call)).call();
+    }
+
+    /**
      * After the turn was committed: arms the continuation
      * {@link #decideContinuation} recorded. Never throws.
      */
@@ -2698,9 +2736,9 @@ public class ConversationService implements IConversationService, UserErasurePar
                     executeConversation = () -> {
                         try {
                             contextLogger.setLoggingContext(loggingContext);
-                            conversation.rerun(inputData.getContext());
-                            recordBookingCaller(memory, inputData);
+                            rerunStep(conversation, memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
+                            recordWithheldOfFailedTurn(memory, e);
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
                             processingTurn.deferredDelivery.runAfterDelivery(() -> listener.pipelineFailed(e));
@@ -2714,6 +2752,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                             conversation.say(inputData.getInput(), inputData.getContext());
                             recordBookingCaller(memory, inputData);
                         } catch (LifecycleException | IConversation.ConversationNotReadyException e) {
+                            recordWithheldOfFailedTurn(memory, e);
                             LOGGER.error(e.getLocalizedMessage(), e);
                             // After the (deferred) snapshot, as before the delivery waited for the write.
                             processingTurn.deferredDelivery.runAfterDelivery(() -> listener.pipelineFailed(e));
@@ -4435,7 +4474,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             turn.put(A2AConversations.CONTEXT_PEER, true);
         }
         // A turn that runs with credentials withheld is replayed that way.
-        if (turnRunsWithheld()) {
+        if (turnRunsWithheld() || rerun && rerunRunsWithheld(memory)) {
             turn.put("credentialsWithheld", true);
         }
         if (captureDeadLetterInput && inputData != null) {

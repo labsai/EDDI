@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.security;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -15,6 +16,7 @@ import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.lifecycle.TaskId;
@@ -485,7 +487,65 @@ class CallerTokenChainPolicyTest {
             assertFalse(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD).isPublic());
 
             CallerTokenChainPolicy.recordWithheld(memory, false);
-            assertFalse(CallerTokenChainPolicy.ranWithheld(memory));
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory), "the mark stays with the step");
+        }
+
+        @Test
+        @DisplayName("undo and redo: the mark belongs to its step, and is stored with an undone one")
+        void markFollowsItsStepThroughUndoAndRedo() {
+            var memory = new ConversationMemory("agent", 1);
+            memory.startNextStep();
+            CallerTokenChainPolicy.recordWithheld(memory, true);
+
+            memory.undoLastStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory), "the step before it ran as usual");
+            var reloaded = (ConversationMemory) ConversationMemoryUtilities.convertConversationMemorySnapshot(
+                    ConversationMemoryUtilities.convertConversationMemory(memory));
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded));
+            reloaded.redoLastStep();
+            assertTrue(CallerTokenChainPolicy.ranWithheld(reloaded), "redo brings it back with its step");
+
+            reloaded.undoLastStep();
+            reloaded.startNextStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded), "a new message starts unmarked");
+        }
+
+        @Test
+        @DisplayName("a global variable that stands for a connection counts like the reference itself, by its value at the call")
+        void aConnectionBehindAVariableCounts() throws Exception {
+            configs.put(PLAIN_CALL, Map.of("url", "${vars:base}", "headers", Map.of("Authorization", "${vars:mail}")));
+            var variables = mock(GlobalVariableResolver.class);
+            var policy = policy(true);
+            policy.globalVariables = () -> variables;
+            var agent = stored(true, true);
+            sibling(agent, false, PLAIN_CALL);
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"), "ordinary variables are no reason");
+            assertFalse(policy.outerChainWithholds());
+
+            // Changed while the chain's verdict is cached.
+            when(variables.namesConnection("${vars:mail}")).thenReturn(true);
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW) && refused.detail().contains("${vars:mail}")
+                    && refused.detail().contains("personal-accounts/approval"), refused.detail());
+            assertTrue(policy.outerChainWithholds(), "nor does a turn it starts use the person's accounts");
+
+            when(variables.namesConnection("${vars:mail}")).thenReturn(false);
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+
+            when(variables.namesConnection("${vars:mail}")).thenThrow(new IllegalStateException("store"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(policy.outerChainWithholds());
+
+            // Approved: an author saved that workflow too.
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), true, PLAIN_CALL);
+            var approved = policy(true);
+            approved.globalVariables = () -> variables;
+            assertDoesNotThrow(() -> approved.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
         }
 
         @Test

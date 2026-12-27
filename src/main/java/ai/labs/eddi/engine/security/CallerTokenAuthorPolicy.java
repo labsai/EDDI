@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -201,6 +202,19 @@ public class CallerTokenAuthorPolicy {
         } catch (IOException e) {
             // Not serializable means not inspectable: count it rather than wave through.
             return true;
+        }
+    }
+
+    /**
+     * The {@code ${vars:…}} references {@code configuration} holds. None when it
+     * cannot be serialized: {@link #containsConnectionReference} counts it already.
+     */
+    Set<String> variableReferences(Object configuration) {
+        try {
+            return GlobalVariableResolver.variableReferences(
+                    configuration instanceof String text ? text : jsonSerialization.serialize(configuration));
+        } catch (IOException e) {
+            return Set.of();
         }
     }
 

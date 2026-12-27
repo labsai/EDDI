@@ -4215,6 +4215,7 @@
     "version": "Versão",
     "duplicated": "Canal duplicado",
     "warning": {
+      "slackWorkspaceFromToken": "Salvo. O workspace é obtido do token do bot: as mensagens chegam assim que o Slack o confirmar. Você também pode informar o ID do workspace (começa com T); de qualquer forma, o token do bot precisa ser válido.",
       "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: o Slack não confirmou nenhum workspace para o token do bot. Corrija o token do bot e salve novamente. O ID do workspace (começa com T) também pode ser informado, mas não substitui um token válido."
     }
   },

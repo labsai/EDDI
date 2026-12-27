@@ -248,6 +248,9 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
   }
 }
 
+/** A hint, not a problem: given for every save without a workspace ID by somebody who is no administrator. */
+const SLACK_WORKSPACE_FROM_TOKEN = "slack-workspace-from-token";
+
 /** The translated text of one `X-Eddi-Warnings` code; an unknown code is shown as it is. */
 export function channelWarningMessage(code: string, t: TFunction): string {
   switch (code) {
@@ -255,6 +258,11 @@ export function channelWarningMessage(code: string, t: TFunction): string {
       return t(
         "channels.warning.slackWorkspaceUnconfirmed",
         "Saved, but this Slack integration cannot receive messages yet: Slack did not confirm a workspace for its bot token. Enter the workspace ID (it starts with T) or correct the token, and save again.",
+      );
+    case SLACK_WORKSPACE_FROM_TOKEN:
+      return t(
+        "channels.warning.slackWorkspaceFromToken",
+        "Saved. The workspace is taken from the bot token: messages arrive once Slack confirms it. You can also enter the workspace ID (it starts with T); the bot token has to be valid either way.",
       );
     case "email.open-trigger":
       return t(
@@ -386,9 +394,14 @@ export function channelWarningMessage(code: string, t: TFunction): string {
   }
 }
 
-/** One warning toast per save-time warning code. */
+/** One toast per save-time warning code: a warning, or an info for what is only a hint. */
 export function toastChannelWarnings(warnings: readonly string[], t: TFunction): void {
   for (const code of warnings) {
-    toast.warning(channelWarningMessage(code, t), { id: `channel-warning-${code}` });
+    const id = `channel-warning-${code}`;
+    if (code === SLACK_WORKSPACE_FROM_TOKEN) {
+      toast.info(channelWarningMessage(code, t), { id, duration: 12_000, closeButton: true });
+    } else {
+      toast.warning(channelWarningMessage(code, t), { id });
+    }
   }
 }

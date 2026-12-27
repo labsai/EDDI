@@ -841,14 +841,18 @@ agent version and a workflow version that were saved by an author role**
 mark on each stored version. Among the agent's other workflows, one that no
 author saved counts as soon as a configuration it runs names any connection,
 because a language-model step finds its tools across all of the agent's
-workflows. A turn that runs with the caller's credentials withheld — a member turn
+workflows. A `${vars:…}` reference that stands for a connection counts too, also
+through another variable. The variable is read at each call: a change applies at
+once, except that one which stood for a connection still counts for up to an hour
+after its last use. Other variables, such as a base URL or a model name, are no
+reason to refuse; the server log names the workflow and the variable that is. A turn that runs with the caller's credentials withheld — a member turn
 of a group nobody vouched for, an agent called by such an agent — uses no linked
 account either. That is decided where the turn is started, also when nobody is
 signed in at that moment (a self-continuation, an approval somebody else decided,
 a group discussion somebody else resumed), and it stays with the work: the resume
-of such a turn after an approval, the continuations and check-backs it schedules,
-its replay from the dead letters, and a group discussion it starts or continues
-run without linked accounts too, even if the calling agent has been approved
+of such a turn after an approval, a rerun of it (whoever asks), the continuations
+and check-backs it schedules, its replay from the dead letters, and a group
+discussion it starts or continues run without linked accounts too, even if the calling agent has been approved
 since. A turn the person starts afterwards is judged on its own. `SERVICE`
 connections are not affected, and nothing is checked with
 `authorization.enabled=false`.
@@ -929,9 +933,10 @@ author marks existed are refused too, unless
 **What remains.** An approval vouches for the documents as they were saved. An
 approved agent whose other call takes its target from a `${vars:…}` value or a
 prompt snippet still follows a later change to that value by anyone who may edit
-it. And for an agent called by another agent, the calling agent's other workflows
-are judged by the `${caller:token}` rule, which counts only workflows that run a
-caller-token configuration. The rule for one's own account trusts the person to
+it. The same holds for an MCP server's or A2A peer's `apiKey` in an approved
+document: only an administrator may store a variable that holds a connection, but
+the variable the key names may be pointed at such a variable by its editors. The
+connection's `baseUrlAllowlist` applies as always. The rule for one's own account trusts the person to
 have looked at what they save: someone who saves a copy of another person's agent
 and chats with it uses their own account in it.
 

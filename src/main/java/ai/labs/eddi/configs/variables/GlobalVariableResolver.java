@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.variables;
 import ai.labs.eddi.engine.cluster.events.IClusterEventBus;
 import ai.labs.eddi.engine.cluster.events.ClusterEvent;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
+import ai.labs.eddi.connections.model.ConnectionReference;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.annotation.PostConstruct;
@@ -19,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -143,7 +145,63 @@ public class GlobalVariableResolver {
             }
             current = next;
         }
+        if (ConnectionReference.contains(current)) {
+            resolver.rememberConnectionVariables(value);
+        }
         return current;
+    }
+
+    /**
+     * The variables ({@code tenantId/key}) this node lately expanded to a
+     * {@code ${connection:…}} reference. An MCP or A2A credential is expanded when
+     * a turn starts and used later in it, so a check made at the call must also
+     * count what the variable held then, not only what it holds now.
+     */
+    private final Cache<String, Boolean> connectionVariables = Caffeine.newBuilder().maximumSize(10_000)
+            .expireAfterWrite(Duration.ofHours(1)).build();
+
+    // Not private: expandFully is handed the CDI proxy.
+    void rememberConnectionVariables(String value) {
+        Matcher matcher = VARS_PATTERN.matcher(value);
+        while (matcher.find()) {
+            connectionVariables.put(variableId(matcher, GlobalVariable.DEFAULT_TENANT), Boolean.TRUE);
+        }
+    }
+
+    private static String variableId(Matcher reference, String tenantId) {
+        return (reference.group(1) != null ? reference.group(1) : tenantId) + "/" + reference.group(2);
+    }
+
+    /**
+     * Whether one of the {@code ${vars:…}} references in {@code value} stands for a
+     * {@code ${connection:…}} reference, directly or through other variables: now,
+     * or when this node expanded it within the last hour. Read on every call, so a
+     * variable that is changed counts with its new value at once.
+     */
+    public boolean namesConnection(String value) {
+        // One pass without the length budget first, as an API call header is expanded.
+        if (ConnectionReference.contains(resolveValue(value)) || ConnectionReference.contains(expandFully(this, value))) {
+            return true;
+        }
+        Matcher matcher = VARS_PATTERN.matcher(value);
+        while (matcher.find()) {
+            if (connectionVariables.getIfPresent(variableId(matcher, GlobalVariable.DEFAULT_TENANT)) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Every {@code ${vars:…}} reference in {@code value}, in order. */
+    public static Set<String> variableReferences(String value) {
+        Set<String> found = new LinkedHashSet<>();
+        if (containsReference(value)) {
+            Matcher matcher = VARS_PATTERN.matcher(value);
+            while (matcher.find()) {
+                found.add(matcher.group());
+            }
+        }
+        return found;
     }
 
     /**
@@ -246,6 +304,9 @@ public class GlobalVariableResolver {
             copied = matcher.end();
             if (resolved != null) {
                 substituted.add(resolved);
+                if (ConnectionReference.contains(resolved)) {
+                    connectionVariables.put(effectiveTenant + "/" + key, Boolean.TRUE);
+                }
             } else {
                 LOGGER.debugf("Global variable not found: %s/%s — passing through unchanged",
                         effectiveTenant, key);

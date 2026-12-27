@@ -4183,6 +4183,7 @@
     "version": "Version",
     "duplicated": "Kanal dupliziert",
     "warning": {
+      "slackWorkspaceFromToken": "Gespeichert. Der Workspace wird aus dem Bot-Token übernommen: Nachrichten kommen an, sobald Slack ihn bestätigt. Sie können auch die Workspace-ID angeben (sie beginnt mit T); das Bot-Token muss in jedem Fall gültig sein.",
       "slackWorkspaceUnconfirmed": "Gespeichert, aber diese Slack-Integration kann noch keine Nachrichten empfangen: Slack hat zu ihrem Bot-Token keinen Workspace bestätigt. Korrigieren Sie das Bot-Token und speichern Sie erneut. Eine Workspace-ID (sie beginnt mit T) kann zusätzlich angegeben werden, ersetzt aber kein funktionierendes Token."
     }
   },
