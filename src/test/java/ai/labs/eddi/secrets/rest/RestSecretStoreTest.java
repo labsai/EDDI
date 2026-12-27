@@ -845,15 +845,41 @@ class RestSecretStoreTest {
         when(secretProvider.updateGrant(any(), any(), any(), any()))
                 .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")))
                 .thenThrow(new ISecretProvider.SecretProviderException("store unreachable"))
-                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")));
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")))
+                .thenThrow(new ISecretProvider.SecretProviderException("store unreachable"));
         var withHosts = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), List.of("eu.example.com"), null);
 
         assertEquals(409, rest.updateGrant("default", "changed", false, withHosts).getStatus());
         assertEquals(500, rest.updateGrant("default", "changed", false, withHosts).getStatus());
-        verify(rest.grantService, times(2)).recordGrantEdit(eq(before), eq(List.of("agent-a")), eq(List.of("eu.example.com")), any(), eq("rest"));
+        verify(rest.grantService).recordGrantEdit(eq(before), eq(List.of("agent-a")), eq(List.of("eu.example.com")), any(), eq("rest"));
+        // An error does not say what was written: the service reads it again.
+        verify(rest.grantService).recordFailedGrantEdit(eq(before), eq(true), any(), eq("rest"));
 
-        assertEquals(409, rest.updateGrant("default", "changed", false,
-                new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), null, null)).getStatus());
+        var agentsOnly = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), null, null);
+        assertEquals(409, rest.updateGrant("default", "changed", false, agentsOnly).getStatus());
+        verifyNoMoreInteractions(rest.grantService);
+        assertEquals(500, rest.updateGrant("default", "changed", false, agentsOnly).getStatus());
+        verify(rest.grantService).recordFailedGrantEdit(eq(before), eq(false), any(), eq("rest"));
+    }
+
+    @Test
+    @DisplayName("storing an existing secret with lists is recorded as an edit of its grant, before anything is evicted; without lists, or a new one, it is not")
+    void storeWithLists_isRecorded() throws Exception {
+        rest.grantService = mock(VaultGrantService.class);
+        SecretMetadata before = givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+
+        rest.storeSecret("default", "changed", new IRestSecretStore.SecretRequest("v", null, null, null));
+        verifyNoMoreInteractions(rest.grantService);
+
+        doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateCache(any());
+        assertThrows(IllegalStateException.class,
+                () -> rest.storeSecret("default", "changed", new IRestSecretStore.SecretRequest("v", null, List.of("agent-b"), null)));
+        verify(rest.grantService).recordGrantEdit(eq(before), eq(List.of("agent-b")), eq(List.of("api.example.com")), any(), eq("rest"));
+
+        doThrow(new ISecretProvider.SecretProviderException("store unreachable")).when(secretProvider).store(any(), any(), any(), any(), any());
+        assertEquals(500, rest.storeSecret("default", "changed",
+                new IRestSecretStore.SecretRequest("v", null, null, List.of("eu.example.com"))).getStatus());
+        verify(rest.grantService).recordFailedGrantEdit(eq(before), eq(false), any(), eq("rest"));
         verifyNoMoreInteractions(rest.grantService);
     }
 

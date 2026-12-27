@@ -18,6 +18,7 @@ import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantGate;
 import ai.labs.eddi.secrets.VaultGrantImpactAnalyzer;
 import ai.labs.eddi.secrets.VaultGrantRequests;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
@@ -69,6 +70,10 @@ public class RestSpaceResources implements IRestSpaceResources {
      */
     @Inject
     VaultGrantImpactAnalyzer grantImpactAnalyzer;
+
+    /** Records who changed a secret's lists. */
+    @Inject
+    VaultGrantService grantService;
 
     @Inject
     public RestSpaceResources(ResourceAccessGuard accessGuard, ISecretProvider secretProvider, SecretResolver secretResolver,
@@ -128,8 +133,9 @@ public class RestSpaceResources implements IRestSpaceResources {
         }
         try {
             String createWarning = null;
-            boolean exists = exists(reference);
-            if (!exists) {
+            SecretMetadata before = stored(reference);
+            boolean editsGrant = before != null && (allowedAgents != null || allowedHosts != null);
+            if (before == null) {
                 try {
                     VaultGrantRequests.requireGrantOnCreate(grantEnforcement, allowedAgents);
                     VaultGrantRequests.requireHostsOnCreate(grantEnforcement, body.allowedHosts());
@@ -153,7 +159,18 @@ public class RestSpaceResources implements IRestSpaceResources {
                     createWarning = check.message();
                 }
             }
-            secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
+            try {
+                secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
+            } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                if (editsGrant && grantService != null) {
+                    grantService.recordFailedGrantEdit(before, false, accessGuard.currentPrincipal(), "space");
+                }
+                throw e;
+            }
+            if (editsGrant && grantService != null) {
+                grantService.recordGrantEdit(before, allowedAgents != null ? allowedAgents : before.allowedAgents(),
+                        allowedHosts != null ? allowedHosts : before.allowedHosts(), accessGuard.currentPrincipal(), "space");
+            }
             // A model built with the old key, or with the unresolved reference, is cached
             // downstream — the same reason RestSecretStore always invalidates.
             secretResolver.invalidateCache(reference);
@@ -281,12 +298,12 @@ public class RestSpaceResources implements IRestSpaceResources {
         }
     }
 
-    private boolean exists(SecretReference reference) throws ISecretProvider.SecretProviderException {
+    /** The secret as stored, or {@code null} when there is none. */
+    private SecretMetadata stored(SecretReference reference) throws ISecretProvider.SecretProviderException {
         try {
-            secretProvider.getStoredMetadata(reference);
-            return true;
+            return secretProvider.getStoredMetadata(reference);
         } catch (ISecretProvider.SecretNotFoundException e) {
-            return false;
+            return null;
         }
     }
 

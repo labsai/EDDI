@@ -13,15 +13,18 @@ import ai.labs.eddi.engine.security.spaces.rest.RestSpaceResources;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultGrantChecker;
+import ai.labs.eddi.secrets.VaultGrantService;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.InternalServerErrorException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -36,9 +39,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -184,6 +189,29 @@ class SpaceResourcesTest {
             assertEquals(200, response.getStatus());
             assertTrue(String.valueOf(response.getHeaderString("X-Eddi-Warnings")).contains("confirms its allowed agents"));
             assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
+        }
+
+        @Test
+        @DisplayName("storing an existing secret with lists is recorded as an edit of its grant by the caller; without lists it is not")
+        void storeWithListsIsRecorded() throws Exception {
+            String tenant = SpaceTenants.tenantFor(ENGINEERING);
+            var before = new SecretMetadata(tenant, "openai", Instant.EPOCH, null, null, null, "key", List.of("agent-a"), List.of("a.example.com"));
+            when(vault.getStoredMetadata(new SecretReference(tenant, "openai"))).thenReturn(before);
+            VaultGrantService grants = mock(VaultGrantService.class);
+            Field field = RestSpaceResources.class.getDeclaredField("grantService");
+            field.setAccessible(true);
+            field.set(sut, grants);
+
+            sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, null));
+            verifyNoInteractions(grants);
+
+            var write = new IRestSpaceResources.SecretWrite("v", null, List.of("agent-b"));
+            sut.storeSecret(ENGINEERING, "openai", write);
+            verify(grants).recordGrantEdit(before, List.of("agent-b"), List.of("a.example.com"), "alice", "space");
+
+            doThrow(new ISecretProvider.SecretProviderException("store unreachable")).when(vault).store(any(), any(), any(), any(), any());
+            assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            verify(grants).recordFailedGrantEdit(before, false, "alice", "space");
         }
 
         @Test

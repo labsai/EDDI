@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
+import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -101,11 +103,12 @@ class VaultGrantServiceTest {
     private AuditLedgerService ledger;
     private VaultGrantService service;
     private SecretResolver resolver;
+    private ISecretProvider provider;
 
     @BeforeEach
     void setUp() throws Exception {
         store = new FakeGrantStore(List.of(EXISTING));
-        ISecretProvider provider = mock(ISecretProvider.class);
+        provider = mock(ISecretProvider.class);
         when(provider.getMetadata(SECRET)).thenAnswer(invocation -> store.read());
         when(provider.updateGrant(any(), anyList(), any(), anyList()))
                 .thenAnswer(invocation -> store.write(invocation.getArgument(1), invocation.getArgument(3)));
@@ -243,6 +246,35 @@ class VaultGrantServiceTest {
         assertEquals(List.of(), entry.output().get("previousAllowedHosts"));
         assertEquals(List.of("api.example.com"), entry.output().get("allowedHosts"));
         assertFalse(entry.toString().contains("h1:check"));
+    }
+
+    @Test
+    @DisplayName("an edit that ended in an error is audited with what is stored afterwards, or as unknown, and not at all when nothing changed")
+    void auditsAFailedEdit() throws Exception {
+        var before = new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, List.of("agent-a"),
+                List.of("a.example.com"));
+        var after = new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, List.of("agent-a"), List.of("b.example.com"));
+        when(provider.getStoredMetadata(SECRET)).thenReturn(before, after).thenThrow(new SecretProviderException("store unreachable"))
+                .thenThrow(new SecretNotFoundException("deleted"));
+
+        service.recordFailedGrantEdit(before, false, "alice", "rest");
+        verify(ledger, never()).submit(any());
+
+        service.recordFailedGrantEdit(before, true, "alice", "rest");
+        service.recordFailedGrantEdit(before, false, "alice", "rest");
+        service.recordFailedGrantEdit(before, false, "alice", "rest");
+
+        var captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger, times(2)).submit(captor.capture());
+        AuditEntry changed = captor.getAllValues().getFirst();
+        assertEquals(VaultGrantService.UPDATE_AUDIT_TASK_ID, changed.taskId());
+        assertEquals("alice", changed.userId());
+        assertEquals(List.of("a.example.com"), changed.output().get("previousAllowedHosts"));
+        assertEquals(List.of("b.example.com"), changed.output().get("allowedHosts"));
+        AuditEntry unknown = captor.getAllValues().getLast();
+        assertNull(unknown.output().get("allowedHosts"));
+        assertTrue(String.valueOf(unknown.output().get("result")).contains("unknown"));
+        assertFalse(changed.toString().contains("h1:check"));
     }
 
     @Test

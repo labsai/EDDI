@@ -187,16 +187,16 @@ public class RestSecretStore implements IRestSecretStore {
             var ref = new SecretReference(tenantId, keyName);
             String createWarning = null;
 
-            // Check if exists (for correct HTTP status)
-            boolean exists;
+            // Null when it does not exist yet (for the HTTP status).
+            SecretMetadata before;
             try {
-                // As stored: this only asks whether the key exists, and storing a new
-                // value must stay possible for a secret whose grant awaits confirmation.
-                secretProvider.getStoredMetadata(ref);
-                exists = true;
+                // As stored: storing a new value must stay possible for a secret whose
+                // grant awaits confirmation.
+                before = secretProvider.getStoredMetadata(ref);
             } catch (ISecretProvider.SecretNotFoundException e) {
-                exists = false;
+                before = null;
             }
+            boolean exists = before != null;
 
             if (!exists) {
                 try {
@@ -221,7 +221,20 @@ public class RestSecretStore implements IRestSecretStore {
                 createWarning = check.message();
             }
 
-            secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
+            // A list that is not sent stays as it is, so only a sent one is an edit.
+            boolean editsGrant = exists && (allowedAgents != null || allowedHosts != null);
+            try {
+                secretProvider.store(ref, body.value(), body.description(), allowedAgents, allowedHosts);
+            } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+                if (editsGrant) {
+                    recordFailedGrantEdit(before, false);
+                }
+                throw e;
+            }
+            if (editsGrant) {
+                recordGrantEdit(before, allowedAgents != null ? allowedAgents : before.allowedAgents(),
+                        allowedHosts != null ? allowedHosts : before.allowedHosts());
+            }
 
             // Always invalidate: on update, the SecretResolver cache has stale plaintext.
             // On new creation, the ChatModelRegistry may have cached a model that was
@@ -348,9 +361,7 @@ public class RestSecretStore implements IRestSecretStore {
                     }
                     throw e; // refused, so no grant was written: nothing to evict for it
                 } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
-                    if (hostsWritten) {
-                        recordGrantEdit(before, before.allowedAgents(), allowedHosts);
-                    }
+                    recordFailedGrantEdit(before, hostsWritten);
                     // A write that failed may still have committed, its acknowledgement
                     // lost: a narrowed grant left cached would keep admitting the removed
                     // agent, on this node too, until the TTL. A spurious eviction costs one
@@ -612,6 +623,13 @@ public class RestSecretStore implements IRestSecretStore {
     private void recordGrantEdit(SecretMetadata before, List<String> allowedAgents, List<String> allowedHosts) {
         if (grantService != null) {
             grantService.recordGrantEdit(before, allowedAgents, allowedHosts, actor(), "rest");
+        }
+    }
+
+    /** After an edit that ended in an error. */
+    private void recordFailedGrantEdit(SecretMetadata before, boolean written) {
+        if (grantService != null) {
+            grantService.recordFailedGrantEdit(before, written, actor(), "rest");
         }
     }
 

@@ -315,6 +315,48 @@ public class VaultGrantService {
         submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
     }
 
+    /**
+     * Records an edit of a secret's lists that ended in an error, so that the call
+     * does not know what was written: the lists are read again, and what is stored
+     * is recorded, or that it cannot be told. Nothing when they are as they were.
+     * Never throws.
+     *
+     * @param before
+     *            the secret as it was read before the edit
+     * @param written
+     *            whether a part of the edit is known to be written
+     */
+    public void recordFailedGrantEdit(SecretMetadata before, boolean written, String actor, String origin) {
+        SecretReference secret = new SecretReference(before.tenantId(), before.keyName());
+        SecretMetadata stored = null;
+        try {
+            stored = secretProvider.getStoredMetadata(secret);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            if (!written) {
+                return;
+            }
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            LOGGER.debugf("The grant of %s cannot be read after a failed edit: %s", sanitize(secret.toReferenceString()),
+                    sanitize(e.getMessage()));
+        }
+        if (stored != null && SecretMetadata.sameGrant(before.allowedAgents(), stored.allowedAgents())
+                && recorded(before.allowedHosts()).equals(recorded(stored.allowedHosts()))) {
+            return;
+        }
+        LOGGER.warnf("An edit of the grant of %s by '%s' (%s) ended in an error; %s.", sanitize(secret.toReferenceString()),
+                sanitize(actor != null ? actor : "unknown"), origin,
+                stored != null ? "its lists were changed" : "whether its lists were changed cannot be told");
+        Map<String, Object> output = new LinkedHashMap<>();
+        output.put("previousAllowedAgents", recorded(SecretMetadata.canonicalGrant(before.allowedAgents())));
+        output.put("previousAllowedHosts", recorded(before.allowedHosts()));
+        if (stored != null) {
+            output.put("allowedAgents", recorded(SecretMetadata.canonicalGrant(stored.allowedAgents())));
+            output.put("allowedHosts", recorded(stored.allowedHosts()));
+        }
+        output.put("result", stored != null ? "failed; the lists are what is stored now" : "failed; what is stored now is unknown");
+        submit(UPDATE_AUDIT_TASK_ID, secret, null, actor, origin, output);
+    }
+
     /** A list for the ledger; an entry that is not text is said in words. */
     private static List<String> recorded(List<String> list) {
         return list == null ? List.of() : list.stream().map(entry -> entry == null ? "(not text)" : entry).toList();
