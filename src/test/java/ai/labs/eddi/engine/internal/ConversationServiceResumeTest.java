@@ -551,10 +551,13 @@ class ConversationServiceResumeTest {
                     argThat(roster -> roster != null && roster.contains("joined-agent")));
             assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
 
-            live.setCredentialsWithheld(true);
-            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion runs withheld");
             live.setGroupId("group-2");
             assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion is another group's");
+            live.setGroupId("group-1");
+            assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+            // Last: the mark cannot be taken back.
+            live.setCredentialsWithheld(true);
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion runs withheld");
             verify(policy, never()).groupReleasesCallerTokens(anyString(), anyCollection());
         }
 
