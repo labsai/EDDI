@@ -243,6 +243,21 @@ public class ToolExecutionService {
     }
 
     /**
+     * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
+     * the tool ran and part of its work failed (an httpcall repeated by
+     * {@code forEach} with failed items). The call is accounted, and its result
+     * handed to the model, exactly like a returned one; only the result cache does
+     * not keep it, so the next call tries the failed part again.
+     */
+    public static final class RanIncompletely extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public RanIncompletely(String result) {
+            super(result, null, false, false);
+        }
+    }
+
+    /**
      * Returns the cost tracker for budget checking.
      */
     public ToolCostTracker getCostTracker() {
@@ -458,6 +473,7 @@ public class ToolExecutionService {
                 }
             }
             String result;
+            boolean complete = true;
             try {
                 // Bound on the thread the tool runs on (executeBounded may hand it to a
                 // worker): what tells an approved call's own requests from those of a
@@ -467,6 +483,9 @@ public class ToolExecutionService {
                 // Outcome unknown: the worker may still finish the side effect (an interrupt
                 // abandons it exactly as a timeout does). Keep the count.
                 throw unknownOutcome;
+            } catch (RanIncompletely partial) {
+                result = partial.getMessage();
+                complete = false;
             } catch (Exception | Error failed) {
                 if (quotaGate != null) {
                     quotaGate.settle(null, failed);
@@ -483,7 +502,7 @@ public class ToolExecutionService {
             // have it replayed for the whole TTL. The text of an HTTP call's failure can
             // also come from a response template, which reads the conversation.
             // ToolFailureException is the explicit signal and never reaches this line.
-            if (cacheable && ToolOutcomeClassifier.classify(result) == ToolOutcomeClassifier.Outcome.SUCCESS) {
+            if (cacheable && complete && ToolOutcomeClassifier.classify(result) == ToolOutcomeClassifier.Outcome.SUCCESS) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 

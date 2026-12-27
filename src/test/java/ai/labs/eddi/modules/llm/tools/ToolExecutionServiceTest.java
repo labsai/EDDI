@@ -109,6 +109,23 @@ class ToolExecutionServiceTest {
         }
 
         @Test
+        @DisplayName("a result part of whose work failed is delivered, charged and counted like any other, but not cached")
+        void incompleteResultIsNotCached() {
+            when(rateLimiter.tryAcquire("conv-1", "lookup", 60)).thenReturn(true);
+            when(cacheService.get(SCOPE, "lookup", "args")).thenReturn(null);
+            String partial = "{\"body\":[{\"ok\":true},{\"ok\":false}],\"httpCode\":207}";
+
+            var result = service.executeToolWrapped("lookup", "args", SCOPE, "conv-1", () -> {
+                throw new ToolExecutionService.RanIncompletely(partial);
+            }, true, true, true, 60);
+
+            assertEquals(partial, result);
+            verify(cacheService, never()).put(any(), any(ToolInvocation.class), any(), any());
+            verify(costTracker).trackToolCall(any(ToolInvocation.class), eq("conv-1"));
+            assertEquals(1.0, meterRegistry.counter("eddi.tool.execution.success", "tool", "lookup").count());
+        }
+
+        @Test
         @DisplayName("a typed failure wrapped by langchain4j's executor is still recognised")
         void wrappedTypedFailure() {
             var result = service.executeToolWrapped("t", "args", null, "conv-1", () -> {

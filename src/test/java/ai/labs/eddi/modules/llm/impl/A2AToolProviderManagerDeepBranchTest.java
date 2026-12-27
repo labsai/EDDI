@@ -445,7 +445,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .arguments("{\"message\": \"test\"}")
                     .build();
             String toolResult = executor.execute(toolRequest, null);
-            assertEquals("No result from A2A agent", toolResult);
+            assertEquals("Error: No result from A2A agent", toolResult);
         }
 
         @Test

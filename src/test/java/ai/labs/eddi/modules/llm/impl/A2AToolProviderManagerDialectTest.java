@@ -30,7 +30,10 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,7 +73,7 @@ class A2AToolProviderManagerDialectTest {
         @Test
         @DisplayName("a failed task is reported as failed, never as the answer")
         void v10Failed_isReportedAsFailed() throws Exception {
-            assertEquals("A2A agent task failed: upstream model unavailable", A2AToolProviderManager.readResult(fixture("v1_0-failed")));
+            assertEquals("Error: A2A agent task failed: upstream model unavailable", A2AToolProviderManager.readResult(fixture("v1_0-failed")));
         }
 
         @Test
@@ -316,8 +319,64 @@ class A2AToolProviderManagerDialectTest {
             String answer = call(peer("card-v0_3", "v1_0-failed", false));
 
             assertEquals(List.of("message/send"), methods);
-            assertTrue(answer.startsWith("A2A agent task failed"), answer);
+            assertTrue(answer.startsWith("Error: A2A agent task failed"), answer);
             assertTrue(answer.contains("upstream model unavailable"), answer);
+        }
+
+        @Test
+        @DisplayName("whatever way a call fails, its text is recognised as a failed call's; an answer is not")
+        void everyFailureIsRecognised() throws Exception {
+            Map<String, Object> card = fixture("card-v0_3");
+            var status = new AtomicInteger();
+            var body = new AtomicReference<Object>();
+            server.createContext("/", exchange -> {
+                if ("GET".equals(exchange.getRequestMethod())) {
+                    serve(exchange, exchange.getRequestURI().getPath().endsWith("/agent.json") ? 200 : 404, card);
+                } else {
+                    serve(exchange, status.get(), body.get());
+                }
+            });
+            server.start();
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            Map<String, Object> failures = Map.of(
+                    "returned HTTP 503", Map.of(),
+                    "A2A error: overloaded", Map.of("jsonrpc", "2.0", "error", Map.of("message", "overloaded")),
+                    "No result", Map.of("jsonrpc", "2.0"),
+                    "Invalid A2A response", Map.of("jsonrpc", "1.0"),
+                    "exceeds size limit", Map.of("jsonrpc", "2.0", "result", "x".repeat(1_100_000)),
+                    "task failed", Map.of("jsonrpc", "2.0", "result", fixture("v1_0-failed")));
+
+            for (var failure : failures.entrySet()) {
+                status.set(failure.getKey().contains("503") ? 503 : 200);
+                body.set(failure.getValue());
+
+                String text = call(url);
+
+                assertTrue(text.contains(failure.getKey()), text);
+                assertTrue(ToolOutcomeClassifier.classify(text).isFailure(), text);
+            }
+
+            status.set(200);
+            body.set(Map.of("jsonrpc", "2.0", "result", fixture("v0_3-completed")));
+            assertEquals(ToolOutcomeClassifier.Outcome.SUCCESS, ToolOutcomeClassifier.classify(call(url)));
+        }
+
+        @Test
+        @DisplayName("a refusal under a sender role's tool ceiling is no answer for a later turn without one")
+        void ceilingRefusalIsRecognised() throws Exception {
+            String url = peer("card-v0_3", "v0_3-completed", false);
+            var principals = new ResolutionPrincipalContext();
+            principals.bind(new ResolutionPrincipal("email:x:ann@customer-a.com", ResolutionPrincipal.Provenance.SELF_ASSERTED, TurnOrigin.EMAIL,
+                    Set.of("kb_search")));
+            try {
+                String text = call(url);
+
+                assertTrue(text.contains("Refused"), text);
+                assertTrue(ToolOutcomeClassifier.classify(text).isFailure(), text);
+                assertTrue(methods.isEmpty(), "nothing was sent");
+            } finally {
+                principals.clear();
+            }
         }
     }
 }

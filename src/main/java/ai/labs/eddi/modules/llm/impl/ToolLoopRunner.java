@@ -2159,6 +2159,9 @@ class ToolLoopRunner {
                             // it never ran.
                             throw new ToolExecutionService.RefusedBeforeRunning(outcome.result());
                         }
+                        if (outcome.incomplete()) {
+                            throw new ToolExecutionService.RanIncompletely(outcome.result());
+                        }
                         return outcome.result();
                     };
                 } else {

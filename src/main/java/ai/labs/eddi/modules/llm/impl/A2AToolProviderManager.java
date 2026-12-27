@@ -1596,7 +1596,9 @@ public class A2AToolProviderManager {
         // conversation with none. Naming the A2A tool in a role does not lift that.
         var ceilingRefusal = TurnToolCeiling.refuseDelegation();
         if (ceilingRefusal.isPresent()) {
-            return ceilingRefusal.get();
+            // "Error: " here and below is what marks a text as no answer
+            // (ToolOutcomeClassifier): it is not cached, and not reported as a success.
+            return "Error: " + ceilingRefusal.get();
         }
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
@@ -1750,24 +1752,24 @@ public class A2AToolProviderManager {
         sent[0] = true;
 
         if (response.status() != 200) {
-            return "A2A agent returned HTTP " + response.status();
+            return "Error: A2A agent returned HTTP " + response.status();
         }
         if (response.truncated()) {
-            return "A2A agent response exceeds size limit (" + MAX_RESPONSE_SIZE_BYTES + " bytes)";
+            return "Error: A2A agent response exceeds size limit (" + MAX_RESPONSE_SIZE_BYTES + " bytes)";
         }
 
         // Validate JSON-RPC response schema
         Map<String, Object> rpcResponse = MAPPER.readValue(new String(response.body(), StandardCharsets.UTF_8), Map.class);
         if (!rpcResponse.containsKey("jsonrpc") || !"2.0".equals(rpcResponse.get("jsonrpc"))) {
-            return "Invalid A2A response: not a valid JSON-RPC 2.0 response";
+            return "Error: Invalid A2A response: not a valid JSON-RPC 2.0 response";
         }
 
         if (!(rpcResponse.get("result") instanceof Map<?, ?> rawResult)) {
             Map<String, Object> error = (Map<String, Object>) rpcResponse.get("error");
             if (error != null) {
-                return "A2A error: " + error.getOrDefault("message", "unknown");
+                return "Error: A2A error: " + error.getOrDefault("message", "unknown");
             }
-            return "No result from A2A agent";
+            return "Error: No result from A2A agent";
         }
         return readResult((Map<String, Object>) rawResult);
     }
@@ -1813,7 +1815,7 @@ public class A2AToolProviderManager {
 
         switch (normalized) {
             case "failed", "rejected", "canceled" -> {
-                return "A2A agent task " + normalized + (statusText == null ? "" : ": " + statusText);
+                return "Error: A2A agent task " + normalized + (statusText == null ? "" : ": " + statusText);
             }
             case "input_required", "auth_required" -> {
                 return "A2A agent task needs " + (normalized.equals("auth_required") ? "authentication" : "more input")
