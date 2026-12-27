@@ -345,8 +345,15 @@ public class ConversationPurgeService {
         if (standaloneDynamicAgents != null && standaloneDynamicAgents.isResolvable()) {
             standaloneDynamicAgents.get().cleanup(conversationId);
         }
-        conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
-        conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        // What the retry finds the conversation by goes last: the descriptor for an
+        // owner, the user id in the snapshot for the clean-up of an agent test run.
+        if (guarded) {
+            conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
+            conversationDescriptorStore.deleteAllDescriptor(conversationId);
+        } else {
+            conversationDescriptorStore.deleteAllDescriptor(conversationId);
+            conversationMemoryStore.deleteConversationMemorySnapshot(conversationId);
+        }
         // Once more, after the snapshot: a write that had started before the seal above
         // was waited for, but the conversation's turn may be running on another node,
         // where only its cancel signal stops it. Best effort — nothing is left to retry

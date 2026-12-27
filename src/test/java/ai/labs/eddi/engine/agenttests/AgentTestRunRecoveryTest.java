@@ -10,16 +10,21 @@ import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.TestCase;
 import ai.labs.eddi.configs.agenttests.model.AgentTestSuite.Turn;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.model.AgentTestRun;
+import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -241,6 +246,32 @@ class AgentTestRunRecoveryTest {
         verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
 
         assertEquals(1, recovery.finishCleanups(afterCleanupDelay() + ms(AgentTestRunRecovery.FIRST_CLEANUP_PAUSE_MS)));
+        verify(runStore).updateIfWithoutHeartbeat(any(), any());
+    }
+
+    @Test
+    @DisplayName("a descriptor that could not be deleted is deleted by the next try, and only then is the clean-up complete")
+    void failedDescriptorDeleteIsFinishedLater() throws Exception {
+        closedByErasure();
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setUserId(AgentTestConversations.userIdFor(RUN_ID, 0, 1));
+        Set<String> snapshots = new HashSet<>(Set.of("c1"));
+        Set<String> descriptors = new HashSet<>(Set.of("c1"));
+        when(memoryStore.getConversationIdsByUserIdPrefix(anyString())).thenAnswer(call -> List.copyOf(snapshots));
+        when(memoryStore.loadConversationMemorySnapshot("c1")).thenAnswer(call -> snapshots.contains("c1") ? snapshot : null);
+        doAnswer(call -> snapshots.remove("c1")).when(memoryStore).deleteConversationMemorySnapshot("c1");
+        var descriptorStore = mock(IConversationDescriptorStore.class);
+        doThrow(new IllegalStateException("db down")).doAnswer(call -> descriptors.remove("c1")).when(descriptorStore).deleteAllDescriptor("c1");
+        var purge = new ConversationPurgeService(memoryStore, descriptorStore, mock(IConversationService.class), null, null);
+        recovery = new AgentTestRunRecovery(runStore, suiteStore, memoryStore, purge, runner, SELF);
+
+        recovery.finishCleanups(NOW);
+        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+        verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
+
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay() + ms(AgentTestRunRecovery.FIRST_CLEANUP_PAUSE_MS)));
+        assertEquals(Set.of(), descriptors);
+        assertEquals(Set.of(), snapshots);
         verify(runStore).updateIfWithoutHeartbeat(any(), any());
     }
 
