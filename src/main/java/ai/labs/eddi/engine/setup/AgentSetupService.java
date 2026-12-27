@@ -1965,9 +1965,23 @@ public class AgentSetupService {
         return useNamedVaultKey(ref, existing, key, agentName, createdResources, hosts);
     }
 
-    /** The vault refuses this secret; its message says why and what to do. */
-    private static AgentSetupException unconfirmedKey(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
-        return new AgentSetupException("Vault key '" + ref.keyName() + "' cannot be used right now. " + e.getMessage(), e);
+    /** The vault refuses this secret. */
+    private AgentSetupException unconfirmedKey(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        return new AgentSetupException("Vault key '" + ref.keyName() + "' cannot be used right now. " + vaultRefusal(ref, e), e);
+    }
+
+    /**
+     * Why the vault refuses a secret, for the caller: an administrator gets the
+     * vault's own message, which names the vault's state and the call that settles
+     * it. Anybody else, a model included, gets what they can do; the rest is
+     * logged.
+     */
+    private String vaultRefusal(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        if (resourceAccessGuard != null && resourceAccessGuard.isAdmin()) {
+            return e.getMessage();
+        }
+        LOGGER.warnf("Vault key '%s' is refused: %s", LogSanitizer.sanitize(ref.keyName()), LogSanitizer.sanitize(e.getMessage()));
+        return "Ask an administrator to confirm this key.";
     }
 
     private static AgentSetupException namedKeyWithoutVault(SecretReference ref) {
@@ -2242,7 +2256,7 @@ public class AgentSetupService {
             warn(resources, agentName, "Vault key '" + ref.keyName() + "' does not exist. The agent was created, but cannot resolve its "
                     + "API key at runtime until that secret is stored (secrets REST API).");
         } catch (ISecretProvider.GrantIntegrityException e) {
-            warn(resources, agentName, "The agent was created, but cannot use its API key yet. " + e.getMessage());
+            warn(resources, agentName, "The agent was created, but cannot use its API key yet. " + vaultRefusal(ref, e));
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.debugf("Could not check vault key '%s': %s", LogSanitizer.sanitize(ref.keyName()), e.getMessage());
         }
