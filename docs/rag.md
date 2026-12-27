@@ -2344,7 +2344,10 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   that the agent does not name can change freely. Only digests of the values are stored. A variable in a model setting
   or a server address is listed as the model or host it stands for.
 - **What cannot be approved.** A version that reads snippets or variables without naming them (`{#each snippets}`,
-  `{vars.get(context.x)}`, or everything a template is given: `{this}`); the answer quotes the expression. In a loop, write `{it}` for the element. Text that is
+  `{vars.get(context.x)}`, or everything a template is given: `{this}`); the answer quotes the expression. In a loop, write `{it}` for the element. A path without braces (`fromObjectPath`,
+  `valuePath`, `pathToTargetArray`) has to be names between single dots, joined by `+` or `-`: `.` or `context..a` cannot be approved. Nothing may be
+  stored under the names `vars` and `snippets` (`toObjectPath`, `responseObjectName`, `iterationObjectName`, the `id` of an LLM task). A reference such as
+  `${vars:model}` has to be written in one piece, not put together from expressions or passed through one (`${data:vars:model}`). Text that is
   no template, such as `{color: red}`, is left alone. One that names a variable in a model setting or a server address that does not exist; one that fills in a model setting or a server address during the conversation
   (`"baseUrl": "{context.url}"`), in anything but the prompt, where only a plain credential reference such as
   `${vault:model-key}` or `{caller:token}` may stand; one that names a configuration without a version, which then follows every change,

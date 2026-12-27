@@ -10,6 +10,7 @@ import ai.labs.eddi.modules.templating.impl.CallerNamespaceResolver;
 import ai.labs.eddi.modules.templating.impl.ConfigReferenceNamespaceResolvers;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
+import ai.labs.eddi.utils.PathNavigator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -65,7 +66,8 @@ class NamedValueReferencesEngineTest {
             "{#eval %s /}", "{#include %s /}", "{%s.or(vars.b)}", "{context.none ?: %s}", "{#let v = %s}{v.a}{/let}", "{#let v= %s}{v.a}{/let}",
             "{#for e in %s}{e_count}{e.value}{/for}", "{#each %s}{it_index}{it.value ?: it}{/each}", "{#let x=this}{x.%s}{/let}",
             "{#with this}{%s}{/with}", "{#with context}{%s}{vars.a}{/with}", "$\n{#if true}\n{%s}\n{/if}", "$\\{vars:{%s}\\}", "${'{vars:a'}}",
-            "{@java.lang.String p=%s}{p}{p.a}"};
+            "{@java.lang.String p=%s}{p}{p.a}", "${data:%s}", "${|{%s}|}", "${! x !}{%s}", "${%s.orEmpty}", "${#if true}{%s}{/if}",
+            "${%s.replace('vault','vars')}", "{'$'}{%s}", "{#let v=%s}${v}{/let}", "${str:concat('{va','rs:a}')}{%s}"};
     private static final String[] BITS = {" ", ".", "(", ")", "'", "\"", "[", "]", "?", ":", "\n", "\t", "#", "this.", "!", "|", "{", "}", "$",
             "vars",
             " : ", "\\", "{|", "|}", "{!", "!}", "??"};
@@ -174,6 +176,33 @@ class NamedValueReferencesEngineTest {
             check(text, text, engine, data);
         }
         nothingMissed(5_000);
+    }
+
+    @Test
+    @DisplayName("also through a path, however it is written")
+    void everyPath() {
+        String[] bits = {"vars", "snippets", "a", "b", "a-b", ".", ".", ".", "..", " ", "+", "-", " + ", " - ", "''", "' '", "'", "[0]", "[", "]",
+                "context", "list", "\t", "\u0001", "1", "this", "vars.a", "snippets.b", ". + ''"};
+        Map<String, Object> data = data();
+        Random random = new Random(20261227);
+        for (int i = 0; i < 300_000; i++) {
+            StringBuilder written = new StringBuilder();
+            for (int bit = random.nextInt(7); bit >= 0; bit--) {
+                written.append(bits[random.nextInt(bits.length)]);
+            }
+            String path = written.toString();
+            Object value = PathNavigator.getValue(path, data);
+            if (value == null) {
+                continue;
+            }
+            rendered++;
+            NamedValueReferences found = NamedValueReferences.in(Map.of("fromObjectPath", path));
+            Matcher marker = MARKER.matcher(value.toString());
+            while (!found.unnamed() && marker.find()) {
+                require(found, "V".equals(marker.group(1)) ? NamedValue.variable(null, marker.group(2)) : NamedValue.snippet(marker.group(2)), path);
+            }
+        }
+        nothingMissed(10_000);
     }
 
     @Test

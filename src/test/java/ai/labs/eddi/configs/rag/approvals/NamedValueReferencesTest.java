@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.rag.approvals;
 
 import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
 import ai.labs.eddi.utils.PathNavigator;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -13,15 +14,20 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DisplayName("Which snippets and variables a text names")
@@ -70,10 +76,22 @@ class NamedValueReferencesTest {
     }
 
     @ParameterizedTest
+    @DisplayName("a reference that is whole only after the render")
+    @ValueSource(strings = {"${|{vars:a}|}", "${! x !}{vars:a}", "{|${vars:a}|}"})
+    void namedByTheOutput(String text) {
+        assertEquals("vars.a", namesIn(text), text);
+        assertFalse(NamedValueReferences.in(text).unnamed(), text);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"{vars}", "{#each snippets}{it}{/each}", "a\n{#each\nsnippets}x{/each}", "{#let v=vars}{v.x}{/let}",
             "{json:stringify(snippets)}", "{this.get('snippets')}", "{#let vars?=1}{/let}", "{vars.get(context.a)}",
             "{vars.values}", "{vars['keys']}", "{snippets.size}", "${vars:{context.a}}", "${vars:a ?: context.b}",
-            "${vars:a.}", "${context.none}{vars:a}", "{this.}", "{#for e in this.}{e.value}{/for}", "{#for e in this. x}{e.value}{/for}",
+            "${vars:a.}", "${context.none}{vars:a}", "${data:vars:a}", "${data:data:vars:a}", "${data:caller:token}",
+            "${vars:a.orEmpty}", "${vault:a.replace('vault','vars')}", "${str:concat('{va','rs:a}')}", "${str:fmt('%cvars:a}',123)}",
+            "{str:concat('$',vars:a)}", "{str:concat('$','')}{|{vars:a}|}", "{#let v=vars:a}${v}{/let}", "${json:deserialize('\"\\u007bvars:a}\"')}",
+            "{#if true}${/if}\\{vars:a\\}", "${#if true}{vars:a}{/if}", "{x ?: '{'}", "{this.}", "{#for e in this.}{e.value}{/for}",
+            "{#for e in this. x}{e.value}{/for}",
             "{#each this.}{it.value}{/each}", "{#let v=this.}{v}{/let}", "{str:concat(this. , '')}", "{#for e in data:this. x}{e}{/for}",
             "{#if (vars)}a{/if}", "{mappedKeys}", "{unknown(vars)}"})
     void notNamed(String text) {
@@ -87,7 +105,8 @@ class NamedValueReferencesTest {
             "{context.values}", "{#let values=context.a}{/let}", "Is this {context.a} of values?",
             // Not a template, or one that is not rendered.
             "{vars[context.a]}", "{vars.a:b}", "{color: red}", "{name: string}", "{#section}", "\\{vars.a}", "{|{vars.a}|}", "{vars:team/key}",
-            "\\sqrt{x}", "{a+b}", "{}", "{1}", "{ \"a\": this }", "/users/{id}/{name}"})
+            "\\sqrt{x}", "${data:x}", "{x ?: '{}'}", "{x ?: '${vault:k}'}", "{\"a\": \"{vars:b}\"}", "{caller:token}", "{a+b}", "{}", "{1}",
+            "{ \"a\": this }", "/users/{id}/{name}"})
     void none(String text) {
         assertEquals("", namesIn(text), text);
         assertFalse(NamedValueReferences.in(text).unnamed(), text);
@@ -177,9 +196,44 @@ class NamedValueReferencesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"vars", "snippets", " vars ", "'a' + vars", "vars[0]", "context.a - snippets", "vars + ''", "vars.a b"})
+    @ValueSource(strings = {"vars", "snippets", " vars ", "'a' + vars", "vars[0]", "context.a - snippets", "vars + ''", "vars.a b", ".", "..", " . ",
+            ".[0]",
+            ". + ''", "context.a + .", ".context", "context..a", "context.", "\u0001vars", "x+\u0001vars.a", "context.a + 'b"})
     void pathsToAllOfThem(String path) {
         assertTrue(NamedValueReferences.in(Map.of("fromObjectPath", path)).unnamed(), path);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"context.a", "memory.current.httpCalls.x.weather[0].description", "properties.count+1", "properties.count - 1", "a-b.c-d",
+            "' . ' + context.a", "x", "", " "})
+    void pathsToOtherThings(String path) {
+        NamedValueReferences found = NamedValueReferences.in(Map.of("fromObjectPath", path));
+        assertFalse(found.unnamed(), path);
+        assertEquals(Set.of(), found.names(), path);
+    }
+
+    @Test
+    @DisplayName("nothing else is stored under the name of the snippets or the variables")
+    void underTheirName() {
+        for (Map<String, String> instruction : List.of(Map.of("toObjectPath", "vars.url"), Map.of("toObjectPath", "snippets"),
+                Map.of("toObjectPath", "vars[0].a"), Map.of("responseObjectName", "vars"), Map.of("id", "vars"),
+                Map.of("iterationObjectName", "snippets"))) {
+            assertTrue(NamedValueReferences.in(instruction).unnamed(), instruction.toString());
+        }
+        assertFalse(NamedValueReferences.in(Map.of("toObjectPath", "properties.vars", "responseObjectName", "myVars")).unnamed());
+    }
+
+    @Test
+    @DisplayName("the example configurations can be approved")
+    void examples() throws IOException {
+        int read = 0;
+        try (Stream<Path> files = Files.walk(Path.of("docs/agent-configs"))) {
+            for (Path file : files.filter(one -> one.toString().endsWith(".json")).toList()) {
+                assertNull(NamedValueReferences.in(new ObjectMapper().readValue(file.toFile(), Object.class)).unnamedIn(), file.toString());
+                read++;
+            }
+        }
+        assertTrue(read > 30, "read " + read);
     }
 
     @Test

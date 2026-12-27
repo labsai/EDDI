@@ -7,10 +7,15 @@ package ai.labs.eddi.configs.rag.approvals;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
 import ai.labs.eddi.modules.llm.impl.LlmTask;
+import ai.labs.eddi.modules.templating.impl.CallerNamespaceResolver;
 import ai.labs.eddi.modules.templating.impl.RuntimeTemplateEngineFactory;
 import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
 import io.quarkus.qute.Engine;
 import io.quarkus.qute.Expression;
+import io.quarkus.qute.SectionBlock;
+import io.quarkus.qute.SectionNode;
+import io.quarkus.qute.Template;
+import io.quarkus.qute.TemplateNode;
 
 import java.util.Collection;
 import java.util.List;
@@ -19,6 +24,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Finds the prompt snippets and global variables that texts name:
@@ -30,7 +36,9 @@ import java.util.regex.Pattern;
  * The template engine's own parser says what a text reads. An expression is
  * understood when it starts with the name of one entry of the template's data
  * and, for the snippets and the variables, goes on with the name of one of
- * them. Every other counts as one that does not say which.
+ * them. Every other counts as one that does not say which. So does a path that
+ * is not understood, a result stored under the name of the snippets or the
+ * variables, and a text that puts a reference together instead of writing it.
  */
 final class NamedValueReferences {
 
@@ -45,6 +53,20 @@ final class NamedValueReferences {
             "raw", "safe", ALL_DATA, "or", "orEmpty", "ifTruthy", "class", "getClass", "mappedKeys");
     private static final Set<String> BY_NAME = Set.of("get", "containsKey");
 
+    /**
+     * Namespaces that leave a reference as it is written, for a resolver that runs
+     * after the render.
+     */
+    private static final Set<String> PASSED_ON = Set.of(VARS, "vault", "eddivault", "connection", "context", CallerNamespaceResolver.NAMESPACE);
+
+    /**
+     * Fields that say under which name something is put into the data; the id is an
+     * LLM task's, whose answer goes by it when it has no other name.
+     */
+    private static final Set<String> ENTRY_NAMES = Set.of("id", "iterationObjectName", "responseObjectName", "responseHeaderObjectName",
+            "responseMetadataObjectName");
+    /** Fields with a path into the data that is written to. */
+    private static final String TARGET_PATH = "toObjectPath";
     /** Fields with a path into the data, written without braces. */
     private static final Set<String> PATHS = Set.of("fromObjectPath", "valuePath", "pathToTargetArray");
     /** What is written once per element of {@code pathToTargetArray}. */
@@ -54,11 +76,27 @@ final class NamedValueReferences {
     private static final Pattern PATH_NAME = Pattern.compile("\\.([\\w\\-]++)(?=\\s*\\z|[.\\[]|\\s*[+\\-])");
     private static final Pattern LITERAL_IN_A_PATH = Pattern.compile("'[^']*'");
 
+    private static final Pattern CONTROL = Pattern.compile("[\\p{Cntrl}&&[^\\t\\n\\x0B\\f\\r]]");
+
+    /** Stands for output that depends on the data, and for the edge of a block. */
+    private static final char ANYTHING = '\0';
     /**
-     * A reference that is put together only by rendering: it stands behind an
-     * expression, a quote or a dollar sign and is none as it is written.
+     * A reference in what a render puts out that is not written as one: its dollar
+     * sign, or a part of {@code {vars:}, comes out of an expression.
      */
-    private static final Pattern PUT_TOGETHER = Pattern.compile("[$}'\"]\\{vars:");
+    private static final Pattern PUT_TOGETHER = Pattern
+            .compile("[$\\x00]\\{(?:vars:|(?:v(?:a(?:rs?)?)?)?\\x00)");
+    /**
+     * A complete reference of any kind, also as {@code LlmTask} writes it before a
+     * render.
+     */
+    private static final Pattern REFERENCE = Pattern
+            .compile("\\$(?:\\{\\|)?\\{(?:vars|vault|eddivault|connection|context|caller):[^{}]*+}(?:\\|})?");
+    /**
+     * What a reference can be made of in a string of an expression, where functions
+     * can change and join it.
+     */
+    private static final Pattern PIECE_OF_A_REFERENCE = Pattern.compile("vars:|\\{(?![}\"\\s])|\\\\u|%[^a-zA-Z%]*[cC]");
 
     /** One expression that is a named value and nothing else, or its default. */
     private static final Pattern WHOLE = Pattern.compile("(?<!\\\\)\\{(?:this\\.)?(vars|snippets)(?:\\.([\\w\\-]+)|\\[['\"]([^'\"\\]]+)['\"]])"
@@ -171,8 +209,8 @@ final class NamedValueReferences {
                 map.forEach((key, value) -> {
                     addAll(String.valueOf(key));
                     addAll(value);
-                    if (value instanceof String path && PATHS.contains(String.valueOf(key))) {
-                        addPath(path);
+                    if (value instanceof String text) {
+                        addField(String.valueOf(key), text);
                     }
                 });
                 addPerElement(map);
@@ -184,6 +222,19 @@ final class NamedValueReferences {
                 // Holds no text.
             }
         }
+    }
+
+    private void addField(String field, String value) {
+        if (PATHS.contains(field)) {
+            addPath(value);
+        } else if (TARGET_PATH.equals(field) && isAllOfThem(value.split("[.\\[]", 2)[0]) || ENTRY_NAMES.contains(field) && isAllOfThem(value)) {
+            // What is then read as a variable is something else.
+            refuse(field + ": " + value);
+        }
+    }
+
+    private static boolean isAllOfThem(String name) {
+        return VARS.equals(name.trim()) || SNIPPETS.equals(name.trim());
     }
 
     /**
@@ -253,12 +304,6 @@ final class NamedValueReferences {
         String rendered = text.contains("\\") ? text.replace("\\{", "{").replace("\\}", "}") : text;
         addReferences(text, names);
         addReferences(rendered, names);
-        if (rendered.contains("{vars:")) {
-            Matcher left = PUT_TOGETHER.matcher(GlobalVariableResolver.VARS_PATTERN.matcher(rendered).replaceAll(" "));
-            if (left.find()) {
-                refuse("{vars:\u2026}");
-            }
-        }
         addTemplate(text);
         // The settings of a model are rendered in this form.
         String escaped = LlmTask.escapeConfigReferenceMentions(text);
@@ -272,9 +317,9 @@ final class NamedValueReferences {
             return;
         }
         budget.parse(text);
-        List<Expression> expressions;
+        Template template;
         try {
-            expressions = PARSER.parse(text).getExpressions();
+            template = PARSER.parse(text);
         } catch (RuntimeException e) {
             // Not rendered either.
             return;
@@ -283,14 +328,62 @@ final class NamedValueReferences {
             return;
         }
         try {
-            expressions.forEach(expression -> add(expression, text));
+            template.getExpressions().forEach(expression -> add(expression, text));
+            addOutput(template, text);
         } catch (StackOverflowError e) {
             refuse("{((\u2026))}");
         }
     }
 
+    /**
+     * What is resolved after the render is looked for in what a render puts out.
+     */
+    private void addOutput(Template template, String text) {
+        StringBuilder output = new StringBuilder();
+        addOutput(template.getRootNode(), text, output);
+        String shown = output.toString();
+        addReferences(shown, names);
+        Matcher made = PUT_TOGETHER.matcher(REFERENCE.matcher(shown).replaceAll(" "));
+        if (made.find()) {
+            String from = shown.substring(shown.indexOf(made.group())).replace(ANYTHING, '\u2026');
+            refuse(from.substring(0, Math.min(from.length(), 60)));
+        }
+    }
+
+    private static void addOutput(SectionNode section, String text, StringBuilder output) {
+        for (SectionBlock block : section.getBlocks()) {
+            for (TemplateNode node : block.nodes) {
+                if (node.isText()) {
+                    output.append(node.asText().getValue());
+                } else if (node.isSection()) {
+                    output.append(ANYTHING);
+                    addOutput(node.asSection(), text, output);
+                    output.append(ANYTHING);
+                } else if (node.isExpression() && isPassedOn(node.getExpressions().getFirst(), text)) {
+                    output.append('{').append(node.getExpressions().getFirst().toOriginalString()).append('}');
+                } else {
+                    output.append(ANYTHING);
+                }
+            }
+            output.append(ANYTHING);
+        }
+    }
+
+    /** Whether it leaves the render exactly as it is written. */
+    private static boolean isPassedOn(Expression expression, String text) {
+        List<Expression.Part> parts = expression.getParts();
+        return expression.hasNamespace() && PASSED_ON.contains(expression.getNamespace())
+                && parts.stream().noneMatch(Expression.Part::isVirtualMethod)
+                && parts.stream().skip(1).noneMatch(part -> OF_THE_MAP.contains(part.getName()))
+                && text.contains("{" + expression.toOriginalString() + "}");
+    }
+
     private void add(Expression expression, String text) {
         if (expression.isLiteral()) {
+            if (expression.getLiteral() instanceof String string
+                    && PIECE_OF_A_REFERENCE.matcher(REFERENCE.matcher(string).replaceAll(" ")).find()) {
+                refuse("'" + string + "'");
+            }
             return;
         }
         List<Expression.Part> parts = expression.getParts();
@@ -303,11 +396,10 @@ final class NamedValueReferences {
         boolean understood;
         if (namespace == null || DATA_NAMESPACE.equals(namespace)) {
             understood = isUnderstood(parts);
-        } else if (VARS.equals(namespace)) {
-            // Written as it leaves a render, it is found as the resolver finds it.
-            String written = expression.toOriginalString();
-            understood = GlobalVariableResolver.VARS_PATTERN.matcher("${" + written + "}").matches()
-                    && text.contains("{" + written + "}");
+        } else if (PASSED_ON.contains(namespace)) {
+            // A variable is then found as its resolver finds it.
+            understood = isPassedOn(expression, text) && (!VARS.equals(namespace)
+                    || GlobalVariableResolver.VARS_PATTERN.matcher("${" + expression.toOriginalString() + "}").matches());
         } else {
             // The others give what their parameters hold. With one the engine does not
             // have,
@@ -325,7 +417,8 @@ final class NamedValueReferences {
             at = 1;
         }
         String root = nameOf(parts.get(at));
-        if (root == null || !parts.get(at).isVirtualMethod() && OF_THE_MAP.contains(root)) {
+        // A colon: another namespace behind this one.
+        if (root == null || root.indexOf(':') >= 0 || !parts.get(at).isVirtualMethod() && OF_THE_MAP.contains(root)) {
             return false;
         }
         if (!VARS.equals(root) && !SNIPPETS.equals(root) || isAsked(parts.get(at))) {
@@ -362,10 +455,14 @@ final class NamedValueReferences {
 
     /** A path as {@code PathNavigator} reads it: {@code vars.a + ' ' + vars.b}. */
     private void addPath(String path) {
-        if (!path.contains(VARS) && !path.contains(SNIPPETS)) {
+        if (path.isBlank()) {
             return;
         }
         String withoutLiterals = LITERAL_IN_A_PATH.matcher(path).replaceAll("''");
+        if (!isUnderstood(withoutLiterals)) {
+            refuse(path);
+            return;
+        }
         Matcher use = IN_A_PATH.matcher(withoutLiterals);
         while (use.find()) {
             Matcher name = PATH_NAME.matcher(withoutLiterals).region(use.end(), withoutLiterals.length());
@@ -378,6 +475,19 @@ final class NamedValueReferences {
             String key = name.group(1);
             names.add(VARS.equals(use.group(1)) ? NamedValue.variable(null, key) : NamedValue.snippet(key));
         }
+    }
+
+    /** Names between single dots, joined by plus and minus. */
+    private static boolean isUnderstood(String path) {
+        if (CONTROL.matcher(path).find() || path.replace("''", "").indexOf('\'') >= 0) {
+            return false;
+        }
+        for (String operand : path.split("[+\\-]")) {
+            if (operand.indexOf('.') >= 0 && Stream.of(operand.split("\\.", -1)).anyMatch(name -> name.isBlank() || name.startsWith("["))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void refuse(String expression) {

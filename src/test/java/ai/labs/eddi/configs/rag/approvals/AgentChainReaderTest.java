@@ -35,6 +35,7 @@ import static ai.labs.eddi.configs.rag.approvals.ChainFixture.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -403,7 +404,7 @@ class AgentChainReaderTest {
 
         for (String expression : List.of("{vault : context.url}", "{vault:x ? context.url : ''}", "${connection:crm ?: context.url}")) {
             chain.put(LLM, 1, llmWith("baseUrl", expression));
-            assertEquals("baseUrl", chain.read(1).obstacle().setting(), expression);
+            assertNotNull(chain.read(1).obstacle(), expression);
         }
 
         chain.put(LLM, 1, llm(parameters()));

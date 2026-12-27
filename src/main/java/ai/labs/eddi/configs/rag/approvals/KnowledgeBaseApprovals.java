@@ -602,7 +602,8 @@ public class KnowledgeBaseApprovals {
             case UNNAMED_VALUE -> "This agent version has the expression " + obstacle.setting() + " in " + where + ", which can read prompt "
                     + "snippets and global variables without naming them, so nobody can tell from the text what it uses. Name what it should read, as "
                     + "in {context.name}, {snippets.tone} or {vars.model}; in a loop, use the loop's own name instead of 'this'. If it is meant as "
-                    + "plain text, write \\{ instead of {. Then approve the new version.";
+                    + "plain text, write \\{ instead of {. A path is names between single dots, as in context.city; a result needs a name "
+                    + "other than 'vars' and 'snippets'; and a reference such as ${vars:model} is written in one piece. Then approve the new version.";
             case MISSING_VALUE -> "This agent version names " + obstacle.setting() + " in " + where + ", which does not exist or which it may not "
                     + "use, so where the text goes cannot be told. Create it or correct the name, then approve the agent.";
             case FILLED_IN -> "This agent version fills in '" + obstacle.setting() + "' in " + where + " during the conversation, so where the "
