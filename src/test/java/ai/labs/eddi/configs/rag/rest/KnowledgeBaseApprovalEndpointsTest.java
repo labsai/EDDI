@@ -510,9 +510,13 @@ class KnowledgeBaseApprovalEndpointsTest {
     }
 
     @Test
-    @DisplayName("when many agents are read, who looks or approves is told to try again; a question and a take-back go on")
+    @DisplayName("when many agents are read, who looks or approves is told to try again, a question goes on, a take-back takes all")
     void manyReadsAtATime() throws Exception {
         rest.approveAgent(KB, AGENT, 1, null);
+        chain.put(LLM, 3, llm(Map.of("systemMessage", "Another one")));
+        chain.put(WORKFLOW, 3, workflow(3, 1, 1));
+        chain.put(AGENT, 3, agent(3));
+        rest.approveAgent(KB, AGENT, 3, null);
         chain.put(AGENT, 2, agent(1));
         when(chain.agentStore.getCurrentResourceId(AGENT)).thenReturn(id(AGENT, 2));
         var started = new CountDownLatch(4);
@@ -528,7 +532,7 @@ class KnowledgeBaseApprovalEndpointsTest {
             try {
                 for (int version = 11; version <= 14; version++) {
                     int one = version;
-                    others.submit(() -> approved(one));
+                    others.submit(() -> approvals.isApproved(KB, "user" + one, AGENT, one, null));
                 }
                 assertTrue(started.await(10, TimeUnit.SECONDS));
 
@@ -538,12 +542,44 @@ class KnowledgeBaseApprovalEndpointsTest {
                 assertTrue(approved(2));
                 rest.revokeAgentApproval(KB, AGENT, 1);
                 assertFalse(approved(1));
+                assertFalse(approved(3));
             } finally {
                 end.countDown();
             }
         }
         rest.approveAgent(KB, AGENT, 2, null);
         assertTrue(approved(2));
+    }
+
+    @Test
+    @DisplayName("one person does not take every turn: the others still read")
+    void readsOfOnePerson() throws Exception {
+        rest.approveAgent(KB, AGENT, 1, null);
+        chain.put(AGENT, 2, agent(1));
+        var started = new CountDownLatch(4);
+        var end = new CountDownLatch(1);
+        for (int version = 11; version <= 14; version++) {
+            doAnswer(call -> {
+                started.countDown();
+                end.await();
+                return agent(1);
+            }).when(chain.agentStore).read(AGENT, version);
+        }
+        try (var several = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                for (int version = 11; version <= 14; version++) {
+                    int one = version;
+                    several.submit(() -> approved(one));
+                }
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+
+                assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 2, null));
+                signIn("root", true);
+                assertEquals(1, rest.readApprovals(KB, AGENT, 2).agents().stream().filter(one -> one.version() == 2).count());
+            } finally {
+                end.countDown();
+            }
+        }
     }
 
     @Test

@@ -2358,7 +2358,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   configurations hold more than 20 million characters; one that uses variables of a workspace you are not a member of,
   because what it does cannot be shown to you then; and one with a part that cannot be read. The length of a reference makes no difference. The answer
   (`400`) names the configuration and says what to change. An agent that could not be read is looked at again after
-  half a minute at the latest, and at once when you approve it. A server reads four agents at a time. When more are
+  half a minute at the latest, and at once when you approve it. A server reads four agents at a time, two of them for one person. When more are
   asked for, the list and an approval answer `503` after two seconds: try again in a moment. Questions that are being
   answered do not fail because of it.
 - **Within one question** the values the prompts were rendered with and the current ones both have to be approved
