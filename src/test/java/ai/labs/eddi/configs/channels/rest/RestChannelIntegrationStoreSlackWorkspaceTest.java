@@ -18,8 +18,13 @@ import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.slack.SlackConfig;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.SingleRecordReads;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.model.SecretReference;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,7 +36,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -297,23 +304,55 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     void unreadableTokenRefusesForNow() throws Exception {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
         when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "${vault:slack-bot-token}"));
-        var secrets = secretsBehindTheHostCheck(null);
+        Map<String, String> values = new HashMap<>(Map.of("mallory-bot", "xoxb-mallory", "other", "xoxb-other"));
+        Set<String> unreadable = new HashSet<>(Set.of("slack-bot-token"));
+        sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, vaultWith(values, unreadable), null,
+                ChannelTypeRegistry.builtIns(), null);
         slackSays(Map.of());
-        when(secrets.resolveValue(any(), any())).thenAnswer(inv -> inv.getArgument(0));
-        when(secrets.diagnoseUnresolved(any())).thenReturn(SecretResolver.UnresolvedReason.PROVIDER_FAILED);
         var mine = slack("mallory", "CMALLORY01", "TMALLORY01", "${vault:mallory-bot}");
         assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(mine));
 
-        when(secrets.resolveValue(any(), any())).thenThrow(new IllegalStateException("vault down"));
-        assertThrows(ServiceUnavailableException.class, () -> sut.createChannel(mine));
         verify(channelStore, never()).create(any());
 
-        doAnswer(inv -> inv.getArgument(0)).when(secrets).resolveValue(any(), any());
-        for (var never : List.of(SecretResolver.UnresolvedReason.NOT_FOUND, SecretResolver.UnresolvedReason.VAULT_NOT_CONFIGURED,
-                SecretResolver.UnresolvedReason.RESERVED)) {
-            when(secrets.diagnoseUnresolved(any())).thenReturn(never);
-            assertEquals(201, sut.createChannel(mine).getStatus(), never.name());
+        unreadable.clear();
+        assertEquals(201, sut.createChannel(mine).getStatus(), "no such secret");
+        // Read, but no token: also when the value names a secret that cannot be read,
+        // or itself.
+        unreadable.add("other");
+        for (String value : List.of("${vault:other}", "${vault:slack-bot-token}")) {
+            values.put("slack-bot-token", value);
+            assertEquals(201, sut.createChannel(mine).getStatus(), value);
         }
+    }
+
+    /**
+     * The real resolver over a vault with {@code values}, in which the
+     * {@code unreadable} secrets exist but cannot be read.
+     */
+    private static SecretResolver vaultWith(Map<String, String> values, Set<String> unreadable) throws Exception {
+        var provider = mock(ISecretProvider.class);
+        SingleRecordReads.composedFrom(provider);
+        when(provider.isAvailable()).thenReturn(true);
+        doAnswer(inv -> {
+            String key = inv.<SecretReference>getArgument(0).keyName();
+            if (unreadable.contains(key)) {
+                throw new ISecretProvider.SecretProviderException("vault down");
+            }
+            if (!values.containsKey(key)) {
+                throw new ISecretProvider.SecretNotFoundException(key);
+            }
+            return values.get(key);
+        }).when(provider).resolve(any());
+        doAnswer(inv -> {
+            String key = inv.<SecretReference>getArgument(0).keyName();
+            if (!unreadable.contains(key) && !values.containsKey(key)) {
+                throw new ISecretProvider.SecretNotFoundException(key);
+            }
+            return new SecretMetadata("default", key, Instant.now(), null, null, "c", null, List.of("*"));
+        }).when(provider).getMetadata(any());
+        var secrets = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        secrets.init();
+        return secrets;
     }
 
     @Test
@@ -527,6 +566,26 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
             assertTrue(refused.getMessage().contains("Ask the agent's owner"), refused.getMessage());
             assertFalse(refused.getMessage().contains(AGENT_ID), "the message does not name the agent");
             verify(channelStore, never()).create(any());
+        }
+
+        @Test
+        @DisplayName("a legacy connector's token that cannot be read now answers 503; one whose value names a secret itself blocks nobody")
+        void unreadableLegacyTokenRefusesForNow() throws Exception {
+            Map<String, String> values = new HashMap<>(Map.of("sales-bot", "xoxb-sales"));
+            Set<String> unreadable = new HashSet<>(Set.of("legacy-bot"));
+            store = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, vaultWith(values, unreadable), router,
+                    ChannelTypeRegistry.builtIns(), null);
+            store.slackWorkspaceVerifier = mock(SlackWorkspaceVerifier.class);
+            when(store.slackWorkspaceVerifier.workspaceOf(any()))
+                    .thenReturn(new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.REFUSED, null));
+            when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+            var mine = withReferences("${vault:sales-bot}", "${vault:sales-signing}");
+            assertThrows(ServiceUnavailableException.class, () -> store.createChannel(mine));
+            verify(channelStore, never()).create(any());
+
+            unreadable.clear();
+            values.put("legacy-bot", "${vault:legacy-bot}");
+            assertEquals(201, store.createChannel(mine).getStatus());
         }
 
         @Test

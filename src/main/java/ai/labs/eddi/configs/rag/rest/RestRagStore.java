@@ -157,6 +157,12 @@ public class RestRagStore implements IRestRagStore {
      *            asked for, and the removal then expands the parameters itself
      */
     private record StoreAccess(boolean allowed, PinnedDestination pinned) {
+
+        /** Without the store parameters. */
+        @Override
+        public String toString() {
+            return "StoreAccess[allowed=" + allowed + "]";
+        }
     }
 
     /**

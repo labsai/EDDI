@@ -2205,6 +2205,12 @@ public class IngestionPipeline {
      *            as {@link EmbeddingStoreFactory#credentialBinding}
      */
     public record PinnedDestination(String destination, Map<String, String> binding) {
+
+        /** Without the binding: a store parameter can hold a credential. */
+        @Override
+        public String toString() {
+            return "PinnedDestination[destination=" + destination + "]";
+        }
     }
 
     /**
