@@ -39,7 +39,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -209,6 +212,7 @@ class SpaceResourcesTest {
 
             sut.storeSecret(ENGINEERING, "openai", new IRestSpaceResources.SecretWrite("v", null, null));
             verifyNoInteractions(grants);
+            clearInvocations(resolver);
 
             var written = new ISecretProvider.GrantWrite(before, before);
             when(vault.store(any(), any(), any(), any(), any())).thenReturn(written);
@@ -220,6 +224,12 @@ class SpaceResourcesTest {
             assertEquals(VaultGrantService.AUDIT_LOST_WARNING, lost.getHeaderString("X-Eddi-Warnings"));
             assertNull(sut.storeSecret(ENGINEERING, "openai", write).getHeaderString("X-Eddi-Warnings"));
             verify(grants, times(2)).recordGrantEdit(written, "alice", "space");
+            // The caches first: a slow ledger keeps no revoked agent in use.
+            var order = inOrder(resolver, grants);
+            for (int i = 0; i < 2; i++) {
+                order.verify(resolver).invalidateCache(any());
+                order.verify(grants).recordGrantEdit(written, "alice", "space");
+            }
 
             doThrow(new ISecretProvider.SecretProviderException("read failed"))
                     .doThrow(new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true))
@@ -227,7 +237,13 @@ class SpaceResourcesTest {
             assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
             verifyNoMoreInteractions(grants);
             assertThrows(InternalServerErrorException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
-            verify(grants).recordAttemptedGrantEdit(new SecretReference(tenant, "openai"), List.of("agent-b"), null, "alice", "space");
+            order.verify(resolver).invalidateCache(any());
+            order.verify(grants).recordAttemptedGrantEdit(new SecretReference(tenant, "openai"), List.of("agent-b"), null, "alice", "space");
+
+            doReturn(written).when(vault).store(any(), any(), any(), any(), any());
+            doThrow(new IllegalStateException("eviction failed")).when(resolver).invalidateCache(any());
+            assertThrows(IllegalStateException.class, () -> sut.storeSecret(ENGINEERING, "openai", write));
+            verify(grants, times(3)).recordGrantEdit(written, "alice", "space");
         }
 
         @Test

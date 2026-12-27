@@ -89,7 +89,9 @@ public interface IRestSecretStore {
      * @return 200 with the new grant plus any deployed agents it strips access
      *         from, 404 if the secret does not exist, 400 on a malformed grant
      *         list, 409 with the current grant when
-     *         {@link GrantRequest#expectedAllowedAgents} no longer matches
+     *         {@link GrantRequest#expectedAllowedAgents} no longer matches;
+     *         {@code hostsWritten} in it tells whether the host list of the same
+     *         request is stored already
      */
     @PUT
     @Path("/{tenantId}/{keyName}/grant")

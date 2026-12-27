@@ -489,7 +489,7 @@ This exists because `PUT /{tenantId}/{keyName}` — the other way to write `allo
 Three properties are worth knowing:
 
 - **`allowedAgents` is required and must not be empty.** Unlike the store endpoint, an omitted list is a `400` rather than a silent default to `["*"]`, and so is `[]` — which every other layer reads as "unrestricted": on an edit, a field missing from a JSON body, or a list filtered down to nothing, must not be able to open a narrowed secret to every agent. Send `["*"]` to mean "all agents". A list that mixes the wildcard with agent IDs, such as `["*", "someAgent"]`, is stored as plain `["*"]`, because that is what it already means to the deploy-time check — so a grant never *reads* narrower than it behaves.
-- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list. Omitting the field keeps the old unconditional behaviour.
+- **Concurrent edits can be refused instead of lost.** Every edit replaces the whole list, so two operators editing from what they each loaded would otherwise overwrite each other without either finding out — the later write quietly reinstating an agent the earlier one removed. Send the list you loaded as `expectedAllowedAgents` and the write is applied only while the grant is still that list (compared as a set; every spelling of the wildcard is equal). Otherwise the answer is **409** with the grant as it now stands, and nothing is written. A dry run checks the precondition too. An `allowedHosts` list in the same request is written only after the precondition has held, so a stale request changes neither list; an edit landing in the moment between that check and the grant write is still refused by the grant write, after the host list: that 409 has `hostsWritten: true` and says that the hosts were written and the agents and the description were not. Omitting the field keeps the old unconditional behaviour.
 - **Absent means null.** Like every EDDI response, fields whose value is null are omitted — a secret that has never been rotated has no `lastRotatedAt` in the response, rather than `"lastRotatedAt": null`.
 - **It is not a rotation.** `createdAt` and `lastRotatedAt` keep their values and the checksum is unchanged; all three are echoed back so you can see that for yourself. The `SecretResolver`'s cached grant **is** evicted — on this node at once, on the others when the cluster's secret-changed event reaches them, and on a node that misses the event when its cache TTL expires — so from then on every resolution is checked against the new grant. Only the grant is evicted: the value and the clients built from it are unchanged, so no other agent's MCP session or model is dropped. Deployments read the grant from the store, so the next deployment sees the new grant regardless. The append endpoint (`POST …/grant/agents/{agentId}`) does the same.
 - **Narrowing a grant is reported, not silently applied.** The response lists every *deployed* agent that references the secret and is no longer granted it:
@@ -602,11 +602,13 @@ leave the tags valid.
   writes and leaves two entries. If a write fails and nobody can tell whether it was
   stored, the entry says `result: "attempted, outcome unknown"` with the lists that were
   asked for (`requestedAllowedAgents`, `requestedAllowedHosts`); compare it with the
-  secret's lists. An edit that was refused leaves no entry.
+  secret's lists. An edit that was refused leaves no entry. Every server is told to drop its
+  cached copies before the entry is written, so a slow ledger delays no revocation.
   The ledger is best effort here, as it is for every other administrative action: a change
   that is stored is not undone or answered with an error because the ledger did not take
   its entry (its queue is full, for example). The server log then has the entry as JSON in a
-  `[SECURITY]` line (cut after 32768 characters, which the line says), `eddi_vault_grant_audit_lost_total` counts it, and the answer carries
+  `[SECURITY]` line (cut after 32768 characters, which the line says), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome
+  included), and the answer to a stored change carries
   a `warning` (for a space secret in the `X-Eddi-Warnings` header).
 - **Confirming needs the current key.** A server that was not restarted after the vault's
   key was replaced (an adoption, a master key rotation) answers a confirm call with `409`
@@ -640,6 +642,8 @@ leave the tags valid.
     the key, tags every grant as it is stored and returns those grants for review. Then
     restart every other server (see [Lost master key](#lost-master-key)). If the answer
     says `grantsNeedConfirmation: true`, confirm the grants with `accept-stored-grants` as well.
+    A damaged record of the upgrade period (`vault-grant-binding`) does not stop the
+    adoption: a sound one replaces it.
 - **While the database does not answer**, no secret can be read from it, whatever its tag. The
   check itself goes on with the tag key a server has already loaded, so the failure leaves no
   verified grant refused or marked for review. A server that could not load the key yet refuses

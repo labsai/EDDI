@@ -163,22 +163,27 @@ public class RestSpaceResources implements IRestSpaceResources {
             try {
                 write = secretProvider.store(reference, body.value(), body.description(), allowedAgents, allowedHosts);
             } catch (ISecretProvider.WriteOutcomeUnknownException e) {
-                if (sendsLists && e.isUpdate() && grantService != null) {
-                    grantService.recordAttemptedGrantEdit(reference, allowedAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
-                }
                 // It may be stored: neither the old value nor the old lists may stay cached.
                 try {
                     secretResolver.invalidateCache(reference);
                 } catch (RuntimeException eviction) {
                     e.addSuppressed(eviction); // Logged with it; the caller must learn of the write.
                 }
+                if (sendsLists && e.isUpdate() && grantService != null) {
+                    grantService.recordAttemptedGrantEdit(reference, allowedAgents, allowedHosts, accessGuard.currentPrincipal(), "space");
+                }
                 throw e;
             }
-            boolean recorded = !sendsLists || write.before() == null || grantService == null
-                    || grantService.recordGrantEdit(write, accessGuard.currentPrincipal(), "space");
-            // A model built with the old key, or with the unresolved reference, is cached
-            // downstream — the same reason RestSecretStore always invalidates.
-            secretResolver.invalidateCache(reference);
+            boolean recorded;
+            try {
+                // A model built with the old key, or with the unresolved reference, is cached
+                // downstream — the same reason RestSecretStore always invalidates. Before the
+                // ledger entry, so a slow ledger does not keep a revoked agent or host in use.
+                secretResolver.invalidateCache(reference);
+            } finally {
+                recorded = !sendsLists || write.before() == null || grantService == null
+                        || grantService.recordGrantEdit(write, accessGuard.currentPrincipal(), "space");
+            }
             LOGGER.infof("Space secret stored: %s/%s by '%s'", sanitize(tenant), sanitize(keyName), sanitize(accessGuard.currentPrincipal()));
             // As stored: storing a value works also while the grant awaits confirmation.
             var ok = Response.ok(toSecret(secretProvider.getStoredMetadata(reference)));

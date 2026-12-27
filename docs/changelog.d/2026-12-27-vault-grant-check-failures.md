@@ -20,7 +20,14 @@
 - A provisional claim on a session of the older MCP transport ends with its request and after
   a minute at the latest, and an accepted message takes over nobody else's session.
 - `PUT …/grant` is audited (`vault.grant.update`) with the actor and both lists before and
-  after. Edits and confirmations are recorded before cached values are dropped.
+  after. Cached copies are dropped before an entry is written, so a slow ledger delays no
+  revocation; the entry is written also when dropping them fails.
+- A grant edit that ends after its host list was written, for whatever reason, drops the clients
+  built under the old list. The `409` for a changed agent list tells with `hostsWritten` whether the
+  hosts were written, and passes on the warning about a missing ledger entry. The Manager's access
+  dialog follows it: a host edit that was not written stays in the dialog and is sent again.
+- `adopt-master-key` also completes when the record of the upgrade period is damaged, and writes a
+  sound one.
 - The Manager's access dialog says when stored destinations could not be read and were left
   out, and saves "no restriction" for such a secret only when that is chosen.
 - Storing a value for a space secret whose grant awaits confirmation works and says so in the
@@ -41,7 +48,7 @@
   space. Each entry holds the lists its own write replaced and stored, which both stores now return
   from the write. A write whose outcome is unknown is recorded as attempted, with the lists asked for.
 - A grant edit or confirmation whose entry the audit ledger does not take stays in effect. The entry
-  goes to the log (`[SECURITY]`, as JSON), `eddi_vault_grant_audit_lost_total` counts it and the answer has a
+  goes to the log (`[SECURITY]`, as JSON), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome included) and the answer has a
   warning.
 - Storing a secret, or its host list, with an unknown outcome drops the cached copies on every server,
   since the write may be stored. A failure to drop them does not replace the original error.

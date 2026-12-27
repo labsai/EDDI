@@ -830,7 +830,13 @@ final class VaultGrantGuard {
      * just upgraded, however often it starts.
      */
     void closeBeforeKeyReplaced() {
-        persistence.setMetaValueIfAbsent(META_KEY, "key-replaced");
+        try {
+            persistence.setMetaValueIfAbsent(META_KEY, "key-replaced");
+        } catch (DamagedMetadataException e) {
+            // There is a record, though it holds no text: that is "closed" as well.
+            // retagAfterKeyReplaced writes a sound one over it.
+            LOGGER.debugf("[VAULT] The record of the upgrade period is damaged; it is replaced with the key.");
+        }
     }
 
     /**

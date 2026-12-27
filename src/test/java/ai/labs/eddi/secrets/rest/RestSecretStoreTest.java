@@ -21,8 +21,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.mockito.stubbing.Answer;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -551,6 +553,7 @@ class RestSecretStoreTest {
         // The host list is written first and stays written when the conditional grant
         // write is refused, so clients built under the wider list must still go.
         givenSecretGrantedTo(List.of("agentOne", "agentTwo"));
+        when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(write(List.of("agentTwo"), List.of("api.openai.com")));
         when(secretProvider.updateGrant(any(SecretReference.class), any(), any(), any()))
                 .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agentTwo")));
 
@@ -827,7 +830,7 @@ class RestSecretStoreTest {
     }
 
     @Test
-    @DisplayName("each write of a grant edit is recorded as that write tells it, before anything is evicted; a dry run is not")
+    @DisplayName("each write of a grant edit is recorded as that write tells it, also when the eviction fails; a dry run is not")
     void updateGrant_isRecorded() throws Exception {
         rest.grantService = mock(VaultGrantService.class);
         givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
@@ -995,8 +998,8 @@ class RestSecretStoreTest {
     }
 
     @Test
-    @DisplayName("bulk confirmations and an adoption are recorded also when evicting the caches afterwards fails")
-    void confirmationsAreRecordedBeforeEviction() throws Exception {
+    @DisplayName("bulk confirmations and an adoption are recorded also when evicting the caches fails")
+    void confirmationsAreRecordedThoughEvictionFails() throws Exception {
         doThrow(new IllegalStateException("eviction failed")).when(secretResolver).invalidateAll();
         var confirmed = new ISecretProvider.StoredGrantConfirmations(List.of(TAGGED), List.of());
         rest.grantService = mock(VaultGrantService.class);
@@ -1013,6 +1016,101 @@ class RestSecretStoreTest {
 
         assertThrows(IllegalStateException.class, () -> vaultRest.adoptMasterKey(true));
         verify(vaultRest.grantService).recordConfirmation(eq(TAGGED), any(), eq("adopt-master-key"));
+    }
+
+    @Test
+    @DisplayName("cached copies are dropped before the ledger is asked, on every path that changes or confirms a grant")
+    void cachesGoBeforeTheLedger() throws Exception {
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        var write = write(List.of("agent-b"), List.of("api.example.com"));
+        var unknown = new ISecretProvider.WriteOutcomeUnknownException("acknowledgement lost", null, true);
+        when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(write);
+        when(secretProvider.updateGrant(any(), any(), any())).thenReturn(write, write).thenThrow(unknown);
+        when(secretProvider.store(any(), any(), any(), any(), any())).thenReturn(write).thenThrow(unknown);
+        when(secretProvider.acceptStoredGrant(CHANGED_KEY, null)).thenReturn(outcome(ISecretProvider.GrantAcceptance.ACCEPTED));
+        var confirmed = new ISecretProvider.StoredGrantConfirmations(List.of(TAGGED), List.of());
+        when(secretProvider.acceptStoredGrants(null, null)).thenReturn(confirmed);
+        VaultSecretProvider vault = mock(VaultSecretProvider.class);
+        when(vault.isAvailable()).thenReturn(true);
+        when(vault.adoptCurrentMasterKey()).thenReturn(new VaultSecretProvider.MasterKeyAdoption(List.of(), false, true, false, confirmed));
+        var vaultRest = new RestSecretStore(vault, secretResolver, grantImpactAnalyzer);
+        var agents = new IRestSecretStore.GrantRequest(List.of("agent-b"), null);
+        var both = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, null, List.of("api.example.com"), null);
+        var stored = new IRestSecretStore.SecretRequest("v", null, List.of("agent-b"), null);
+        List<Supplier<Response>> calls = List.of(() -> rest.updateGrant("default", "changed", false, both),
+                () -> rest.updateGrant("default", "changed", false, agents), () -> rest.updateGrant("default", "changed", false, agents),
+                () -> rest.storeSecret("default", "changed", stored), () -> rest.storeSecret("default", "changed", stored),
+                () -> rest.acceptStoredGrant("default", "changed", null), () -> rest.acceptStoredGrants(), () -> vaultRest.adoptMasterKey(true));
+
+        for (int i = 0; i < calls.size(); i++) {
+            var order = new ArrayList<String>();
+            Answer<Object> evicted = invocation -> {
+                order.add("evicted");
+                return null;
+            };
+            doAnswer(evicted).when(secretResolver).invalidateCache(any());
+            doAnswer(evicted).when(secretResolver).invalidateGrant(any());
+            doAnswer(evicted).when(secretResolver).invalidateAll();
+            VaultGrantService grants = mock(VaultGrantService.class, invocation -> {
+                order.add("ledger");
+                return invocation.getMethod().getReturnType() == boolean.class ? true : null;
+            });
+            rest.grantService = grants;
+            vaultRest.grantService = grants;
+
+            calls.get(i).get();
+
+            assertEquals("evicted", order.getFirst(), "call " + i);
+            assertTrue(order.contains("ledger"), "call " + i);
+        }
+    }
+
+    @Test
+    @DisplayName("whatever ends an edit after its host list was written, the clients built under the old list are dropped")
+    void updateGrant_everyWayOutAfterTheHostListEvicts() throws Exception {
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        var request = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, null, List.of("eu.example.com"), null);
+        when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(write(List.of("agent-a"), List.of("eu.example.com")));
+        var error = new StackOverflowError("simulated");
+        doThrow(new ISecretProvider.SecretNotFoundException("deleted meanwhile"))
+                .doThrow(new IllegalStateException("simulated")).doThrow(error)
+                .when(secretProvider).updateGrant(any(), any(), any());
+        doThrow(new IllegalArgumentException("eviction failed")).when(secretResolver).invalidateCache(any());
+
+        assertEquals(404, rest.updateGrant("default", "changed", false, request).getStatus());
+        verify(secretResolver, times(1)).invalidateCache(CHANGED_KEY);
+        assertThrows(IllegalStateException.class, () -> rest.updateGrant("default", "changed", false, request));
+        verify(secretResolver, times(2)).invalidateCache(CHANGED_KEY);
+        assertSame(error, assertThrows(StackOverflowError.class, () -> rest.updateGrant("default", "changed", false, request)));
+        verify(secretResolver, times(3)).invalidateCache(CHANGED_KEY);
+        assertEquals(1, error.getSuppressed().length);
+    }
+
+    @Test
+    @DisplayName("an edit that stopped after its host list says so, and passes on that the ledger did not take that entry")
+    void updateGrant_saysWhatWasWritten() throws Exception {
+        rest.grantService = mock(VaultGrantService.class); // Answers false: not taken.
+        givenStoredGrant(List.of("agent-a"), List.of("api.example.com"));
+        when(secretProvider.updateAllowedHosts(any(), any())).thenReturn(write(List.of("agent-a"), List.of("eu.example.com")));
+        when(secretProvider.updateGrant(any(), any(), any(), any()))
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")))
+                .thenThrow(new ISecretProvider.SecretProviderException("read failed"))
+                .thenThrow(new ISecretProvider.GrantConflictException("changed", List.of("agent-x")));
+        var both = new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"), List.of("eu.example.com"), null);
+
+        for (int status : new int[]{409, 500}) {
+            Response stopped = rest.updateGrant("default", "changed", false, both);
+            assertEquals(status, stopped.getStatus());
+            assertEquals(true, entityOf(stopped).get("hostsWritten"));
+            assertEquals(VaultGrantService.AUDIT_LOST_WARNING, entityOf(stopped).get("warning"));
+            assertFalse(String.valueOf(entityOf(stopped).get("action")).contains("Nothing was written"));
+        }
+
+        Map<String, Object> agentsOnly = entityOf(rest.updateGrant("default", "changed", false,
+                new IRestSecretStore.GrantRequest(List.of("agent-b"), null, List.of("agent-a"))));
+        assertEquals(false, agentsOnly.get("hostsWritten"));
+        assertTrue(String.valueOf(agentsOnly.get("action")).contains("Nothing was written"));
+        assertFalse(agentsOnly.containsKey("warning"));
     }
 
     private SecretMetadata givenStoredGrant(List<String> agents, List<String> hosts) throws Exception {

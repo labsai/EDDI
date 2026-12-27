@@ -74,7 +74,8 @@ public class VaultGrantService {
     public static final String REVOKE_AUDIT_TASK_ID = "vault.grant.revoke-deleted-agent";
 
     /**
-     * Changes of a grant that are stored and that the audit ledger did not take.
+     * Entries about grants that the audit ledger did not take: of changes and
+     * confirmations that are stored, and of attempts whose outcome is unknown.
      */
     static final String METER_AUDIT_LOST = "eddi.vault.grant.audit.lost";
 

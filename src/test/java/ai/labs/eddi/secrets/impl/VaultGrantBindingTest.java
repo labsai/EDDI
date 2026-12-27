@@ -1372,6 +1372,23 @@ class VaultGrantBindingTest {
         }
 
         @Test
+        @DisplayName("a record that holds no text does not stop an adoption: a sound one replaces it and nothing is left to confirm")
+        void adoptionReplacesADamagedRecord() throws Exception {
+            persistence.damageMeta(VaultGrantGuard.META_KEY);
+            VaultSecretProvider other = node("another-master-key-5544332211");
+
+            var adoption = other.adoptCurrentMasterKey();
+
+            assertTrue(adoption.checksumKeyReset());
+            assertFalse(adoption.grantsNeedConfirmation());
+            assertTrue(persistence.damagedMeta.isEmpty());
+            VaultSecretProvider restarted = node("another-master-key-5544332211");
+            assertFalse(restarted.isGrantUnverified(KEY));
+            persistence.stripTags(TENANT, KEY.keyName());
+            assertTrue(restarted.isGrantUnverified(KEY), "the new record opens no window");
+        }
+
+        @Test
         @DisplayName("adoption opens no new window: what was stored then is accepted once and named, what changes afterwards is refused")
         void adoptionOpensNoWindow() throws Exception {
             VaultSecretProvider other = node("another-master-key-5544332211");
