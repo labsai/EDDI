@@ -59,7 +59,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * request for that id (2xx); until then it is provisional. It is dropped when
  * the endpoint answers the claiming request otherwise, when that request ends
  * without an answer, and after a minute in any case, however often it is looked
- * up. An accepted request never takes over a record of another account.
+ * up and also while that request is still open: a first message
+ * ({@code initialize}) is answered at once, so what stays open longer is a
+ * stalled request, and that must not keep the session from its owner. An
+ * accepted request never takes over a record of another account.
  * <p>
  * With authorization off every caller is the same anonymous caller, so the
  * filter is not registered at all.
