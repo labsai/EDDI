@@ -498,7 +498,7 @@ class RestAgentAdministrationTest {
 
                 assertEquals("NOT_FOUND", body.get("status"));
                 String error = String.valueOf(body.get("error"));
-                assertTrue(error.contains("no longer is"), error);
+                assertTrue(error.contains("is not in service"), error);
                 assertFalse(error.contains("runs on this server"), error);
             }
 
@@ -519,7 +519,7 @@ class RestAgentAdministrationTest {
             doReturn(null).when(agentFactory).getAgent(any(), anyString(), anyInt());
             var gone = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
             assertEquals("NOT_FOUND", gone.get("status"));
-            assertTrue(String.valueOf(gone.get("error")).contains("no longer is"), String.valueOf(gone.get("error")));
+            assertTrue(String.valueOf(gone.get("error")).contains("is not in service"), String.valueOf(gone.get("error")));
 
             var failed = mock(IAgent.class);
             when(failed.getDeploymentStatus()).thenReturn(Deployment.Status.ERROR);

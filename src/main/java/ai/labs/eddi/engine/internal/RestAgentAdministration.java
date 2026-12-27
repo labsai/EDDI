@@ -323,7 +323,7 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
         if (agent != null && agent.getDeploymentStatus() == ERROR && agent.getDeploymentFailure() != null) {
             return null;
         }
-        return String.format("Agent %s v%d was in service on this server in %s, but no longer is. It may have been undeployed in the meantime. "
+        return String.format("Agent %s v%d is not in service on this server in %s. It may have been undeployed in the meantime. "
                 + "Check its status, and deploy it again if it should run.", sanitize(agentId), version, environment);
     }
 

@@ -17,7 +17,7 @@
   so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
   The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
   it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
-  If the agent was undeployed meanwhile, `error` says instead that it is no longer in service.
+  If the agent was undeployed meanwhile, `error` says instead that it is not in service.
   The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
   Four exceptions: in a cluster, while the
   shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;

@@ -238,7 +238,25 @@ class AgentTestRunRecoveryTest {
         assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
         verify(runStore, never()).updateIfWithoutHeartbeat(any(), any());
 
-        assertEquals(1, recovery.finishCleanups(afterCleanupDelay()));
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay() + ms(AgentTestRunRecovery.FIRST_CLEANUP_PAUSE_MS)));
+        verify(runStore).updateIfWithoutHeartbeat(any(), any());
+    }
+
+    @Test
+    @DisplayName("a delete that keeps failing is tried after growing pauses, at least once an hour, and never given up")
+    void failingCleanupIsTriedLessAndLessOften() throws Exception {
+        closedByErasure();
+        doThrow(new IllegalStateException("db down")).when(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+        recovery.finishCleanups(NOW);
+
+        // Tried in minute 0, 1, 3, 7, 15, 31, 63, 123, 183 and so on.
+        for (int minute = 0; minute < 24 * 60; minute++) {
+            assertEquals(0, recovery.finishCleanups(afterCleanupDelay() + TimeUnit.MINUTES.toNanos(minute)));
+        }
+        verify(memoryStore, times(6 + 23)).getConversationIdsByUserIdPrefix(anyString());
+
+        doNothing().when(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+        assertEquals(1, recovery.finishCleanups(afterCleanupDelay() + TimeUnit.MINUTES.toNanos(25 * 60)));
         verify(runStore).updateIfWithoutHeartbeat(any(), any());
     }
 
@@ -255,19 +273,21 @@ class AgentTestRunRecoveryTest {
     }
 
     @Test
-    @DisplayName("the conversations of a closed run are deleted although its suite is gone; while the suite cannot be read, the run stays listed")
+    @DisplayName("the conversations of a closed run are deleted although its suite is gone or cannot be read, after the longest delay")
     void closedRunWithoutItsSuite() throws Exception {
         closedByErasure();
-        when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceStoreException("down"));
-        recovery.finishCleanups(NOW);
-        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()));
+        for (Exception unknown : List.of(new IResourceStore.ResourceNotFoundException("gone"), new IResourceStore.ResourceStoreException("down"),
+                new IllegalStateException("damaged"))) {
+            reset(suiteStore);
+            clearInvocations(purgeService);
+            when(suiteStore.read(SUITE_ID, 2)).thenThrow(unknown);
 
-        reset(suiteStore);
-        when(suiteStore.read(SUITE_ID, 2)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
-        assertEquals(0, recovery.finishCleanups(afterCleanupDelay()), "its last turn may have been a long one");
-        verifyNoInteractions(purgeService);
-        assertEquals(1, recovery.finishCleanups(NOW + ms(AgentTestRunRecovery.cleanupDelayMs(null) + 1)));
-        verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+            recovery.finishCleanups(NOW);
+            assertEquals(0, recovery.finishCleanups(afterCleanupDelay()), "its last turn may have been a long one");
+            verifyNoInteractions(purgeService);
+            assertEquals(1, recovery.finishCleanups(NOW + ms(AgentTestRunRecovery.cleanupDelayMs(null) + 1)), unknown.toString());
+            verify(purgeService).purgeAgentTestConversation("c1", RUN_ID);
+        }
     }
 
     @Test

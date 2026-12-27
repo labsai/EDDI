@@ -68,7 +68,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * when it notices; it may also stop before that. So every sweep looks for such
  * runs, and once the owner has had the time to stop ({@link #cleanupDelayMs})
  * deletes what is left. Only when nothing is left does the record stop saying
- * so; a delete that fails is tried again by the next sweep.
+ * so; a delete that fails is tried again, after pauses that grow up to
+ * {@link #MAX_CLEANUP_PAUSE_MS}, for as long as the record is there.
  * <p>
  * The sweep runs at startup (which only observes) and then every minute.
  *
@@ -98,6 +99,16 @@ public class AgentTestRunRecovery {
      */
     static final long SAME_NODE_STALE_AFTER_MS = 3 * AgentTestRunner.HEARTBEAT_INTERVAL_MS;
 
+    /** The pause after a clean-up that failed, doubled with every further one. */
+    static final long FIRST_CLEANUP_PAUSE_MS = TimeUnit.MINUTES.toMillis(1);
+    static final long MAX_CLEANUP_PAUSE_MS = TimeUnit.HOURS.toMillis(1);
+
+    /**
+     * When this node last failed to clean up after a run, and how long it waits.
+     */
+    private record CleanupPause(long failedAtNanos, long pauseMs) {
+    }
+
     /** A RUNNING run's heartbeat as this node last saw it, and since when. */
     record Observation(Long heartbeatAt, long sinceNanos) {
     }
@@ -111,6 +122,7 @@ public class AgentTestRunRecovery {
     private final Map<String, Observation> observations = new ConcurrentHashMap<>();
     /** Since when this node has seen a closed run with conversations left. */
     private final Map<String, Long> awaitingCleanupSince = new ConcurrentHashMap<>();
+    private final Map<String, CleanupPause> cleanupPauses = new ConcurrentHashMap<>();
 
     @Inject
     public AgentTestRunRecovery(IAgentTestRunStore runStore, IAgentTestSuiteStore suiteStore, IConversationMemoryStore conversationMemoryStore,
@@ -234,11 +246,16 @@ public class AgentTestRunRecovery {
             }
             listed.add(run.id());
             Long since = awaitingCleanupSince.putIfAbsent(run.id(), nowNanos);
-            if (since == null) {
+            CleanupPause pause = cleanupPauses.get(run.id());
+            if (since == null || pause != null && nowNanos - pause.failedAtNanos() < TimeUnit.MILLISECONDS.toNanos(pause.pauseMs())) {
                 continue;
             }
             try {
-                if (nowNanos - since <= TimeUnit.MILLISECONDS.toNanos(cleanupDelayMs(suiteOf(run))) || !deleteConversationsOf(run)) {
+                if (nowNanos - since <= TimeUnit.MILLISECONDS.toNanos(cleanupDelayMs(suiteOf(run)))) {
+                    continue;
+                }
+                if (!deleteConversationsOf(run)) {
+                    pauseCleanup(run.id(), nowNanos);
                     continue;
                 }
                 runStore.updateIfWithoutHeartbeat(run.withoutPendingCleanup(), run);
@@ -249,18 +266,25 @@ public class AgentTestRunRecovery {
                 // sweep reads it again.
                 LOGGER.debugf("Agent test run %s changed while its conversations were deleted", sanitize(run.id()));
             } catch (Exception e) {
-                LOGGER.warnf("Could not finish deleting the test conversations of run %s; trying again in a minute: %s", sanitize(run.id()),
+                pauseCleanup(run.id(), nowNanos);
+                LOGGER.warnf("Could not record that the test conversations of run %s are deleted; trying again later: %s", sanitize(run.id()),
                         e.getMessage());
             }
         }
         awaitingCleanupSince.keySet().retainAll(listed);
+        cleanupPauses.keySet().retainAll(listed);
         return finished;
+    }
+
+    private void pauseCleanup(String runId, long nowNanos) {
+        cleanupPauses.compute(runId, (id, last) -> new CleanupPause(nowNanos,
+                last == null ? FIRST_CLEANUP_PAUSE_MS : Math.min(2 * last.pauseMs(), MAX_CLEANUP_PAUSE_MS)));
     }
 
     /**
      * How long the owner of a closed run may still write a conversation: until it
      * notices, and then until the last turn it gave up on has ended. A suite that
-     * is gone may have allowed the longest turn there is.
+     * is not known may have allowed the longest turn there is.
      */
     static long cleanupDelayMs(AgentTestSuite suite) {
         long turnTimeoutSeconds = suite == null
@@ -270,11 +294,12 @@ public class AgentTestRunRecovery {
                 + AgentTestRunner.STORED_STEP_WAIT_SECONDS);
     }
 
-    /** The suite version the run used, or null when it is gone. */
-    private AgentTestSuite suiteOf(AgentTestRun run) throws IResourceStore.ResourceStoreException {
+    /** The suite version the run used, or null when it is gone or unreadable. */
+    private AgentTestSuite suiteOf(AgentTestRun run) {
         try {
             return suiteStore.read(run.suiteId(), run.suiteVersion());
-        } catch (IResourceStore.ResourceNotFoundException e) {
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read suite %s of run %s: %s", sanitize(run.suiteId()), sanitize(run.id()), e.getMessage());
             return null;
         }
     }
