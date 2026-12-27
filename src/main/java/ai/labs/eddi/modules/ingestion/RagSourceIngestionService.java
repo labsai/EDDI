@@ -1967,15 +1967,17 @@ public class RagSourceIngestionService {
      * No retry acts on the record; {@link #settleOwedByHand} does, for a caller who
      * may.
      *
+     * @param pinned
+     *            the store the caller was judged for ({@link #pinStore}); recorded
+     *            as it is, never expanded again
      * @throws RuntimeException
      *             when it could not be recorded, or not linked to the owner; the
      *             caller must not finish then
      */
-    public void oweRemovalByHand(String ragConfigId, RagConfiguration knowledgeBase) {
+    public void oweRemovalByHand(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
         String person = KnowledgeBaseAudience.personOf(knowledgeBase);
         String token = person == null ? null : erasureTokenOf(person);
-        String destination = pipeline.pinDestination(ragConfigId, knowledgeBase).destination();
-        if (!recordWholeRemoval(PendingCleanup.BY_HAND, ragConfigId, knowledgeBase, destination, token)) {
+        if (!recordWholeRemoval(PendingCleanup.BY_HAND, ragConfigId, knowledgeBase, pinned.destination(), token)) {
             throw new IllegalStateException("What is left in the vector store of knowledge base " + ragConfigId + " could not be recorded");
         }
     }
