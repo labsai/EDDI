@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -52,6 +53,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -149,6 +151,10 @@ public class KnowledgeBaseApprovals {
             .expireAfterWrite(KEPT_UNREADABLE)
             .build();
 
+    /** Whether an agent version searches a personal knowledge base. */
+    private final Cache<AgentVersion, Boolean> searching = Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(1))
+            .build();
+
     @Inject
     public KnowledgeBaseApprovals(IKnowledgeBaseApprovalStore store, AgentChainReader chains, CurrentNamedValues namedValues, IRagStore ragStore,
             KnowledgeBaseOwnerGuard ownerGuard,
@@ -199,6 +205,71 @@ public class KnowledgeBaseApprovals {
         } finally {
             meterRegistry.counter(CHECKS, "result", result).increment();
         }
+    }
+
+    /**
+     * The first of these references to variables that an approval of this agent
+     * version does not cover. Asked for references that a conversation supplied, so
+     * most agents never cause a read. Empty for every agent version without a
+     * personal knowledge base. It goes by the version and not by what this turn
+     * looked up: what an earlier turn found is still in the conversation.
+     *
+     * @param userId
+     *            who is asking, or null
+     * @throws ChainUnreadableException
+     *             when that cannot be told; the caller must not resolve them then
+     */
+    public Optional<String> variableNotNamed(String agentId, Integer agentVersion, String userId, Collection<String> references) {
+        if (agentId == null || agentVersion == null) {
+            // Never approved, so nothing was found for it either.
+            return Optional.empty();
+        }
+        AgentVersion agent = new AgentVersion(agentId, agentVersion);
+        AgentContent read = known.getIfPresent(agent);
+        if (read == null ? !searchesPersonalKnowledgeBase(agent, userId) : read.personalKnowledgeBases().isEmpty()) {
+            return Optional.empty();
+        }
+        AgentContent content = contentOf(agentId, agentVersion, userId, true);
+        List<String> left = references.stream().filter(reference -> !content.names().containsAll(NamedValueReferences.inValue(reference))).toList();
+        if (left.isEmpty()) {
+            return Optional.empty();
+        }
+        // With those that the values of the named ones name in turn.
+        Set<NamedValue> covered = content.with(namedValues.forAgent(agentId)).digest().values().keySet();
+        return left.stream().filter(reference -> !covered.containsAll(NamedValueReferences.inValue(reference))).findFirst();
+    }
+
+    private boolean searchesPersonalKnowledgeBase(AgentVersion agent, String userId) {
+        Boolean before = searching.getIfPresent(agent);
+        if (before != null) {
+            return before;
+        }
+        ChainUnreadableException failed = unreadable.getIfPresent(agent);
+        if (failed != null && !isUnapprovable(failed)) {
+            throw failed;
+        }
+        boolean searches;
+        try {
+            searches = reading(userId, true, () -> chains.searchesPersonalKnowledgeBase(agent.agentId(), agent.version()));
+        } catch (ChainUnreadableException e) {
+            if (!isUnapprovable(e)) {
+                if (isLasting(e)) {
+                    unreadable.put(agent, e);
+                }
+                throw e;
+            }
+            searches = false;
+        }
+        searching.put(agent, searches);
+        return searches;
+    }
+
+    /**
+     * Whether the way it is written keeps this version from ever being read, and so
+     * from being approved: no personal knowledge base has answered it.
+     */
+    private static boolean isUnapprovable(ChainUnreadableException e) {
+        return e.getCause() == null || e.getCause() instanceof IllegalArgumentException;
     }
 
     /**

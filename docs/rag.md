@@ -2375,6 +2375,11 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
   Approve agents whose tools you would hand the documents to. Built-in tools (web search, fetching pages, sending
   mail and others) are such tools too; the list names the ones a task may use.
+- **Variables in API calls.** An agent version that searches a personal knowledge base resolves a `${vars:…}` that comes
+  from the conversation (what a person or the model writes, a property, an API response) only when its configuration
+  names that variable, or the value of a named one does. Otherwise the call is not sent and the answer says why: leave
+  the reference out, or write it in the configuration and approve the new version. The same holds while the agent cannot
+  be read. This goes by the agent version, also in a turn that searches nothing. Other agents resolve such a reference as before.
 - **An approval governs what is looked up, not what was already said.** Answers already given are part of the
   conversation and are still sent to the agent's model on later turns, also after you took the approval back or the
   model's address changed. To avoid that, start a new conversation or delete the old one.

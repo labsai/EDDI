@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.configs.apicalls.model.*;
 import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
 import ai.labs.eddi.configs.properties.model.Property;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
@@ -202,6 +203,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
     VaultHostAllowlist vaultHostAllowlist;
 
     /**
+     * Which variables an agent with a personal knowledge base names. Field-injected
+     * like the allow-list above; null in direct-construction tests, where no agent
+     * has one.
+     */
+    @Inject
+    KnowledgeBaseApprovals knowledgeBaseApprovals;
+
+    /**
      * Marks a call to this deployment as agent-originated (HITL oversight).
      * Field-injected like the allow-list above; null in direct-construction tests,
      * where only loopback targets are marked.
@@ -350,7 +359,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 if (mocked != null) {
                     return Collections.emptyMap();
                 }
-                executeFireAndForgetCalls(targetServerUrl, call, templateDataObjects, secretAccessOf(memory), conversationPropertiesOf(memory),
+                executeFireAndForgetCalls(targetServerUrl, call, templateDataObjects, memory, conversationPropertiesOf(memory),
                         secretContextOf(memory),
                         guard);
                 return Collections.emptyMap();
@@ -415,7 +424,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                         // judge the request it is actually about to send.
                         BuiltRequest built;
                         try {
-                            built = buildRequest(targetServerUrl, call, templateDataObjects, secretAccessOf(memory), conversationPropertiesOf(memory),
+                            built = buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationPropertiesOf(memory),
                                     secretContextOf(memory), guard);
                         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
                             if (sentResult == null) {
@@ -824,7 +833,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             }
             BuiltRequest built;
             try {
-                built = buildRequest(targetServerUrl, call, itemData, secretAccessOf(memory), conversationProperties, secretContext, itemGuard);
+                built = buildRequest(targetServerUrl, call, itemData, memory, conversationProperties, secretContext, itemGuard);
             } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
                 // The model's arguments are refused as a whole, here, while every item is
                 // still only built and none is sent: the answer names what to correct, and
@@ -1062,7 +1071,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             // A preview: built as the approved execution would build it, so a gated
             // configuration write by a mail-started turn resolves and is pinned rather
             // than approved on its tool name alone (see buildRequest).
-            BuiltRequest built = buildRequest(targetServerUrl, call, templateDataObjects, secretAccessOf(memory), conversationPropertiesOf(memory),
+            BuiltRequest built = buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationPropertiesOf(memory),
                     secretContextOf(memory), guard, true);
             var requestMap = built.request().toMap();
             var headers = withCallerReferencesUnresolved(
@@ -1289,7 +1298,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         return response;
     }
 
-    private void executeFireAndForgetCalls(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, SecretAccess access,
+    private void executeFireAndForgetCalls(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, IConversationMemory memory,
                                            Map<String, Property> conversationProperties, Function<String, Context> secretContext,
                                            ToolArgumentBodyEscaper.Guard guard)
             throws ITemplatingEngine.TemplateEngineException, IRequest.HttpRequestException {
@@ -1340,7 +1349,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             for (Object iterationObject : batchIterationList) {
                 Map<String, Object> iterationData = new LinkedHashMap<>(templateDataObjects);
                 iterationData.put(batchRequest.getIterationObjectName(), iterationObject);
-                requests.add(buildRequest(targetServerUrl, call, iterationData, access, conversationProperties, secretContext, itemGuard));
+                requests.add(buildRequest(targetServerUrl, call, iterationData, memory, conversationProperties, secretContext, itemGuard));
             }
 
             // The sending runs on a thread of its own; propagate() keeps the turn's
@@ -1350,7 +1359,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 return null;
             }), null);
         } else {
-            executeFireAndForgetCall(buildRequest(targetServerUrl, call, templateDataObjects, access, conversationProperties, secretContext, guard),
+            executeFireAndForgetCall(buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationProperties, secretContext, guard),
                     callName);
         }
     }
@@ -1723,11 +1732,11 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * through "Illegal character in path at index 42: https://…/&lt;secret&gt;/…".
      * The same holds for any other exception whose message quotes the request.
      */
-    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, SecretAccess access,
+    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, IConversationMemory memory,
                                       Map<String, Property> conversationProperties, Function<String, Context> secretContext,
                                       ToolArgumentBodyEscaper.Guard guard)
             throws ITemplatingEngine.TemplateEngineException {
-        return buildRequest(targetServerUrl, call, templateDataObjects, access, conversationProperties, secretContext, guard, false);
+        return buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationProperties, secretContext, guard, false);
     }
 
     /**
@@ -1735,13 +1744,14 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * {@link #resolve}, which builds a gated call's request for its approval card
      * and its pin, and never sends it.
      */
-    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, SecretAccess access,
+    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, IConversationMemory memory,
                                       Map<String, Property> conversationProperties, Function<String, Context> secretContext,
                                       ToolArgumentBodyEscaper.Guard guard, boolean preview)
             throws ITemplatingEngine.TemplateEngineException {
-        var resolvedSecrets = new ResolvedSecrets(access);
+        var resolvedSecrets = new ResolvedSecrets(secretAccessOf(memory));
         try {
-            BuiltRequest built = buildRequest(targetServerUrl, call, templateDataObjects, conversationProperties, secretContext, resolvedSecrets,
+            BuiltRequest built = buildRequest(targetServerUrl, call, templateDataObjects, memory, conversationProperties, secretContext,
+                    resolvedSecrets,
                     guard, preview);
             if (ApprovedCallScope.isActive()) {
                 // A human-approved tool call: judge the request exactly as it will be
@@ -1927,7 +1937,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
         return path.startsWith("http") ? path : (targetServerUrl == null ? "" : targetServerUrl) + path;
     }
 
-    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects,
+    private BuiltRequest buildRequest(String targetServerUrl, ApiCall call, Map<String, Object> templateDataObjects, IConversationMemory memory,
                                       Map<String, Property> conversationProperties, Function<String, Context> secretContext,
                                       ResolvedSecrets resolvedSecrets, ToolArgumentBodyEscaper.Guard guard, boolean preview)
             throws ITemplatingEngine.TemplateEngineException {
@@ -1940,7 +1950,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
         String configuredTarget = targetServerUrl.contains("${vars:") ? globalVariableResolver.resolveValue(targetServerUrl) : targetServerUrl;
         var targetUriStr = templateTargetUri(targetDestination, templateDataObjects);
         // Resolve global variable references, then vault references in URL
-        targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties);
+        targetUriStr = resolveGuardedVariables(targetDestination, targetUriStr, "the request path", templateDataObjects, conversationProperties,
+                memory);
         targetUriStr = resolveSecrets(targetUriStr, resolvedSecrets, "the request path");
         // The path is not caller-resolved either, and a surviving reference would
         // reach URI.create() to fail as "Illegal character in path" — an error that
@@ -1957,7 +1968,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 ? guard.renderBody(templateDataObjects, prePostUtils::templateValues)
                 : prePostUtils.templateValues(requestConfig.getBody(), templateDataObjects);
         // Resolve global variable references, then vault references in request body
-        requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties);
+        requestBody = resolveGuardedVariables(requestConfig.getBody(), requestBody, "a request body", templateDataObjects, conversationProperties,
+                memory);
         requestBody = resolveSecrets(requestBody, resolvedSecrets, "a request body");
 
         // SSRF protection (opt-in): validate the fully-resolved target and disable
@@ -2051,7 +2063,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             String headerValue = prePostUtils.templateValues(headers.get(headerName), templateDataObjects);
             // Resolve global variable references, then vault references in headers
             headerValue = resolveGuardedVariables(headers.get(headerName), headerValue, "header '" + headerName + "'", templateDataObjects,
-                    conversationProperties);
+                    conversationProperties, memory);
             // What the configuration wrote, variables included. A vault value is data: it
             // can be what a chat user entered as their own key.
             boolean connectionWritten = ConnectionResolver.containsReference(headerValue);
@@ -2195,7 +2207,7 @@ public class ApiCallExecutor implements IApiCallExecutor {
             }
             // Resolve global variable references, then vault references in query params
             qpValue = resolveGuardedVariables(queryParams.get(queryParam), qpValue, "query parameter '" + queryParam + "'",
-                    templateDataObjects, conversationProperties);
+                    templateDataObjects, conversationProperties, memory);
             qpValue = resolveSecrets(qpValue, resolvedSecrets, "query parameter '" + queryParam + "'");
             // A token in a query string leaks via access logs and proxies.
             callerIdentityResolver.rejectTokenReference(qpValue, "a query parameter");
@@ -2250,10 +2262,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
      * @param conversationProperties
      *            the live properties, which carry the auto-vault provenance marker
      *            {@code templateData} has flattened away
+     * @param memory
+     *            the conversation, for the agent version that runs
      * @return {@code rendered} with its global variable references resolved
      */
     private String resolveGuardedVariables(String template, String rendered, String location, Map<String, Object> templateData,
-                                           Map<String, Property> conversationProperties) {
+                                           Map<String, Property> conversationProperties, IConversationMemory memory) {
         ConfigReferenceGuard.requireConfiguredReferences(template, rendered, location, templateData, conversationProperties);
         // A full-form ${vars:tenant/key} names its own workspace; one that only
         // conversation data supplied would read another workspace's variable.
@@ -2263,12 +2277,45 @@ public class ApiCallExecutor implements IApiCallExecutor {
                 throw new ConfigReferenceRefusedException(ConfigReferenceGuard.refusal(location, reference));
             }
         }
+        requireNamedVariables(template, rendered, location, memory);
         String resolved = globalVariableResolver.resolveValue(rendered);
         if (resolved != null && !resolved.equals(rendered)) {
             ConfigReferenceGuard.requireConfiguredReferences(globalVariableResolver.resolveValue(template), resolved, location, templateData,
                     conversationProperties);
         }
         return resolved;
+    }
+
+    /**
+     * An agent version that searches a personal knowledge base was approved with
+     * the variables its configuration names. One that only the conversation
+     * supplies is resolved for it when it is among them.
+     */
+    private void requireNamedVariables(String template, String rendered, String location, IConversationMemory memory) {
+        if (knowledgeBaseApprovals == null || memory == null || !GlobalVariableResolver.containsReference(rendered)) {
+            return;
+        }
+        Set<String> supplied = GlobalVariableResolver.variableReferences(rendered);
+        supplied.removeAll(GlobalVariableResolver.variableReferences(template));
+        if (supplied.isEmpty()) {
+            return;
+        }
+        Optional<String> unnamed;
+        try {
+            unnamed = knowledgeBaseApprovals.variableNotNamed(memory.getAgentId(), memory.getAgentVersion(), memory.getUserId(), supplied);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Which variables agent %s version %s names could not be checked: %s", LogSanitizer.sanitize(memory.getAgentId()),
+                    memory.getAgentVersion(), LogSanitizer.sanitize(e.getMessage()));
+            throw new ConfigReferenceRefusedException(location + " contains the variable reference " + supplied.iterator().next()
+                    + ", which came from the conversation, and whether this agent's configuration names that variable could not be checked just now,"
+                    + " so the call is not sent. Try again in a moment, or leave the reference out.");
+        }
+        if (unnamed.isPresent()) {
+            throw new ConfigReferenceRefusedException(location + " contains the variable reference " + unnamed.get()
+                    + ", which came from the conversation (user input, a model reply, a property or an API response). This agent uses a personal"
+                    + " knowledge base, so only variables that its configuration names are resolved, and the call is not sent. Leave the reference"
+                    + " out, or write it in the agent's configuration and have the owner of the knowledge base approve the new version.");
+        }
     }
 
     /**
