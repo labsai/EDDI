@@ -373,12 +373,10 @@ final class NamedValueReferences {
                 refuse(path);
                 continue;
             }
-            // A hyphen can belong to the name or be a minus.
+            // A hyphen belongs to the name: as a minus it gives nothing, since these values
+            // are texts and PathNavigator subtracts numbers only.
             String key = name.group(1);
-            for (int end = key.length(); end > 0; end = key.lastIndexOf('-', end - 1)) {
-                String one = key.substring(0, end);
-                names.add(VARS.equals(use.group(1)) ? NamedValue.variable(null, one) : NamedValue.snippet(one));
-            }
+            names.add(VARS.equals(use.group(1)) ? NamedValue.variable(null, key) : NamedValue.snippet(key));
         }
     }
 

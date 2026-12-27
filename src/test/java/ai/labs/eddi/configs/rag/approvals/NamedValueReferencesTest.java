@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.rag.approvals;
 
 import ai.labs.eddi.modules.templating.impl.extensions.TemplateHelperStandIns;
+import ai.labs.eddi.utils.PathNavigator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -12,6 +13,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -124,7 +127,9 @@ class NamedValueReferencesTest {
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             "vars.a | vars.a",
             "vars.a + ' ' + snippets.b.c | snippets.b vars.a",
-            "context.x - vars.my-key | vars.my vars.my-key",
+            "context.x - vars.my-key | vars.my-key",
+            "vars.my-key + '!' | vars.my-key",
+            "vars.my - vars.key | vars.key vars.my",
             "memory.current.vars.a | ``",
             "'vars' + context.a | ``"})
     void paths(String path, String names) {
@@ -134,6 +139,41 @@ class NamedValueReferencesTest {
             assertFalse(found.unnamed(), path);
         }
         assertEquals("", namesIn(Map.of("name", path)));
+    }
+
+    @Test
+    @DisplayName("what a path gives depends on the names found in it only")
+    void pathsAsTheyAreRead() {
+        Map<String, Object> vars = Map.of("a", "10", "b", "2", "a-b", "7", "a-1", "8", "a-b-1", "9", "a-", "6");
+        List<String> operands = List.of("vars.a", "vars.b", "vars.a-b", "vars.a-1", "vars.a-b-1", "vars.a-b-c", "vars.a-", "context.n", "1", "'x'");
+        List<String> paths = new ArrayList<>(operands);
+        for (String left : operands) {
+            for (String right : operands) {
+                for (String operator : List.of("-", " - ", "+", " + ")) {
+                    paths.add(left + operator + right);
+                }
+            }
+        }
+        for (String path : paths) {
+            NamedValueReferences found = NamedValueReferences.in(Map.of("valuePath", path));
+            for (String key : vars.keySet()) {
+                if (found.unnamed() || found.names().contains(NamedValue.variable(null, key))) {
+                    continue;
+                }
+                Map<String, Object> without = new HashMap<>(vars);
+                for (String other : List.of("", "a-b", "a-1", "a-b-1", "a-")) {
+                    // Also when a longer name does not exist.
+                    without.remove(other);
+                    Map<String, Object> changed = new HashMap<>(without);
+                    changed.put(key, "changed");
+                    assertEquals(valueOf(path, without), valueOf(path, changed), path + " reads " + key);
+                }
+            }
+        }
+    }
+
+    private static Object valueOf(String path, Map<String, Object> vars) {
+        return PathNavigator.getValue(path, Map.of("vars", vars, "context", Map.of("n", 5)));
     }
 
     @ParameterizedTest
