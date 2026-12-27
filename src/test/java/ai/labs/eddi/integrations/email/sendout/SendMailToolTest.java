@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -686,6 +687,29 @@ class SendMailToolTest {
                         && result.contains(unreadable ? "could not be checked" : "stopped by hand"), result);
                 verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
             }
+        }
+
+        @Test
+        @DisplayName("a requester whose stop cannot be read gets no copy; the mail itself goes on")
+        void requesterStopUnreadableAtTheCheck() throws Exception {
+            var suppressions = new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (normalizedAddress.equals(REQUESTER)) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+            var service = new EmailSendOutService(support.directory, new InMemoryEmailMessageLedger(), suppressions, support.transport,
+                    Duration.ofDays(30), Clock.systemUTC());
+
+            var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+
+            assertNotEquals(Need.REFUSED, decision.need(), decision.refusal());
+            assertFalse(decision.copyRequester());
+            assertTrue(sendWith(suppressions, new InMemoryEmailMessageLedger()).contains("\"SENT\""));
+            verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
         }
 
         @Test

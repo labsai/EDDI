@@ -233,7 +233,6 @@ public class EmailSendOutService {
                     + "nobody was asked. Only an administrator can add an address to that list.");
         }
         boolean repeated;
-        boolean copy;
         try {
             Stop stop = stopOf(grant.integrationId(), request.recipient());
             if (stop == Stop.BY_HAND) {
@@ -250,11 +249,12 @@ public class EmailSendOutService {
                         + "was sent.");
             }
             repeated = sentByOtherRun(grant, request.recipient());
-            copy = settings.copyRequester() && !grant.requester().equals(request.recipient())
-                    && stopOf(grant.integrationId(), grant.requester()) == Stop.NONE;
         } catch (RuntimeException e) {
             return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
         }
+        // Asked apart: a stop that cannot be read leaves out the copy, not the mail.
+        boolean copy = settings.copyRequester() && !grant.requester().equals(request.recipient())
+                && copyRefusal(grant, request.recipient(), settings, false) == null;
         boolean internal = EmailSendOut.isInternal(settings.internalDomains(), request.recipient());
         Need need = Need.APPROVAL;
         if (internal && !repeated) {

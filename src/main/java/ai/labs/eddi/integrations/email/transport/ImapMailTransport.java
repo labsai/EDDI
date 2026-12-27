@@ -618,28 +618,34 @@ public class ImapMailTransport implements MailTransport {
         private static List<FoundMessage> search(IMAPFolder in, String messageId, long maxBytes, String preferredSourceRef,
                                                  Predicate<FoundMessage> stopAt, MailboxException[] oversized, boolean[] truncated)
                 throws MessagingException, MailboxException {
-            List<ImapMessage> copies = exactCopies(in, messageId);
+            List<ImapMessage> copies = exactCopies(in, messageId, preferredSourceRef, truncated);
             copies.sort(
                     Comparator.comparing((ImapMessage copy) -> !copy.sourceRef().equals(preferredSourceRef)).thenComparingLong(ImapMessage::size));
             List<FoundMessage> found = new ArrayList<>();
             long bytesLeft = MAX_FULL_COPIES_FETCHED * maxBytes;
             int fetched = 0;
             for (ImapMessage message : copies) {
-                // Checked before each fetch; an oversized copy spends its share too.
+                // An oversized copy spends its share too.
                 if (bytesLeft <= 0 || fetched >= MAX_COPIES_FETCHED) {
                     truncated[0] = true;
                     break;
                 }
                 fetched++;
+                long limit = Math.min(maxBytes, bytesLeft);
                 try {
-                    byte[] raw = message.fetchRaw(maxBytes);
+                    byte[] raw = message.fetchRaw(limit);
                     bytesLeft -= raw.length;
                     found.add(new FoundMessage(raw, message.internalDate(), message.sourceRef()));
                 } catch (MailboxException e) {
                     if (e.getCategory() != MailboxException.Category.TOO_LARGE) {
                         throw e;
                     }
-                    bytesLeft -= maxBytes;
+                    bytesLeft -= limit;
+                    if (limit < maxBytes) {
+                        // Too large for what is left, which says nothing about the mail.
+                        truncated[0] = true;
+                        break;
+                    }
                     // An oversized twin must not hide an in-limit candidate: keep looking.
                     if (oversized[0] == null) {
                         oversized[0] = e;
@@ -655,15 +661,30 @@ public class ImapMailTransport implements MailTransport {
 
         /**
          * {@code SEARCH HEADER Message-ID} is a substring match, so every hit is
-         * compared with the id exactly. Ids and sizes are asked for in one request.
+         * compared with the id exactly. Ids and sizes are asked for in batches, of at
+         * most {@link #MAX_HITS_READ} hits, the one at {@code preferredSourceRef} among
+         * them; {@code truncated} says that there were more.
          */
-        private static List<ImapMessage> exactCopies(IMAPFolder in, String messageId) throws MessagingException {
-            Message[] hits = in.search(new HeaderTerm("Message-ID", messageId));
+        private static List<ImapMessage> exactCopies(IMAPFolder in, String messageId, String preferredSourceRef, boolean[] truncated)
+                throws MessagingException {
+            Message[] all = in.search(new HeaderTerm("Message-ID", messageId));
+            Message[] hits = all;
+            if (all.length > MAX_HITS_READ) {
+                truncated[0] = true;
+                Set<Message> read = new LinkedHashSet<>(Arrays.asList(all).subList(0, MAX_HITS_READ));
+                Message preferred = preferred(in, preferredSourceRef);
+                if (preferred != null) {
+                    read.add(preferred);
+                }
+                hits = read.toArray(Message[]::new);
+            }
             FetchProfile profile = new FetchProfile();
             profile.add("Message-ID");
             profile.add(FetchProfile.Item.SIZE);
             profile.add(UIDFolder.FetchProfileItem.UID);
-            in.fetch(hits, profile);
+            for (int from = 0; from < hits.length; from += HITS_PER_REQUEST) {
+                in.fetch(Arrays.copyOfRange(hits, from, Math.min(hits.length, from + HITS_PER_REQUEST)), profile);
+            }
             List<ImapMessage> copies = new ArrayList<>();
             for (Message hit : hits) {
                 String[] ids = hit.getHeader("Message-ID");
@@ -672,6 +693,19 @@ public class ImapMailTransport implements MailTransport {
                 }
             }
             return copies;
+        }
+
+        /** The message at {@code sourceRef}, null when that is not in this folder. */
+        private static Message preferred(IMAPFolder in, String sourceRef) throws MessagingException {
+            String prefix = ImapMessage.sourcePrefix(in.getFullName(), in.getUIDValidity());
+            if (sourceRef == null || !sourceRef.startsWith(prefix)) {
+                return null;
+            }
+            try {
+                return in.getMessageByUID(Long.parseLong(sourceRef.substring(prefix.length())));
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
 
         /** Whether the copy the caller asked for is among the candidates. */
@@ -687,6 +721,11 @@ public class ImapMailTransport implements MailTransport {
 
         /** Most messages one search fetches, however small they are. */
         static final int MAX_COPIES_FETCHED = 200;
+
+        /** Most hits of one search whose Message-ID and size are asked for. */
+        static final int MAX_HITS_READ = 1_000;
+
+        private static final int HITS_PER_REQUEST = 100;
 
         /**
          * When the scan can stop: at the first message when the caller named no mail;
@@ -775,7 +814,11 @@ public class ImapMailTransport implements MailTransport {
 
         @Override
         public String sourceRef() {
-            return "imap:" + folderName + ":" + uidValidity + ":" + uid;
+            return sourcePrefix(folderName, uidValidity) + uid;
+        }
+
+        static String sourcePrefix(String folderName, long uidValidity) {
+            return "imap:" + folderName + ":" + uidValidity + ":";
         }
 
         @Override

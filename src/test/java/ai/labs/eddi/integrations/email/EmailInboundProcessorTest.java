@@ -532,6 +532,27 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a sender an earlier version stored in quotes is the same sender")
+        void senderStoredInQuotes() {
+            Instant now = Instant.now();
+            ledger.put(new LedgerEntry("row-1", INTEGRATION, Kind.TRIGGER, Direction.IN, genuine.messageId(), null, "imap:INBOX:1:1",
+                    EmailInboundProcessor.inboundKey(INTEGRATION, genuine.messageId()), "\"alice\"@supplier.com", State.RECEIVED, 0, null, null, null,
+                    "auth_temporary", now, now, now.plus(Duration.ofDays(30))));
+
+            assertEquals(Disposition.SETTLED, process(pass, genuine.polled(1), now));
+            assertEquals(1, inputs.size(), "the waiting mail runs");
+
+            ledger.put(new LedgerEntry("row-2", INTEGRATION, Kind.TRIGGER, Direction.IN, "<other@supplier.com>", "conv-A", "imap:INBOX:1:2", "k-2",
+                    "\"alice\"@supplier.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            process(pass, EmailTestMail.mail().messageId("<other@supplier.com>").polled(3), now);
+            assertEquals(1, inputs.size(), "another copy of a mail that ran");
+
+            var settings = context(Map.of("mode", "conversation", "smtpHost", "smtp.contoso.com")).settings();
+            assertTrue(processor.participantOf("conv-A", settings, "alice@supplier.com"));
+            assertFalse(processor.participantOf("conv-A", settings, "bob@supplier.com"));
+        }
+
+        @Test
         @DisplayName("a mail whose row is keyed otherwise is found again in its conversation by that key, never by another mail's id")
         void stepOfAMailKeyedOtherwise() {
             process(new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "elsewhere.com"),

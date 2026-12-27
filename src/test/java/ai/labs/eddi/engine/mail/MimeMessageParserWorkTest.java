@@ -450,7 +450,6 @@ class MimeMessageParserWorkTest {
 
         private static byte[] mail(int alternatives) {
             String one = part("multipart/alternative; boundary=\"i\"", "--i\n" + part("text/plain", "x") + "--i\n" + costly() + "--i--");
-            String all = "--o\n" + one.repeat(1);
             return ("From: a@example.com\n" + part("multipart/mixed; boundary=\"o\"", ("--o\n" + one + "\n").repeat(alternatives) + "--o--"))
                     .getBytes(StandardCharsets.UTF_8);
         }

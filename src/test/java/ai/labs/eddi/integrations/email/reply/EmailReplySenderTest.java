@@ -980,7 +980,7 @@ class EmailReplySenderTest {
             assertEquals(Optional.of(COLLEAGUE), sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW));
             assertEquals(List.of(OTHER), pendingAddresses(row));
             assertFalse(suppressions.isSuppressed(INTEGRATION, OTHER));
-            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError(), "one still waits");
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1; CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError(), "one still waits");
             assertTrue(sender.confirmBounce(INTEGRATION, row.id(), COLLEAGUE, NOW).isEmpty(), "decided already");
             assertFalse(suppressions.isSuppressed(INTEGRATION, OTHER), "a repeated click never stops another address");
 
@@ -1024,7 +1024,7 @@ class EmailReplySenderTest {
             assertEquals(List.of(OTHER), pendingAddresses(row));
             LedgerEntry after = ledger.findById(row.id()).orElseThrow();
             assertEquals("BOUNCE_UNVERIFIED", after.notice());
-            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", after.lastError());
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1; CC_BOUNCED: 5.1.1", after.lastError());
         }
 
         @Test
@@ -1037,8 +1037,27 @@ class EmailReplySenderTest {
 
             sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> true, NOW);
 
-            assertEquals("BOUNCE_UNVERIFIED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
+            assertEquals("BOUNCE_UNVERIFIED: 5.1.1; CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError());
             assertEquals(List.of(OTHER), pendingAddresses(row));
+
+            suppressions.suppress(INTEGRATION, OTHER, "manual", NOW);
+            sender.applyDeliveryReport(INTEGRATION, failed(row, OTHER), any -> false, NOW);
+            assertEquals("CC_BOUNCED: 5.1.1", ledger.findById(row.id()).orElseThrow().lastError(), "what was proven is still said");
+        }
+
+        @Test
+        @DisplayName("a copy the policy left out of a retry is not called a bounce")
+        void copyLeftOutIsNoBounce() throws Exception {
+            integration(threadConfig(""));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+            var row = sender.onTurnCompleted(INTEGRATION, settings(threadConfig("")), inbound, CONVERSATION, threadAnswer("x"), NOW).orElseThrow();
+            ledger.markReplyRecipientBounced(row.id(), OTHER);
+            sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW);
+
+            suppressions.suppress(INTEGRATION, COLLEAGUE, "manual", NOW);
+            sender.applyDeliveryReport(INTEGRATION, failed(row, COLLEAGUE), any -> false, NOW);
+
+            assertNull(ledger.findById(row.id()).orElseThrow().lastError());
         }
 
         @Test

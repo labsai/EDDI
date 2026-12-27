@@ -526,7 +526,7 @@ public class EmailInboundProcessor {
                 }
                 row = ledger.findById(known.get().id()).orElse(known.get());
             }
-        } else if (row.recipient() != null && !row.recipient().equals(sender)) {
+        } else if (row.recipient() != null && !storedAddress(row).equals(sender)) {
             // Fetched again for a row (a resubmission finds it by its Message-ID), but
             // from someone else: another mail that names the same id. It waits.
             count(ctx, EmailMetrics.DEFERRED);
@@ -1522,7 +1522,7 @@ public class EmailInboundProcessor {
         // An uncertain send counts: the answer shows that it arrived.
         boolean mayHaveArrived = root != null && (root.state() == State.SENT || root.state() == State.PENDING
                 || EmailSendOutService.outcomeUnknown(root));
-        if (!mayHaveArrived || !sender.equals(root.recipient())
+        if (!mayHaveArrived || !sender.equals(storedAddress(root))
                 || root.createdAt().plus(sendOut.replyWindow()).isBefore(now)) {
             return null;
         }
@@ -2639,7 +2639,7 @@ public class EmailInboundProcessor {
     boolean participantOf(String conversationId, EmailChannelSettings settings, String sender) {
         // The first mail that ran in the conversation names its original sender.
         Optional<LedgerEntry> first = ledger.findInboundTurn(conversationId, false);
-        boolean firstSender = first.isPresent() && sender.equals(first.get().recipient());
+        boolean firstSender = first.isPresent() && sender.equals(storedAddress(first.get()));
         boolean anyParticipant = settings.threadParticipants() == EmailChannelSettings.ThreadParticipants.ANY_AUTHENTICATED_PARTICIPANT;
         // A conversation that runs as a shared thread identity keeps the strict rule
         // whatever the setting is now: switching replyAudience back to sender must not
@@ -2934,13 +2934,21 @@ public class EmailInboundProcessor {
         if (rawHash.equalsIgnoreCase(holder.contentHash())) {
             return true;
         }
-        if (sender == null || !sender.equals(holder.recipient())) {
+        if (sender == null || !sender.equals(storedAddress(holder))) {
             return false;
         }
         boolean unprovenVerdict = holder.authVerdict() != null && !EmailReviewState.alignedPass(holder.authVerdict());
         boolean unprovenRefusal = holder.state() == State.REFUSED
                 && UNPROVEN_REFUSALS.contains(String.valueOf(IEmailMessageLedger.reasonCategory(holder.lastError())));
         return !unprovenVerdict && !unprovenRefusal;
+    }
+
+    /**
+     * The address of a row in today's spelling: earlier versions kept the quotes of
+     * a local part that needs none.
+     */
+    private static String storedAddress(LedgerEntry row) {
+        return AddressNormalizer.tryNormalize(row.recipient()).orElse(row.recipient());
     }
 
     /** Refusals that can precede any proof of who sent the mail. */

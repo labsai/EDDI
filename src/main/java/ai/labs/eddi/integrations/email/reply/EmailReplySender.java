@@ -2124,7 +2124,7 @@ public class EmailReplySender {
                 unproven.putIfAbsent(address, status);
             } else if (block.isPermanentFailure() && !isTo) {
                 applied |= copyBounced(integrationId, row, address, block, now);
-                decided(row, address, "CC_BOUNCED: " + status, now);
+                decided(row, address, COPY_BOUNCED + status, now);
             } else if (block.isPermanentFailure()) {
                 if (ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now)) {
                     metrics.reply("bounced");
@@ -2215,8 +2215,9 @@ public class EmailReplySender {
             waiting = !pending.isEmpty();
             if (waiting) {
                 ledger.setNotice(row.id(), BOUNCE_UNVERIFIED, now);
-                ledger.transition(row.id(), State.SENT, State.SENT, null, null,
-                        BOUNCE_UNVERIFIED + ": " + statusCode(pending.getFirst().pendingBounce()), false, now);
+                String proven = reason != null ? reason : ledger.findById(row.id()).map(EmailReplySender::copyBounce).orElse(null);
+                ledger.transition(row.id(), State.SENT, State.SENT, null, null, BOUNCE_UNVERIFIED + ": "
+                        + statusCode(pending.getFirst().pendingBounce()) + (proven == null ? "" : "; " + proven), false, now);
             } else {
                 clearBounceMarker(row, reason, now);
             }
@@ -2234,16 +2235,18 @@ public class EmailReplySender {
         }
         boolean marked = BOUNCE_UNVERIFIED.equals(IEmailMessageLedger.reasonCategory(current.lastError()));
         if (marked || reason != null) {
-            ledger.transition(row.id(), State.SENT, State.SENT, null, null, reason != null ? reason : bouncedCopy(row), false, now);
+            ledger.transition(row.id(), State.SENT, State.SENT, null, null, reason != null ? reason : copyBounce(current), false, now);
         }
     }
 
     /**
-     * The reason of a reply one of whose copies bounced, when the marker took the
-     * place of the one that named the status; null when none did.
+     * The proven bounce of a copy that {@code row} names, alone or behind the
+     * marker; null when it names none. The role of a copy does not tell: one that
+     * the policy left out of a retry has the same.
      */
-    private String bouncedCopy(LedgerEntry row) {
-        return ledger.findReplyRecipients(row.id()).stream().anyMatch(r -> r.role() == RecipientRole.BOUNCED) ? "CC_BOUNCED: ?" : null;
+    private static String copyBounce(LedgerEntry row) {
+        int at = row.lastError() == null ? -1 : row.lastError().indexOf(COPY_BOUNCED);
+        return at < 0 ? null : row.lastError().substring(at);
     }
 
     private List<ReplyRecipient> pendingBounces(LedgerEntry row) {
@@ -2265,6 +2268,8 @@ public class EmailReplySender {
      * undeliverable for a recipient, when nothing proves who wrote that report.
      */
     public static final String BOUNCE_UNVERIFIED = "BOUNCE_UNVERIFIED";
+
+    private static final String COPY_BOUNCED = "CC_BOUNCED: ";
 
     /**
      * An administrator confirms what an unproven report said about one recipient of
@@ -2296,7 +2301,7 @@ public class EmailReplySender {
         } else {
             ledger.markReplyRecipientBounced(row.id(), address);
         }
-        decided(row, address, address.equals(row.recipient()) ? null : "CC_BOUNCED: " + status, now);
+        decided(row, address, address.equals(row.recipient()) ? null : COPY_BOUNCED + status, now);
         audit(row, "bounced", null, "BOUNCED: " + status);
         LOGGER.infof("Email integration %s: an administrator stopped mail to %s after an unproven delivery report on reply %s",
                 sanitize(integrationId), recipientPseudonym(address), row.id());

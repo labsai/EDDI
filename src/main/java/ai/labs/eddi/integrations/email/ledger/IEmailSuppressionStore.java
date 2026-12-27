@@ -109,7 +109,8 @@ public interface IEmailSuppressionStore {
     /**
      * The hashes an entry of the address can be stored under: its own, and that of
      * the same mailbox with a quoted local part, under which earlier versions filed
-     * an address that arrived in quotes.
+     * an address that arrived in quotes. Not among them: a spelling with an escape
+     * the name does not need, of which there are too many to try.
      */
     static List<String> storedHashes(String normalizedAddress) {
         int at = normalizedAddress.lastIndexOf('@');

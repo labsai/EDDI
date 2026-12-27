@@ -2260,7 +2260,7 @@ organisation; and a report under Exchange's own address is not believed from a p
 `outlook.com`, where anybody can choose an address. Many genuine reports are not signed. Any other report changes nothing, but is
 not lost: its row is refused as `bounce_unverified`, the owner digest explains it, and mail to the address goes on. The
 reply it is about keeps **one decision per recipient** the report names, whatever became of the reply itself: a reply that stays
-`SENT` shows `BOUNCE_UNVERIFIED: <status>`, and one that failed for its main recipient still shows what is reported about its copies.
+`SENT` shows `BOUNCE_UNVERIFIED: <status>` (followed by `; CC_BOUNCED: <status>` when another copy is proven to have failed), and one that failed for its main recipient still shows what is reported about its copies.
 Further reports about the same recipient add nothing.
 
 If the report is right, choose **Stop mail to this address** beside that recipient in the
@@ -2281,7 +2281,10 @@ What helps when such reports keep coming depends on why they are not believed:
 
 **No mail is sent to a suppressed address** (checked
 when the reply is queued and again before every attempt), nor a send-out or the requester's copy of one. Upper and lower
-case and quotes make no difference: `"alice"@example.com` is `alice@example.com`, also in an entry an earlier version stored in quotes. An address with a plus-tag
+case and quotes make no difference: `"alice"@example.com` is `alice@example.com`, also in an entry an earlier version stored in quotes. Only an entry that
+an earlier version stored for a spelling with an unnecessary backslash (`"a\lice"@example.com`) no longer holds: the list still shows it
+with its domain and date, but only a hash of the address, so EDDI cannot tell whose it is. If mail to an address written that way was
+stopped before, stop it again. An address with a plus-tag
 (`alice+news@example.com`) is an address of its own, since not every mail system reads the tag as one and it can be
 another person; stop it separately if needed.
 
