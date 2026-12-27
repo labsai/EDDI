@@ -330,10 +330,6 @@ public class SpaceReferenceGuard {
     }
 
     /**
-     * The space tenants in {@code referenced} the caller is not a member of,
-     * sorted.
-     */
-    /**
      * The membership rule by itself, for tenants already known.
      *
      * @return the space tenants among them the caller does not belong to, sorted;
@@ -343,6 +339,10 @@ public class SpaceReferenceGuard {
         return !accessGuard.settings().isEnforcing() || accessGuard.isAdmin() ? List.of() : foreignTenants(tenants);
     }
 
+    /**
+     * The space tenants in {@code referenced} the caller is not a member of,
+     * sorted.
+     */
     private List<String> foreignTenants(Set<String> referenced) {
         if (referenced.isEmpty()) {
             return List.of();
