@@ -227,9 +227,12 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                     timedOut = true;
                 }
 
+                // A deployment that ends with a message put the agent into service.
+                boolean served = deployError != null && deployFuture.state() == Future.State.SUCCESS;
                 // Return the actual status after waiting
                 IAgent deployed = deployedAgent(environment, agentId, version);
                 if (timedOut && deployed != null && deployed.getDeploymentStatus() == READY) {
+                    served = true;
                     // Only slow. But the agent is in service before its deployment is
                     // recorded, so the outcome of that is still needed.
                     try {
@@ -238,9 +241,9 @@ public class RestAgentAdministration implements IRestAgentAdministration, IDeplo
                         deployError = autoDeploy ? notConfirmed(environment, agentId, version) : null;
                     }
                     deployed = deployedAgent(environment, agentId, version);
-                    if (deployed == null || deployed.getDeploymentStatus() != READY) {
-                        deployError = noLongerInService(environment, agentId, version, deployed);
-                    }
+                }
+                if (served && (deployed == null || deployed.getDeploymentStatus() != READY)) {
+                    deployError = noLongerInService(environment, agentId, version, deployed);
                 }
                 Status status = deployed != null ? deployed.getDeploymentStatus() : NOT_FOUND;
                 var responseBody = new LinkedHashMap<String, Object>();

@@ -511,6 +511,29 @@ class RestAgentAdministrationTest {
             assertEquals("the reason", body.get("error"));
         }
 
+        @Test
+        @DisplayName("an agent that is gone after a deployment that ended in time is not said to run; a failed deployment stays one")
+        void goneAfterACompletedWait() throws Exception {
+            String notRecorded = "Agent agent-1 v1 runs on this server, but could not be recorded";
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.completedFuture(notRecorded));
+            doReturn(null).when(agentFactory).getAgent(any(), anyString(), anyInt());
+            var gone = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+            assertEquals("NOT_FOUND", gone.get("status"));
+            assertTrue(String.valueOf(gone.get("error")).contains("no longer is"), String.valueOf(gone.get("error")));
+
+            var failed = mock(IAgent.class);
+            when(failed.getDeploymentStatus()).thenReturn(Deployment.Status.ERROR);
+            when(failed.getDeploymentFailure()).thenReturn(DeploymentFailure.generic("the reason"));
+            doReturn(failed).when(agentFactory).getAgent(any(), anyString(), anyInt());
+            var error = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+            assertEquals("the reason", error.get("error"));
+
+            when(runtime.submitCallable(any(Callable.class), any())).thenReturn(CompletableFuture.failedFuture(new IllegalStateException("x")));
+            doReturn(null).when(agentFactory).getAgent(any(), anyString(), anyInt());
+            var never = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, true, true).getEntity();
+            assertEquals("Deployment failed. Check server logs for details.", never.get("error"));
+        }
+
         private Map<?, ?> readyAnswer(boolean autoDeploy) {
             var body = (Map<?, ?>) restAgentAdmin.deployAgent(Deployment.Environment.test, "agent-1", 1, autoDeploy, true).getEntity();
             assertEquals("READY", body.get("status"));
