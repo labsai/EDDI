@@ -228,7 +228,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             work.spend(1);
         }
 
-        void tick(int steps) {
+        void tick(long steps) {
             work.spend(steps);
         }
 

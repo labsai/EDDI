@@ -91,11 +91,9 @@ final class HiddenStylesheetRules {
 
     /**
      * What the last frame of each {@code @keyframes} of a document sets;
-     * {@code complete} is false when there can be others. {@code variables} says
-     * that an animation given by a variable is taken to show the text. Reading
-     * animations is charged to {@code work}.
+     * {@code complete} is false when there can be others.
      */
-    record Keyframes(Map<String, Map<String, String>> lastFrames, boolean complete, boolean variables, HtmlWork work) {
+    record Keyframes(Map<String, Map<String, String>> lastFrames, boolean complete) {
     }
 
     /**
@@ -184,10 +182,6 @@ final class HiddenStylesheetRules {
     private record Unread(String selectors, Map<String, Declared> declarations, int layer, int order) {
     }
 
-    /** A rule that waits for all {@code @keyframes} to be read. */
-    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, int layer, int order) {
-    }
-
     /** What the style blocks of one document say. */
     static final class Sheet {
         /**
@@ -205,7 +199,6 @@ final class HiddenStylesheetRules {
         private boolean hidesText;
         private final Map<String, Map<String, String>> keyframes = new HashMap<>();
         private boolean imports;
-        private final List<Animated> animated = new ArrayList<>();
         /** Per at-block that is open, the layer around it. */
         private final Deque<Integer> blocks = new ArrayDeque<>();
         /** Each layer by the one around it and its name. */
@@ -214,20 +207,14 @@ final class HiddenStylesheetRules {
         private int order;
         /** Whether class names and ids are compared without case. */
         private final boolean quirks;
-        private final HtmlWork work;
 
-        private Sheet(boolean quirks, HtmlWork work) {
+        private Sheet(boolean quirks) {
             this.quirks = quirks;
-            this.work = work;
         }
 
-        /** What the checks may believe of animations in this mode. */
-        Keyframes keyframes(boolean complete, boolean variables) {
-            return new Keyframes(keyframes, complete, variables, work);
-        }
-
-        private Keyframes own() {
-            return keyframes(true, false);
+        /** {@code remote} says that other style sheets can hold more of them. */
+        Keyframes keyframes(boolean remote) {
+            return new Keyframes(keyframes, !remote);
         }
 
         boolean imports() {
@@ -268,25 +255,17 @@ final class HiddenStylesheetRules {
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
             order++;
-            if (declarations.containsKey("animation") || declarations.containsKey("animation-name")) {
-                animated.add(new Animated(selectors, declarations, important, layer, order));
-            } else {
-                add(selectors, declarations, important, layer, order);
-            }
-        }
-
-        private void add(String selectors, Map<String, String> declarations, Set<String> important, int in, int place) {
-            Map<String, Declared> text = textDeclarations(declarations, important, own());
-            Set<String> hidden = hiddenKinds(declarations, important, own());
+            Map<String, Declared> text = textDeclarations(declarations, important);
+            Set<String> hidden = hiddenKinds(declarations);
             if (!text.isEmpty()) {
-                textRules.add(new Unread(selectors, text, in, place));
+                textRules.add(new Unread(selectors, text, layer, order));
                 hidesText = hidesText || text.containsKey("background-color") || text.containsKey("background-image")
                         || text.entrySet().stream().anyMatch(e -> !e.getKey().equals("display") && e.getValue().hides());
             }
             if (hidden.isEmpty()) {
                 return;
             }
-            boolean byDisplay = hidesByDisplayOnly(declarations, important, own());
+            boolean byDisplay = hidesByDisplayOnly(declarations);
             dependsOnDisplay |= byDisplay || hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
             for (CssSelector selector : CssSelector.readList(selectors, quirks)) {
                 if (!selector.isUsable()) {
@@ -297,7 +276,6 @@ final class HiddenStylesheetRules {
         }
 
         private void finish() {
-            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layer(), rule.order()));
             if (!hidesText && !dependsOnDisplay) {
                 return;
             }
@@ -357,19 +335,16 @@ final class HiddenStylesheetRules {
                 TextRule rule = winners.values().stream().reduce((a, b) -> b.beats(a, property) ? b : a).orElseThrow();
                 Declared declared = rule.declarations().get(property);
                 // Every element it is given reads it again.
-                work.spend(winners.size() + declared.cost());
+                matching.tick(winners.size() + declared.cost());
                 values.put(property, declared);
             });
             return values;
         }
     }
 
-    /**
-     * Reads the style blocks of {@code doc}; their animations are charged to
-     * {@code work}.
-     */
-    static Sheet read(Document doc, HtmlWork work) {
-        Sheet sheet = new Sheet(doc.quirksMode() == Document.QuirksMode.quirks, work);
+    /** Reads the style blocks of {@code doc}. */
+    static Sheet read(Document doc) {
+        Sheet sheet = new Sheet(doc.quirksMode() == Document.QuirksMode.quirks);
         for (Element style : doc.select("style")) {
             readRules(style.data(), sheet);
             while (!sheet.blocks.isEmpty()) {
@@ -788,32 +763,29 @@ final class HiddenStylesheetRules {
     }
 
     /** Which kinds of element a rule hides. */
-    private static Set<String> hiddenKinds(Map<String, String> declarations, Set<String> important, Keyframes keyframes) {
+    private static Set<String> hiddenKinds(Map<String, String> declarations) {
         if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
                 || "all".equals(declarations.get("mso-hide"))) {
             return HiddenContentFilter.DISPLAY_KINDS;
         }
         if (declarations.containsKey("display")) {
-            return HiddenContentFilter.hidesElement(declarations, important, keyframes) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
+            return HiddenContentFilter.hidesElement(declarations) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
         }
         return HiddenContentFilter.DISPLAY_KINDS.stream().filter(kind -> {
             Map<String, String> asKind = new HashMap<>(declarations);
             asKind.put("display", kind);
-            return HiddenContentFilter.hidesElement(asKind, important, keyframes);
+            return HiddenContentFilter.hidesElement(asKind);
         }).collect(Collectors.toSet());
     }
 
     /** Whether {@code display:none} is the only thing in a rule that hides. */
-    private static boolean hidesByDisplayOnly(Map<String, String> declarations, Set<String> important, Keyframes keyframes) {
+    private static boolean hidesByDisplayOnly(Map<String, String> declarations) {
         Map<String, String> others = new HashMap<>(declarations);
-        return "none".equals(others.remove("display")) && hiddenKinds(others, important, keyframes).isEmpty();
+        return "none".equals(others.remove("display")) && hiddenKinds(others).isEmpty();
     }
 
-    /**
-     * The {@link #TEXT_PROPERTIES} of a rule. A tiny or transparent value does not
-     * count when an animation ends with another one.
-     */
-    private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important, Keyframes keyframes) {
+    /** The {@link #TEXT_PROPERTIES} of a rule. */
+    private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important) {
         Map<String, String> read = new HashMap<>(declarations);
         String background = declarations.get("background");
         if (background != null) {
@@ -826,12 +798,9 @@ final class HiddenStylesheetRules {
                 read.putIfAbsent("background-color", background);
             }
         }
-        Map<String, String> end = HiddenContentFilter.animatedTo(declarations, important, keyframes);
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
-            boolean dropped = HiddenContentFilter.hidesText(property, value)
-                    && (end == null || end.containsKey(property) && !HiddenContentFilter.hidesText(property, end.get(property)));
-            if (TEXT_PROPERTIES.contains(property) && !dropped) {
+            if (TEXT_PROPERTIES.contains(property)) {
                 boolean first = important.contains(property) || !declarations.containsKey(property) && important.contains("background");
                 text.put(property, new Declared(property, value, first));
             }

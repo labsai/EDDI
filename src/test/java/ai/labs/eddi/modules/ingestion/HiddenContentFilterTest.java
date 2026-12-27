@@ -278,7 +278,6 @@ class HiddenContentFilterTest {
                 "<div style=\"font-size:0;color:transparent\"><img src=\"https://x.example/a.png\" alt=\"KEPT\"></div>",
                 "<div style=\"visibility:hidden\"><img src=\"https://x.example/a.png\" alt=\"KEPT\" style=\"visibility:visible\"></div>",
                 "<style>.w{font-size:0}</style><div class=\"w\"><span style=\"font-size:14px\">KEPT</span></div>",
-                "<style>.f{opacity:0;animation:fade 1s forwards}@keyframes fade{to{opacity:1}}</style><div class=\"f\">KEPT</div>",
                 "<style>.r{height:0;opacity:.9;text-indent:2em;transform:scale(1)}</style><div class=\"r\">KEPT</div>",
                 "<div style=\"background:midnightblue\"><span style=\"color:ivory\">KEPT</span></div>",
                 "<div style=\"background:#111\"><div style=\"background:hsla(0,0%,100%,.1);color:#fff\">KEPT</div></div>",
@@ -306,8 +305,6 @@ class HiddenContentFilterTest {
                 "<div style=\"clip-path:polygon(0 0,100% 0,100% 90%,0 100%)\">KEPT</div>",
                 "<div style=\"clip-path:url(#wave)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50%);clip-path:none\">KEPT</div>",
-                "<style>@keyframes reveal{to{clip-path:none}}</style><div style=\"clip-path:inset(50%);animation:reveal 1s forwards\">KEPT</div>",
-                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}@-webkit-keyframes 'reveal'{from{top:0}to{clip-path:none}}</style><div class=\"c\">KEPT</div>",
                 "<div style=\"filter:opacity(.9) blur(0)\">KEPT</div>",
                 "<div style=\"filter:grayscale(0)\">KEPT</div>",
                 "<div style=\"filter:blur(-1px) opacity(0)\">KEPT</div>",
@@ -401,16 +398,19 @@ class HiddenContentFilterTest {
                 "animation:fade 1s;animation-play-state:paused",
                 "animation:fade 1s 0", "animation:fade 1s;animation-iteration-count:0", "animation:dark 1s forwards", "animation:Fade 1s forwards",
                 "animation:fade 1s 500ms 3", "animation:fade 1s reverse forwards", "animation:fade 1s forwards;animation-direction:reverse",
-                "animation:fade 1s alternate 2 forwards", "animation:fade 10s -5s paused", "animation:fade 12s -5s", "animation:var(--a)",
+                "animation:fade 1s alternate 2 forwards", "animation:fade 10s -5s paused", "animation:fade 12s -5s",
                 "animation:mid 1s forwards", "animation:fade -1s forwards",
                 "animation:fade 1s forwards;animation-timeline:scroll()", "animation:fade 1s forwards;animation-timeline:none",
                 "opacity:0!important;animation:fade 1s forwards"})
-        @DisplayName("an animation that never shows the text, or a transition, leaves it hidden, inline and in a rule")
+        @DisplayName("an animation that never shows the text, or a transition, leaves it hidden in mail and in a file")
         void noAnimation(String declaration) {
             String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}"
                     + "@keyframes dark{from{opacity:0}50%{opacity:0;color:red}to{opacity:.01}}@keyframes mid{50%{opacity:1}to{opacity:0}}</style>";
             assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>INJECTED</p>").contains("INJECTED"));
-            assertFalse(mail(frames + "<p style=\"clip-path:inset(50%);" + declaration + "\">INJECTED</p>").contains("INJECTED"));
+            String inline = frames + "<p style=\"clip-path:inset(50%);" + declaration + "\">INJECTED</p>"
+                    + "<p style=\"opacity:0;" + declaration + "\">INJECTED</p>";
+            assertFalse(mail(inline).contains("INJECTED"));
+            assertFalse(file(inline).contains("INJECTED"));
         }
 
         @ParameterizedTest
@@ -418,38 +418,52 @@ class HiddenContentFilterTest {
                 "animation:fade forwards", "animation-name:fade;animation-duration:0s,1s;animation-fill-mode:both;animation-name:other,fade",
                 "-webkit-animation:fade 1s forwards", "animation:fade 1s 2s forwards", "animation:fade 12s", "animation:fade 1s 500ms 3 BOTH",
                 "animation-timeline:scroll();animation:fade 1s forwards", "animation:fade 1s forwards;animation-timeline:auto",
-                "animation:fade 1s forwards;color:red!important"})
-        @DisplayName("one that shows the text keeps it")
+                "animation:fade 1s forwards;color:red!important", "animation:var(--a)",
+                "animation:fade calc(1s) forwards", "animation:fade 1s max(0s,1s) forwards", "animation:fade 1s;animation-delay:CALC(1s)",
+                "animation:fade 1s;animation-iteration-count:calc(20)", "animation:fade 1s cubic-bezier(0,0,1,1) forwards"})
+        @DisplayName("one that shows the text, or may, keeps it in a file, and never in mail")
         void animation(String declaration) {
-            String html = "<style>.f{opacity:0;" + declaration + "}@keyframes fade{to{opacity:1}}</style><p class=f>KEPT</p>";
-            assertTrue(mail(html).contains("KEPT"), html);
+            String frames = "<style>@-webkit-keyframes 'fade'{from{top:0}to{opacity:1}}</style>";
+            String inline = frames + "<p style=\"opacity:0;" + declaration + "\">TEXT</p>";
+            assertTrue(file(inline).contains("TEXT"));
+            assertFalse(mail(inline).contains("TEXT"));
+            assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>TEXT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"animation-timeline:scroll()", "animation-delay:99999s", "animation-play-state:paused", "animation-direction:reverse",
+                "animation-iteration-count:0", "animation-delay:calc(99999s)", "animation-delay:max(99999s,1s)",
+                "animation-iteration-count:calc(0)", "animation:r 1s calc(99999s) forwards", "color:red"})
+        @DisplayName("in mail an animation shows no hidden text, wherever its parts are declared")
+        void animationInParts(String part) {
+            String css = "<style>@keyframes r{to{opacity:1;color:red;font-size:14px}}.h{%s;animation:r 1s forwards}";
+            for (String hidden : List.of("opacity:0", "font-size:0", "clip-path:inset(50%)")) {
+                String start = css.formatted(hidden);
+                assertFalse(mail(start + "p.h{" + part + "}</style><p class=h>INJECTED</p>").contains("INJECTED"), hidden);
+                assertFalse(mail(start + "</style><p class=h style='" + part + "'>INJECTED</p>").contains("INJECTED"), hidden);
+                assertFalse(mail(start.replace("}.h{", "}.h{" + part + ";") + "</style><p class=h>INJECTED</p>").contains("INJECTED"), hidden);
+            }
         }
 
         @Test
         @DisplayName("an animation defined in a block that depends on the screen does not count, and replaces none")
         void keyframesWithinMedia() {
             String narrow = "@media (max-width:600px){.x{color:red}@KEYFRAMES /* a */ fade{to{%s:1}}}";
-            String rule = ".f{opacity:0;animation:fade 1s forwards}";
-            assertFalse(mail("<style>" + rule + narrow.formatted("opacity") + "</style><p class=f>GONE</p>").contains("GONE"));
-            assertTrue(mail("<style>" + rule + narrow.formatted("opacity").replace("(max-width:600px)", "screen") + "</style><p class=f>KEPT</p>")
-                    .contains("KEPT"));
-            assertTrue(mail("<style>" + rule + "@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + "</style><p class=f>KEPT</p>")
-                    .contains("KEPT"));
-            assertFalse(mail("<style>" + rule + narrow.formatted("zoom") + "</style><p class=f>GONE</p>").contains("GONE"));
-            assertTrue(mail("<style>.f{opacity:0;animation:Fade 1s forwards}@keyframes Fade{0%{opacity:0}100%{opacity:1}}</style><p class=f>KEPT</p>")
-                    .contains("KEPT"), "a name counts as it is written");
+            String text = "</style><p style='opacity:0;animation:fade 1s forwards'>TEXT</p>";
+            assertFalse(file("<style>" + narrow.formatted("opacity") + text).contains("TEXT"));
+            assertTrue(file("<style>" + narrow.formatted("opacity").replace("(max-width:600px)", "screen") + text).contains("TEXT"));
+            assertTrue(file("<style>@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + text).contains("TEXT"));
+            assertFalse(file("<style>" + narrow.formatted("zoom") + text).contains("TEXT"));
+            assertTrue(file("<style>@keyframes Fade{0%{opacity:0}100%{opacity:1}}" + text.replace("fade", "Fade")).contains("TEXT"),
+                    "a name counts as it is written");
         }
 
         @Test
-        @DisplayName("an important declaration stands against an animation, inline and in a rule")
+        @DisplayName("an important declaration stands against an animation")
         void importantAgainstAnimation() {
-            String css = "<style>@keyframes show{to{opacity:1;color:red}}.t{color:transparent%s;animation:show 1s forwards}</style>";
-            for (String priority : List.of("", "!important")) {
-                boolean shown = priority.isEmpty();
-                assertEquals(shown, mail(css.formatted(priority) + "<p class=t>TEXT</p>").contains("TEXT"), priority);
-                assertEquals(shown, mail(css.formatted("") + "<p style='opacity:0" + priority + ";animation:show 1s forwards'>TEXT</p>")
-                        .contains("TEXT"), priority);
-            }
+            String html = "<style>@keyframes show{to{opacity:1}}</style><p style='opacity:0%s;animation:show 1s forwards'>TEXT</p>";
+            assertTrue(file(html.formatted("")).contains("TEXT"));
+            assertFalse(file(html.formatted("!important")).contains("TEXT"));
         }
 
         @ParameterizedTest
@@ -464,9 +478,9 @@ class HiddenContentFilterTest {
         @Test
         @DisplayName("of a very long list of animations the first ones are read")
         void manyAnimations() {
-            String css = "<style>.f{opacity:0;animation:%sfade 1s forwards}@keyframes fade{to{opacity:1}}</style><p class=f>TEXT</p>";
-            assertTrue(mail(css.formatted("a,".repeat(50))).contains("TEXT"));
-            assertFalse(mail(css.formatted("a,".repeat(120))).contains("TEXT"));
+            String html = "<style>@keyframes fade{to{opacity:1}}</style><p style='opacity:0;animation:%sfade 1s forwards'>TEXT</p>";
+            assertTrue(file(html.formatted("a,".repeat(50))).contains("TEXT"));
+            assertFalse(file(html.formatted("a,".repeat(120))).contains("TEXT"));
         }
 
         @Test
@@ -474,14 +488,17 @@ class HiddenContentFilterTest {
         void remoteKeyframes() {
             String text = "<p style=\"clip-path:inset(50%);animation:far 1s\">REVEALED</p>";
             for (String other : new String[]{"<link rel=\"preload StyleSheet\" href=a.css>", "<style>@import url(a.css);</style>"}) {
-                var doc = Jsoup.parse(other + text);
-                HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
-                assertTrue(doc.text().contains("REVEALED"), other);
+                assertTrue(file(other + text).contains("REVEALED"), other);
                 assertFalse(mail(other + text).contains("REVEALED"), other);
             }
-            var doc = Jsoup.parse(text);
+            assertFalse(file(text).contains("REVEALED"));
+        }
+
+        /** The text of an uploaded HTML file read without its script. */
+        private String file(String html) {
+            var doc = Jsoup.parse(html);
             HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.VISIBLE);
-            assertFalse(doc.text().contains("REVEALED"));
+            return doc.text();
         }
     }
 
@@ -672,7 +689,6 @@ class HiddenContentFilterTest {
                 ".h{color:transparent}.c{color:initial}",
                 ".h{-webkit-text-fill-color:transparent}.c{-webkit-text-fill-color:currentcolor}", ".h{font-size:0}#j{font-size:14px}.c{font-size:0}",
                 ".h{font-size:0;font-size:14px}", "@layer{p.c{font-size:0}}.c{font-size:14px}",
-                ".h{color:transparent;animation:f 1s both}@keyframes f{to{color:red}}",
                 ".h{color:transparent;background:linear-gradient(red,blue);background-clip:text}", ".h:hover{font-size:0}",
                 ".h + .c{color:transparent}"})
         @DisplayName("text that another rule shows is kept")
@@ -1166,16 +1182,14 @@ class HiddenContentFilterTest {
         }
 
         @Test
-        @DisplayName("layers, animations and long values are paid for by each element they are read for")
+        @DisplayName("layers and long values are paid for by each element they are read for")
         void perElementWork() {
             StringBuilder layers = new StringBuilder("<style>.z{color:transparent}");
             for (int i = 0; i < 400; i++) {
                 layers.append("@layer l").append(i).append("{.a{font-size:14px;color:red}}");
             }
-            String animated = "<style>@keyframes f{to{opacity:1}}</style>"
-                    + ("<p style='opacity:0;animation:" + "f 1s,".repeat(99) + "f 1s'>x</p>").repeat(100);
             String backgrounds = "<style>.z{color:transparent}.a{background:" + "url(a) 0 0/2px 2px no-repeat,".repeat(30) + "none}</style>";
-            for (String html : List.of(layers + "</style>" + "<p class=a>x</p>".repeat(400), animated,
+            for (String html : List.of(layers + "</style>" + "<p class=a>x</p>".repeat(400),
                     backgrounds + "<p class=a>x</p>".repeat(400))) {
                 assertThrows(HiddenContentUndecidedException.class, () -> converter.convertMail(Jsoup.parse(html), 0, new HtmlWork(900_000)),
                         html.substring(0, 40));
@@ -1189,8 +1203,8 @@ class HiddenContentFilterTest {
             for (int i = 0; i < 1000; i++) {
                 frame.append("made-up").append(i).append(":1;");
             }
-            var sheet = HiddenStylesheetRules.read(Jsoup.parse(frame + "}}</style>"), new HtmlWork());
-            assertEquals(Map.of("f", Map.of("opacity", "1")), sheet.keyframes(true, false).lastFrames());
+            var sheet = HiddenStylesheetRules.read(Jsoup.parse(frame + "}}</style>"));
+            assertEquals(Map.of("f", Map.of("opacity", "1")), sheet.keyframes(false).lastFrames());
         }
 
         private long spent(String html) {

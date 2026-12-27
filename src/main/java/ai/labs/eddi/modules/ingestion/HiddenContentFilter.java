@@ -265,14 +265,15 @@ public final class HiddenContentFilter {
         int removed = removeComments(doc);
         Map<Element, Map<String, Declared>> rules = new IdentityHashMap<>();
         if (mode != Mode.PAGE) {
-            // Only mail is refused when it takes too much work.
-            Sheet sheet = HiddenStylesheetRules.read(doc, mode == Mode.MAIL ? work : new HtmlWork(Long.MAX_VALUE));
-            // Mail is shown without what it would have to fetch.
-            boolean remote = mode == Mode.VISIBLE && (sheet.imports() || !doc.select("link[rel~=(?i)stylesheet]").isEmpty());
+            Sheet sheet = HiddenStylesheetRules.read(doc);
+            Keyframes keyframes = null;
             if (mode == Mode.MAIL) {
+                // Many mail programs run no animation, so none shows hidden text.
                 removed += HiddenStylesheetRules.removeMatching(doc, sheet, rules, work);
+            } else {
+                keyframes = sheet.keyframes(sheet.imports() || !doc.select("link[rel~=(?i)stylesheet]").isEmpty());
             }
-            removed += removeHiddenElements(doc, sheet.keyframes(!remote, mode == Mode.VISIBLE), rules);
+            removed += removeHiddenElements(doc, keyframes, rules);
         }
         removed += removeInvisibleText(doc, mode, rules);
         return removed;
@@ -291,7 +292,8 @@ public final class HiddenContentFilter {
 
     /**
      * One pass that does not descend into a subtree already found hidden, so a
-     * descendant is neither re-checked nor counted twice.
+     * descendant is neither re-checked nor counted twice. Without {@code keyframes}
+     * animations are ignored.
      */
     private static int removeHiddenElements(Document doc, Keyframes keyframes, Map<Element, Map<String, Declared>> rules) {
         List<Element> hidden = new ArrayList<>();
@@ -336,7 +338,7 @@ public final class HiddenContentFilter {
             style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
         style.putIfAbsent("display", defaultDisplay(element));
-        return hidesElement(style, important, keyframes);
+        return hidesElement(style) && (keyframes == null || !animationShows(style, important, keyframes));
     }
 
     /** Elements whose {@code background} attribute names an image. */
@@ -418,20 +420,22 @@ public final class HiddenContentFilter {
 
     /**
      * Whether these declarations hide an element with everything in it, whatever
-     * its descendants declare. {@code important} names the ones with priority.
+     * its descendants declare.
      */
-    static boolean hidesElement(Map<String, String> style, Set<String> important, Keyframes keyframes) {
+    static boolean hidesElement(Map<String, String> style) {
         if ("none".equals(style.get("display")) || "all".equals(style.get("mso-hide"))) {
             return true;
         }
-        if (Collections.disjoint(style.keySet(), HIDING)) {
-            return false;
-        }
-        if (!hidesBox(style)) {
+        return !Collections.disjoint(style.keySet(), HIDING) && hidesBox(style);
+    }
+
+    /** Whether an animation shows an element these declarations hide, or may. */
+    private static boolean animationShows(Map<String, String> style, Set<String> important, Keyframes keyframes) {
+        if ("none".equals(style.get("display")) || "all".equals(style.get("mso-hide"))) {
             return false;
         }
         Map<String, String> end = animatedTo(style, important, keyframes);
-        return end != null && (end.isEmpty() || hidesBox(overlaid(style, end)));
+        return end == null || !end.isEmpty() && !hidesBox(overlaid(style, end));
     }
 
     /** The declarations with what an animation leaves them at. */
@@ -503,14 +507,18 @@ public final class HiddenContentFilter {
     /** More animations of one element are not read. */
     private static final int MAX_ANIMATIONS = 100;
 
-    /** What reading one of them costs, in steps of {@link HtmlWork}. */
-    private static final long LAYER_STEPS = 100;
-
     /** The {@code animation-timeline} of an animation that runs by itself. */
     private static final Set<String> CLOCKS = Set.of("auto", "initial", "unset", "revert");
 
+    private static final Set<String> TIMING_FUNCTIONS = Set.of("cubic-bezier", "steps", "linear");
+
     /** One layer of an {@code animation}: its words, and the names and times. */
     private record Layer(List<String> items, List<String> names, List<String> times) {
+
+        /** Whether it holds a time or a number only the browser can compute. */
+        boolean computed() {
+            return items.stream().map(HiddenContentFilter::functionName).anyMatch(name -> name != null && !TIMING_FUNCTIONS.contains(name));
+        }
 
         /** Whether it keeps its last frame. */
         boolean fills() {
@@ -557,7 +565,7 @@ public final class HiddenContentFilter {
      * when there is none, null when there can be one that is not known here. An
      * animation does not change what is {@code important}.
      */
-    static Map<String, String> animatedTo(Map<String, String> style, Set<String> important, Keyframes keyframes) {
+    private static Map<String, String> animatedTo(Map<String, String> style, Set<String> important, Keyframes keyframes) {
         if (!style.containsKey("animation") && !style.containsKey("animation-duration") && !style.containsKey("animation-fill-mode")) {
             // Nothing lasts, whatever is named.
             return Map.of();
@@ -566,12 +574,11 @@ public final class HiddenContentFilter {
         String timeline = style.getOrDefault("animation-timeline", "auto");
         if (Stream.concat(Stream.of(all, timeline), ANIMATION_LONGHANDS.stream().map(style::get).filter(Objects::nonNull))
                 .anyMatch(value -> holdsVariable(normalised(value)))) {
-            return keyframes.variables() ? null : Map.of();
+            return null;
         }
         List<Layer> shorthand = layers(all);
         List<List<Layer>> layers = ANIMATION_LONGHANDS.stream()
                 .map(longhand -> style.containsKey(longhand) ? layers(style.get(longhand)) : shorthand).toList();
-        keyframes.work().spend(LAYER_STEPS * (shorthand.size() + layers.stream().filter(list -> list != shorthand).mapToLong(List::size).sum()));
         List<String> timelines = HiddenStylesheetRules.splitTopLevel(timeline);
         Map<String, String> end = new HashMap<>();
         for (int i = 0; i < layers.get(0).size(); i++) {
@@ -585,14 +592,13 @@ public final class HiddenContentFilter {
             double duration = of.get(1).seconds(0);
             boolean fills = of.get(2).fills();
             double delay = of.get(3).seconds(style.containsKey("animation-delay") ? 0 : 1);
-            if (!keyframes.complete() && (duration > 0 || fills) && !keyframes.lastFrames().containsKey(name)) {
+            boolean elsewhere = !keyframes.complete() && (duration > 0 || fills) && !keyframes.lastFrames().containsKey(name);
+            if (elsewhere || of.stream().anyMatch(Layer::computed)) {
                 return null;
             }
             if (delay <= MAX_DELAY_SECONDS && !of.get(5).items().contains("paused")
                     && endsSeen(duration, of.get(4).count(), fills, delay, of.get(6).reversed())) {
-                Map<String, String> last = keyframes.lastFrames().getOrDefault(name, Map.of());
-                keyframes.work().spend(last.size());
-                end.putAll(last);
+                end.putAll(keyframes.lastFrames().getOrDefault(name, Map.of()));
             }
         }
         end.keySet().removeAll(important);

@@ -8,7 +8,7 @@
 
 - **Hidden text is looked for in bounded time.** A mail whose style blocks are too elaborate to tell hidden from
   visible text with a set amount of work is refused as `parse_error:TOO_COMPLEX`, with a plain explanation in the mail log.
-  The work is counted, not timed, and all HTML parts of a mail share it. Cascade layers, animations and long
+  The work is counted, not timed, and all HTML parts of a mail share it. Cascade layers and long
   values count for each element they are read for. While a mail waits for DNS only its header is read again.
 - **Waiting mail no longer hides the mail behind it.** A poll lists on past mail that waits for a limit (at most ten
   listings), and the daily limits count turns by when they started, not by when the mail arrived.
@@ -82,15 +82,16 @@
   ends at a text box in the table.
 - **Style rules in mail are matched as a browser matches them**: by position, `:not()`, `:is()`, `:link` and attributes, with
   escapes. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
-  colour count when a rule sets them, and the element's own style or a stronger rule wins. An animation keeps text only when it
-  runs and shows it, a transition does not, and what stands beside an off-screen indent only when it moves the text. Lengths without a unit
+  colour count when a rule sets them, and the element's own style or a stronger rule wins. What stands beside an off-screen
+  indent keeps the text only when it moves it. Lengths without a unit
   are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
 - **Visible text in newsletters is kept**: text over a background picture or gradient whatever its colour, an element a stronger
   rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is not
   known to hold. Such a condition may name any property current browsers know, and a made-up one is known not to hold.
-- **What shows hidden text again has to do so for certain**: an animation by its last frame, under its exact name, when that frame
-  stays or the animation runs for ten seconds or without end; a rule in another cascade layer never. An
-  important declaration stands against an animation, and one that runs by scrolling (`animation-timeline`) does not count. A background picture that cannot be
+- **What shows hidden text again has to do so for certain**: a rule in another cascade layer never does, and in mail no animation or
+  transition does, as many mail programs run none. In an uploaded HTML file read for its visible text an animation counts by its last
+  frame, under its exact name, when that frame stays or the animation runs for ten seconds or without end, unless the hiding
+  declaration is important or the animation follows scrolling; a time or count only the browser can compute keeps the text. A background picture that cannot be
   seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
