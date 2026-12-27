@@ -2982,7 +2982,30 @@ public class McpToolProviderManager {
     McpMetaSupplier traceMetaSupplier() {
         // approvesHere, not isActive: the approval of one conversation's call must not
         // be stated on the MCP requests of a conversation that call runs inline.
-        return callContext -> withTurnOriginMeta(traceMeta(tracePropagation), TurnOrigin.current(), ApprovedCallScope.approvesHere());
+        return callContext -> withStartedTurnsCallerlessMeta(
+                withTurnOriginMeta(traceMeta(tracePropagation), TurnOrigin.current(), ApprovedCallScope.approvesHere()),
+                CallerIdentityContext.approverBoundHere());
+    }
+
+    /**
+     * The {@code params._meta} key that says an approver was bound on the calling
+     * thread; {@link #withTurnOriginHeader} sends it as
+     * {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} from whichever
+     * thread builds the request.
+     */
+    static final String META_STARTED_TURNS_CALLERLESS = "ai.labs.eddi/startedTurnsCallerless";
+
+    /**
+     * {@code meta} plus {@link #META_STARTED_TURNS_CALLERLESS} when
+     * {@code approverBound}.
+     */
+    static Map<String, Object> withStartedTurnsCallerlessMeta(Map<String, Object> meta, boolean approverBound) {
+        if (!approverBound) {
+            return meta;
+        }
+        Map<String, Object> marked = new LinkedHashMap<>(meta);
+        marked.put(META_STARTED_TURNS_CALLERLESS, Boolean.TRUE);
+        return marked;
     }
 
     /**
@@ -3031,12 +3054,21 @@ public class McpToolProviderManager {
     static Map<String, String> withTurnOriginHeader(Map<String, String> headers, McpCallContext callContext) {
         String origin = TurnOrigin.current();
         boolean approved = false;
+        boolean callerless = CallerIdentityContext.approverBoundHere();
         if (callContext != null && callContext.message() instanceof McpClientRequest request && request.getParams() != null
                 && request.getParams().getMeta() != null) {
             if (request.getParams().getMeta().get(META_TURN_ORIGIN) instanceof String value) {
                 origin = TurnOrigin.combine(origin, TurnOrigin.normalise(value));
             }
             approved = Boolean.TRUE.equals(request.getParams().getMeta().get(META_APPROVED_CALL));
+            callerless = callerless || Boolean.TRUE.equals(request.getParams().getMeta().get(META_STARTED_TURNS_CALLERLESS));
+        }
+        if (callerless) {
+            // Set whether or not the turn is tainted: an EDDI this server turns out to be
+            // starts turns with no caller for a call somebody else approved.
+            Map<String, String> marked = new LinkedHashMap<>(headers);
+            marked.put(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+            headers = marked;
         }
         if (origin == null) {
             return headers;

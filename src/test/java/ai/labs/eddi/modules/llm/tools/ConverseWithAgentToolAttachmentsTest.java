@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import static org.mockito.Mockito.times;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
@@ -482,5 +484,163 @@ class ConverseWithAgentToolAttachmentsTest {
         verify(store, never()).grantAccess(eq(REPORT), any());
         verify(store).grantAccess(eq(NOTES), any());
         assertTrue(resolved.contains("report.pdf (not found)"), resolved);
+    }
+
+    // --- a continuation from a discussion other people take part in ---
+
+    private static ConversationMemorySnapshot startedEarlier(String... handedOverFromPerStep) {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setUserId("user-1");
+        snapshot.setAgentId("agent-b");
+        for (String handedOverFrom : handedOverFromPerStep) {
+            var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+            var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+            if (handedOverFrom != null) {
+                workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("context:" + DiscussionAudience.CONTEXT_KEY,
+                        new Context(Context.ContextType.string, handedOverFrom), null, null, null, false));
+                workflow.getLifecycleTasks()
+                        .add(new ConversationMemorySnapshot.ResultSnapshot("discussion:sharedWithOtherHumans", true, null, null, null, false));
+            }
+            step.getWorkflows().add(workflow);
+            snapshot.getConversationSteps().add(step);
+        }
+        return snapshot;
+    }
+
+    /**
+     * One file per turn, in a discussion other people read, with a conversation
+     * started on an earlier turn.
+     */
+    private ConverseWithAgentAndFilesTool toolInASharedDiscussionWithOneShareLeft() throws Exception {
+        return toolInASharedDiscussion(1);
+    }
+
+    private ConverseWithAgentAndFilesTool toolInASharedDiscussion(int sharesPerTurn) throws Exception {
+        // The conversation such a call starts ran as shared from its first step.
+        lenient().doReturn(startedEarlier("gc-1")).when(conversationService).getConversationMemorySnapshot(STARTED);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.DELEGATIONS_STARTED.key(), List.of(OTHER_OF_SAME_USER)));
+        memory.startNextStep();
+        var policy = new SharePolicy(5, sharesPerTurn, 3, 0, Set.of(), TurnCounter.onStep(memory, "documents:shares"));
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy);
+        return new ConverseWithAgentAndFilesTool(
+                new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0, null, null, TurnCounter.local(), binding)
+                        .continueOnlyHandedOverWhen(() -> true, () -> Set.of("gc-1")));
+    }
+
+    private InputData lastSentInput(int says) throws Exception {
+        ArgumentCaptor<InputData> captor = ArgumentCaptor.forClass(InputData.class);
+        verify(conversationService, times(says)).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(),
+                captor.capture(), anyBoolean(), any());
+        return captor.getValue();
+    }
+
+    /**
+     * The checks before the turn see handed-over turns only; the turn itself is
+     * refused.
+     */
+    private void thePrivateTurnIsFoundOnlyWhenTheTurnComesUp() throws Exception {
+        doReturn(startedEarlier("gc-1")).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
+        doAnswer(invocation -> {
+            if (OTHER_OF_SAME_USER.equals(invocation.getArgument(2))) {
+                throw new IConversationService.ConversationHistoryAudienceException(OTHER_OF_SAME_USER);
+            }
+            IConversationService.ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    @DisplayName("the conversation took a private turn before the files were granted: nothing is granted there, the new conversation gets the file")
+    void noGrantIntoAConversationThatTookAPrivateTurn() throws Exception {
+        // The first check sees only handed-over turns; the read right before the grant
+        // sees the private one.
+        doReturn(startedEarlier("gc-1"), startedEarlier("gc-1", null)).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertFalse(store.isGranted(NOTES, OTHER_OF_SAME_USER));
+        assertTrue(store.isGranted(NOTES, STARTED), result);
+        assertEquals(NOTES, attachmentValue(lastSentInput(1), 0).get("storageRef"));
+        assertTrue(result.contains("is not continued from here"), result);
+        assertFalse(result.contains("stay readable"), result);
+    }
+
+    @Test
+    @DisplayName("the private turn is found only when the turn comes up: the new conversation gets the file with the allowance used up, both grants count, and the agent is told where else it is readable")
+    void aGrantLeftBehindDoesNotCostTheNewConversationItsFile() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertTrue(store.isGranted(NOTES, STARTED), "the one share of the turn went to the conversation that got the message: " + result);
+        assertEquals(NOTES, attachmentValue(lastSentInput(2), 0).get("storageRef"));
+        assertTrue(result.contains("📎 Shared with the agent: notes.txt."), result);
+        assertTrue(result.contains("stay readable"), result);
+        assertTrue(result.contains(OTHER_OF_SAME_USER), result);
+        assertFalse(result.contains("Not shared"), result);
+        assertEquals(2, TurnCounter.onStep(memory, "documents:shares").get(), "every committed grant counts");
+    }
+
+    @Test
+    @DisplayName("the files may be granted again by the retry of that call only: a later call of the turn finds the allowance used up")
+    void aLaterCallOfTheTurnSeesEveryGrant() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+        // Two a turn: one file, granted to both conversations, uses both places.
+        var tool = toolInASharedDiscussion(2);
+        tool.converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER, List.of("notes.txt"));
+
+        String later = tool.converseWithAgent("agent-b", "and the report", null, List.of("report.pdf"));
+        String sameFileLater = tool.converseWithAgent("agent-b", "the notes again", null, List.of("notes.txt"));
+
+        assertTrue(later.contains("report.pdf (too many files shared this turn)"), later);
+        assertEquals(0, store.grantCount(REPORT));
+        assertTrue(sameFileLater.contains("notes.txt (too many files shared this turn)"), sameFileLater);
+        assertEquals(2, TurnCounter.onStep(memory, "documents:shares").get());
+    }
+
+    @Test
+    @DisplayName("a file the first attempt did not grant is not let past the limit by the retry")
+    void theRetryLetsNoOtherFilePastTheLimit() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "both", OTHER_OF_SAME_USER,
+                List.of("notes.txt", "report.pdf"));
+
+        assertTrue(store.isGranted(NOTES, STARTED), result);
+        assertEquals(0, store.grantCount(REPORT));
+        assertTrue(result.contains("report.pdf (too many files shared this turn)"), result);
+    }
+
+    @Test
+    @DisplayName("the retry cannot start a conversation: the result says where the file is readable and claims no share with a new conversation")
+    void aRetryThatCannotStartReportsNoShare() throws Exception {
+        thePrivateTurnIsFoundOnlyWhenTheTurnComesUp();
+        doThrow(new IllegalStateException("agent not deployed")).when(conversationService).startConversation(any(), anyString(), any(), any());
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertTrue(result.contains("Failed to start conversation"), result);
+        assertTrue(result.contains("stay readable"), result);
+        assertFalse(result.contains("shared with the new conversation"), result);
+        assertFalse(result.contains("📎 Shared with the agent"), result);
+        assertEquals(1, store.grantCount(NOTES));
+    }
+
+    @Test
+    @DisplayName("a turn from before other people took part is found right before the grant: no grant there")
+    void noGrantIntoAConversationWithATurnFromBeforeTheyJoined() throws Exception {
+        var ranForTheStarter = startedEarlier("gc-1");
+        ranForTheStarter.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().removeLast();
+        doReturn(startedEarlier("gc-1"), ranForTheStarter).when(conversationService).getConversationMemorySnapshot(OTHER_OF_SAME_USER);
+
+        String result = toolInASharedDiscussionWithOneShareLeft().converseWithAgent("agent-b", "and this one", OTHER_OF_SAME_USER,
+                List.of("notes.txt"));
+
+        assertFalse(store.isGranted(NOTES, OTHER_OF_SAME_USER));
+        assertTrue(store.isGranted(NOTES, STARTED), result);
     }
 }

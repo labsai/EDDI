@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.cluster.KvKeys;
 import ai.labs.eddi.configs.agents.AgentSigningService;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
@@ -102,6 +103,8 @@ import ai.labs.eddi.engine.internal.groups.DocumentSplitSource;
 import ai.labs.eddi.engine.internal.groups.StructureAvailability;
 import ai.labs.eddi.engine.internal.groups.TaskAttachmentResolver;
 import ai.labs.eddi.engine.internal.groups.TaskForceEngine;
+import ai.labs.eddi.engine.memory.CheckBackChain;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -1058,8 +1061,9 @@ public class GroupConversationService implements IGroupConversationService, User
         // creation)
         // Captured on the REST thread: everything below runs on virtual threads with
         // no request context, so a member agent's ${caller:token} apicall would
-        // otherwise fail closed for the whole discussion.
-        final var discussionCaller = callerIdentityContext.captureOrCurrent();
+        // otherwise fail closed for the whole discussion. Nobody when the request
+        // says the turns it starts run without a caller.
+        final var discussionCaller = callerIdentityContext.callerForStartedTurn();
         try {
             executorService.submit(callerIdentityContext.withIdentity(discussionCaller, () -> {
                 try {
@@ -3467,6 +3471,18 @@ public class GroupConversationService implements IGroupConversationService, User
     }
 
     /**
+     * A follow-up whose member conversation holds a turn made before other people
+     * took part in the discussion: continued in a fresh one, as a phase turn is.
+     *
+     * @return the fresh conversation's id
+     */
+    public String replaceFollowUpConversation(GroupConversation gc, String agentId, String displayName, String convId,
+                                              Map<String, Context> context, List<AttachmentSelector> pendingMarks)
+            throws Exception {
+        return memberTurnExecutor.replaceForFollowUp(gc, new GroupMember(agentId, displayName, null, null), convId, context, pendingMarks);
+    }
+
+    /**
      * A follow-up turn of a discussion under the email approval gate paused for
      * approval: handled as a phase turn's pause. The group rejects a gated tool
      * call and the member answers without it; any other pause, or a rejection that
@@ -3483,7 +3499,7 @@ public class GroupConversationService implements IGroupConversationService, User
             // The resumed run spent on this discussion after the turn's own spend was
             // charged.
             chargeTeamBudget(gc);
-            if (answer != null) {
+            if (answer != null && !MemberTurnExecutor.endedForReaders(answer)) {
                 boolean answered = answer.outcome() != TurnOutcome.FAILED && answer.content() != null && !answer.content().isBlank();
                 return answered ? answer : null;
             }
@@ -3588,6 +3604,14 @@ public class GroupConversationService implements IGroupConversationService, User
         // Likewise the A2A peer mark of a delegating conversation.
         gc.setA2aPeer(A2AConversations.isPeerDiscussion());
         gc.setCredentialsWithheld(startsWithheld());
+        // And the discussion this one is started from (a nested sub-group, a
+        // delegation): its human members read what this one produces. Set before the
+        // first write, so the first member turn already sees it.
+        gc.setOriginGroupConversationId(DiscussionAudience.startedFrom());
+        // ... and the check-back chain the starting turn runs in: the members' own
+        // bookings count on from it.
+        gc.setFollowUpDepth(CheckBackChain.startedAt());
+        gc.setSchemaVersion(gc.requiredSchemaVersion());
         gc.setCreated(Instant.now());
         gc.setLastModified(Instant.now());
 
@@ -4036,6 +4060,11 @@ public class GroupConversationService implements IGroupConversationService, User
             IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException {
         rejectIfShuttingDown();
         return withArtifacts(hitlCoordinator.submitHumanInput(groupConversationId, memberId, content, choice, submittedBy, null));
+    }
+
+    @Override
+    public GroupHumanMembers.PendingMember pendingMember(GroupConversation gc) {
+        return GroupHumanMembers.pendingMember(groupStore, gc);
     }
 
     @Override

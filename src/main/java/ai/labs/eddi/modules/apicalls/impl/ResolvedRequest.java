@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import ai.labs.eddi.secrets.sanitize.JsonArgumentRedactor;
 import com.fasterxml.jackson.annotation.JsonIgnoreType;
 
 import java.nio.charset.StandardCharsets;
@@ -138,7 +139,7 @@ public record ResolvedRequest(
             fingerprint = sha256(canonicalHead(method, uri, sortedQuery, sortedHeaders) + canonicalTail(Map.of(), rawBody));
         }
         return new ResolvedRequest(method, RequestRedactor.redactUri(uri), displayQuery(sortedQuery), sortedHeaders,
-                RequestRedactor.redactBody(rawBody), fingerprint, excluded);
+                JsonArgumentRedactor.redactBody(rawBody), fingerprint, excluded);
     }
 
     /**

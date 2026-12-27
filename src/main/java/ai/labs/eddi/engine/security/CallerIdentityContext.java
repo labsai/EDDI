@@ -516,6 +516,86 @@ public class CallerIdentityContext {
         return identity != null && isCredentialsWithheld() ? identity.withoutCredentials() : identity;
     }
 
+    // ─── Turns started by a call somebody else approved ────────────────────────
+
+    /**
+     * Request header EDDI adds to every outbound request it makes while an approver
+     * is bound ({@link #approver()}): the request is, or runs next to, a tool call
+     * that somebody other than the conversation's owner approved. An EDDI that
+     * receives it starts turns with no caller ({@link #callerForStartedTurn()}),
+     * whatever token the request authenticates with — the approver saw this one
+     * call, not what a conversation it starts goes on to do. Sent to every target,
+     * like {@code TurnOrigin#HEADER}, because EDDI cannot reliably recognise itself
+     * behind another host name. Its presence counts, not its value, and it only
+     * ever takes the caller away, so forging it gains nothing.
+     */
+    public static final String STARTED_TURNS_CALLERLESS_HEADER = "X-Eddi-Started-Turns-Callerless";
+
+    /**
+     * Whether an approver is bound to this thread; see
+     * {@link #STARTED_TURNS_CALLERLESS_HEADER}.
+     */
+    public static boolean approverBoundHere() {
+        return APPROVER.get() != null;
+    }
+
+    /**
+     * The caller a conversation turn or group discussion <em>started</em> now runs
+     * as: {@link #captureOrCurrent()}, except that there is none when the start
+     * comes from inside a turn somebody other than its owner approved (an approver
+     * is bound), or from a request that says so
+     * ({@link #STARTED_TURNS_CALLERLESS_HEADER}). The approver's identity covers
+     * the call they were shown; a turn that call starts works on input they never
+     * saw. {@code null} rather than an identity without credentials, so
+     * {@code ${caller:userId}} is not the approver either.
+     */
+    public CallerIdentity callerForStartedTurn() {
+        if (startsTurnsCallerless()) {
+            return null;
+        }
+        return captureOrCurrent();
+    }
+
+    /**
+     * Whether whatever is started <em>or resumed</em> from here runs with no
+     * caller: an approver is bound to this thread, or the request served on it
+     * carries {@link #STARTED_TURNS_CALLERLESS_HEADER}. A decision on a paused
+     * conversation or discussion made from here stays a valid decision; the turn it
+     * resumes carries nobody's credentials, not even for the calls it approves.
+     */
+    public boolean startsTurnsCallerless() {
+        return APPROVER.get() != null || requestStartsTurnsCallerless();
+    }
+
+    /**
+     * Whether the request served on this thread carries
+     * {@link #STARTED_TURNS_CALLERLESS_HEADER}. No request (a pool thread, a
+     * scheduler, a unit test) carries none.
+     */
+    boolean requestStartsTurnsCallerless() {
+        try {
+            var current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
+            return current != null && current.request() != null && current.request().headers().contains(STARTED_TURNS_CALLERLESS_HEADER);
+        } catch (Exception e) {
+            // No active request context: nothing was received on this thread.
+            return false;
+        }
+    }
+
+    /**
+     * Wrap a group discussion that a tool call starts on a thread of its own. As
+     * {@link #propagate(Callable)}, except that where started turns are callerless
+     * ({@link #startsTurnsCallerless()}: a bound approver, or a request that says
+     * so) the discussion carries neither the caller nor the approver: its member
+     * turns run with no caller, like any other turn started from there.
+     */
+    public <T> Callable<T> propagateToStartedDiscussion(Callable<T> work) {
+        if (!startsTurnsCallerless()) {
+            return propagate(work);
+        }
+        return propagate(withIdentity(null, withApprover(null, work)));
+    }
+
     // ─── Credentials withheld for work no author vouched for ───────────────────
 
     /**

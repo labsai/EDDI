@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.agenttests.model.AgentTestRun.AttemptResult;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.model.Context;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -653,6 +654,18 @@ class AgentTestRunnerTest {
         assertTrue(next.models().isEmpty());
         ledger.giveBack(next);
         assertEquals(0.25, ledger.takeIfStored(cost, models).costUsd(), 1e-9, "a failed write is offered again");
+    }
+
+    @Test
+    @DisplayName("a gated call too large to be shown is recorded with its values masked by name")
+    void largeGatedCallIsMasked() {
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setArgumentsRaw("{\"tokenAddress\":\"0xfixture-address-1\",\"pad\":\"" + "x".repeat(40_000) + "\"}");
+
+        var recorded = AgentTestRunner.gatedCalls(List.of(call), null, text -> text).getFirst();
+
+        assertTrue(recorded.arguments().startsWith("{\"tokenAddress\":\"<REDACTED>\""), recorded.arguments().substring(0, 60));
+        assertEquals(Boolean.TRUE, recorded.argumentsTruncated());
     }
 
     /** A run store that keeps the last record written, for read-modify-write. */

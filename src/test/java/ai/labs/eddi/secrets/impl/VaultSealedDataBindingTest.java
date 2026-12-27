@@ -105,7 +105,7 @@ class VaultSealedDataBindingTest {
         var vault = provider(null);
         SealedValue legacy = vault.seal(TENANT, "old-token");
         SealedValue bound = vault.seal(TENANT, "new-token", CONTEXT_A);
-        vault.acceptUnboundLegacyData = false;
+        vault.acceptUnboundLegacyData = Optional.of(false);
 
         assertThrows(SecretProviderException.class, () -> vault.unseal(TENANT, legacy, CONTEXT_A));
         assertEquals("new-token", vault.unseal(TENANT, bound, CONTEXT_A), "bound data is unaffected");

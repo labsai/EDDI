@@ -45,6 +45,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -160,6 +161,23 @@ class HttpCallToolsProviderArgumentSchemaTest {
         Map<String, Object> data = new HashMap<>(captor.getValue());
         data.remove(ToolMockRegistry.TOOL_PATH_MARKER);
         return data;
+    }
+
+    @Test
+    void aCallWhoseAnswerIsForNoLaterCallIsNeverCached() throws Exception {
+        ApiCall apiCall = call(null, null);
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.AS_SCOPED);
+        var executor = discover(apiCall).executors().get(TOOL);
+        assertEquals(new ToolLoopRunner.CredentialCheck(ToolLoopRunner.NO_CREDENTIAL, null), ToolLoopRunner.credentialCheck(executor, TOOL),
+                "nobody's own credential, nothing of the conversation: cached when the task opts it in");
+
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.NOBODY);
+
+        assertNull(ToolLoopRunner.credentialCheck(executor, TOOL).partition());
+    }
+
+    private void audienceIs(ApiCall apiCall, IApiCallExecutor.ResultAudience audience) {
+        when(apiCallExecutor.resultAudience(apiCall, "https://api.example", memory)).thenReturn(audience);
     }
 
     @Test

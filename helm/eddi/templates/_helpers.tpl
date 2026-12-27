@@ -210,6 +210,8 @@ the root credential. Hex, so it needs no URI encoding.
     - Properties.load: a backslash starts an escape and a line break ends the
       entry, so each backslash is doubled and CR/LF are written \r / \n; a
       leading blank is dropped, so it is written "\ ".
+  U+0085, U+2028 and U+2029 are line breaks to YAML, and a blank at the end of
+  the line gets lost in the render: these are written as \uXXXX too.
   Images up to and including 6.7.1 (SmallRye Config 3, the chart's default
   appVersion among them) expand every value and collapse "$$" and "\$" to "$",
   so on them a value holding "$$" or "\$" without "${", or a backslash
@@ -221,7 +223,8 @@ the root credential. Hex, so it needs no URI encoding.
 {{- define "eddi.propertyValue" -}}
 {{- $s := . | toString -}}
 {{- if contains "${" $s }}{{ $s = $s | replace "\\" "\\\\" | replace "$" "\\$" }}{{ end -}}
-{{- $v := $s | replace "\\" "\\\\" | replace "\n" "\\n" | replace "\r" "\\r" -}}
+{{- $v := $s | replace "\\" "\\\\" | replace "\n" "\\n" | replace "\r" "\\r" | replace "\u0085" "\\u0085" | replace "\u2028" "\\u2028" | replace "\u2029" "\\u2029" -}}
+{{- if hasSuffix " " $v }}{{ $v = printf "%s\\u0020" (trimSuffix " " $v) }}{{ else if hasSuffix "\t" $v }}{{ $v = printf "%s\\u0009" (trimSuffix "\t" $v) }}{{ end -}}
 {{- if or (hasPrefix " " $v) (hasPrefix "\t" $v) }}{{ "\\" }}{{ end -}}
 {{- $v -}}
 {{- end }}

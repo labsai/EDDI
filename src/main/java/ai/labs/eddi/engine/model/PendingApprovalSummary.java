@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import java.time.Instant;
 import java.util.List;
@@ -38,6 +39,7 @@ public class PendingApprovalSummary {
      * {@code null} for every other pause kind.
      */
     private String pendingMemberId;
+    private Boolean pendingMemberRemoved;
     /**
      * What a "HUMAN_TURN" pause asks for: {@code TURN} (a member speaking or a
      * facilitator escalation), {@code TIE_BREAK} or {@code TASK}. {@code null} for
@@ -138,5 +140,19 @@ public class PendingApprovalSummary {
     }
     public void setPendingMemberId(String pendingMemberId) {
         this.pendingMemberId = pendingMemberId;
+    }
+
+    /**
+     * {@code true} when the HUMAN member a pending turn waits on has been taken out
+     * of the group since: they can no longer answer, so the owner skips or cancels
+     * the turn. {@code null} otherwise.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getPendingMemberRemoved() {
+        return pendingMemberRemoved;
+    }
+
+    public void setPendingMemberRemoved(Boolean pendingMemberRemoved) {
+        this.pendingMemberRemoved = pendingMemberRemoved;
     }
 }

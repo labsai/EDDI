@@ -782,6 +782,7 @@ fails the call loudly rather than degrading quietly:
 | **Same-origin only** | The token is released only when the outbound call targets the exact `scheme://host:port` the caller addressed. That origin comes from the inbound request, never from configuration — so an agent config naming a third-party host cannot exfiltrate the token, and no allow-list is required for this to hold by default. |
 | **Headers only** | A token reference in a query parameter, request body or request path is rejected — only a header is ever substituted. `${caller:userId}` is permitted in headers and query parameters. |
 | **Authenticated turns only** | The identity is captured from the request driving the turn. Scheduled jobs and triggers have no caller and cannot satisfy the reference. |
+| **Not in a shared group discussion** | A turn that answers into a [discussion other people take part in](group-conversations.md#discussions-other-people-take-part-in), or one whose participants cannot be read, gets no token (metric outcome `shared_discussion`). |
 | **Fails closed** | An unsatisfiable reference throws rather than resolving to an empty string, which would send `Bearer ` and surface downstream as a confusing `401`. |
 | **Never persisted** | Resolution happens while building the request; `RequestRedactor.redactRequestMap` redacts the URI, headers, query parameters and body before the request is written to conversation memory. |
 
@@ -892,7 +893,9 @@ Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side 
 > captured from user input, so without validation of the rendered host the
 > chatting user could pick loopback — EDDI's own admin API included. A
 > `${vars:…}` reference in the host is still accepted: its value is set by an
-> operator. Templating the *path* or query is unaffected.
+> operator. Templating the *path* or query is unaffected; a value in the path may
+> not make a segment read `.` or `..` (see
+> [Values in the request path](httpcalls.md#values-in-the-request-path)).
 >
 > **Keep internal APIs with protection on** by listing them:
 >
@@ -1494,6 +1497,9 @@ Tool Call ──▶ Rate Limiter ──▶ Cache Check ──▶ Execute Tool �
 - **Configuration:** `enableToolCaching` (default `true`), `toolCacheScopes` (per-tool overrides, keyed on the dispatch name or the built-in slug — dispatch name wins, same vocabulary as `toolRateLimits` and `toolPricing`), `defaultToolCacheScope` (task-level default, effectively `user`)
 - **Per-conversation tools are never cached:** a tool built per turn with that conversation's state (it is not a shared CDI bean — the attachment, dynamic-agent, artifact and user-memory tools) is neither read from nor written to the cache, whatever the scope, because its result depends on state that changes within a conversation
 - **Side-effecting sources are opt-in:** HTTP-call, MCP and A2A tools are cached only when named in `toolCacheScopes` — a cache hit skips the call, and for a write that means the write never happens. Keys also carry the tool's source and the agent id, so same-named tools of different agents never share an entry
+- **Personal credentials are never cached:** an HTTP call whose request carries a `${caller:…}` value, a `${context:…}` secret, a connection that is not `SERVICE` or a secret vaulted for the conversation's user runs every time, even when `toolCacheScopes` names it; `${vars:…}` and vault secrets are judged by what they hold
+- **Calls that read the conversation are never cached:** the same holds for an HTTP call with a `{properties.…}`, `{context.…}`, … anywhere in its request, because the key holds the call's parameters and not what the conversation held ([the rule](langchain.md#tool-cache-scoping))
+- **Shared discussions have their own partition:** while people other than its starter read a group discussion, the `u:` and `c:` tags end in `|discussion:<id>`, so entries from the starter's private chats or from before somebody joined are not read there
 - **Unparseable tokens fail safe:** a `toolCacheScopes` value that does not parse resolves to `user` and is logged at WARN — never to `defaultToolCacheScope`, so a typo in an override that was written to *narrow* one tool cannot promote it onto a `global` partition
 - **Behaviour:** A cached result is only ever served back inside its own partition. With the default `user` scope, one authenticated user's tool result is never returned to another. Set a tool to `global` only when its result depends purely on its arguments and never on who is asking — that is an explicit, per-tool opt-in to cross-user reuse
 - **Expiry:** Each entry expires on its own per-tool TTL, measured from the write (`datetime` 60s, `weather` 300s, `news` 600s, `websearch` 1800s, `webscraper` 1h, `pdfreader`, `dataformatter` and `textsummarizer` 24h, `calculator` 7 days, 300s for tools with no table entry — see `GET /llm/tools/cache/ttl/{toolName}`). The TTL is matched against the dispatch name first and the slug second, so `searchNews` gets the `news` entry rather than its tool's `websearch` entry. Size-based eviction (`tool-results` holds 10 000 entries) is the secondary bound. A stale or poisoned result cannot outlive its TTL

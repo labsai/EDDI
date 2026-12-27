@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Interface for executing HTTP calls configured in EDDI. This abstraction
@@ -97,6 +98,48 @@ public interface IApiCallExecutor {
     ResolvedRequest resolve(ApiCall httpCall, IConversationMemory memory, Map<String, Object> templateDataObjects, String targetServerUrl,
                             ToolArgumentBodyEscaper.Guard guard)
             throws LifecycleException;
+
+    /**
+     * The top-level names the conversation fills in for the templates. A model's
+     * argument of the same name never replaces one.
+     */
+    Set<String> CONVERSATION_TEMPLATE_KEYS = Set.of("context", "properties", "memory", "snippets", "vars", "userInfo", "conversationInfo",
+            "conversationLog");
+
+    /** Whose later calls the answer of a call may be kept for. */
+    enum ResultAudience {
+        /** Nothing in the request is one person's: whoever the cache scope says. */
+        AS_SCOPED,
+        /**
+         * The request carries, or may carry, one person's credential, or it reads the
+         * conversation it runs in: no later call, not even the same user's.
+         */
+        NOBODY
+    }
+
+    /**
+     * Whose later calls the answer of this call may serve, judged from the
+     * configured request with its global variables expanded. Nothing is sent.
+     * <p>
+     * {@link ResultAudience#NOBODY} for
+     * <ul>
+     * <li>a {@code ${caller:…}} value or {@code ${context:…}} secret, also inside
+     * the value of a vault secret the request names; a connection that is not a
+     * {@code SERVICE} one;</li>
+     * <li>any part of the request whose template reads something else than the
+     * call's declared arguments and {@code {vars.…}}, and a call repeated for
+     * elements of the conversation ({@code forEach}, {@code batchRequests}). The
+     * cache key holds the arguments and not the values the conversation has at the
+     * time, so an earlier answer may be another request's. Those values are not
+     * known before the call: its own {@code preRequest} can still change them;</li>
+     * <li>a property of this conversation that holds a secret vaulted for its user,
+     * anywhere in the request;</li>
+     * <li>whatever cannot be told.</li>
+     * </ul>
+     * An argument the model may leave out counts as conversation data while the
+     * turn has a context entry of its name.
+     */
+    ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory);
 
     /**
      * Refuses a target URL whose host or port is a template when the deployment

@@ -195,12 +195,13 @@ public class RequestRedactor {
      * effective scheme for the same class of data.
      * <p>
      * Static, unlike the header methods, because it needs no injected state — and
-     * so that {@link ResolvedRequest#of} can reach it without an executor. That
-     * matters for the class invariant above: this stays the <em>one</em> definition
-     * of "redacted body" across both consumers.
+     * so that code without an executor can reach it. This is the copy that is
+     * written to conversation memory; the preview an approver decides on
+     * ({@link ResolvedRequest#of}) also shows a value whose name is clearly about
+     * something else, see {@link JsonArgumentRedactor}.
      */
     public static String redactBody(String body) {
-        return JsonArgumentRedactor.redactBody(body);
+        return JsonArgumentRedactor.redactBodyForRecord(body);
     }
 
     /**

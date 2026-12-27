@@ -126,7 +126,8 @@ public final class ToolArgumentBodyEscaper {
      * series can be registered before the first refusal; a source-scanning test
      * fails when a reason is used that is not listed.
      */
-    static final List<String> REFUSAL_REASONS = List.of("empty", "not_json", "structure", "reference", "header", "bare_value", "raw_alias");
+    static final List<String> REFUSAL_REASONS = List.of("empty", "not_json", "structure", "reference", "header", "bare_value", "raw_alias",
+            "path");
 
     /**
      * Creates the refusal counter once per reason at zero. A series that first
@@ -968,6 +969,11 @@ public final class ToolArgumentBodyEscaper {
             }
         }
         return out.toString();
+    }
+
+    /** Refuses a call whose request path a substituted value cannot be part of. */
+    static void refusePath(String message) {
+        throw refused("path", message);
     }
 
     /** A refusal carrying its metric reason; counted by {@link #countRefusal}. */

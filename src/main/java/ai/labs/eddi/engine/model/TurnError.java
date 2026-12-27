@@ -64,6 +64,13 @@ public record TurnError(String code, boolean retryable, Long retryAfterMs, Strin
      * skips, which may follow a side effect).
      */
     public static final String CEILING_REFRESH_FAILED = "CEILING_REFRESH_FAILED";
+    /**
+     * A skipped turn that was refused BEFORE it ran: other people read the
+     * discussion it answers into, and its conversation holds a turn that was not
+     * for them ({@code InputData#getHistoryAudience}). Repeating it in the same
+     * conversation is refused again; a fresh one takes it.
+     */
+    public static final String HISTORY_NOT_FOR_AUDIENCE = "HISTORY_NOT_FOR_AUDIENCE";
     /** The request could not be processed because of a server-side fault. */
     public static final String INTERNAL_ERROR = "INTERNAL_ERROR";
 

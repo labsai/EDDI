@@ -26,6 +26,8 @@ import ai.labs.eddi.engine.hitl.tools.ToolApprovalRules;
 import ai.labs.eddi.engine.lifecycle.ToolTraceRedaction;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.configs.shared.TurnDeadline;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -150,6 +152,13 @@ class ToolLoopRunner {
      * there, and then inert.
      */
     volatile ToolCallGuardrails toolCallGuardrails;
+
+    /**
+     * What tells who reads the discussion a turn answers into. Set as
+     * {@link #toolCallGuardrails}; without it a turn in a discussion counts as read
+     * by other people.
+     */
+    volatile TeamLibraryEnvironment teamLibraryEnvironment;
 
     /**
      * Told about every allowed call after it ran (the sampled audit); set by the
@@ -1915,7 +1924,7 @@ class ToolLoopRunner {
         // the redacted form. Execution keeps using toolRequest directly; a
         // model that embeds a credential in its arguments must not have it
         // echoed through every surface that renders the trace.
-        callStep.put("arguments", HitlToolCallPreview.redactedCopyOf(toolRequest.arguments()));
+        callStep.put("arguments", HitlToolCallPreview.recordedCopyOf(toolRequest.arguments()));
         trace.add(callStep);
 
         // Agent test harness: a test conversation's tool call is answered by its
@@ -2071,6 +2080,8 @@ class ToolLoopRunner {
         // so the call can never run under a binding other than the one its cache
         // partition names (#1179).
         String checkedBinding = credentialCheck == null ? null : credentialCheck.binding();
+        // Read before the deadline check too: it can load the discussion.
+        String sharedDiscussionId = credentialPartition != null ? sharedDiscussionOf(memory) : null;
         if (executor != null && memory != null && memory.getTurnDeadline() != null && memory.getTurnDeadline().isExpired()) {
             Metrics.globalRegistry.counter("eddi.llm.turn.deadline.exceeded", "stage", "tool").increment();
             toolResult = "Error: the turn deadline has passed; tool '" + toolRequest.name() + "' was not run";
@@ -2096,12 +2107,15 @@ class ToolLoopRunner {
             // and toolPricing, so a slug-keyed narrowing override has to bind here too.
             //
             // Narrowed further to the tool's source and agent (M-T3), and for a tool whose
-            // call carries a credential, to that credential's binding (#1179).
+            // call carries a credential, to that credential's binding (#1179). In a
+            // discussion other people read, narrowed to that discussion as well.
             boolean cacheThisCall = mayCacheCall && credentialPartition != null;
             String cacheScopeTag = cacheThisCall
                     ? withCredential(ToolCacheService.namespacedScopeTag(
-                            ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
-                                    task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
+                            ToolCacheService.withinDiscussion(
+                                    ToolCacheService.resolveScopeTag(toolRequest.name(), canonicalName, task.getToolCacheScopes(),
+                                            task.getDefaultToolCacheScope(), memory != null ? memory.getUserId() : null, conversationId),
+                                    sharedDiscussionId),
                             memory != null ? memory.getAgentId() : null, toolSource), credentialPartition)
                     : null;
 
@@ -2437,6 +2451,21 @@ class ToolLoopRunner {
      */
     static String credentialPartition(ToolExecutor executor, String toolName) {
         return credentialCheck(executor, toolName).partition();
+    }
+
+    /**
+     * The discussion this turn answers into when somebody other than the starter
+     * reads it, else {@code null}. Asked for each call: a person can join while the
+     * turn runs. A turn that was shared at its start stays so.
+     */
+    private String sharedDiscussionOf(IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return null;
+        }
+        return Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)) || TeamLibraryEnvironment.sharedNow(teamLibraryEnvironment, memory)
+                ? discussionId
+                : null;
     }
 
     /**

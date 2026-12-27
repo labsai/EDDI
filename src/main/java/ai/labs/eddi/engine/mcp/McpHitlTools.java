@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.security.GroupHumanMembers;
 import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -575,6 +576,9 @@ public class McpHitlTools {
             if (gc.getPendingHumanInput() != null) {
                 summary.put("pendingMemberId", gc.getPendingHumanInput().memberId());
                 summary.put("pendingMemberDisplayName", gc.getPendingHumanInput().displayName());
+                if (groupConversationService.isPendingMemberRemoved(gc)) {
+                    summary.put("pendingMemberRemoved", true);
+                }
                 // Same rule as the REST summary — see HitlAccessGuard.
                 boolean mayReadPrompt = hitlAccessGuard.mayReadPendingHumanPrompt(gc);
                 if (mayReadPrompt) {
@@ -589,7 +593,7 @@ public class McpHitlTools {
                             : null);
             return jsonSerialization.serialize(summary);
         } catch (ForbiddenException e) {
-            return errorJson("Access denied", "FORBIDDEN", null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (ResourceNotFoundException e) {
@@ -806,7 +810,7 @@ public class McpHitlTools {
             meterRegistry.counter("eddi.mcp.hitl.decision", "surface", "group", "verdict", "HUMAN_INPUT").increment();
             return readableSubmission(result);
         } catch (ForbiddenException e) {
-            return errorJson("Access denied", "FORBIDDEN", null);
+            return errorJson(GroupHumanMembers.refusalText(e.getMessage(), "Access denied"), "FORBIDDEN", null);
         } catch (NotFoundException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
         } catch (IResourceStore.ResourceModifiedException e) {

@@ -197,6 +197,17 @@ class RequestRedactorTest {
         }
 
         @Test
+        void theRecordedBodyMasksEveryNameWithACredentialWord() {
+            String body = "{\"tokenAddress\":\"0xfixture-address-1\"}";
+            var map = new HashMap<String, Object>();
+            map.put(IRequest.KEY_BODY, body);
+            redactor.redactRequestMap(map);
+            assertEquals("{\"tokenAddress\":\"<REDACTED>\"}", map.get(IRequest.KEY_BODY));
+            // The preview an approver decides on shows it.
+            assertEquals(body, ResolvedRequest.of("POST", "https://x/y", Map.of(), Map.of(), body, true).body());
+        }
+
+        @Test
         void aSecretInThePathIsStillRedactedDespiteTheAuthorityCarveOut() {
             // The carve-out must not become a bypass: the path is where a
             // templated credential actually lands, and it is still scanned.

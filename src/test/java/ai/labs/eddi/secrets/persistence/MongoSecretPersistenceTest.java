@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.secrets.persistence;
 
+import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import com.mongodb.MongoClientSettings;
@@ -490,7 +491,7 @@ class MongoSecretPersistenceTest {
         when(result.getMatchedCount()).thenReturn(1L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        assertTrue(persistence.updateSecretGrant(TENANT, "my-key", List.of("agent-a", "agent-b"), "new description"));
+        assertTrue(persistence.updateSecretGrant(TENANT, "my-key", List.of("agent-a", "agent-b"), "new description", "g1:agents-tag"));
 
         var update = ArgumentCaptor.forClass(Bson.class);
         verify(secretsCollection).updateOne(any(Bson.class), update.capture());
@@ -500,7 +501,9 @@ class MongoSecretPersistenceTest {
         // The whole point of the endpoint this feeds: a grant edit cannot re-encrypt
         // or blank the secret. Asserted as an exact key set rather than as four
         // absences, so a field added to the $set later fails here too.
-        assertEquals(Set.of("allowedAgents", "description"), set.keySet());
+        // The list's tag travels with the list, in the same $set.
+        assertEquals(Set.of("allowedAgents", "description", "allowedAgentsTag"), set.keySet());
+        assertEquals(new BsonString("g1:agents-tag"), set.getString("allowedAgentsTag"));
         assertEquals(new BsonArray(List.of(new BsonString("agent-a"), new BsonString("agent-b"))), set.getArray("allowedAgents"));
         assertEquals(new BsonString("new description"), set.getString("description"));
     }
@@ -512,7 +515,7 @@ class MongoSecretPersistenceTest {
         when(result.getMatchedCount()).thenReturn(0L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        assertFalse(persistence.updateSecretGrant(TENANT, "missing-key", List.of("agent-a"), null));
+        assertFalse(persistence.updateSecretGrant(TENANT, "missing-key", List.of("agent-a"), null, "g1:agents-tag"));
 
         // The two-arg updateOne, i.e. without UpdateOptions.upsert(true). A typo in a
         // key name has to 404, not leave a valueless row behind.
@@ -527,7 +530,7 @@ class MongoSecretPersistenceTest {
         when(result.getMatchedCount()).thenReturn(1L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null);
+        persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null, "g1:agents-tag");
 
         var filter = ArgumentCaptor.forClass(Bson.class);
         verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
@@ -541,7 +544,7 @@ class MongoSecretPersistenceTest {
     void updateSecretGrantWrapsFailures() {
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("fail"));
 
-        assertThrows(PersistenceException.class, () -> persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null));
+        assertThrows(PersistenceException.class, () -> persistence.updateSecretGrant(TENANT, "my-key", List.of("*"), null, "g1:agents-tag"));
     }
 
     // ==================== touchLastAccessed ====================
@@ -739,7 +742,8 @@ class MongoSecretPersistenceTest {
         when(result.getMatchedCount()).thenReturn(1L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        assertTrue(persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a", "agent-b"), List.of("agent-a"), null));
+        assertTrue(
+                persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a", "agent-b"), List.of("agent-a"), null, "g1:agents-tag"));
 
         var filter = ArgumentCaptor.forClass(Bson.class);
         verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
@@ -749,13 +753,32 @@ class MongoSecretPersistenceTest {
     }
 
     @Test
+    @DisplayName("bindSecretGrantTag — writes the tag alone, guarded on the list and the tag that were read")
+    void bindSecretGrantTagIsGuarded() {
+        UpdateResult result = mock(UpdateResult.class);
+        when(result.getMatchedCount()).thenReturn(1L);
+        when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
+
+        assertTrue(persistence.bindSecretGrantTag(TENANT, "my-key", VaultGrantBinding.Field.HOSTS, List.of("api.example.com"), null, "g1:new"));
+
+        var filter = ArgumentCaptor.forClass(Bson.class);
+        var update = ArgumentCaptor.forClass(Bson.class);
+        verify(secretsCollection).updateOne(filter.capture(), update.capture());
+        String guard = filter.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).toJson();
+        assertTrue(guard.contains("$setEquals") && guard.contains("$allowedHosts"), guard);
+        assertTrue(guard.contains("\"allowedHostsTag\": null"), guard);
+        BsonDocument set = update.getValue().toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry()).getDocument("$set");
+        assertEquals(Set.of("allowedHostsTag"), set.keySet());
+    }
+
+    @Test
     @DisplayName("updateSecretGrantIfUnchanged — an expected wildcard also matches an absent or empty grant")
     void updateSecretGrantIfUnchangedWildcard() {
         UpdateResult result = mock(UpdateResult.class);
         when(result.getMatchedCount()).thenReturn(1L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("*"), List.of("agent-a"), null);
+        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("*"), List.of("agent-a"), null, "g1:agents-tag");
 
         var filter = ArgumentCaptor.forClass(Bson.class);
         verify(secretsCollection).updateOne(filter.capture(), any(Bson.class));
@@ -770,8 +793,8 @@ class MongoSecretPersistenceTest {
         when(result.getMatchedCount()).thenReturn(1L);
         when(secretsCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(result);
 
-        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), null);
-        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), "new text");
+        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), null, "g1:agents-tag");
+        persistence.updateSecretGrantIfUnchanged(TENANT, "my-key", List.of("agent-a"), List.of("agent-b"), "new text", "g1:agents-tag");
 
         var update = ArgumentCaptor.forClass(Bson.class);
         verify(secretsCollection, times(2)).updateOne(any(Bson.class), update.capture());

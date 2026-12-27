@@ -153,6 +153,21 @@ public class ClientContextGuard {
     public static final String KEY_EMAIL_INTEGRATION = "emailIntegration";
 
     /**
+     * Written by the delegation tools on the conversation an agent hands work to
+     * from a group discussion: the discussion whose participants read the answer
+     * ({@code DiscussionAudience}). Rules that depend on who is listening follow
+     * it; a client value could name a discussion with a friendlier roster.
+     */
+    public static final String KEY_ORIGIN_GROUP_CONVERSATION_ID = "originGroupConversationId";
+
+    /**
+     * Written by the schedule executor on the turn a fired check-back starts
+     * ({@code schedule_followup}): how many check-backs in a row led to it. The
+     * booking tool counts from it, so a client value would reset the chain.
+     */
+    public static final String KEY_FOLLOW_UP_DEPTH = "followUpDepth";
+
+    /**
      * Every context key only EDDI itself may set. Case-sensitive names; every
      * consumer looks them up exactly ({@code IConversationStep#getData},
      * {@code IConversationStepStack#getExactDataPerStep}). A client key that merely
@@ -164,7 +179,7 @@ public class ClientContextGuard {
             KEY_DELEGATION_MAX_COST, KEY_DELEGATION_ALLOWANCE, KEY_SCHEDULE_FIRE_ID, KEY_SCHEDULE_MAX_COST_PER_FIRE, KEY_TURN_ORIGIN,
             KEY_ATTACHMENT_SHARE_DEPTH,
             KEY_EMAIL_INTEGRATION, KEY_EMAIL_APPROVAL, KEY_TOOL_CEILING, KEY_EMAIL_REPLY_REVIEW,
-            KEY_EMAIL_SEND_OUT);
+            KEY_EMAIL_SEND_OUT, KEY_FOLLOW_UP_DEPTH, KEY_ORIGIN_GROUP_CONVERSATION_ID);
 
     /**
      * Prefix of the context entries {@code OutputGenerationTask} turns into the

@@ -525,6 +525,35 @@ class AttachmentShareServiceTest {
             assertEquals(2, counter.get());
         }
 
+        private ShareResult shareAgain(List<AttachmentSelector> selectors, SharePolicy policy, List<String> grantedBefore) {
+            return service.share(SOURCE, listing, selectors, TARGET, ShareReason.DELEGATION, policy, ShareParties.UNKNOWN, grantedBefore);
+        }
+
+        @Test
+        void grantedBefore_passesThePerTurnCap_forThatFileOnly_andIsCounted() throws Exception {
+            var counter = TurnCounter.local();
+            counter.increment();
+            var policy = new SharePolicy(10, 1, 3, 0, Set.of(), counter);
+
+            var result = shareAgain(List.of(AttachmentSelector.wholeFile(REF_TXT), AttachmentSelector.wholeFile(REF_PDF)), policy,
+                    List.of(REF_PDF));
+
+            assertEquals(List.of("report.pdf"), result.shared().stream().map(ShareResult.Shared::fileName).toList());
+            assertEquals(Refusal.SHARES_PER_TURN.text(), result.refused().get(0).reason());
+            verify(store, never()).grantAccess(REF_TXT, TARGET);
+            assertEquals(2, counter.get());
+        }
+
+        @Test
+        void grantedBefore_skipsNoOtherCheck() throws Exception {
+            var again = List.of(REF_PDF);
+            var pdf = List.of(AttachmentSelector.wholeFile(REF_PDF));
+
+            assertEquals(Refusal.DEPTH.text(), shareAgain(pdf, policy(10, 10, 3, 3), again).refused().get(0).reason());
+            assertEquals(Refusal.FILES_PER_SHARE.text(), shareAgain(pdf, policy(0, 10, 3, 0), again).refused().get(0).reason());
+            verify(store, never()).grantAccess(REF_PDF, TARGET);
+        }
+
         @Test
         void refusals_burnNoSlot() {
             var counter = TurnCounter.local();

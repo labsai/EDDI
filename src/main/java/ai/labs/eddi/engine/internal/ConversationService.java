@@ -11,8 +11,10 @@ import ai.labs.eddi.engine.cluster.rpc.IClusterRpc;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
 import ai.labs.eddi.engine.cluster.KvKeys;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
@@ -73,6 +75,7 @@ import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IPropertiesHandler;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.ConversationDescriptorMemo;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -104,6 +107,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -140,6 +144,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Lock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.*;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -200,9 +205,18 @@ public class ConversationService implements IConversationService, UserErasurePar
     CallerTokenChainPolicy callerTokenChainPolicy;
 
     /**
+     * Reads who takes part in a group discussion, for the turns that answer into
+     * one ({@code DiscussionAudience}). Field-injected; null in services built by
+     * hand in tests, where every discussion then counts as read by other people.
+     */
+    @Inject
+    Instance<TeamLibraryEnvironment> teamLibraryEnvironment;
+
+    /**
      * The caller a turn starting now should run as: whatever
-     * {@link CallerIdentityContext#captureOrCurrent()} finds, without credentials
-     * when the turn runs {@code withheld}.
+     * {@link CallerIdentityContext#callerForStartedTurn()} finds — nobody when the
+     * turn is started by a tool call somebody other than the conversation's owner
+     * approved — without credentials when the turn runs {@code withheld}.
      *
      * @param withheld
      *            what {@link #turnRunsWithheld()} answered for this turn: asked
@@ -212,7 +226,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         if (callerIdentityContext == null) {
             return null;
         }
-        CallerIdentity identity = callerIdentityContext.captureOrCurrent();
+        CallerIdentity identity = callerIdentityContext.callerForStartedTurn();
         return withheld && identity != null ? identity.withoutCredentials() : identity;
     }
 
@@ -471,6 +485,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     LiveDiscussionRegistry liveDiscussionRegistry;
+
+    /**
+     * Writes the long-term memories a turn still owes. Field-injected like
+     * {@link #liveDiscussionRegistry}.
+     */
+    @Inject
+    OwedMemoryWriter owedMemoryWriter;
 
     /**
      * Graceful-shutdown gate (B3). New turns are refused once a shutdown signal has
@@ -870,6 +891,36 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         boolean ceilingRefreshFailed() {
             return ceilingRefreshFailed.get();
+        }
+
+        /** Set when the turn was refused before it ran because of its history. */
+        private volatile boolean historyRefused;
+
+        void markHistoryRefused() {
+            historyRefused = true;
+        }
+
+        boolean historyRefused() {
+            return historyRefused;
+        }
+
+        private volatile Predicate<IConversationMemory> historyRefusal = memory -> false;
+
+        /** What {@link #refusesHistory} asks. */
+        void refuseHistoryWhen(Predicate<IConversationMemory> historyRefusal) {
+            this.historyRefusal = historyRefusal;
+        }
+
+        /**
+         * Whether the turn may not run on the history of {@code memory}
+         * ({@code InputData#getHistoryAudience}). Asked when it is about to start.
+         */
+        boolean refusesHistory(IConversationMemory memory) {
+            if (!historyRefusal.test(memory)) {
+                return false;
+            }
+            markHistoryRefused();
+            return true;
         }
 
         /** Gives the capacity permit back, exactly once. */
@@ -2617,6 +2668,9 @@ public class ConversationService implements IConversationService, UserErasurePar
                 if (processingTurn.ceilingRefreshFailed()) {
                     memorySnapshot.setError(new TurnError(TurnError.CEILING_REFRESH_FAILED, true, null,
                             "The turn was not run: its tool authorization could not be refreshed"));
+                } else if (processingTurn.historyRefused()) {
+                    memorySnapshot.setError(new TurnError(TurnError.HISTORY_NOT_FOR_AUDIENCE, false, null,
+                            "The turn was not run: the conversation holds a turn that is not for the people who read the discussion"));
                 }
                 recordMetrics(timerConversationProcessing, counterConversationProcessing, startTime);
                 processingTurn.release();
@@ -2636,6 +2690,18 @@ public class ConversationService implements IConversationService, UserErasurePar
                     ? inputData.getIdempotencyKey()
                     : null;
             ConversationStepRunner.TurnBuilder turnBuilder = memory -> {
+                // Work of a discussion other people read (a member's turn, a delegation)
+                // continues this conversation only if every turn stored in it belongs to that
+                // discussion and ran as a shared one. Checked on the memory the turn will run
+                // on: on the first
+                // build the refusal reaches the caller synchronously; when another turn
+                // committed while this one queued, the turn is rebuilt over the current
+                // document under the conversation's turn order and checked again there,
+                // so a turn its user sent in between is seen before anything runs.
+                if (historyNotForAudience(memory, inputData)) {
+                    processingTurn.markHistoryRefused();
+                    throw new ConversationHistoryAudienceException(conversationId);
+                }
                 // A permanent key already stored in the conversation this turn would run on:
                 // an earlier attempt of the same occurrence committed it. Checked on the
                 // first build too, not only on a rebuild: with the TTL at 0 nothing else
@@ -2773,6 +2839,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                 return withResolutionPrincipal(memory, executeConversation);
             };
 
+            // ... and asked once more when the turn is about to start: a person can join
+            // the
+            // discussion while the turn waits, with nothing committed that rebuilds it.
+            processingTurn.refuseHistoryWhen(memory -> historyNotForAudience(memory, inputData));
+
             Callable<Void> processUserInput = processConversationStep(environment, conversationMemory, conversationId, loggingContext,
                     turnBuilder, !rerunOnly, notifySkipped, processingTurn, inputData, rerunOnly, agent);
 
@@ -2801,15 +2872,87 @@ public class ConversationService implements IConversationService, UserErasurePar
             // fault worth an ERROR stack trace.
             releaseTurn(admittedTurn);
             throw e;
-        } catch (TurnIdempotencyService.TurnAlreadyRecordedException e) {
+        } catch (TurnIdempotencyService.TurnAlreadyRecordedException | ConversationHistoryAudienceException e) {
             // A permanent key already stored (a scheduled retry whose earlier attempt's
-            // turn committed): an expected answer to the caller, not a fault.
+            // turn committed), or a history that is not for this turn's audience: an
+            // expected answer to the caller, not a fault.
             releaseTurn(admittedTurn);
             throw e;
         } catch (Exception e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             releaseTurn(admittedTurn);
             throw e;
+        }
+    }
+
+    /**
+     * Whether a turn bound to an audience ({@link InputData#getHistoryAudience})
+     * may not run on the history of {@code memory}: other people take part in the
+     * discussion it answers into, and a stored turn is not one they may read. The
+     * roster is read only when there is such a turn. A member's turn is held
+     * against its own conversation of the discussion, any other against a
+     * conversation the discussion handed work to.
+     */
+    private boolean historyNotForAudience(IConversationMemory memory, InputData inputData) {
+        if (inputData == null || inputData.getHistoryAudience() == null) {
+            return false;
+        }
+        boolean membersTurn = inputData.getContext() != null
+                && inputData.getContext().containsKey(ClientContextGuard.KEY_GROUP_CONVERSATION_ID);
+        var stored = convertConversationMemory(memory);
+        if (membersTurn
+                ? DiscussionAudience.everyMemberTurnSharedWith(stored, inputData.getHistoryAudience())
+                : DiscussionAudience.everyTurnSharedWith(stored, inputData.getHistoryAudience())) {
+            return false;
+        }
+        String discussionId = DiscussionAudience.idOf(inputData.getContext());
+        return discussionId == null || TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId);
+    }
+
+    @Override
+    public boolean memberHistoryIsNotFor(String conversationId, String groupConversationId) {
+        // The roster first: most discussions have one reader, and the history is large.
+        if (!TeamLibraryEnvironment.isShared(teamLibraryEnvironment, groupConversationId)) {
+            return false;
+        }
+        try {
+            return !DiscussionAudience.everyMemberTurnSharedWith(conversationMemoryStore.loadConversationMemorySnapshot(conversationId),
+                    Set.of(groupConversationId));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read the turns of member conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    @Override
+    public void storeOwedMemories(String conversationId) {
+        try {
+            var snapshot = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+            if (snapshot == null || snapshot.getPendingLongTermWrites().isEmpty()
+                    || snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
+                return;
+            }
+            // GDPR Art. 18, as for a turn; an unreadable restriction is a failure below.
+            if (snapshot.getUserId() != null && isProcessingRestricted(snapshot.getUserId())) {
+                LOGGER.infof("The long-term memories conversation %s owes its user stay owed: processing is restricted",
+                        sanitize(conversationId));
+                return;
+            }
+            IConversationMemory memory = convertConversationMemorySnapshot(snapshot);
+            IAgent agent = agentFactory.getAgent(snapshot.getEnvironment(), memory.getAgentId(), memory.getAgentVersion());
+            if (agent == null) {
+                // Its configuration decides who may read a memory; nothing is guessed.
+                throw new IllegalStateException("its agent is not deployed");
+            }
+            IConversation conversation = agent.continueConversation(memory,
+                    createPropertiesHandler(memory.getUserId(), agent.getUserMemoryConfig(), agent.isMemoryToolsEnabled()), null);
+            if (conversation.storeOwedMemories()) {
+                conversationStepRunner.clearOwedMarkers(memory, snapshot.getEnvironment());
+            }
+        } catch (Exception e) {
+            countLongTermWrite("failed");
+            LOGGER.warnf("Could not write the long-term memories conversation %s owes its user: %s", sanitize(conversationId),
+                    sanitize(e.getMessage()));
         }
     }
 
@@ -4027,6 +4170,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
+            public OwedMemoryWriter getOwedMemoryWriter() {
+                return owedMemoryWriter;
+            }
+
+            @Override
             public boolean isLibraryUser() {
                 // The library's own identity rule (I2): a self-asserted user id — one
                 // shared /v1 key can claim any — is shown no library card, unless the
@@ -4068,6 +4216,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             @Override
             public ConversationGroups.MembershipCheck getGroupMembershipCheck() {
                 return groupMembershipCheck();
+            }
+
+            @Override
+            public boolean isSharedDiscussion(String discussionId) {
+                return TeamLibraryEnvironment.isShared(teamLibraryEnvironment, discussionId);
             }
 
             @Override

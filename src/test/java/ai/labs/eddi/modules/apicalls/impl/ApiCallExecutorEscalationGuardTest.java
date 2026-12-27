@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -272,5 +273,25 @@ class ApiCallExecutorEscalationGuardTest {
         InOrder order = inOrder(request);
         order.verify(request).setHttpHeader(TurnOrigin.APPROVED_HEADER, "true");
         order.verify(request).setHttpHeader(TurnOrigin.APPROVED_HEADER, "false");
+    }
+
+    /**
+     * A call made while somebody else's approval is in force says that what it
+     * starts runs with no caller - on a tainted turn and on any other.
+     */
+    @Test
+    @DisplayName("a call made under somebody else's approval carries the callerless header; any other call does not")
+    void callUnderAForeignApprovalCarriesTheCallerlessHeader() throws Exception {
+        var identities = new CallerIdentityContext(null, null);
+        var approver = new CallerIdentity("approver-token", "approver", "https://eddi.example:443");
+
+        identities.withApprover(approver, () -> {
+            executor.execute(call("POST", "/agents/aabbccddee1122334455aa01/start"), memory, new HashMap<>(), "https://graph.example.com");
+            return null;
+        }).call();
+        verify(request).setHttpHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+
+        executor.execute(call("POST", "/agents/aabbccddee1122334455aa01/start"), memory, new HashMap<>(), "https://graph.example.com");
+        verify(request, times(1)).setHttpHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
     }
 }

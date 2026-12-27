@@ -125,7 +125,7 @@ class ConnectionOrgIsolationTest extends MongoTestBase {
                 store.releaseRefresh(tenant, "crm", principal, "acme-claimant");
                 var stolen = grant(tenant, principal, "beta-token", "beta-iv");
                 assertFalse(store.completeRefresh(stolen, version, "acme-iv", "acme-claimant"), "complete a refresh");
-                assertFalse(store.updateSealedTokens(stolen, version), "re-seal");
+                assertFalse(store.updateSealedTokens(stolen, version, "acme-iv"), "re-seal");
                 assertFalse(store.renewRefreshClaim(tenant, "crm", principal, "acme-claimant", version, Duration.ofMinutes(1)), "renew the claim");
                 assertFalse(store.storeRefreshedHoldingClaim(stolen, version, "acme-claimant", Duration.ofMinutes(1)), "store refreshed tokens");
                 assertFalse(store.deleteIfClaimed(tenant, "crm", principal, "acme-claimant", version, "acme-iv"), "delete if claimed");

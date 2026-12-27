@@ -252,12 +252,13 @@ public class InMemoryConnectionGrantStore implements IConnectionGrantStore {
     }
 
     @Override
-    public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion) {
+    public synchronized boolean updateSealedTokens(ConnectionGrant grant, long expectedVersion, String expectedAccessTokenIv) {
         ConnectionGrant stored = grants.get(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()));
         // The version belongs in the condition, exactly as it is in the real stores'
         // filter and WHERE clause. A double that wrote unconditionally would make
         // every re-seal succeed, and the CAS tests would then assert nothing.
-        if (stored == null || stored.getVersion() != expectedVersion) {
+        // And the IV, which is what tells one link from the next at the same version.
+        if (stored == null || stored.getVersion() != expectedVersion || !Objects.equals(stored.getAccessTokenIv(), expectedAccessTokenIv)) {
             return false;
         }
         stored.setEncryptedAccessToken(grant.getEncryptedAccessToken());
