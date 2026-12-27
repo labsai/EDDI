@@ -6681,7 +6681,7 @@
     "acceptedRecipients": "Outros endereços que entregam aqui",
     "acceptedRecipientsHint": "Separados por vírgula: listas de e-mail ou endereços de encaminhamento cujo e-mail chega a esta caixa. Eles contam como esta caixa em Para e Cc.",
     "trustedBounceDomains": "Domínios confiáveis para relatórios de entrega",
-    "trustedBounceDomainsHint": "Separados por vírgula, por exemplo o domínio de um relay de e-mail. Relatórios do domínio do destinatário, do domínio desta caixa e do provedor SMTP dela são sempre aceitos.",
+    "trustedBounceDomainsHint": "Separados por vírgula, por exemplo o domínio de um relay de e-mail. Relatórios do domínio do destinatário, do domínio desta caixa e do domínio próprio do provedor SMTP dela são sempre aceitos; adicione o domínio de um relay cujos relatórios venham de outros servidores.",
     "modeNote": "Modo gatilho: o e-mail inicia turnos do agente; nenhuma resposta é enviada, nunca.",
     "openTriggerWarning": "Qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail que falha no alinhamento DKIM/DMARC é processado. Adicione remetentes permitidos ou exija autenticação.",
     "connection": "Conexão",

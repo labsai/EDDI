@@ -6681,7 +6681,7 @@
     "acceptedRecipients": "Autres adresses qui livrent ici",
     "acceptedRecipientsHint": "Séparées par des virgules : listes de diffusion ou adresses de transfert dont les courriels arrivent dans cette boîte. Elles comptent comme cette boîte dans À et Cc.",
     "trustedBounceDomains": "Domaines de confiance pour les rapports de remise",
-    "trustedBounceDomainsHint": "Séparés par des virgules, par exemple le domaine d'un relais de messagerie. Les rapports du domaine du destinataire, de celui de cette boîte et de son fournisseur SMTP sont toujours acceptés.",
+    "trustedBounceDomainsHint": "Séparés par des virgules, par exemple le domaine d'un relais de messagerie. Les rapports du domaine du destinataire, de celui de cette boîte et du domaine propre de son fournisseur SMTP sont toujours acceptés ; ajoutez le domaine d'un relais dont les rapports viennent d'autres serveurs.",
     "modeNote": "Mode déclencheur : les e-mails lancent des tours de l'agent ; aucune réponse n'est jamais envoyée.",
     "openTriggerWarning": "N'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés, et les e-mails qui échouent à l'alignement DKIM/DMARC sont traités. Ajoutez des expéditeurs autorisés ou exigez l'authentification.",
     "connection": "Connexion",

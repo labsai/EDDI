@@ -6625,7 +6625,7 @@
     "acceptedRecipients": "投递到此处的其他地址",
     "acceptedRecipientsHint": "以逗号分隔:邮件最终到达此邮箱的邮件列表或转发地址。在收件人和抄送中视为此邮箱。",
     "trustedBounceDomains": "受信任的投递报告域名",
-    "trustedBounceDomainsHint": "以逗号分隔,例如邮件中继的域名。来自收件人自己的域名、此邮箱的域名及其 SMTP 提供商的报告始终受信任。",
+    "trustedBounceDomainsHint": "以逗号分隔,例如邮件中继的域名。来自收件人自己的域名、此邮箱的域名及其 SMTP 提供商自有域名的报告始终受信任;如果某个中继的报告来自其他服务器,请添加该中继的域名。",
     "modeNote": "触发模式：邮件会启动智能体轮次；永远不会发送任何回复。",
     "openTriggerWarning": "互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未通过 DKIM/DMARC 对齐的邮件也会被处理。请添加允许的发件人或要求身份验证。",
     "connection": "连接",

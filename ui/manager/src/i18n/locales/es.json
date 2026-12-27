@@ -6681,7 +6681,7 @@
     "acceptedRecipients": "Otras direcciones que entregan aquí",
     "acceptedRecipientsHint": "Separadas por comas: listas de correo o direcciones de reenvío cuyo correo llega a este buzón. Cuentan como este buzón en Para y Cc.",
     "trustedBounceDomains": "Dominios de confianza para informes de entrega",
-    "trustedBounceDomainsHint": "Separados por comas, por ejemplo el dominio de un relé de correo. Siempre se aceptan los informes del dominio del destinatario, del de este buzón y de su proveedor SMTP.",
+    "trustedBounceDomainsHint": "Separados por comas, por ejemplo el dominio de un relé de correo. Siempre se aceptan los informes del dominio del destinatario, del de este buzón y del dominio propio de su proveedor SMTP; añada el dominio de un relé cuyos informes lleguen de otros servidores.",
     "modeNote": "Modo disparador: el correo inicia turnos del agente; nunca se envía una respuesta.",
     "openTriggerWarning": "Cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo que no supera la alineación DKIM/DMARC. Añada remitentes permitidos o exija autenticación.",
     "connection": "Conexión",

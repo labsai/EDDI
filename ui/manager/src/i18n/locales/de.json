@@ -6625,7 +6625,7 @@
     "acceptedRecipients": "Weitere Adressen, die hier zustellen",
     "acceptedRecipientsHint": "Durch Kommas getrennt: Verteiler oder Weiterleitungsadressen, deren E-Mails in diesem Postfach landen. Sie zählen in An und Cc wie dieses Postfach.",
     "trustedBounceDomains": "Vertrauenswürdige Domains für Zustellberichte",
-    "trustedBounceDomainsHint": "Durch Kommas getrennt, zum Beispiel die Domain eines Mail-Relays. Zustellberichten der Domain des Empfängers, dieses Postfachs und seines SMTP-Anbieters wird immer geglaubt.",
+    "trustedBounceDomainsHint": "Durch Kommas getrennt, zum Beispiel die Domain eines Mail-Relays. Zustellberichten der Domain des Empfängers, dieses Postfachs und der eigenen Domain seines SMTP-Anbieters wird immer geglaubt; tragen Sie die Domain eines Relays ein, dessen Berichte von anderen Servern kommen.",
     "modeNote": "Trigger-Modus: E-Mails starten Agenten-Turns; es wird nie eine Antwort gesendet.",
     "openTriggerWarning": "Jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und E-Mails ohne gültige DKIM/DMARC-Ausrichtung werden verarbeitet. Fügen Sie erlaubte Absender hinzu oder verlangen Sie Authentifizierung.",
     "connection": "Verbindung",

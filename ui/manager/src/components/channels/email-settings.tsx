@@ -864,7 +864,7 @@ export function EmailPlatformFields({
             <div className="space-y-1">
               <label htmlFor={`${uid}-bounce-domains`} className={labelClass}>{t("emailChannel.trustedBounceDomains", "Domains trusted for delivery reports")}</label>
               <Input id={`${uid}-bounce-domains`} data-testid="email-trusted-bounce-domains" value={pc.trustedBounceDomains ?? ""} onChange={(e) => set("trustedBounceDomains", e.target.value)} placeholder="relay.example.com" />
-              <p className={hintClass}>{t("emailChannel.trustedBounceDomainsHint", "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider are always believed.")}</p>
+              <p className={hintClass}>{t("emailChannel.trustedBounceDomainsHint", "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider's own domain are always believed; add the domain of a relay whose reports come from other servers.")}</p>
               {problemFor("trustedBounceDomainsInvalid")}
             </div>
           </div>

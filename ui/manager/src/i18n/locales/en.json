@@ -6625,7 +6625,7 @@
     "acceptedRecipients": "Other addresses that deliver here",
     "acceptedRecipientsHint": "Comma-separated: mailing lists or forwarding addresses whose mail ends up in this mailbox. They count as this mailbox in To and Cc.",
     "trustedBounceDomains": "Domains trusted for delivery reports",
-    "trustedBounceDomainsHint": "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider are always believed.",
+    "trustedBounceDomainsHint": "Comma-separated, for example the domain of a mail relay. Delivery reports from the recipient's own domain, this mailbox's domain and its SMTP provider's own domain are always believed; add the domain of a relay whose reports come from other servers.",
     "modeNote": "Trigger mode: mail starts agent turns; no reply is ever sent.",
     "openTriggerWarning": "Anyone on the internet can make this agent run: there is no sender allowlist, and mail that fails DKIM/DMARC alignment is processed. Add allowed senders or require authentication.",
     "connection": "Connection",
