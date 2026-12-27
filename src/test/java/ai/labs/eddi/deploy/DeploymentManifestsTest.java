@@ -3286,6 +3286,21 @@ class DeploymentManifestsTest {
                             + " so an unescaped special character makes EDDI and the NATS server disagree");
         }
 
+        @Test
+        @DisplayName("the external PostgreSQL credentials are escaped for the properties file EDDI loads")
+        void externalPostgresCredentialsAreEscapedForTheirPropertiesFile() throws IOException {
+            String secret = read(HELM_TEMPLATES.resolve("secret.yaml"));
+            assertTrue(
+                    secret.contains("quarkus.datasource.username={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcUsername")
+                            && secret.contains(
+                                    "quarkus.datasource.password={{ include \"eddi.propertyValue\" (required \"eddi.datastore.externalJdbcPassword"),
+                    "secret.yaml must write eddi.datastore.externalJdbcUsername/externalJdbcPassword through eddi.propertyValue,"
+                            + " and still require both: raw, a backslash or ${ in either reaches EDDI changed");
+            // Escaping the vault key would change the effective key of existing installs.
+            assertTrue(secret.contains("eddi.vault.master-key={{ required "),
+                    "secret.yaml must keep writing eddi.vault.master-key as it is");
+        }
+
         /**
          * The escaping is only right if what EDDI finally reads equals the raw value,
          * and that is decided by two readers the chart does not control:
@@ -3322,7 +3337,8 @@ class DeploymentManifestsTest {
 
             List<String> values = new ArrayList<>(List.of("plain-0123", "ab\\cd", "ab${x}cd", "ab$$cd", "ab$cd", "ab\\$cd",
                     "ab\\${x}", "ends$", "$$${y}", "a\\\\$b", "\\", "$", "${", "${}", "line\nbreak", "cr\rhere", " leading",
-                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+=="));
+                    "\tleading", "a=b:c#d!e", "a{b}c", "openssl/base64+==", "nel\u0085x", "${nel}\u0085", "ls\u2028x", "ps\u2029x",
+                    "trailing ", "trailing\t", "two  ", "slash\\ ", " ", "\t", "${x} "));
             Random random = new Random(20261202);
             String alphabet = "ab$\\{}:= #!";
             for (int i = 0; i < 2000; i++) {
@@ -3332,6 +3348,9 @@ class DeploymentManifestsTest {
                 }
                 values.add(value.toString());
             }
+            assertTrue(body.contains("{{- if hasSuffix \" \" $v }}{{ $v = printf \"%s\\\\u0020\" (trimSuffix \" \" $v) }}"
+                    + "{{ else if hasSuffix \"\\t\" $v }}{{ $v = printf \"%s\\\\u0009\" (trimSuffix \"\\t\" $v) }}{{ end -}}"),
+                    "eddi.propertyValue no longer escapes a trailing blank, which gets lost in the render");
             List<String> changed = new ArrayList<>();
             for (String raw : values) {
                 String escaped = raw;
@@ -3343,6 +3362,11 @@ class DeploymentManifestsTest {
                 for (String[] r : replacements) {
                     escaped = escaped.replace(r[0], r[1]);
                 }
+                if (escaped.endsWith(" ") || escaped.endsWith("\t")) {
+                    escaped = escaped.substring(0, escaped.length() - 1) + (escaped.endsWith(" ") ? "\\u0020" : "\\u0009");
+                }
+                assertTrue(escaped.equals(escaped.stripTrailing()) && escaped.chars().noneMatch(ch -> "\u0085\u2028\u2029".indexOf(ch) >= 0),
+                        "YAML or the render would change [" + escaped + "]");
                 if (escaped.startsWith(" ") || escaped.startsWith("\t")) {
                     escaped = "\\" + escaped;
                 }
@@ -3392,6 +3416,10 @@ class DeploymentManifestsTest {
                     case 'r' -> out.append('\r');
                     case 't' -> out.append('\t');
                     case '\\', '"' -> out.append(next);
+                    case 'u' -> {
+                        out.append((char) Integer.parseInt(literal.substring(i + 1, i + 5), 16));
+                        i += 4;
+                    }
                     default -> throw new AssertionError("unhandled escape \\" + next + " in a Go string literal: " + literal);
                 }
             }
@@ -3707,7 +3735,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.3.2";
+        private static final String EXPECTED_CHART_VERSION = "3.3.3";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and

@@ -1431,11 +1431,12 @@ public class RestAgentEngine implements IRestAgentEngine {
             // serve time: argumentsRedacted was computed once, at pause time, so a
             // pause stored before a filter improvement (e.g. the underscored
             // sk-ant fix) would otherwise keep serving its old, leaky redaction.
-            callView.put("arguments", HitlToolCallPreview.shownArguments(call));
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            callView.put("arguments", shown.text());
             // A pause written before argsTruncated covered the shown copy is judged again
             // here, so its approver is told the call will not run (as the resume does).
-            callView.put("argsTruncated", HitlToolCallPreview.argsTruncated(call));
-            callView.put("argsNotShownReason", HitlToolCallPreview.notShownReason(call));
+            callView.put("argsTruncated", shown.truncated());
+            callView.put("argsNotShownReason", shown.reason());
             callView.put("gateReason", call.getGateReason());
             // A call a mandatory, argument-aware rule gated: why it is asked and whose
             // decision it needs. Server-built text only; absent for every other call.

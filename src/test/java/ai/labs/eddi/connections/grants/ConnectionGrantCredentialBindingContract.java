@@ -104,11 +104,30 @@ public interface ConnectionGrantCredentialBindingContract {
         resealed.setDekId("dek-2");
         resealed.bindTo(stored().boundFingerprint());
 
-        assertTrue(grants().updateSealedTokens(resealed, stored().getVersion()));
+        assertTrue(grants().updateSealedTokens(resealed, stored().getVersion(), stored().getAccessTokenIv()));
 
         ConnectionGrant after = stored();
         assertEquals("dek-2", after.getDekId());
         assertEquals("v1:binding-a", after.boundFingerprint());
+    }
+
+    @Test
+    @DisplayName("a re-seal computed from a grant that was disconnected and linked again does not land on the new link")
+    default void resealDoesNotLandOnAnotherLink() {
+        grants().upsert(grant("a", "v1:binding-a"));
+        long read = stored().getVersion();
+        String readIv = stored().getAccessTokenIv();
+        assertTrue(grants().delete(TENANT, CONNECTION, PRINCIPAL));
+        grants().upsert(grant("b", "v1:binding-b"));
+        assertEquals(read, stored().getVersion(), "a new link starts at the version the old one had");
+        ConnectionGrant resealed = grant("a-resealed", null);
+        resealed.setDekId("dek-2");
+        resealed.bindTo("v1:binding-a");
+
+        assertFalse(grants().updateSealedTokens(resealed, read, readIv));
+
+        assertEquals("iv-b", stored().getAccessTokenIv(), "the new link keeps its own tokens");
+        assertEquals("v1:binding-b", stored().getCredentialBinding());
     }
 
     @Test
@@ -300,7 +319,7 @@ public interface ConnectionGrantCredentialBindingContract {
         assertTrue(grants().storeRefreshedHoldingClaim(grant("b", null), read, "claim-1", LEASE));
         ConnectionGrant resealed = grant("b-resealed", null);
         resealed.setDekId("dek-2");
-        assertTrue(grants().updateSealedTokens(resealed, read + 1), "the sweep moves the kept pair to the new DEK");
+        assertTrue(grants().updateSealedTokens(resealed, read + 1, stored().getAccessTokenIv()), "the sweep moves the kept pair to the new DEK");
         ConnectionGrant bound = grant("b", null);
         bound.bindTo("v1:binding-b");
 

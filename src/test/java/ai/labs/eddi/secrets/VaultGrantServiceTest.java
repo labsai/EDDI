@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -203,6 +204,25 @@ class VaultGrantServiceTest {
         assertEquals(List.of(EXISTING, NEW_AGENT), entry.output().get("allowedAgents"));
         // Names only: the stored checksum never reaches the ledger.
         assertFalse(entry.output().toString().contains("0000000000000000"));
+    }
+
+    @Test
+    @DisplayName("a confirmed grant is audited with its actor, the call and the two lists, and with nothing else of the secret")
+    void auditsAConfirmation() {
+        service.recordConfirmation(new SecretMetadata("default", "gemini-api-key", null, null, null, "h1:check", null, List.of("*"), null), "alice",
+                "accept-stored-grants");
+
+        var captor = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(ledger).submit(captor.capture());
+        AuditEntry entry = captor.getValue();
+        assertEquals(VaultGrantService.CONFIRM_AUDIT_TASK_ID, entry.taskId());
+        assertEquals("alice", entry.userId());
+        assertNull(entry.agentId());
+        assertEquals("${vault:gemini-api-key}", entry.input().get("secret"));
+        assertEquals("accept-stored-grants", entry.input().get("origin"));
+        assertEquals(List.of("*"), entry.output().get("allowedAgents"));
+        assertEquals(List.of(), entry.output().get("allowedHosts"));
+        assertFalse(entry.toString().contains("h1:check"));
     }
 
     @Test

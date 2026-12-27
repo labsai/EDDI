@@ -1,0 +1,2 @@
+Knows that a secret marked "Access needs review" on the Secrets page is refused
+to every agent until an admin confirms it there, and points to the docs section.

@@ -183,7 +183,7 @@ public class SampledAuditRecorder implements AllowedToolCallObserver {
         AuditSample sample = new AuditSample(UUID.randomUUID().toString(), agentId, memory.getAgentVersion(), memory.getConversationId(),
                 memory.getUserId(), request.id(), request.name(), sources.get(request.name()), endpoints.get(request.name()), category,
                 rule.getMatch(), ToolApprovalGate.firstExemptMatch(request.name(), sources, endpoints, effectiveToolApprovals),
-                capUtf8(HitlToolCallPreview.redactedCopyOf(raw), PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES), EditMetrics.sha256Hex(raw),
+                capUtf8(HitlToolCallPreview.recordedCopyOf(raw), PendingToolCallBatch.ARGS_REDACTED_MAX_BYTES), EditMetrics.sha256Hex(raw),
                 resultText, now, now.plus(audit.effectiveReviewWithin()), AuditSample.Status.PENDING, null, null, null, null, 0L);
         try {
             writer.execute(() -> write(sample));

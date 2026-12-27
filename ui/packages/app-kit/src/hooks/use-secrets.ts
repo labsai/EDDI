@@ -7,6 +7,7 @@ import {
   getVaultHealth,
   rotateSecret,
   rotateDek,
+  acceptStoredGrant,
   rotateKek,
   resetTenant,
   findSecret,
@@ -129,6 +130,7 @@ export function useUpdateSecretGrant() {
       description?: string;
       allowedHosts?: string[];
       expectedAllowedAgents?: string[];
+      expectedAllowedHosts?: string[];
     }) => updateSecretGrant(args),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: secretKeys.list(vars.tenantId) });
@@ -224,6 +226,24 @@ export function useRotateSecret() {
       return rotateSecret(args.tenantId, args.keyName, args.newValue);
     },
     onSettled: (_data, _err, vars) => {
+      qc.invalidateQueries({
+        queryKey: secretKeys.list(vars.tenantId),
+      });
+    },
+  });
+}
+
+/**
+ * Confirm the stored grant of a secret the listing marks `grantUnverified`.
+ * Invalidates the tenant list, where the mark then disappears.
+ */
+export function useAcceptStoredGrant() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { tenantId: string; keyName: string; allowedAgents: string[]; allowedHosts: string[] }) =>
+      acceptStoredGrant(args.tenantId, args.keyName, { allowedAgents: args.allowedAgents, allowedHosts: args.allowedHosts }),
+    // Also when the answer is "changed": the row has to show what is stored now.
+    onSuccess: (_data, vars) => {
       qc.invalidateQueries({
         queryKey: secretKeys.list(vars.tenantId),
       });

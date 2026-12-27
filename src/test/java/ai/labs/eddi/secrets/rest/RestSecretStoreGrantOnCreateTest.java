@@ -61,12 +61,12 @@ class RestSecretStoreGrantOnCreateTest {
     }
 
     private void noSuchSecret() throws Exception {
-        when(secretProvider.getMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
+        when(secretProvider.getStoredMetadata(any())).thenThrow(new ISecretProvider.SecretNotFoundException("not found"));
     }
 
     private SecretMetadata existing(List<String> hosts) throws Exception {
         var metadata = new SecretMetadata("default", "k", Instant.EPOCH, null, null, "cs", "desc", List.of("agentOne"), hosts);
-        when(secretProvider.getMetadata(any())).thenReturn(metadata);
+        when(secretProvider.getStoredMetadata(any())).thenReturn(metadata);
         return metadata;
     }
 
