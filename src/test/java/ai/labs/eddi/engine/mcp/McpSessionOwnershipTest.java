@@ -348,6 +348,22 @@ class McpSessionOwnershipTest {
     }
 
     @Test
+    @DisplayName("an accepted request leaves the time of another account's unconfirmed first use as it is")
+    void anAcceptedRequestDoesNotRenewAnotherClaim() {
+        Exchange slow = legacy("alice", SESSION);
+        nanos += Duration.ofSeconds(61).toNanos();
+        legacy("mallory", SESSION).assertPassedOn();
+        nanos += Duration.ofSeconds(50).toNanos();
+        slow.answerWithStatus(202);
+        assertTrue(ownership.isOwner(SESSION, "mallory"));
+
+        nanos += Duration.ofSeconds(11).toNanos();
+
+        assertFalse(ownership.isOwner(SESSION, "mallory"));
+        legacy("alice", SESSION).assertPassedOn();
+    }
+
+    @Test
     @DisplayName("an accepted request does not take over a record another account made meanwhile, provisional or confirmed")
     void anAcceptedRequestTakesNothingOver() {
         for (boolean confirmed : new boolean[]{false, true}) {

@@ -303,9 +303,7 @@ public class McpSessionOwnership {
         context.addHeadersEndHandler(done -> {
             int status = context.response().getStatusCode();
             if (status >= 200 && status < 300) {
-                owners.asMap().compute(session, (id, now) -> now != null && (now.confirmed || !now.principal.equals(claim.principal))
-                        ? now
-                        : new Owner(claim.principal, true));
+                confirm(session, claim.principal);
             } else {
                 owners.asMap().remove(session, claim);
             }
@@ -313,6 +311,19 @@ public class McpSessionOwnership {
         // Also runs when the connection is lost. An accepted claim has been replaced
         // by its confirmed record by then, so this finds nothing to drop.
         context.addEndHandler(done -> owners.asMap().remove(session, claim));
+    }
+
+    /**
+     * Makes {@code principal} the owner for good unless a confirmed record, or
+     * another account's, stands. That one is not written at all: a write of the
+     * same record would start its time to live again.
+     */
+    private void confirm(String session, String principal) {
+        Owner confirmed = new Owner(principal, true);
+        Owner now = owners.asMap().putIfAbsent(session, confirmed);
+        while (now != null && !now.confirmed && now.principal.equals(principal) && !owners.asMap().replace(session, now, confirmed)) {
+            now = owners.asMap().putIfAbsent(session, confirmed);
+        }
     }
 
     /**
