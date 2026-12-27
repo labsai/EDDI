@@ -246,7 +246,8 @@ person's **group** memories only (see
 - What the user said before another person joined is still theirs. If its write was still owed then (the turn
   waited for an approval, or the memory store failed), it is written when the discussion turns shared, unless the
   store holds a newer value; the discussion does not see it. If that write fails, the memory is lost, with a
-  warning in the log and `outcome="dropped_shared_discussion"`.
+  warning in the log and `outcome="dropped_shared_discussion"`. A conversation that gets no further turn writes what
+  it owes as well, but not while [processing is restricted](gdpr-compliance.md) for the user: the memories then stay owed.
 - A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
   memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
   the group, and the agent a member turns to need not be one. The member has the group's memories and puts what

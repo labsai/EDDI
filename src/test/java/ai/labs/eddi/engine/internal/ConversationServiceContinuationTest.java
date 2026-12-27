@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -833,6 +834,33 @@ class ConversationServiceContinuationTest {
             verify(conversationMemoryStore).storeConversationMemorySnapshotIfState(stored.capture(), eq(ConversationState.AWAITING_HUMAN));
             assertTrue(stored.getValue().getPendingLongTermWrites().isEmpty());
             verify(conversation, never()).say(anyString(), any());
+        }
+
+        @Test
+        @DisplayName("nothing owed is written while processing is restricted for the user, and that is no failure")
+        void owedMemoriesOfARestrictedUserStayOwed() throws Exception {
+            doReturn(owing(ConversationState.READY)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            when(gdprComplianceService.isProcessingRestricted(USER_ID)).thenReturn(true);
+
+            conversationService.storeOwedMemories(CONVERSATION_ID);
+
+            verify(conversation, never()).storeOwedMemories();
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+            assertEquals(0.0, meters.counter("eddi.turn.long_term_writes", "outcome", "failed").count());
+        }
+
+        @Test
+        @DisplayName("nothing owed is written while the restriction cannot be read, and that counts as a failure")
+        void owedMemoriesStayOwedWhileTheRestrictionIsUnreadable() throws Exception {
+            doReturn(owing(ConversationState.READY)).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            when(gdprComplianceService.isProcessingRestricted(USER_ID))
+                    .thenThrow(new ProcessingRestrictionUnavailableException("unreadable", new IllegalStateException("db")));
+
+            assertDoesNotThrow(() -> conversationService.storeOwedMemories(CONVERSATION_ID));
+
+            verify(conversation, never()).storeOwedMemories();
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshotIfState(any(), any());
+            assertEquals(1.0, meters.counter("eddi.turn.long_term_writes", "outcome", "failed").count());
         }
 
         @Test

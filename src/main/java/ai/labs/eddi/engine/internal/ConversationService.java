@@ -2856,6 +2856,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                     || snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
                 return;
             }
+            // GDPR Art. 18, as for a turn; an unreadable restriction is a failure below.
+            if (snapshot.getUserId() != null && isProcessingRestricted(snapshot.getUserId())) {
+                LOGGER.infof("The long-term memories conversation %s owes its user stay owed: processing is restricted",
+                        sanitize(conversationId));
+                return;
+            }
             IConversationMemory memory = convertConversationMemorySnapshot(snapshot);
             IAgent agent = agentFactory.getAgent(snapshot.getEnvironment(), memory.getAgentId(), memory.getAgentVersion());
             if (agent == null) {
