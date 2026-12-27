@@ -2041,6 +2041,8 @@ public class VaultSecretProvider implements ISecretProvider {
                 }
             }
             return unsealSystemValue(name, decodeSealed(stored));
+        } catch (DamagedMetadataException e) {
+            throw damagedSystemValue(name, e);
         } catch (PersistenceException | IllegalArgumentException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not pin system value '" + sanitize(name) + "'", e);
@@ -2053,10 +2055,20 @@ public class VaultSecretProvider implements ISecretProvider {
         try {
             String stored = persistence.getMetaValue(SYSTEM_VALUE_META_PREFIX + name);
             return stored == null ? Optional.empty() : Optional.of(unsealSystemValue(name, decodeSealed(stored)));
+        } catch (DamagedMetadataException e) {
+            throw damagedSystemValue(name, e);
         } catch (PersistenceException | IllegalArgumentException | EnvelopeCrypto.CryptoException e) {
             errorCounter.increment();
             throw new SecretProviderException("Could not read system value '" + sanitize(name) + "'", e);
         }
+    }
+
+    private SecretProviderException damagedSystemValue(String name, DamagedMetadataException cause) {
+        errorCounter.increment();
+        return new SecretProviderException("System value '" + sanitize(name) + "' cannot be read: the vault metadata entry '"
+                + SYSTEM_VALUE_META_PREFIX + sanitize(name) + "' is damaged. Restore that entry from a backup and restart. If there is no backup, "
+                + "delete the entry: EDDI then creates a new value, and what was made with the lost one (an audit signature, for instance) can "
+                + "no longer be checked.", cause);
     }
 
     /**
@@ -2458,6 +2470,12 @@ public class VaultSecretProvider implements ISecretProvider {
         String check;
         try {
             check = persistence.getMetaValue(KEK_CHECK_META_KEY);
+        } catch (DamagedMetadataException e) {
+            errorCounter.increment();
+            throw new SecretProviderException("No DEK was created for tenant '" + sanitize(tenantId) + "': the vault's record of its master key "
+                    + "(vault metadata '" + KEK_CHECK_META_KEY + "') is damaged, so this node's EDDI_VAULT_MASTER_KEY cannot be confirmed. If "
+                    + "this node runs on the right master key and no master key rotation is unfinished, POST "
+                    + "/secretstore/secrets/admin/adopt-master-key?confirm=true records it again.", e);
         } catch (PersistenceException e) {
             throw new SecretProviderException("Could not confirm this node's master key before creating a DEK for tenant '" + sanitize(tenantId)
                     + "'", e);

@@ -72,7 +72,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * database. That state does not open a new window, whether or not the tags
  * verify under the key this node holds (the key is one more metadata value). It
  * is treated as closed and reported, because otherwise removing metadata would
- * switch the check off for a day.
+ * switch the check off for a day. A window opens in one case only: there is no
+ * record, no row carries a tag, and this node has not had a record before. A
+ * record that is there and cannot be read never opens one, and neither does a
+ * node that sees its record disappear while it runs.
  *
  * <h3>When nothing can be checked</h3> Every secret is refused, tagged or not,
  * with what is wrong and the way back in the message ({@link Unusable}): the
@@ -92,8 +95,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <h3>What this cannot detect</h3> Somebody who can write the database can
  * remove the record <em>and</em> every tag, which looks exactly like a
  * deployment that has not been upgraded yet, and the lists are then tagged as
- * they stand. Nothing kept in the database alone can tell the two apart. It is
- * loud — the migration is logged with the number of rows it tagged — and
+ * they stand by the next node that starts. Nothing kept in the database alone
+ * can tell the two apart. It is loud — a window opened on a vault that holds
+ * secrets is logged as {@code [SECURITY]}, with their number — and
  * {@code eddi.vault.grant-binding=enforce} closes it for good: under that
  * setting no window is ever opened, whatever the database says.
  */
@@ -199,6 +203,11 @@ final class VaultGrantGuard {
 
     private volatile Window window;
     private volatile Instant lastRefresh = Instant.MIN;
+
+    /**
+     * Whether this node has had a record. Guarded by this object's monitor.
+     */
+    private boolean hadRecord;
 
     /** The window whose last pass this node has seen recorded. */
     private volatile Instant finishedFor;
@@ -705,9 +714,13 @@ final class VaultGrantGuard {
 
     /**
      * Writes both tags of {@code row} in one guarded statement: the stored pair of
-     * lists must still be the pair that was read, and so must both tags.
+     * lists must still be the pair that was read, and so must both tags. Nothing is
+     * written once the vault holds another key than this node.
      */
     private boolean confirm(byte[] tagKey, EncryptedSecret row) {
+        if (!keyIsStoredNow()) {
+            return false;
+        }
         String tenant = row.getTenantId();
         String name = row.getKeyName();
         boolean written = persistence.confirmSecretGrantTags(tenant, name, row.getAllowedAgents(), row.getAllowedAgentsTag(),
@@ -792,6 +805,18 @@ final class VaultGrantGuard {
 
     private Checker requireChecker() throws TagKeyUnavailableException {
         Checker checker = checker();
+        if (checker.usable()) {
+            try {
+                if (!keyIsStored.getAsBoolean()) {
+                    throw new TagKeyUnavailableException("No grant can be confirmed on this server: the key it checks grants with is not "
+                            + "the one the vault stores now (vault metadata 'vault-checksum-key'), so the other servers would refuse what "
+                            + "it confirms. Restart this server, then confirm again.");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("[VAULT] Whether this node's key is the stored one cannot be told: %s", sanitize(e.getMessage()));
+                checker = new Checker(null, null, Unusable.STORE_FAILED);
+            }
+        }
         if (!checker.usable()) {
             throw new TagKeyUnavailableException("No grant can be confirmed right now. " + wayBack(checker));
         }
@@ -926,11 +951,12 @@ final class VaultGrantGuard {
     /**
      * The window as the store records it, creating the record on the first start
      * with this check. A key that does not open and a store that does not answer
-     * are thrown.
+     * are thrown. Called with this object's monitor held.
      */
     private Window load() {
         VaultStateMarker.Read read = marker.read();
         if (read.present()) {
+            hadRecord = true;
             return new Window(read.since());
         }
         // No record this node can read: decide what that means from the rows.
@@ -954,10 +980,19 @@ final class VaultGrantGuard {
             }
         }
         Instant since;
-        if (tagged == 0) {
-            // No row carries a tag: this is the first start with the check (or an
-            // empty vault). The window opens now.
+        if (tagged == 0 && read.absent() && !hadRecord) {
+            // No row carries a tag and there never was a record: this is the first start
+            // with the check (or an empty vault). The window opens now.
             since = clock.get();
+        } else if (tagged == 0) {
+            // A record that cannot be read was written by somebody, and one this node
+            // has read does not go away by an upgrade.
+            since = CLOSED;
+            LOGGER.logf(rows > 0 ? Logger.Level.ERROR : Logger.Level.WARN,
+                    "[SECURITY] The vault's record of when grant lists were first tagged (%s) is %s, so no upgrade window is opened: a "
+                            + "secret whose grant has no valid tag is refused (%d stored). If the database was put back from a copy made before the "
+                            + "upgrade, review the secrets and accept the stored grants with POST /secretstore/secrets/admin/accept-stored-grants.",
+                    META_KEY, read.absent() ? "gone, although this node had read it" : "not readable", rows);
         } else {
             // The record is written before the first tag, so tags without a record are
             // never an upgrade - whether or not the tags verify under today's key.
@@ -975,10 +1010,17 @@ final class VaultGrantGuard {
         if (!written.present()) {
             return new Window(CLOSED);
         }
+        hadRecord = true;
         if (written.since().isAfter(CLOSED) && mode.get() == Mode.AUTO) {
-            LOGGER.infof("[VAULT] Grant lists are now tagged. Until %s a secret whose lists have no valid tag yet (written before this "
-                    + "version, or edited by a node still running it) is accepted and tagged. A last pass then tags what is left, and "
-                    + "after it such a secret is refused until an administrator confirms it.", written.since().plus(settlePeriod.get()));
+            // An upgrade is the one good reason to open a window over stored secrets.
+            LOGGER.logf(rows > 0 ? Logger.Level.WARN : Logger.Level.INFO, "%s Grant lists are now tagged. Until %s a secret whose lists have "
+                    + "no valid tag yet (written before this version, or edited by a node still running it) is accepted and tagged. A last "
+                    + "pass then tags what is left, and after it such a secret is refused until an administrator confirms it.%s",
+                    rows > 0 ? "[SECURITY]" : "[VAULT]", written.since().plus(settlePeriod.get()),
+                    rows > 0
+                            ? " The vault holds " + rows + " secret(s) and none is tagged: expected once, at the first start of this version. "
+                                    + "At any other time review every secret's grant."
+                            : "");
         }
         return new Window(written.since());
     }
