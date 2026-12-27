@@ -2368,14 +2368,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     /**
      * Whether a save sets the workspace of a Slack integration: the integration is
-     * new, was another channel type until now, or its {@code teamId} or
-     * {@code botToken} changes.
+     * new, was another channel type until now, or its {@code teamId},
+     * {@code botToken} or {@code signingSecret} changes. The signing secret counts
+     * because whoever holds it can name the users of that workspace.
      */
     private static boolean slackWorkspaceIsNew(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
         return stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
                 || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
                 || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
-                        blankToNull(stored.getPlatformConfig().get("botToken")));
+                        blankToNull(stored.getPlatformConfig().get("botToken")))
+                || !Objects.equals(blankToNull(config.getPlatformConfig().get("signingSecret")),
+                        blankToNull(stored.getPlatformConfig().get("signingSecret")));
     }
 
     /** A legacy connector as an integration that declares no workspace. */

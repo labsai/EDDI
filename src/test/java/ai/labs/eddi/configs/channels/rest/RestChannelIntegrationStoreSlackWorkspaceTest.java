@@ -201,19 +201,21 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     }
 
     @Test
-    @DisplayName("an edit that leaves the token and the missing workspace as stored is saved; one that changes the token is asked for the id")
+    @DisplayName("an edit that leaves the token and the missing workspace as stored is saved; one that changes the token or the signing secret is asked for the id")
     void ordinaryEditIsNotAskedForTheTeamId() throws Exception {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
         when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", null, "${vault:sales-bot}"));
         var verifier = slackSays(Map.of());
 
-        var renamed = slack("sales two", "CSALES01", null, "${vault:sales-bot}");
-        renamed.getPlatformConfig().put("signingSecret", "${vault:sales-signing}");
+        var renamed = signedWith(slack("sales two", "CSALES01", null, "${vault:sales-bot}"), "${vault:sales-signing}");
         assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, renamed));
         verify(channelStore).update(eq(MALLORY_ID), eq(1), any());
 
         assertThrows(BadRequestException.class,
                 () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:another-bot}")));
+        var signedByAnother = signedWith(slack("sales", "CSALES01", null, "${vault:sales-bot}"), "${vault:another-signing}");
+        assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED,
+                assertThrows(BadRequestException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, signedByAnother)).getMessage());
         // The rule for another integration's references holds for every edit.
         assertThrows(BadRequestException.class,
                 () -> sut.updateChannel(MALLORY_ID, 1, null, slack("sales", "CSALES01", null, "${vault:slack-bot-token}")));
