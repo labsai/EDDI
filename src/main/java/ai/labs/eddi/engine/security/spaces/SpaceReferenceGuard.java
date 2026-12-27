@@ -229,6 +229,11 @@ public class SpaceReferenceGuard {
         }
     }
 
+    /** Whether membership is asked for at all: workspaces are enforced. */
+    public boolean isEnforcing() {
+        return accessGuard.settings().isEnforcing();
+    }
+
     private void requireMemberOfReferencedSpaces(Object configuration, String what, String action) {
         if (!accessGuard.settings().isEnforcing()) {
             return;

@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
@@ -30,6 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -75,6 +78,7 @@ class RestRagStoreSpaceMembershipTest {
     private final ResourceAccessGuard accessGuard = mock(ResourceAccessGuard.class);
     private final WorkspaceSettings settings = mock(WorkspaceSettings.class);
     private final AdminActionRecorder adminActions = mock(AdminActionRecorder.class);
+    private static final PinnedDestination PINNED = new PinnedDestination("digest", Map.of("host", "db.example"));
     private RestRagStore rest;
 
     @BeforeEach
@@ -90,6 +94,7 @@ class RestRagStoreSpaceMembershipTest {
         when(created.getVersion()).thenReturn(1);
         when(ragStore.create(any())).thenReturn(created);
         when(ragStore.update(anyString(), anyInt(), any())).thenReturn(2);
+        when(sources.pinStore(any(), any())).thenReturn(PINNED);
     }
 
     private void names(String... tenants) {
@@ -213,7 +218,7 @@ class RestRagStoreSpaceMembershipTest {
 
             assertEquals(200, response.getStatus());
             verify(sources).eraseContentWithoutStore(KB, stored);
-            verify(sources, never()).removeSchedules(any(), any());
+            verify(sources, never()).removeSchedules(any(), any(), any());
             verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
             List<String> warnings = warnings(response);
             assertEquals(1, warnings.size());
@@ -235,7 +240,7 @@ class RestRagStoreSpaceMembershipTest {
             Response response = rest.deleteRag(KB, 1, true, true);
 
             verify(sources, atLeastOnce()).eraseContentWithoutStore(KB, stored);
-            verify(sources, never()).eraseContent(any(), any());
+            verify(sources, never()).eraseContent(any(), any(), any());
             verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
             verify(ragStore).deleteAllPermanently(KB);
             assertEquals(1, warnings(response).size(), "said once, not once per stage");
@@ -289,7 +294,7 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
             names("default");
             gone();
-            when(sources.eraseContent(KB, stored)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
 
             Response response = rest.deleteRag(KB, 1, true, true);
 
@@ -310,7 +315,7 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
             names("default");
             gone();
-            when(sources.eraseContent(KB, stored)).thenThrow(new IllegalStateException("down"));
+            when(sources.eraseContent(KB, stored, PINNED)).thenThrow(new IllegalStateException("down"));
 
             assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
 
@@ -324,7 +329,7 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
             names("default");
             gone();
-            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(stores).removeKnowledgeBaseVectors(KB, stored);
+            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(stores).removeKnowledgeBaseVectors(KB, stored, PINNED.binding());
 
             Response response = rest.deleteRag(KB, 1, false, false);
 
@@ -343,10 +348,29 @@ class RestRagStoreSpaceMembershipTest {
 
             Response response = rest.deleteRag(KB, 1, false, false);
 
-            verify(sources).removeSchedules(KB, stored);
-            verify(stores).removeKnowledgeBaseVectors(KB, stored);
+            verify(sources).removeSchedules(KB, stored, PINNED);
+            verify(stores).removeKnowledgeBaseVectors(KB, stored, PINNED.binding());
             assertNull(response.getEntity());
             verifyNoInteractions(adminActions);
+        }
+
+        @ParameterizedTest(name = "permanent: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("the store parameters are judged as the removal would use them: a variable changed meanwhile opens nothing")
+        void judgedByTheBindingUsed(boolean permanent) throws Exception {
+            RagConfiguration stored = personal(pgVector("${vars:db-pass}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            when(checker.referencedTenantsOf(PINNED.binding())).thenReturn(Set.of(FOREIGN_TENANT));
+            gone();
+
+            assertEquals(1, warnings(rest.deleteRag(KB, 1, permanent, true)).size());
+
+            verify(sources, atLeastOnce()).eraseContentWithoutStore(KB, stored);
+            verify(sources, never()).eraseContent(any(), any(), any());
+            verify(sources, never()).removeSchedules(any(), any(), any());
+            verify(stores, never()).removeKnowledgeBaseVectors(any(), any(), any());
         }
 
         @Test

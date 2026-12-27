@@ -25,6 +25,7 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
@@ -143,6 +144,39 @@ public class RestRagStore implements IRestRagStore {
      */
     private boolean mayOpenStoreOf(RagConfiguration stored) {
         return stored == null || spaceReferenceGuard == null || spaceReferenceGuard.isSpaceMember(stored, "knowledge base");
+    }
+
+    /**
+     * Whether a deletion may open the store, and the store parameters it was
+     * decided for.
+     *
+     * @param pinned
+     *            what the removal has to use; {@code null} where no membership is
+     *            asked for, and the removal then expands the parameters itself
+     */
+    private record StoreAccess(boolean allowed, PinnedDestination pinned) {
+    }
+
+    /**
+     * {@link #mayOpenStoreOf} for a removal: the store parameters are expanded
+     * once, judged, and handed on, so a variable changed in between cannot make the
+     * removal use a secret the caller was not judged by.
+     */
+    private StoreAccess storeAccessOf(String id, RagConfiguration stored) {
+        if (!mayOpenStoreOf(stored)) {
+            return new StoreAccess(false, null);
+        }
+        if (stored == null || spaceReferenceGuard == null || !spaceReferenceGuard.isEnforcing()) {
+            return new StoreAccess(true, null);
+        }
+        try {
+            PinnedDestination pinned = sourceIngestionService.pinStore(id, stored);
+            return new StoreAccess(spaceReferenceGuard.isSpaceMember(pinned.binding(), "knowledge base"), pinned);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The store parameters of knowledge base %s could not be expanded, so its store is not opened: %s",
+                    LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
+            return new StoreAccess(false, null);
+        }
     }
 
     /**
@@ -481,9 +515,13 @@ public class RestRagStore implements IRestRagStore {
      *         and the vectors are still there; true otherwise (a failure of the
      *         store is logged, as before)
      */
-    private boolean removeVectorsQuietly(String id, RagConfiguration knowledgeBase) {
+    private boolean removeVectorsQuietly(String id, RagConfiguration knowledgeBase, PinnedDestination pinned) {
         try {
-            embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+            if (pinned == null) {
+                embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+            } else {
+                embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase, pinned.binding());
+            }
             return true;
         } catch (SecretResolver.SecretNotGrantedException e) {
             LOGGER.errorf("The vectors of personal knowledge base %s were not removed: %s", LogSanitizer.sanitize(id),
@@ -1137,11 +1175,12 @@ public class RestRagStore implements IRestRagStore {
             // deletion still completes, but opens nothing: the schedules, the ingestion
             // state and the uploaded files go, the store is left as it is, and the answer
             // says what is left there.
-            boolean mayOpenStore = mayOpenStoreOf(deleted);
+            StoreAccess access = storeAccessOf(id, deleted);
+            boolean mayOpenStore = access.allowed();
             boolean owed = false;
             try {
                 if (mayOpenStore) {
-                    owed = sourceIngestionService.removeSchedules(id, deleted);
+                    owed = sourceIngestionService.removeSchedules(id, deleted, access.pinned());
                 } else {
                     // What is EDDI's own (schedules, state, uploaded files) goes all the same.
                     sourceIngestionService.eraseContentWithoutStore(id, deleted);
@@ -1164,7 +1203,7 @@ public class RestRagStore implements IRestRagStore {
                     // Its sources' content went with the schedules; this is what was
                     // ingested directly. One person's documents must not outlive the
                     // knowledge base.
-                    owed |= !removeVectorsQuietly(id, deleted);
+                    owed |= !removeVectorsQuietly(id, deleted, access.pinned());
                 }
                 if (owed) {
                     leftBehind.add(owedUntilGranted(id, deleted, personal));
@@ -1325,14 +1364,15 @@ public class RestRagStore implements IRestRagStore {
             // the request failing: nothing connects, the delete goes on, and the answer
             // says what is left and who can remove it. A store that is unreachable
             // still fails the request, which can then be repeated.
-            if (!mayOpenStoreOf(newest)) {
+            StoreAccess access = storeAccessOf(id, newest);
+            if (!access.allowed()) {
                 sourceIngestionService.eraseContentWithoutStore(id, newest);
                 linkOwedToOwner(id, newest);
                 if (holdsVectorsElsewhere(newest)) {
                     sourceIngestionService.oweRemovalByHand(id, newest);
                     leftBehind.add(leftInStore(id, newest, version));
                 }
-            } else if (sourceIngestionService.eraseContent(id, newest) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
+            } else if (sourceIngestionService.eraseContent(id, newest, access.pinned()) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
                 linkOwedToOwner(id, newest);
                 leftBehind.add(owedUntilGranted(id, newest));
             } else {

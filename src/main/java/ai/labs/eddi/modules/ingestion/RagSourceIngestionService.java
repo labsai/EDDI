@@ -575,7 +575,7 @@ public class RagSourceIngestionService {
         try {
             History history = claim.map(claimId -> historySince(sourceKey, runId, claimId)).orElse(History.ANOTHER_RUN);
             if (history == History.THIS_RUN_NEWEST) {
-                purged = discardSourceContent(ragConfigId, ranWith, source).vectors();
+                purged = discardSourceContent(ragConfigId, ranWith, source, null).vectors();
                 return;
             }
             // Another run owns the state: its rows are forgotten before this run's
@@ -1782,6 +1782,23 @@ public class RagSourceIngestionService {
      *         grant allows it
      */
     public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase) {
+        return removeSchedules(ragConfigId, knowledgeBase, null);
+    }
+
+    /**
+     * Expands the store parameters of a knowledge base once, for a request that is
+     * authorised for the binding and then has the removal use it.
+     */
+    public IngestionPipeline.PinnedDestination pinStore(String ragConfigId, RagConfiguration knowledgeBase) {
+        return pipeline.pinDestination(ragConfigId, knowledgeBase);
+    }
+
+    /**
+     * {@link #removeSchedules(String, RagConfiguration)} at the store
+     * {@code pinned} names ({@link #pinStore}); {@code null} expands the store
+     * parameters when they are needed.
+     */
+    public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
         if (knowledgeBase == null || knowledgeBase.getSources() == null) {
             return false;
         }
@@ -1790,7 +1807,7 @@ public class RagSourceIngestionService {
         boolean owedForGrant = false;
         for (IngestionSource source : knowledgeBase.getSources()) {
             deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
-            owedForGrant |= discardSourceContent(ragConfigId, knowledgeBase, source).owedForGrant();
+            owedForGrant |= discardSourceContent(ragConfigId, knowledgeBase, source, pinned).owedForGrant();
         }
         return owedForGrant;
     }
@@ -1833,20 +1850,29 @@ public class RagSourceIngestionService {
      * under the knowledge base's tag whenever it is made.
      */
     public Erasure eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
+        return eraseContent(ragConfigId, knowledgeBase, null);
+    }
+
+    /**
+     * {@link #eraseContent(String, RagConfiguration)} at the store
+     * {@code authorised} names ({@link #pinStore}); {@code null} expands the store
+     * parameters when they are needed.
+     */
+    public Erasure eraseContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination authorised) {
         // What earlier removals still owe is part of what has to be gone.
         retryPendingCleanups(ragConfigId);
         boolean complete = true;
         if (knowledgeBase.getSources() != null) {
             for (IngestionSource source : knowledgeBase.getSources()) {
                 deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
-                Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source);
+                Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source, authorised);
                 complete &= discarded.owedForGrant() || (discarded.vectors() && discarded.files());
             }
         }
         // One expansion of the store parameters for the attempt and for the record of a
         // refused one: a variable repointed in between must not put another store on
         // record than the one the vectors are in.
-        IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(ragConfigId, knowledgeBase);
+        IngestionPipeline.PinnedDestination pinned = authorised != null ? authorised : pipeline.pinDestination(ragConfigId, knowledgeBase);
         try {
             pipeline.removeAllVectors(ragConfigId, knowledgeBase, pinned);
             clearOwedByHandAt(ragConfigId, pinned.destination());
@@ -1973,7 +1999,8 @@ public class RagSourceIngestionService {
      *
      * @param mayOpenStore
      *            whether the caller may open the store of a recorded knowledge
-     *            base; asked before anything connects
+     *            base; asked before anything connects, of the parameters as
+     *            recorded and as expanded for the removal
      * @throws IllegalStateException
      *             when a permitted removal failed; it stays on record
      */
@@ -1988,7 +2015,24 @@ public class RagSourceIngestionService {
                 left.add(new StillByHand(target, false));
                 continue;
             }
-            settleWholeKnowledgeBase(owed);
+            IngestionPipeline.PinnedDestination pinned = null;
+            if (target != null) {
+                try {
+                    pinned = pipeline.pinDestination(ragConfigId, target);
+                } catch (RuntimeException e) {
+                    noteAttempt(owed);
+                    throw new IllegalStateException("The store of what knowledge base " + ragConfigId + " left could not be determined", e);
+                }
+                // The very binding the removal uses: a variable may have been changed
+                // since the parameters were judged as recorded.
+                RagConfiguration bound = readTargetOrNull(owed);
+                bound.setStoreParameters(pinned.binding());
+                if (!mayOpenStore.test(bound)) {
+                    left.add(new StillByHand(target, false));
+                    continue;
+                }
+            }
+            settleWholeKnowledgeBase(owed, pinned);
             if (stillRecorded(owed).isEmpty()) {
                 continue;
             }
@@ -2237,6 +2281,15 @@ public class RagSourceIngestionService {
      * may still be in use.
      */
     private void settleWholeKnowledgeBase(PendingCleanup recorded) {
+        settleWholeKnowledgeBase(recorded, null);
+    }
+
+    /**
+     * @param authorised
+     *            the binding a caller was authorised for; {@code null} expands the
+     *            store parameters now
+     */
+    private void settleWholeKnowledgeBase(PendingCleanup recorded, IngestionPipeline.PinnedDestination authorised) {
         String ragConfigId = recorded.ragConfigId();
         RagConfiguration target = readTargetOrNull(recorded);
         if (target == null) {
@@ -2247,7 +2300,7 @@ public class RagSourceIngestionService {
         }
         IngestionPipeline.PinnedDestination pinned;
         try {
-            pinned = pipeline.pinDestination(ragConfigId, target);
+            pinned = authorised != null ? authorised : pipeline.pinDestination(ragConfigId, target);
             if (recorded.destination() != null && IngestionPipeline.compareDestinations(recorded.destination(),
                     pinned.destination()) != IngestionPipeline.DestinationMatch.SAME) {
                 LOGGER.errorf("The owed removal of what knowledge base %s holds is held: its store parameters now resolve to "
@@ -2639,7 +2692,7 @@ public class RagSourceIngestionService {
             if (recorded != null) {
                 settleAnnounced(ragConfigId, recorded, source);
             } else {
-                discardSourceContent(ragConfigId, previous, source);
+                discardSourceContent(ragConfigId, previous, source, null);
             }
         }
     }
@@ -2708,7 +2761,8 @@ public class RagSourceIngestionService {
      * Vectors and ingestion state first, then — for a file source — the files that
      * produced them.
      */
-    private Discarded discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+    private Discarded discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                           IngestionPipeline.PinnedDestination pinned) {
         boolean removed = false;
         // The store failed (or the removal could not be confirmed): owed whatever the
         // files
@@ -2732,7 +2786,9 @@ public class RagSourceIngestionService {
             }
         }
         try {
-            removed = pipeline.forgetSource(ragConfigId, knowledgeBase, source);
+            removed = pinned == null
+                    ? pipeline.forgetSource(ragConfigId, knowledgeBase, source)
+                    : pipeline.forgetSource(ragConfigId, knowledgeBase, source, pinned);
         } catch (SecretResolver.SecretNotGrantedException e) {
             // The grant was narrowed between the check before the save and this cleanup.
             // The chunks are still in the store, so the files that produced them are kept
