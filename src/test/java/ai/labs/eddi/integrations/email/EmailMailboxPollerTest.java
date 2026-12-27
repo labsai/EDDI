@@ -433,6 +433,7 @@ class EmailMailboxPollerTest {
 
         assertFalse(report.failed(), report.message());
         assertEquals(0, state.read(ID).orElseThrow().failures(), "no back-off");
+        verify(processor).resubmissionPostponed(eq(row), any());
         verify(processor, never()).resubmissionLost(any(), eq(row), any());
         verify(processor, never()).process(any(), argThat(m -> m != null && "<inc@x.com>".equals(m.envelopeMessageId())), any());
     }

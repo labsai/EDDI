@@ -915,7 +915,7 @@ public class EmailChannelSupport {
         if (normalized == null) {
             throw new BadRequestException("'address' must be a plain email address.");
         }
-        boolean removed = requireSuppressions().remove(integrationId, normalized);
+        boolean removed = requireSuppressions().remove(integrationId, address);
         LOGGER.infof("Email integration %s: suppression of %s %s by an administrator", sanitize(integrationId), addressPseudonym(normalized),
                 removed ? "cleared" : "not found");
         return removed;

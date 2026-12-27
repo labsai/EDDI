@@ -336,8 +336,8 @@ public class EmailMailboxPoller {
                 found = session.findByMessageId(row.wireMessageId(), settings, settings.maxMessageBytes(), row.sourceRef(), row.contentHash());
             } catch (MailboxException e) {
                 if (e.getCategory() == MailboxException.Category.INCOMPLETE) {
-                    // Not proof that the mail is gone: the row stays due and is looked
-                    // for again on the next poll; the poll goes on with the next row.
+                    // Not proof that the mail is gone.
+                    processor.resubmissionPostponed(row, Instant.now());
                     continue;
                 }
                 if (e.getCategory() != MailboxException.Category.TOO_LARGE) {

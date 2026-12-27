@@ -54,11 +54,13 @@
   backs off as before.
 - **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
   `alice@example.com`, and a stop, list entry or waiting mail stored in quotes keeps working. A stop stored
-  for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again. An address with a plus-tag stays one of its own.
+  for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again; it is
+  cleared, exported and erased when the request uses that spelling, as are mail rows and email identities stored under one. An address with a plus-tag stays one of its own.
 - **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
   quotes and on one line.
 - **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
-  copies, and among at most 1,000 mails that name that id. Where a limit ends the search, it says so instead of "not found".
+  copies, and among at most 1,000 mails that name that id. Where a limit ends the search, it says so instead of "not found",
+  and a mail to be run again is looked for later, after 2 minutes to an hour, so that others get their turn.
 
 **Document ingestion**
 

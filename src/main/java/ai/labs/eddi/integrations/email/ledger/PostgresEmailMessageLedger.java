@@ -667,6 +667,20 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean postponeSearch(LedgerEntry row, Instant now) {
+        String sql = "UPDATE " + TABLE + " SET next_attempt_at = ?, updated_at = ? WHERE id = ? AND state = 'RECEIVED' AND next_attempt_at = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, timestamp(IEmailMessageLedger.nextSearch(row, now)));
+            statement.setTimestamp(2, timestamp(now));
+            statement.setString(3, row.id());
+            statement.setTimestamp(4, timestamp(row.nextAttemptAt()));
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to postpone an email ledger row", e);
+        }
+    }
+
+    @Override
     public boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
                                     String lastError, Instant expiresAt, Instant now) {
         String sql = "UPDATE " + TABLE + " SET state = ?, review_state = ?, next_attempt_at = ?, last_error = ?, updated_at = ?, "

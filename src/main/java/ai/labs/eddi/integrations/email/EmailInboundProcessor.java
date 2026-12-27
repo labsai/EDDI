@@ -1294,6 +1294,14 @@ public class EmailInboundProcessor {
     }
 
     /**
+     * The search for a mail to be resubmitted ended at a limit, which does not say
+     * that the mail is gone: it is looked for again later, and mail after it first.
+     */
+    public void resubmissionPostponed(LedgerEntry row, Instant now) {
+        ledger.postponeSearch(row, now);
+    }
+
+    /**
      * A mail to be resubmitted is in neither the polled nor the move folder any
      * more (someone moved or deleted it): it is refused, and the owners hear about
      * it as a lost mail.

@@ -492,6 +492,38 @@ interface EmailMessageLedgerContract {
     }
 
     @Test
+    @DisplayName("inbound: a mail whose search ended at a limit waits longer each time, up to a bound, and later ones get their turn")
+    default void postponedSearch() {
+        LedgerEntry first = inbound("int-1", "<p1@example.com>", "a@example.com", NOW);
+        LedgerEntry second = inbound("int-1", "<p2@example.com>", "a@example.com", NOW);
+        for (LedgerEntry row : List.of(first, second)) {
+            ledger().insertIfAbsent(row);
+        }
+        ledger().transition(first.id(), State.RECEIVED, State.RECEIVED, "c1", NOW, "resubmit", false, NOW);
+        ledger().transition(second.id(), State.RECEIVED, State.RECEIVED, "c2", NOW.plusSeconds(1), "resubmit", false, NOW);
+        Instant now = NOW.plusSeconds(5);
+        LedgerEntry read = ledger().findDueResubmissions("int-1", now, 1).getFirst();
+        assertEquals(first.id(), read.id());
+
+        assertTrue(ledger().postponeSearch(read, now));
+        assertFalse(ledger().postponeSearch(read, now), "moved since it was read");
+        assertEquals(List.of(second.id()), ledger().findDueResubmissions("int-1", now, 1).stream().map(LedgerEntry::id).toList());
+
+        for (int minutes : new int[]{2, 4, 8, 16, 32, 60, 60}) {
+            LedgerEntry waiting = ledger().findById(first.id()).orElseThrow();
+            assertEquals(now.plusSeconds(60L * minutes), waiting.nextAttemptAt());
+            assertEquals(0, waiting.attempts());
+            assertEquals("resubmit", waiting.lastError());
+            assertEquals(State.RECEIVED, waiting.state());
+            now = waiting.nextAttemptAt();
+            assertTrue(ledger().postponeSearch(waiting, now));
+        }
+        LedgerEntry claimed = ledger().findById(first.id()).orElseThrow();
+        ledger().transition(first.id(), State.RECEIVED, State.CLAIMED, null, claimed.nextAttemptAt(), null, false, now);
+        assertFalse(ledger().postponeSearch(claimed, now), "taken by another run");
+    }
+
+    @Test
     @DisplayName("inbound: resubmissions are due RECEIVED rows of one integration that name a conversation, oldest first")
     default void resubmissionQuery() {
         LedgerEntry older = inbound("int-1", "<r1@example.com>", "a@example.com", NOW);

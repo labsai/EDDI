@@ -11,7 +11,6 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.gdpr.GdprDeletionResult;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
-import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -32,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -194,24 +192,35 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      */
     Set<String> emailUserIdsOf(String userId) {
         Set<String> ids = new LinkedHashSet<>();
-        Optional<String> address = addressOf(userId);
-        if (address.isEmpty()) {
+        if (!isOwnAddress(userId)) {
             return ids;
         }
+        // Every id is a full cascade: a spelling in quotes counts when the request uses
+        // quotes itself, or when mail came in under it.
+        boolean quoted = userId.strip().startsWith("\"");
+        Set<String> spellings = new LinkedHashSet<>();
         Set<String> integrations = new LinkedHashSet<>();
         for (EmailIntegration integration : directory.scan()) {
             integrations.add(integration.id());
         }
-        for (LedgerEntry row : ledger.findByRecipient(address.get())) {
-            if (row.direction() == IEmailMessageLedger.Direction.IN) {
-                integrations.add(row.integrationId());
+        for (String address : ownedAddressesOf(userId)) {
+            if (quoted || !address.startsWith("\"")) {
+                spellings.add(address);
+            }
+            for (LedgerEntry row : ledger.findByRecipient(address)) {
+                if (row.direction() == IEmailMessageLedger.Direction.IN) {
+                    integrations.add(row.integrationId());
+                    spellings.add(address);
+                }
             }
         }
         for (String integrationId : integrations) {
-            ids.add(EmailUserIdentity.perSender(integrationId, address.get()));
-            // The conversations of agents this address's mail consulted (email v2 plan
-            // §10.3): memory-less, but they hold what the consulting agent told them.
-            ids.add(EmailUserIdentity.consult(integrationId, address.get()));
+            for (String address : spellings) {
+                ids.add(EmailUserIdentity.perSender(integrationId, address));
+                // The conversations of agents this address's mail consulted (email v2 plan
+                // §10.3): memory-less, but they hold what the consulting agent told them.
+                ids.add(EmailUserIdentity.consult(integrationId, address));
+            }
         }
         return ids;
     }
@@ -247,14 +256,13 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
         return addresses.ownedAddresses(userId);
     }
 
-    private Optional<String> addressOf(String userId) {
-        if (userId == null || EmailUserIdentity.isEmailIdentity(userId) || gdpr == null || !gdpr.isResolvable()) {
-            return Optional.empty();
-        }
-        Optional<String> address = AddressNormalizer.tryNormalize(userId);
-        // An address a user account holds without being verified for it is not that
-        // address's owner.
-        return address.isPresent() && addresses != null && addresses.ownsUserIdAddress(userId) ? address : Optional.empty();
+    /**
+     * Whether {@code userId} is an address, and not one a user account holds
+     * without being verified for it.
+     */
+    private boolean isOwnAddress(String userId) {
+        return userId != null && !EmailUserIdentity.isEmailIdentity(userId) && gdpr != null && gdpr.isResolvable() && addresses != null
+                && addresses.ownsUserIdAddress(userId);
     }
 
     /**

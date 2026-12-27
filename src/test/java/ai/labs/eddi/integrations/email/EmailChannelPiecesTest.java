@@ -371,6 +371,16 @@ class EmailChannelPiecesTest {
             String consultedDeleted = EmailUserIdentity.consult("deleted-since", "alice@x.com");
             assertEquals(Set.of("email:current:alice@x.com", consultedCurrent, "email:deleted-since:alice@x.com", consultedDeleted),
                     participant.emailUserIdsOf("Alice@X.com"), "the conversations of the agents her mail consulted too");
+            String spelled = "\"a\\lice\"@x.com";
+            assertTrue(
+                    participant.emailUserIdsOf(spelled).containsAll(Set.of("email:current:" + spelled, EmailUserIdentity.consult("current", spelled),
+                            "email:current:\"alice\"@x.com", "email:current:alice@x.com")),
+                    "and the spelling the request uses");
+            var quotedRows = new InMemoryEmailMessageLedger();
+            quotedRows.insertIfAbsent(new LedgerEntry("r2", "earlier", Kind.TRIGGER, Direction.IN, "<q@x.com>", null, null, "in:2",
+                    "\"alice\"@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            assertTrue(new EmailIdentityGdprParticipant(instance, directory, quotedRows, new EmailLedgerGdprParticipant(quotedRows, usersInstance))
+                    .emailUserIdsOf("alice@x.com").contains("email:earlier:\"alice\"@x.com"), "and one mail came in under");
             assertEquals(8, participant.erase("alice@x.com"));
             verify(service).deleteUserData(consultedCurrent);
             verify(service).deleteUserData(consultedDeleted);

@@ -1909,7 +1909,9 @@ Integrations row.
   without memory — and never gets a reply.
 - Mail already in the folder when the integration is created is not processed.
 - Replies are `text/plain` only; there is no quick-reply parsing.
-- A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID.
+- A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID. When a
+  search limit ends the search for it, it is looked for again after 2 minutes, then after twice as long each time, up to
+  an hour; mail after it goes first, and this does not count as an attempt.
 - A poll lists up to `eddi.email.poll.max-messages-per-poll × 20` envelopes at a time and goes on past waiting mail for
   at most ten such listings. Mail behind a longer backlog waits until that backlog settles.
 
@@ -2284,7 +2286,7 @@ when the reply is queued and again before every attempt), nor a send-out or the 
 case and quotes make no difference: `"alice"@example.com` is `alice@example.com`, also in an entry an earlier version stored in quotes. Only an entry that
 an earlier version stored for a spelling with an unnecessary backslash (`"a\lice"@example.com`) no longer holds: the list still shows it
 with its domain and date, but only a hash of the address, so EDDI cannot tell whose it is. If mail to an address written that way was
-stopped before, stop it again. An address with a plus-tag
+stopped before, stop it again. Clearing such an entry, and exporting or erasing the address, finds it when the request uses that very spelling. An address with a plus-tag
 (`alice+news@example.com`) is an address of its own, since not every mail system reads the tag as one and it can be
 another person; stop it separately if needed.
 

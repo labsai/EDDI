@@ -13,6 +13,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -96,12 +97,10 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean isSuppressed(String integrationId, String normalizedAddress) {
-        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND address_hash IN (?, ?)";
+        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND address_hash = ANY (?)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
             statement.setString(1, integrationId);
-            statement.setString(2, hashes.get(0));
-            statement.setString(3, hashes.get(1));
+            statement.setArray(2, storedHashes(connection, normalizedAddress));
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next();
             }
@@ -125,9 +124,14 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
 
     @Override
     public boolean remove(String integrationId, String normalizedAddress) {
-        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
-        return update("DELETE FROM " + TABLE + " WHERE integration_id = ? AND address_hash IN (?, ?)", integrationId, hashes.get(0),
-                hashes.get(1)) > 0;
+        String sql = "DELETE FROM " + TABLE + " WHERE integration_id = ? AND address_hash = ANY (?)";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setArray(2, storedHashes(connection, normalizedAddress));
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to change the email suppressions", e);
+        }
     }
 
     @Override
@@ -136,12 +140,10 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
     }
 
     @Override
-    public List<Suppression> findByAddress(String normalizedAddress) {
-        String sql = "SELECT integration_id, address_hash, domain, reason, created_at FROM " + TABLE + " WHERE address_hash IN (?, ?)";
+    public List<Suppression> findByAddress(String address) {
+        String sql = "SELECT integration_id, address_hash, domain, reason, created_at FROM " + TABLE + " WHERE address_hash = ANY (?)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
-            statement.setString(1, hashes.get(0));
-            statement.setString(2, hashes.get(1));
+            statement.setArray(1, storedHashes(connection, address));
             return read(statement);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read the email suppressions", e);
@@ -149,9 +151,18 @@ public class PostgresEmailSuppressionStore implements IEmailSuppressionStore {
     }
 
     @Override
-    public long deleteByAddress(String normalizedAddress) {
-        List<String> hashes = IEmailSuppressionStore.storedHashes(normalizedAddress);
-        return update("DELETE FROM " + TABLE + " WHERE address_hash IN (?, ?)", hashes.get(0), hashes.get(1));
+    public long deleteByAddress(String address) {
+        String sql = "DELETE FROM " + TABLE + " WHERE address_hash = ANY (?)";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, storedHashes(connection, address));
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to change the email suppressions", e);
+        }
+    }
+
+    private static Array storedHashes(Connection connection, String address) throws SQLException {
+        return connection.createArrayOf("text", IEmailSuppressionStore.storedHashes(address).toArray());
     }
 
     private int update(String sql, String... parameters) {

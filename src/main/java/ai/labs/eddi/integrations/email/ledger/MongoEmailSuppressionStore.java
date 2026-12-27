@@ -100,17 +100,17 @@ public class MongoEmailSuppressionStore implements IEmailSuppressionStore {
     }
 
     @Override
-    public List<Suppression> findByAddress(String normalizedAddress) {
+    public List<Suppression> findByAddress(String address) {
         List<Suppression> result = new ArrayList<>();
-        for (Document document : entries.find(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(normalizedAddress)))) {
+        for (Document document : entries.find(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(address)))) {
             result.add(toSuppression(document));
         }
         return result;
     }
 
     @Override
-    public long deleteByAddress(String normalizedAddress) {
-        return entries.deleteMany(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(normalizedAddress))).getDeletedCount();
+    public long deleteByAddress(String address) {
+        return entries.deleteMany(Filters.in(F_HASH, IEmailSuppressionStore.storedHashes(address))).getDeletedCount();
     }
 
     private static Suppression toSuppression(Document document) {

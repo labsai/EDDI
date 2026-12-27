@@ -87,11 +87,20 @@ public interface IEmailSuppressionStore {
     /** Removes every entry of a deleted integration. */
     long removeAll(String integrationId);
 
-    /** The entries of one address across integrations, for GDPR export. */
-    List<Suppression> findByAddress(String normalizedAddress);
+    /**
+     * The entries of one address across integrations, for GDPR export.
+     *
+     * @param address
+     *            as the request spells it: an entry stored under that very spelling
+     *            is found too
+     */
+    List<Suppression> findByAddress(String address);
 
-    /** Removes the entries of one address, for GDPR erasure. */
-    long deleteByAddress(String normalizedAddress);
+    /**
+     * Removes the entries of one address, for GDPR erasure; {@code address} as for
+     * {@link #findByAddress}.
+     */
+    long deleteByAddress(String address);
 
     /**
      * {@code sha256:<hex>} of the address in lower case.
@@ -107,17 +116,11 @@ public interface IEmailSuppressionStore {
     }
 
     /**
-     * The hashes an entry of the address can be stored under: its own, and that of
-     * the same mailbox with a quoted local part, under which earlier versions filed
-     * an address that arrived in quotes. Not among them: a spelling with an escape
-     * the name does not need, of which there are too many to try.
+     * The hashes an entry of the address can be stored under, those of its
+     * {@linkplain AddressNormalizer#storedSpellings spellings}.
      */
-    static List<String> storedHashes(String normalizedAddress) {
-        int at = normalizedAddress.lastIndexOf('@');
-        String quoted = at < 0 || normalizedAddress.startsWith("\"")
-                ? normalizedAddress
-                : "\"" + normalizedAddress.substring(0, at) + "\"" + normalizedAddress.substring(at);
-        return List.of(hash(normalizedAddress), hash(quoted));
+    static List<String> storedHashes(String address) {
+        return AddressNormalizer.storedSpellings(address).stream().map(IEmailSuppressionStore::hash).toList();
     }
 
     /** The domain part of an address, lower-case, or null. */

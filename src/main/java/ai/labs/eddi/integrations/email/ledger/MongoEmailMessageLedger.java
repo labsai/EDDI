@@ -448,6 +448,14 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean postponeSearch(LedgerEntry row, Instant now) {
+        return rows.updateOne(
+                Filters.and(Filters.eq(F_ID, row.id()), Filters.eq(F_STATE, State.RECEIVED.name()), Filters.eq(F_NEXT, date(row.nextAttemptAt()))),
+                Updates.combine(Updates.set(F_NEXT, date(IEmailMessageLedger.nextSearch(row, now))), Updates.set(F_UPDATED, Date.from(now))))
+                .getModifiedCount() == 1;
+    }
+
+    @Override
     public boolean transitionReview(String id, State from, State to, String review, String authVerdict, String contentHash, Instant nextAttemptAt,
                                     String lastError, Instant expiresAt, Instant now) {
         List<Bson> updates = new ArrayList<>();

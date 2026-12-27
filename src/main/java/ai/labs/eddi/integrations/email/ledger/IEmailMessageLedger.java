@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Base64;
@@ -708,6 +709,34 @@ public interface IEmailMessageLedger {
      * them.
      */
     List<LedgerEntry> findDueResubmissions(String integrationId, Instant now, int limit);
+
+    /** The first delay after a search for a mail that ended at a limit. */
+    Duration MIN_SEARCH_DELAY = Duration.ofMinutes(2);
+
+    /** The longest one. */
+    Duration MAX_SEARCH_DELAY = Duration.ofHours(1);
+
+    /**
+     * When a row of {@link #findDueResubmissions} whose mail could not be searched
+     * for to the end is due again: after twice the time it waited last, within the
+     * two bounds. Its last change is when that wait began, so no count is stored.
+     */
+    static Instant nextSearch(LedgerEntry row, Instant now) {
+        Duration waited = Duration.between(row.updatedAt(), row.nextAttemptAt()).multipliedBy(2);
+        Duration delay = waited.compareTo(MIN_SEARCH_DELAY) < 0
+                ? MIN_SEARCH_DELAY
+                : waited.compareTo(MAX_SEARCH_DELAY) > 0 ? MAX_SEARCH_DELAY : waited;
+        return now.plus(delay);
+    }
+
+    /**
+     * Makes {@code row} due again at {@link #nextSearch}, so that rows after it get
+     * their turn: only if it is still {@link State#RECEIVED} and due when it was
+     * read. Neither an attempt nor an error is recorded.
+     *
+     * @return whether the row was changed
+     */
+    boolean postponeSearch(LedgerEntry row, Instant now);
 
     /**
      * The most of {@link LedgerEntry#review()} a store keeps (the PostgreSQL column

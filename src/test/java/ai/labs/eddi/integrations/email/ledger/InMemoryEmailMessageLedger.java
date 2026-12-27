@@ -245,6 +245,13 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean postponeSearch(LedgerEntry row, Instant now) {
+        LedgerEntry r = rows.get(row.id());
+        return r != null && Objects.equals(r.nextAttemptAt(), row.nextAttemptAt()) && transition(r.id(), State.RECEIVED, State.RECEIVED, null,
+                IEmailMessageLedger.nextSearch(row, now), r.lastError(), false, now);
+    }
+
+    @Override
     public synchronized boolean transitionApproval(String id, String from, String to, String contentHash, Instant now) {
         LedgerEntry r = rows.get(id);
         if (r == null || !Objects.equals(r.approvalState(), from)) {

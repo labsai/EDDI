@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Turns the addresses a message carries into the one form EDDI compares.
@@ -100,6 +101,26 @@ public final class AddressNormalizer {
             throw new IllegalArgumentException("local part is not a dot-atom or a quoted string");
         }
         return lowerCase(unquoted(local)) + "@" + normalizeDomain(domain);
+    }
+
+    /**
+     * The spellings a record of this address can be stored under: the normalised
+     * one first, the same with a quoted local part, and the one given. Earlier
+     * versions kept quotes and escapes as a mail had them. Not among them: a
+     * spelling with other needless escapes, of which there are too many to try.
+     */
+    public static List<String> storedSpellings(String addrSpec) {
+        Optional<String> normalized = tryNormalize(addrSpec);
+        if (normalized.isEmpty()) {
+            return List.of(addrSpec);
+        }
+        String address = normalized.get();
+        int at = address.lastIndexOf('@');
+        String local = address.substring(0, at);
+        String domain = address.substring(at);
+        String given = addrSpec.strip();
+        return Stream.of(address, local.startsWith("\"") ? address : '"' + local + '"' + domain,
+                lowerCase(given.substring(0, given.lastIndexOf('@'))) + domain).distinct().toList();
     }
 
     /** A quoted local part without quotes and escapes it does not need. */
