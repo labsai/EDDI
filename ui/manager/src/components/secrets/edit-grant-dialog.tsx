@@ -123,6 +123,8 @@ function GrantEditor({
    * written (the backend writes the hosts first), so the conflict message must
    * not claim that nothing was saved. */
   const [conflictHostsSaved, setConflictHostsSaved] = useState(false);
+  /* What the backend adds to that answer: the saved host list is missing from the audit ledger. */
+  const [conflictWarning, setConflictWarning] = useState<string | null>(null);
 
   /* The two halves of one decision: the wildcard, or a specific list. Kept as
    * separate state rather than as `["*"]` inside the list so that switching to
@@ -339,13 +341,16 @@ function GrantEditor({
         expectedAllowedAgents: baseline,
       },
       {
-        onSuccess: () => {
-          toast.success(
-            t("secrets.grantSaved", {
-              key: secret.keyName,
-              defaultValue: `Access updated for "${secret.keyName}"`,
-            }),
-          );
+        onSuccess: (data) => {
+          const saved = t("secrets.grantSaved", {
+            key: secret.keyName,
+            defaultValue: `Access updated for "${secret.keyName}"`,
+          });
+          if (data?.warning) {
+            toast.warning(saved, { description: data.warning, duration: Infinity });
+          } else {
+            toast.success(saved);
+          }
           onClose();
         },
         onError: (err) => {
@@ -360,12 +365,13 @@ function GrantEditor({
           if (stale) {
             // The grant was not written. Show what it is now and let the
             // operator decide again from there, rather than retrying blindly.
-            // When the host list was part of the request it may already be
-            // committed (the backend writes it first); adopt it as the stored
-            // list so a retry compares against what is really there.
+            // The backend says whether the host list of the same request is
+            // committed already. If it is, adopt it as the stored list so a retry
+            // compares against what is really there; if not, the edit stays pending.
             setConflict(stale.allowedAgents);
-            setConflictHostsSaved(hostsChanged);
-            if (hostsChanged) {
+            setConflictHostsSaved(stale.hostsWritten);
+            setConflictWarning(stale.warning ?? null);
+            if (stale.hostsWritten) {
               setStoredHosts(finalHosts);
               setHosts(finalHosts);
               setPendingHost("");
@@ -398,6 +404,7 @@ function GrantEditor({
     setAgents(grantsAllAgents(conflict) ? [] : conflict.filter((agent) => agent !== ALL_AGENTS));
     setConflict(null);
     setConflictHostsSaved(false);
+    setConflictWarning(null);
   }, [conflict]);
 
   return (
@@ -788,6 +795,7 @@ function GrantEditor({
                 : "Someone changed who may use this key since you opened it, so nothing was saved. It is now granted to: {{agents}}.",
             })}
           </p>
+          {conflictWarning && <p data-testid="grant-conflict-warning">{conflictWarning}</p>}
           <Button variant="outline" size="sm" onClick={startFromCurrent} data-testid="grant-conflict-reload">
             {t("secrets.grantConflictReload", "Start again from the current grant")}
           </Button>

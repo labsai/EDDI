@@ -5,7 +5,7 @@ import { SecretsPage } from "@/pages/secrets";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
 
-const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 function secret(keyName: string, extra: Record<string, unknown> = {}) {
@@ -195,6 +195,28 @@ describe("SecretsPage — a secret whose access needs review", () => {
     expect(screen.getByTestId("grant-unverified-changed-key")).toBeInTheDocument();
     // And the administrator is told that nothing was confirmed.
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("was not confirmed")));
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it("passes on the warning that comes with a saved access change", async () => {
+    server.use(
+      http.get("*/secretstore/secrets/default", () => HttpResponse.json([secret("some-key")])),
+      http.put("*/secretstore/secrets/:tenantId/:keyName/grant", () =>
+        HttpResponse.json({ allowedAgents: ["*"], agentsLosingAccess: [], warning: "The audit ledger did not take its entry." }),
+      ),
+    );
+
+    renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
+    await userEvent.click(await screen.findByTestId("edit-grant-action-some-key"));
+    await userEvent.type(await screen.findByTestId("grant-description-input"), "x");
+    await userEvent.click(screen.getByTestId("grant-save"));
+
+    await waitFor(() =>
+      expect(toastMock.warning).toHaveBeenCalledWith(
+        expect.stringContaining("some-key"),
+        expect.objectContaining({ description: "The audit ledger did not take its entry." }),
+      ),
+    );
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 

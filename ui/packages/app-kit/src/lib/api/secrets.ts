@@ -212,13 +212,17 @@ export interface SecretGrantRequest {
   expectedAllowedHosts?: string[];
 }
 
-/** The body of the 409 a stale grant write is refused with. Nothing was written. */
+/** The body of the 409 a stale grant write is refused with. The agent list was not written. */
 export interface GrantConflict {
   error: string;
   reference?: string;
   /** The grant as it is stored now. */
   allowedAgents: string[];
+  /** The host list of the same request was written before the refusal. */
+  hostsWritten: boolean;
   action?: string;
+  /** The audit ledger did not take the entry of that host write. */
+  warning?: string;
 }
 
 /** The current grant from a refused (409) grant write, or null for any other error. */
@@ -226,7 +230,14 @@ export function grantConflictOf(err: unknown): GrantConflict | null {
   if (!(err instanceof ApiClientError) || err.status !== 409) return null;
   const body = err.body as Partial<GrantConflict> | undefined;
   if (!body || !Array.isArray(body.allowedAgents)) return null;
-  return { error: body.error ?? "", allowedAgents: body.allowedAgents, reference: body.reference, action: body.action };
+  return {
+    error: body.error ?? "",
+    allowedAgents: body.allowedAgents,
+    reference: body.reference,
+    hostsWritten: body.hostsWritten === true,
+    action: body.action,
+    warning: body.warning,
+  };
 }
 
 /** The stored host list from a host write refused (409) because the list moved, or null for any other error. */
@@ -261,7 +272,7 @@ export interface SecretGrantResponse {
   agentsLosingAccessComplete?: boolean;
   /** Which node's deployments the list covers. */
   agentsLosingAccessScope?: string;
-  /** Only present when `agentsLosingAccess` is non-empty. */
+  /** Deployed agents lose access, or the audit ledger did not take the entry. */
   warning?: string;
 }
 
