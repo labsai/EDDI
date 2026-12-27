@@ -122,6 +122,54 @@ class JsonArgumentRedactorTest {
         assertEquals("a=1&b=2", JsonArgumentRedactor.redactBody("a=1&b=2"));
         assertEquals("api-key: <REDACTED>", JsonArgumentRedactor.redactBody("api-key: fixturefixturefixturefixture"));
         assertNull(JsonArgumentRedactor.redactBody(null));
+        assertEquals("api-key: <REDACTED>", JsonArgumentRedactor.redactBodyForRecord("api-key: fixturefixturefixturefixture"));
+        assertNull(JsonArgumentRedactor.redactBodyForRecord(null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tokenAddress", "token_address", "token-symbol", "tokenizer", "passwordless", "secretary", "secretName", "tokens_limit",
+            "tokenContractAddress", "tokenAddress2"})
+    @DisplayName("a name that only contains a credential word is shown, and so is everything below it")
+    void namesAboutSomethingElseAreShown(String name) {
+        for (String value : List.of("\"0xfixture-address-1\"", "1234567890", "{\"unusual name\":[\"Alice Example\"]}")) {
+            String json = "{\"" + name + "\":" + value + "}";
+            assertSame(json, JsonArgumentRedactor.redactArguments(json));
+        }
+        String text = "{\"" + name + "\":\"0xfixture-address-1\"}";
+        String masked = "{\"" + name + "\":\"<REDACTED>\"}";
+        assertSame(text, JsonArgumentRedactor.redactBody(text));
+        assertEquals(masked, JsonArgumentRedactor.redactArgumentsForRecord(text), "a copy that is stored");
+        assertEquals(masked, JsonArgumentRedactor.redactBodyForRecord(text));
+        String secret = "{\"" + name + "\":\"AKIAIOSFODNN7EXAMPLE\"}";
+        assertEquals("{\"" + name + "\":\"<REDACTED>\"}", JsonArgumentRedactor.redactArguments(secret), "a value that is a secret by itself");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"max_tokens", "maxTokens", "max-output-tokens", "total_tokens", "promptTokens"})
+    @DisplayName("a number under a token count is shown, any other value there is masked")
+    void tokenCounts(String name) {
+        String count = "{\"" + name + "\":1234567890}";
+        assertSame(count, JsonArgumentRedactor.redactArguments(count));
+        assertEquals("{\"" + name + "\":[\"<REDACTED>\"]}", JsonArgumentRedactor.redactArguments("{\"" + name + "\":[\"fixture-value-1\"]}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"accessToken", "accesstoken", "api_key", "API-KEY", "apiKeys", "clientSecret", "tokens", "password", "Password2",
+            "tokenValue", "secretString", "secret_key", "passwordHash", "secret_id", "access_token_old", "password:", "Authorization",
+            "passwordAdmin", "tokenForGithub", "secretOfTheHouse", "tokenNamePassword", "secretaryToken", "tokenAddressKey",
+            "tokenUrl", "secretUrl", "authorizationUrl", "authorization_url", "tokenAddressUrl", "context_secret_tokens", "maxPasswordTokens",
+            "passwordForTokenAddress", "secretTokenName", "tokenNameSecretType", "passphraseTokenName", "privateKeyTokenAddress",
+            "tokenGr\u00f6\u00dfe", "token\u540d", "\u00fctokenAddress"})
+    @DisplayName("a name with a credential word masks its value unless it clearly says that it is about something else")
+    void credentialNamesStayMasked(String name) {
+        for (String value : List.of("\"fixture-value-1\"", "1234567890")) {
+            String redacted = JsonArgumentRedactor.redactArguments("{\"" + name + "\":" + value + "}");
+            assertEquals("{\"" + name + "\":\"<REDACTED>\"}", redacted);
+            assertEquals(redacted, JsonArgumentRedactor.redactArguments(redacted), "idempotent");
+            assertEquals(redacted, JsonArgumentRedactor.redactArgumentsForRecord("{\"" + name + "\":" + value + "}"), "a copy that is stored");
+        }
+        assertEquals("{\"" + name + "\":[\"<REDACTED>\",\"<REDACTED>\"]}",
+                JsonArgumentRedactor.redactArguments("{\"" + name + "\":[\"fixture-value-1\",\"fixture-value-2\"]}"));
     }
 
     @ParameterizedTest

@@ -1915,7 +1915,7 @@ class ToolLoopRunner {
         // the redacted form. Execution keeps using toolRequest directly; a
         // model that embeds a credential in its arguments must not have it
         // echoed through every surface that renders the trace.
-        callStep.put("arguments", HitlToolCallPreview.redactedCopyOf(toolRequest.arguments()));
+        callStep.put("arguments", HitlToolCallPreview.recordedCopyOf(toolRequest.arguments()));
         trace.add(callStep);
 
         // Agent test harness: a test conversation's tool call is answered by its

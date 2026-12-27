@@ -1167,8 +1167,8 @@ public class AgentTestRunner {
     }
 
     /** The gated calls of a pause as the run record keeps them. */
-    private static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
-                                              UnaryOperator<String> scrub) {
+    static List<GatedCall> gatedCalls(List<PendingToolCallBatch.PendingToolCall> pending, HitlDecision decision,
+                                      UnaryOperator<String> scrub) {
         if (pending.isEmpty()) {
             return null;
         }
@@ -1180,9 +1180,12 @@ public class AgentTestRunner {
                 HitlDecision.HitlVerdict resolved = own != null && own.getVerdict() != null ? own.getVerdict() : decision.getVerdict();
                 verdict = resolved != null ? resolved.name() : null;
             }
-            RecordedArguments args = recordArguments(HitlToolCallPreview.shownArguments(call), scrub);
+            HitlToolCallPreview.Shown shown = HitlToolCallPreview.shown(call);
+            // From the whole call: a copy that was cut is no JSON any more, and its
+            // values could not be told from their names.
+            RecordedArguments args = recordArguments(call.getArgumentsRaw() != null ? call.getArgumentsRaw() : shown.text(), scrub);
             calls.add(new GatedCall(call.getCallId(), call.getToolName(), args.text(),
-                    HitlToolCallPreview.argsTruncated(call) || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
+                    shown.truncated() || Boolean.TRUE.equals(args.truncated()) ? Boolean.TRUE : null, verdict));
         }
         return calls;
     }
@@ -1216,7 +1219,7 @@ public class AgentTestRunner {
         if (arguments == null) {
             return new RecordedArguments(null, null);
         }
-        String text = HitlToolCallPreview.redactedCopyOf(scrub.apply(arguments));
+        String text = HitlToolCallPreview.recordedCopyOf(scrub.apply(arguments));
         boolean cut = false;
         if (text.length() > MAX_RECORDED_ARGUMENT_CHARS) {
             text = text.substring(0, MAX_RECORDED_ARGUMENT_CHARS) + "…";

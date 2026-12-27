@@ -71,23 +71,81 @@ public final class HitlToolCallPreview {
     }
 
     /**
-     * Whether {@code arguments} have no reliable shown copy: they are neither empty
-     * nor exactly one JSON object. The one predicate the batch writer and
-     * {@link #argsTruncated} share.
+     * The redacted copy of a call's arguments, and what the same pass found out.
+     *
+     * @param text
+     *            uncapped: every key of the call with its value redacted on its
+     *            own, or the redacted text when they are {@code malformed}
+     * @param malformed
+     *            whether there is no reliable shown copy: the arguments are neither
+     *            empty nor exactly one JSON object
      */
-    public static boolean notOneJsonObject(String arguments) {
-        return arguments != null && !arguments.isBlank() && !"null".equals(arguments.strip())
-                && JsonArgumentRedactor.redactArguments(arguments) == null;
+    public record RedactedCopy(String text, boolean malformed) {
+
+        /** Whether an approver sees only a part of {@link #text}. */
+        public boolean isCut() {
+            return redactedCopyIsCut(text);
+        }
     }
 
     /**
-     * {@code arguments} as an approver may see them, uncapped: every key of the
-     * call with its value redacted on its own, or the redacted text when they are
-     * {@link #notOneJsonObject}.
+     * What an approver is shown of one pending call. Parsing and redacting up to
+     * 256 KB is the expensive part, so a caller that needs more than one of these
+     * asks {@link #shown} once.
+     *
+     * @param text
+     *            see {@link #shownArguments}
+     * @param truncated
+     *            see {@link #argsTruncated}
+     * @param reason
+     *            see {@link #notShownReason}
      */
-    public static String redactedCopyOf(String arguments) {
+    public record Shown(String text, boolean truncated, String reason) {
+    }
+
+    /** {@code arguments} as an approver may see them, uncapped. */
+    public static RedactedCopy redact(String arguments) {
         String structural = JsonArgumentRedactor.redactArguments(arguments);
+        if (structural != null) {
+            return new RedactedCopy(structural, false);
+        }
+        boolean malformed = arguments != null && !arguments.isBlank() && !"null".equals(arguments.strip());
+        return new RedactedCopy(SecretRedactionFilter.redact(arguments), malformed);
+    }
+
+    /** The text of {@link #redact}. */
+    public static String redactedCopyOf(String arguments) {
+        return redact(arguments).text();
+    }
+
+    /**
+     * {@code arguments} for a trace, an audit sample or a test record: uncapped,
+     * and masked under every name with a credential word, because nobody decides
+     * about this copy and it is kept.
+     */
+    public static String recordedCopyOf(String arguments) {
+        String structural = JsonArgumentRedactor.redactArgumentsForRecord(arguments);
         return structural != null ? structural : SecretRedactionFilter.redact(arguments);
+    }
+
+    /** What an approver is shown of {@code call}, from one redaction pass. */
+    public static Shown shown(PendingToolCallBatch.PendingToolCall call) {
+        if (call == null) {
+            return new Shown(null, false, null);
+        }
+        String raw = call.getArgumentsRaw();
+        RedactedCopy copy = redact(raw != null ? raw : call.getArgumentsRedacted());
+        boolean truncated = call.isArgsTruncated() || raw != null && (copy.malformed() || copy.isCut());
+        return new Shown(cut(copy.text()), truncated, truncated ? reason(call, copy) : null);
+    }
+
+    private static String reason(PendingToolCallBatch.PendingToolCall call, RedactedCopy copy) {
+        String raw = call.getArgumentsRaw();
+        if (raw == null && call.getArgsNotShownReason() != null) {
+            return call.getArgsNotShownReason(); // a copy served to an approver
+        }
+        boolean whole = raw != null && raw.getBytes(StandardCharsets.UTF_8).length < PendingToolCallBatch.ARGS_RAW_MAX_BYTES - 4;
+        return whole && copy.malformed() && !copy.isCut() ? NOT_ONE_JSON_OBJECT : TOO_LARGE;
     }
 
     /**
@@ -98,11 +156,7 @@ public final class HitlToolCallPreview {
      * {@link PendingToolCallBatch#ARGS_REDACTED_MAX_BYTES}.
      */
     public static String shownArguments(PendingToolCallBatch.PendingToolCall call) {
-        if (call == null) {
-            return null;
-        }
-        String source = call.getArgumentsRaw() != null ? call.getArgumentsRaw() : call.getArgumentsRedacted();
-        return cut(redactedCopyOf(source));
+        return shown(call).text();
     }
 
     /**
@@ -111,15 +165,7 @@ public final class HitlToolCallPreview {
      * {@link #argsTruncated} is true.
      */
     public static String notShownReason(PendingToolCallBatch.PendingToolCall call) {
-        if (!argsTruncated(call)) {
-            return null;
-        }
-        String raw = call.getArgumentsRaw();
-        if (raw == null && call.getArgsNotShownReason() != null) {
-            return call.getArgsNotShownReason(); // a copy served to an approver
-        }
-        boolean whole = raw != null && raw.getBytes(StandardCharsets.UTF_8).length < PendingToolCallBatch.ARGS_RAW_MAX_BYTES - 4;
-        return whole && notOneJsonObject(raw) && !redactedCopyIsCut(redactedCopyOf(raw)) ? NOT_ONE_JSON_OBJECT : TOO_LARGE;
+        return shown(call).reason();
     }
 
     /** Cut to the display cap at a character boundary. */
@@ -160,14 +206,8 @@ public final class HitlToolCallPreview {
      * call marked truncated stays truncated.
      */
     public static boolean argsTruncated(PendingToolCallBatch.PendingToolCall call) {
-        if (call == null) {
-            return false;
-        }
-        if (call.isArgsTruncated()) {
-            return true;
-        }
-        String raw = call.getArgumentsRaw();
-        return raw != null && (notOneJsonObject(raw) || redactedCopyIsCut(redactedCopyOf(raw)));
+        // The stored flag alone decides when it is set; nothing is parsed for it.
+        return call != null && (call.isArgsTruncated() || shown(call).truncated());
     }
 
     /**
@@ -182,9 +222,10 @@ public final class HitlToolCallPreview {
         int rendered = Math.min(calls.size(), MAX_RENDERED_CALLS);
         for (int i = 0; i < rendered; i++) {
             var call = calls.get(i);
-            String arguments = shownArguments(call);
+            Shown shown = shown(call);
+            String arguments = shown.text();
             String line = safe(call.getToolName()) + " — " + truncateForDisplay(arguments);
-            String notShown = notShownReason(call);
+            String notShown = shown.reason();
             if (notShown != null) {
                 line += NOT_ONE_JSON_OBJECT.equals(notShown) ? MALFORMED_NOTICE : TRUNCATED_NOTICE;
             } else if (safe(arguments).length() > ARGS_DISPLAY_MAX_CHARS) {
