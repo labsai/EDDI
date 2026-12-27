@@ -1314,9 +1314,8 @@ public class MemberTurnExecutor {
             return null;
         }
 
-        // Somebody joined while the resumed turn ran: its answer rests on what was for
-        // the
-        // starter alone.
+        // Somebody joined while the resumed turn ran: its answer rests on what was
+        // for the starter alone.
         if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
             LOGGER.infof("The answer of member %s in discussion %s is not used: its turn began before other people took part",
                     LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));

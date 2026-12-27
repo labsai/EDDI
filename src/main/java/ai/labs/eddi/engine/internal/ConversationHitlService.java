@@ -1714,7 +1714,8 @@ class ConversationHitlService {
                     }
                     if (notForReaders.get()) {
                         // What the starter told the member before that is still theirs to keep.
-                        conversationService.storeOwedMemories(conversationId);
+                        owedPause.memoriesToStore.set(true);
+                        storeMemoriesOnceCancelled(owedPause);
                         recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_AUDIENCE);
                         reply.notForReaders();
                     }
@@ -2862,6 +2863,8 @@ class ConversationHitlService {
         private volatile boolean restored;
         /** The cancel is recorded, or there is nothing left to record it on. */
         private volatile boolean cancelSettled;
+        /** The conversation's owed memories are to be stored once it has ended. */
+        private final AtomicBoolean memoriesToStore = new AtomicBoolean();
 
         OwedPause(String conversationId, IConversationMemory memory, String pauseId, PauseTimeout timeout) {
             this.conversationId = conversationId;
@@ -3107,27 +3110,48 @@ class ConversationHitlService {
         return true;
     }
 
+    /**
+     * Stores what the conversation owes its user, once the cancel is recorded:
+     * while the conversation still stands IN_PROGRESS nothing is written for it.
+     * Asked by the resume and by a later settlement; whichever comes second does
+     * it.
+     */
+    private void storeMemoriesOnceCancelled(OwedPause owed) {
+        if (owed.cancelSettled && owed.memoriesToStore.compareAndSet(true, false)) {
+            conversationService.storeOwedMemories(owed.conversationId);
+        }
+    }
+
     private void retryPauseRestore(OwedPause owed, int attempt) {
+        if (settledByRetry(owed, attempt)) {
+            storeMemoriesOnceCancelled(owed);
+        } else {
+            deferPauseRestore(owed, attempt + 1);
+        }
+    }
+
+    /** @return false when the settlement is still owed */
+    private boolean settledByRetry(OwedPause owed, int attempt) {
         String conversationId = owed.conversationId;
         synchronized (pauseStateLock(conversationId)) {
             if (owedPauseRestores.get(conversationId) != owed) {
                 LOGGER.infof("Not restoring the pause of conversation %s: a later resume claimed it", sanitize(conversationId));
-                return;
+                return true;
             }
             if (inFlightConversations.containsKey(conversationId)) {
                 owedPauseRestores.remove(conversationId, owed);
                 LOGGER.infof("Not restoring the pause of conversation %s: a turn of it is running on this node", sanitize(conversationId));
-                return;
+                return true;
             }
             try {
                 attemptSettlement(owed, attempt + 1);
-                return;
+                return true;
             } catch (Exception e) {
                 LOGGER.warnf("Retry %d of %s conversation %s failed: %s", attempt + 1,
                         owed.cancelRequested() ? "recording the cancel of" : "restoring the pause of", sanitize(conversationId), e.getMessage());
+                return false;
             }
         }
-        deferPauseRestore(owed, attempt + 1);
     }
 
     private static double stepAuditCost(IConversationMemory memory) {

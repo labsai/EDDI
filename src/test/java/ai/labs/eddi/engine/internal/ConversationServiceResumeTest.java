@@ -84,7 +84,9 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1551,6 +1553,63 @@ class ConversationServiceResumeTest {
             submitted.getValue().call();
 
             assertEndedWithoutRunning();
+        }
+
+        /**
+         * The stored state as the store keeps it, with a memory the conversation owes
+         * its user. The first {@code refusals} attempts to end the resume fail.
+         */
+        private List<ConversationState> statesWhenMemoriesAreStored(int refusals) throws Exception {
+            when(roster.isShared("gc-1")).thenReturn(true);
+            var stored = new AtomicReference<>(ConversationState.IN_PROGRESS);
+            doAnswer(inv -> {
+                var snapshot = ranForTheStarter();
+                snapshot.setConversationState(stored.get());
+                snapshot.getPendingLongTermWrites().add("diet");
+                return snapshot;
+            }).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            var failures = new AtomicInteger(refusals);
+            doAnswer(inv -> {
+                if (failures.getAndDecrement() > 0) {
+                    throw new ResourceStoreException("store down");
+                }
+                return stored.compareAndSet(ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+            }).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.EXECUTION_INTERRUPTED);
+            List<ConversationState> states = new ArrayList<>();
+            doAnswer(inv -> {
+                states.add(stored.get());
+                return false;
+            }).when(conversation).storeOwedMemories();
+            return states;
+        }
+
+        @Test
+        @DisplayName("the memories the conversation owes are stored once its end is stored")
+        void owedMemoriesAreStoredAfterTheEnd() throws Exception {
+            var states = statesWhenMemoriesAreStored(0);
+
+            resumeAndRun(HitlVerdict.APPROVED, "reviewer-1", null);
+
+            assertEquals(List.of(ConversationState.EXECUTION_INTERRUPTED), states);
+        }
+
+        @Test
+        @DisplayName("the end could not be stored: the owed memories are stored by the retry that stores it, once")
+        void owedMemoriesAreStoredByTheRetry() throws Exception {
+            var states = statesWhenMemoriesAreStored(2);
+            var scheduler = mock(ScheduledExecutorService.class);
+            doReturn(scheduler).when(runtime).getScheduledExecutorService();
+
+            resumeAndRun(HitlVerdict.APPROVED, "reviewer-1", null);
+            for (int retries = 0; retries < 5 && states.isEmpty(); retries++) {
+                ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+                verify(scheduler, atLeastOnce()).schedule(retry.capture(), anyLong(), any());
+                retry.getValue().run();
+            }
+
+            assertEquals(List.of(ConversationState.EXECUTION_INTERRUPTED), states);
+            verify(conversation, never()).resume(any());
         }
 
         @Test
