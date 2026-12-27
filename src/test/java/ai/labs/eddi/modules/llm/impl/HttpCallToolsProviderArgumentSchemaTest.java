@@ -14,8 +14,12 @@ import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolArgumentValidator;
@@ -38,6 +42,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +50,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -166,13 +173,56 @@ class HttpCallToolsProviderArgumentSchemaTest {
     @Test
     void aCallCarryingAPersonalCredentialIsNeverCached() throws Exception {
         ApiCall apiCall = call(null, null);
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.AS_SCOPED);
         var executor = discover(apiCall).executors().get(TOOL);
         assertEquals(new ToolLoopRunner.CredentialCheck(ToolLoopRunner.NO_CREDENTIAL, null), ToolLoopRunner.credentialCheck(executor, TOOL),
                 "nobody's own credential: cached as before when the task opts it in");
 
-        when(apiCallExecutor.carriesPersonalCredential(apiCall, "https://api.example")).thenReturn(true);
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.NOBODY);
 
         assertNull(ToolLoopRunner.credentialCheck(executor, TOOL).partition());
+    }
+
+    private void audienceIs(ApiCall apiCall, IApiCallExecutor.ResultAudience audience) {
+        when(apiCallExecutor.resultAudience(apiCall, "https://api.example", memory)).thenReturn(audience);
+    }
+
+    /** Whatever the task's cache scope: the partition is part of every key. */
+    @Test
+    void aCallThatReadsTheConversationIsCachedPerUser() throws Exception {
+        ApiCall apiCall = call(null, null);
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.SAME_USER);
+        var executor = discover(apiCall).executors().get(TOOL);
+
+        when(memory.getUserId()).thenReturn("alice");
+        String alice = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+        when(memory.getUserId()).thenReturn("bob");
+        String bob = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+        when(memory.getUserId()).thenReturn(null);
+
+        assertNotNull(alice);
+        assertNotNull(bob);
+        assertNotEquals(alice, bob);
+        assertNotEquals(ToolLoopRunner.NO_CREDENTIAL, alice);
+        assertNull(ToolLoopRunner.credentialCheck(executor, TOOL).partition(), "nobody to keep it for");
+    }
+
+    @Test
+    void aCallThatReadsTheConversationIsCachedPerDiscussion() throws Exception {
+        ApiCall apiCall = call(null, null);
+        audienceIs(apiCall, IApiCallExecutor.ResultAudience.SAME_USER);
+        var executor = discover(apiCall).executors().get(TOOL);
+        when(memory.getUserId()).thenReturn("alice");
+        String ownChat = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+
+        var turn = new ConversationMemory("conv-1", AGENT_ID, AGENT_VERSION, "alice");
+        turn.getCurrentStep().storeData(new Data<>("context:groupConversationId", new Context(Context.ContextType.string, "gc-1")));
+        when(memory.getCurrentStep()).thenReturn(turn.getCurrentStep());
+        String starterOnly = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+        DiscussionAudience.markShared(turn, true);
+        String shared = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+
+        assertEquals(3, new HashSet<>(List.of(ownChat, starterOnly, shared)).size());
     }
 
     @Test

@@ -7,13 +7,17 @@ package ai.labs.eddi.modules.apicalls.impl;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.Request;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.properties.model.Property;
+import ai.labs.eddi.configs.properties.model.Property.Scope;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.httpclient.IHttpClient;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor.ResultAudience;
 import ai.labs.eddi.secrets.SecretResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -26,53 +30,72 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** Which configured calls carry one person's credential, before any is sent. */
-@DisplayName("ApiCallExecutor — calls that carry a personal credential")
+/**
+ * Whose later calls the answer of a configured call may serve, before any is
+ * sent.
+ */
+@DisplayName("ApiCallExecutor — whom the answer of a call may be kept for")
 class ApiCallExecutorPersonalCredentialTest {
 
     private static final String SERVER = "https://api.example.com";
 
     private GlobalVariableResolver variables;
     private ConnectionResolver connections;
+    private SecretResolver secrets;
+    private ConversationMemory memory;
     private ApiCallExecutor executor;
 
     @BeforeEach
     void setUp() {
         variables = mock(GlobalVariableResolver.class);
         connections = mock(ConnectionResolver.class);
+        secrets = mock(SecretResolver.class);
+        when(secrets.resolveValue(contains("${vault:api-key}"), any())).thenReturn("Bearer sk-1");
+        memory = new ConversationMemory("conv-1", "agent-1", 1, "alice");
         var callerIdentity = mock(CallerIdentityResolver.class);
         executor = new ApiCallExecutor(mock(IHttpClient.class), mock(IJsonSerialization.class), mock(IRuntime.class), mock(PrePostUtils.class),
-                variables, mock(SecretResolver.class), callerIdentity, mock(CallerIdentityContext.class), new RequestRedactor(callerIdentity),
+                variables, secrets, callerIdentity, mock(CallerIdentityContext.class), new RequestRedactor(callerIdentity),
                 connections, false, 30_000L, 2_000_000);
     }
 
     private static ApiCall callWithHeader(String value) {
         var request = new Request();
-        request.setPath("/orders");
+        request.setPath("/orders/{orderId}");
         request.setHeaders(Map.of("Authorization", value));
         var call = new ApiCall();
         call.setName("orders");
+        call.setParameters(Map.of("orderId", "The order"));
         call.setRequest(request);
         return call;
     }
 
-    private boolean personal(String headerValue) {
-        return executor.carriesPersonalCredential(callWithHeader(headerValue), SERVER);
+    private ResultAudience audience(ApiCall call) {
+        return executor.resultAudience(call, SERVER, memory);
+    }
+
+    private ResultAudience withHeader(String headerValue) {
+        return audience(callWithHeader(headerValue));
+    }
+
+    private void vaultedForTheUser(String name) {
+        var property = new Property(name, "${vault:conv-1-" + name + "}", Scope.secret);
+        property.setAutoVaulted(true);
+        memory.getConversationProperties().put(name, property);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"Bearer ${caller:token}", "${caller:userId}", "Bearer ${context:shopToken}"})
     @DisplayName("what the caller brings is personal")
     void callerReferences(String headerValue) {
-        assertTrue(personal(headerValue));
+        assertEquals(ResultAudience.NOBODY, withHeader(headerValue));
     }
 
     @ParameterizedTest
@@ -81,7 +104,7 @@ class ApiCallExecutorPersonalCredentialTest {
     void connectionBindings(Binding binding) {
         when(connections.bindingOf("${connection:shop}")).thenReturn(Optional.of(binding));
 
-        assertEquals(binding != Binding.SERVICE, personal("${connection:shop}"));
+        assertEquals(binding == Binding.SERVICE ? ResultAudience.AS_SCOPED : ResultAudience.NOBODY, withHeader("${connection:shop}"));
     }
 
     @Test
@@ -90,8 +113,8 @@ class ApiCallExecutorPersonalCredentialTest {
         when(connections.bindingOf(contains("gone"))).thenReturn(Optional.empty());
         when(connections.bindingOf(contains("broken"))).thenThrow(new IllegalStateException("db"));
 
-        assertTrue(personal("${connection:gone}"));
-        assertTrue(personal("${connection:broken}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("${connection:gone}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("${connection:broken}"));
     }
 
     @Test
@@ -104,26 +127,110 @@ class ApiCallExecutorPersonalCredentialTest {
         when(connections.bindingOf("${connection:service}")).thenReturn(Optional.of(Binding.SERVICE));
         when(connections.bindingOf("${connection:shop}")).thenReturn(Optional.of(Binding.PER_USER));
 
-        assertFalse(personal("${vars:region}"));
-        assertFalse(personal("${vars:service}"));
-        assertTrue(personal("${vars:auth}"), "two variables deep");
-        assertTrue(personal("${vars:unknown}"), "cannot be told");
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("${vars:region}"));
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("${vars:service}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("${vars:auth}"), "two variables deep");
+        assertEquals(ResultAudience.NOBODY, withHeader("${vars:unknown}"), "cannot be told");
     }
 
     @Test
     @DisplayName("the caller's id in the path, a query parameter or the body counts too")
     void callerIdOutsideAHeader() {
         ApiCall call = callWithHeader("Bearer ${vault:api-key}");
-        assertFalse(executor.carriesPersonalCredential(call, SERVER), "a vault key is the deployment's");
+        assertEquals(ResultAudience.AS_SCOPED, audience(call), "a vault key is the deployment's");
         call.getRequest().setPath("/users/${caller:userId}");
-        assertTrue(executor.carriesPersonalCredential(call, SERVER));
+        assertEquals(ResultAudience.NOBODY, audience(call));
 
         call.getRequest().setPath("/users");
         call.getRequest().setQueryParams(Map.of("user", "${caller:userId}"));
-        assertTrue(executor.carriesPersonalCredential(call, SERVER));
+        assertEquals(ResultAudience.NOBODY, audience(call));
 
-        call.getRequest().setQueryParams(Map.of("q", "{query}"));
+        call.getRequest().setQueryParams(Map.of("q", "{orderId}"));
         call.getRequest().setBody("{\"user\":\"${caller:userId}\"}");
-        assertTrue(executor.carriesPersonalCredential(call, SERVER));
+        assertEquals(ResultAudience.NOBODY, audience(call));
+    }
+
+    @Test
+    @DisplayName("a vault secret whose value names the caller is personal; one that cannot be read is too")
+    void behindAVaultSecret() {
+        when(secrets.resolveValue(contains("${vault:signed}"), any())).thenReturn("Bearer sk-1:${caller:userId}");
+        when(secrets.resolveValue(eq("${vault:missing}"), any())).thenReturn("${vault:missing}");
+
+        assertEquals(ResultAudience.NOBODY, withHeader("${vault:signed}"));
+        assertEquals(ResultAudience.NOBODY, withHeader("${vault:missing}"));
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("Bearer ${vault:api-key}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer {properties.shopKey}", "{context.shopKey}", "Bearer {memory.current.input}", "{shopKey}",
+            "{#if properties.shopKey}x{/if}"})
+    @DisplayName("a header that reads the conversation is personal, whatever the value turns out to be")
+    void headerFromTheConversation(String headerValue) {
+        assertEquals(ResultAudience.NOBODY, withHeader(headerValue));
+    }
+
+    @Test
+    @DisplayName("so is a query parameter with a credential's name")
+    void credentialInTheQuery() {
+        ApiCall call = callWithHeader("Bearer ${vault:api-key}");
+        call.getRequest().setQueryParams(Map.of("api_key", "{context.shopKey}"));
+
+        assertEquals(ResultAudience.NOBODY, audience(call));
+    }
+
+    @Test
+    @DisplayName("a secret vaulted for the user is personal wherever the request names it")
+    void aSecretVaultedForTheUser() {
+        vaultedForTheUser("shopKey");
+
+        assertEquals(ResultAudience.NOBODY, withHeader("Bearer {properties.shopKey}"));
+
+        ApiCall inTheBody = callWithHeader("Bearer ${vault:api-key}");
+        inTheBody.getRequest().setBody("{\"key\":\"{properties.shopKey}\"}");
+        assertEquals(ResultAudience.NOBODY, audience(inTheBody));
+
+        ApiCall inTheQuery = callWithHeader("Bearer ${vault:api-key}");
+        inTheQuery.getRequest().setQueryParams(Map.of("q", "{properties.shopKey}"));
+        assertEquals(ResultAudience.NOBODY, audience(inTheQuery));
+    }
+
+    @Test
+    @DisplayName("other conversation data in the path, query or body: kept for the same user")
+    void conversationDataOutsideACredential() {
+        for (String template : new String[]{"{properties.city}", "{context.language}", "{userInfo.userId}", "{memory.current.input}"}) {
+            ApiCall path = callWithHeader("Bearer ${vault:api-key}");
+            path.getRequest().setPath("/orders/" + template);
+            assertEquals(ResultAudience.SAME_USER, audience(path), template);
+
+            ApiCall query = callWithHeader("Bearer ${vault:api-key}");
+            query.getRequest().setQueryParams(Map.of("q", template));
+            assertEquals(ResultAudience.SAME_USER, audience(query), template);
+
+            ApiCall body = callWithHeader("Bearer ${vault:api-key}");
+            body.getRequest().setBody("{\"q\":\"" + template + "\"}");
+            assertEquals(ResultAudience.SAME_USER, audience(body), template);
+        }
+    }
+
+    @Test
+    @DisplayName("an ordinary call is cached as before: arguments, global variables, a vault key, a JSON body")
+    void ordinaryCalls() {
+        ApiCall call = callWithHeader("Bearer ${vault:api-key}");
+        call.getRequest().setQueryParams(Map.of("q", "{orderId}", "region", "{vars.region}"));
+        call.getRequest().setBody("{\"order\": \"{orderId}\", \"nested\": {\"region\": \"{vars.region}\"}}");
+        assertEquals(ResultAudience.AS_SCOPED, audience(call));
+
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("{vars.accept}"));
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("{orderId}"), "an argument is part of the cache key");
+        assertEquals(ResultAudience.AS_SCOPED, withHeader("application/json"));
+    }
+
+    @Test
+    @DisplayName("an argument declared under one of the conversation's names is not one")
+    void anArgumentNamedLikeTheConversation() {
+        ApiCall call = callWithHeader("{context}");
+        call.setParameters(Map.of("context", "?"));
+
+        assertEquals(ResultAudience.NOBODY, audience(call));
     }
 }

@@ -76,6 +76,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 import java.io.IOException;
 import static ai.labs.eddi.utils.MatchingUtilities.executeValuePath;
@@ -2657,45 +2658,84 @@ public class ApiCallExecutor implements IApiCallExecutor {
     }
 
     @Override
-    public boolean carriesPersonalCredential(ApiCall httpCall, String targetServerUrl) {
-        Request request = httpCall.getRequest();
-        List<String> configured = new ArrayList<>();
-        configured.add(targetServerUrl);
-        if (request != null) {
-            configured.add(request.getPath());
-            configured.add(request.getBody());
-            if (request.getHeaders() != null) {
-                configured.addAll(request.getHeaders().values());
-            }
-            if (request.getQueryParams() != null) {
-                configured.addAll(request.getQueryParams().values());
-            }
-        }
+    public ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory) {
         try {
-            return configured.stream().anyMatch(this::namesPersonalCredential);
+            Set<String> arguments = declaredArguments(httpCall);
+            // Where a credential is sent, and the rest of the request.
+            List<String> credentialPositions = new ArrayList<>();
+            List<String> others = new ArrayList<>();
+            credentialPositions.add(targetServerUrl);
+            Request request = httpCall.getRequest();
+            if (request != null) {
+                others.add(request.getPath());
+                others.add(request.getBody());
+                if (request.getHeaders() != null) {
+                    credentialPositions.addAll(request.getHeaders().values());
+                }
+                if (request.getQueryParams() != null) {
+                    request.getQueryParams()
+                            .forEach((name, value) -> (RequestRedactor.isSensitiveHeaderName(name) ? credentialPositions : others).add(value));
+                }
+            }
+            Map<String, Property> properties = memory != null ? memory.getConversationProperties() : null;
+            if (credentialPositions.stream().anyMatch(value -> ConfiguredTemplates.readConversationData(value, arguments))
+                    || Stream.concat(credentialPositions.stream(), others.stream())
+                            .anyMatch(value -> ConfigReferenceGuard.namesAutoVaulted(value, properties) || namesPersonalCredential(value, memory))) {
+                return ResultAudience.NOBODY;
+            }
+            return others.stream().anyMatch(value -> ConfiguredTemplates.readConversationData(value, arguments))
+                    ? ResultAudience.SAME_USER
+                    : ResultAudience.AS_SCOPED;
         } catch (RuntimeException e) {
             LOGGER.debugf("ApiCall (%s): cannot tell whose credential it carries: %s", LogSanitizer.sanitize(httpCall.getName()),
                     LogSanitizer.sanitize(e.getMessage()));
-            return true;
+            return ResultAudience.NOBODY;
         }
+    }
+
+    /**
+     * The arguments the model writes, by the names the templates read them under.
+     */
+    private static Set<String> declaredArguments(ApiCall httpCall) {
+        Set<String> names = new HashSet<>();
+        if (httpCall.getParameters() != null) {
+            names.addAll(httpCall.getParameters().keySet());
+        }
+        if (httpCall.getArgumentSchema() != null && httpCall.getArgumentSchema().get("properties") instanceof Map<?, ?> declared) {
+            declared.keySet().forEach(name -> names.add(String.valueOf(name)));
+        }
+        // An argument never replaces these (HttpCallToolsProvider).
+        names.removeAll(CONVERSATION_TEMPLATE_KEYS);
+        return names;
     }
 
     /**
      * The configured value is enough: a reference that only conversation data put
      * into the rendered one is refused ({@link ConfigReferenceGuard}).
      */
-    private boolean namesPersonalCredential(String configured) {
+    private boolean namesPersonalCredential(String configured, IConversationMemory memory) {
         if (configured == null || !configured.contains("${")) {
             return false;
         }
         // A variable can hold any of the references below.
         String value = GlobalVariableResolver.expandFully(globalVariableResolver, configured);
-        if (GlobalVariableResolver.containsReference(value) || CallerIdentityResolver.containsReference(value)
-                || CallerIdentityResolver.containsTokenReference(value) || SecretContextReferences.containsReference(value)) {
+        if (GlobalVariableResolver.containsReference(value) || holdsPersonalReference(value)) {
             return true;
+        }
+        if (SecretReference.isVaultReference(value)) {
+            // A ${caller:…} inside a secret's value is resolved after it.
+            String resolved = secretResolver.resolveValue(value, secretAccessOf(memory));
+            if (resolved == null || SecretReference.isVaultReference(resolved) || holdsPersonalReference(resolved)) {
+                return true;
+            }
         }
         return ConnectionResolver.containsReference(value)
                 && connectionResolver.bindingOf(value.trim()).filter(binding -> binding == Binding.SERVICE).isEmpty();
+    }
+
+    private static boolean holdsPersonalReference(String value) {
+        return CallerIdentityResolver.containsReference(value) || CallerIdentityResolver.containsTokenReference(value)
+                || SecretContextReferences.containsReference(value);
     }
 
     @Override

@@ -2912,24 +2912,42 @@ resolved per tool call as `toolCacheScopes[<dispatch name>]` →
 
 Choose `global` **only** for tools whose result depends purely on their
 arguments and never on who is asking (pure computation, public reference data).
-It is the one setting that permits cross-user reuse.
+It is the one setting that permits cross-user reuse, and it does not lift the rules
+for HTTP calls below.
 
 When `user` scope applies but there is no user id, the entry falls back to the
 narrower conversation partition. When neither identity is available the cache is
 bypassed entirely for that call — nothing is read and nothing is stored, and the
 `eddi.tool.cache.bypassed` counter is incremented.
 
-**An HTTP call that carries one person's credential is never cached**, also when
-`toolCacheScopes` names it: a `${caller:…}` value or a `${context:…}` secret anywhere
-in the request, or a [connection](connections.md) that is not a `SERVICE` one. A
-`${vars:…}` value is judged by what it expands to; when that cannot be told, the call is
-not cached. MCP and A2A tools follow the same rule for a caller's or a personal
-credential. Calls with a vault secret or a `SERVICE` connection are cached as named.
+**An HTTP call that carries, or may carry, one person's credential is never cached**, also
+when `toolCacheScopes` names it:
+
+- a `${caller:…}` value or a `${context:…}` secret anywhere in the request, or a
+  [connection](connections.md) that is not a `SERVICE` one. A `${vars:…}` value and a vault
+  secret are judged by what they hold; when that cannot be told, the call is not cached.
+- a **header**, a **query parameter with a credential's name** (such as `api_key` or `token`)
+  or the **server address** whose template reads the conversation: `{properties.…}`,
+  `{context.…}`, `{memory.…}`, `{userInfo.…}`, or any other name that is not a declared
+  parameter of the call. Credentials are sent there, and a conversation can hold one under
+  any name.
+- a property of the conversation that holds a secret EDDI vaulted for its user, anywhere in
+  the request.
+
+**An HTTP call whose path, other query parameters or body read the conversation** is cached
+for the same user only, also under the `global` scope.
+
+Every other HTTP call is cached as named: the parameters the model fills in are part of the
+cache key, and `{vars.…}`, a plain vault secret and a `SERVICE` connection belong to the
+deployment. To have a call with a header from the conversation cached, make the value a
+declared parameter or a global variable. MCP and A2A tools follow the first rule for a
+caller's or a personal credential.
 
 **In a group discussion that people other than its starter read**, `user` and
 `conversation` entries are additionally kept per discussion: the tool is not answered
 from the starter's private chats, nor from what was cached before somebody joined, and
-those chats are not answered from the discussion. The `global` scope is unaffected. See
+those chats are not answered from the discussion. The `global` scope is unaffected, except
+for HTTP calls that read the conversation: they are kept apart in the same way. See
 [Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in).
 
 An unrecognized token never fails the agent load, and it never widens a tool's

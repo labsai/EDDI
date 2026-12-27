@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
@@ -129,10 +130,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * {@code {vars.<key>}} — leaving it unreserved let a prompt-injected tool
      * argument named {@code vars} shadow the whole namespace for that call.
      */
-    private static final Set<String> RESERVED_TEMPLATE_KEYS = Set.of(
-            "context", "properties", "memory",
-            "snippets", "vars",
-            "userInfo", "conversationInfo", "conversationLog");
+    private static final Set<String> RESERVED_TEMPLATE_KEYS = IApiCallExecutor.CONVERSATION_TEMPLATE_KEYS;
 
     /**
      * A body template that is nothing but one Qute variable — the shape
@@ -298,7 +296,7 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
                         @Override
                         public String requireGrant() {
                             // Only the result cache asks. The call checks its own references.
-                            return apiCallExecutor.carriesPersonalCredential(apiCall, targetServerUrl) ? PERSONAL_CREDENTIAL : null;
+                            return resultBinding(apiCallExecutor.resultAudience(apiCall, targetServerUrl, memory), memory);
                         }
 
                         @Override
@@ -480,6 +478,27 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
      * when its request carries one person's credential: never cached.
      */
     private static final String PERSONAL_CREDENTIAL = "personal";
+
+    /**
+     * What the result cache keeps apart: nothing for a request that is nobody's in
+     * particular, the user for one that reads their conversation, and no caching at
+     * all for a personal credential, an unknown answer or an unknown user. A group
+     * discussion is kept apart too, from the user's own chats and from its time
+     * with the starter as the only reader: the {@code global} scope does not do
+     * that itself.
+     */
+    private static String resultBinding(IApiCallExecutor.ResultAudience audience, IConversationMemory memory) {
+        if (audience == IApiCallExecutor.ResultAudience.AS_SCOPED) {
+            return null;
+        }
+        String userId = memory.getUserId();
+        if (audience != IApiCallExecutor.ResultAudience.SAME_USER || userId == null || userId.isBlank()) {
+            return PERSONAL_CREDENTIAL;
+        }
+        String discussionId = DiscussionAudience.idOf(memory);
+        return "conversation data of " + userId
+                + (discussionId == null ? "" : "|" + discussionId + "|" + Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)));
+    }
 
     /**
      * Whether the call declares a non-empty {@code argumentSchema}. Every typed

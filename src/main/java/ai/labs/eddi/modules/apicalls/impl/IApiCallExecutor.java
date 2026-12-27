@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Interface for executing HTTP calls configured in EDDI. This abstraction
@@ -99,16 +100,44 @@ public interface IApiCallExecutor {
             throws LifecycleException;
 
     /**
-     * Whether what this call sends identifies one person: a {@code ${caller:…}}
-     * value, a {@code ${context:…}} secret supplied with the request, or a
-     * connection that is not a {@code SERVICE} one. The answer to such a call is
-     * that person's own, so it must not be kept for a later one. Decided from the
-     * configured request with its global variables expanded; no secret is resolved
-     * and nothing is sent.
-     *
-     * @return {@code true} also when it cannot be told
+     * The top-level names the conversation fills in for the templates. A model's
+     * argument of the same name never replaces one.
      */
-    boolean carriesPersonalCredential(ApiCall httpCall, String targetServerUrl);
+    Set<String> CONVERSATION_TEMPLATE_KEYS = Set.of("context", "properties", "memory", "snippets", "vars", "userInfo", "conversationInfo",
+            "conversationLog");
+
+    /** Whose later calls the answer of a call may be kept for. */
+    enum ResultAudience {
+        /** Nothing in the request is one person's: whoever the cache scope says. */
+        AS_SCOPED,
+        /** The request reads the conversation it runs in: its own user only. */
+        SAME_USER,
+        /** The request carries, or may carry, one person's credential: nobody. */
+        NOBODY
+    }
+
+    /**
+     * Whose later calls the answer of this call may serve, judged from the
+     * configured request with its global variables expanded. Nothing is sent.
+     * <p>
+     * {@link ResultAudience#NOBODY} for
+     * <ul>
+     * <li>a {@code ${caller:…}} value or {@code ${context:…}} secret, also inside
+     * the value of a vault secret the request names; a connection that is not a
+     * {@code SERVICE} one;</li>
+     * <li>a header, a query parameter with a credential's name or the server
+     * address whose template reads anything but the call's declared arguments and
+     * {@code {vars.…}}: that is where credentials are sent, and a conversation can
+     * hold one under any name;</li>
+     * <li>a property of this conversation that holds a secret vaulted for its user,
+     * anywhere in the request;</li>
+     * <li>whatever cannot be told.</li>
+     * </ul>
+     * {@link ResultAudience#SAME_USER} when the path, another query parameter or
+     * the body reads conversation data. The arguments need neither: they are part
+     * of the cache key.
+     */
+    ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory);
 
     /**
      * Refuses a target URL whose host or port is a template when the deployment
