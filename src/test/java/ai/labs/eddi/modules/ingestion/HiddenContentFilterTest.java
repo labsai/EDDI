@@ -306,7 +306,7 @@ class HiddenContentFilterTest {
                 "<div style=\"clip-path:url(#wave)\">KEPT</div>",
                 "<div style=\"clip-path:inset(50%);clip-path:none\">KEPT</div>",
                 "<style>@keyframes reveal{to{clip-path:none}}</style><div style=\"clip-path:inset(50%);animation:reveal 1s forwards\">KEPT</div>",
-                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}@-webkit-keyframes 'Reveal'{from{top:0}to{clip-path:none}}</style><div class=\"c\">KEPT</div>",
+                "<style>.c{clip-path:inset(100% 0 0 0);animation:reveal 1s forwards}@-webkit-keyframes 'reveal'{from{top:0}to{clip-path:none}}</style><div class=\"c\">KEPT</div>",
                 "<div style=\"filter:opacity(.9) blur(0)\">KEPT</div>",
                 "<div style=\"filter:grayscale(0)\">KEPT</div>",
                 "<div style=\"filter:blur(-1px) opacity(0)\">KEPT</div>",
@@ -398,20 +398,22 @@ class HiddenContentFilterTest {
                 "transition:opacity .3s", "transition:1s", "-webkit-animation:none", "animation:fade 1s 99999s forwards",
                 "animation:fade 1s;animation-delay:2h;animation-delay:7200s", "animation:fade 1s paused",
                 "animation:fade 1s;animation-play-state:paused",
-                "animation:fade 1s 0", "animation:fade 1s;animation-iteration-count:0", "animation:dark 1s forwards"})
+                "animation:fade 1s 0", "animation:fade 1s;animation-iteration-count:0", "animation:dark 1s forwards", "animation:Fade 1s forwards",
+                "animation:fade 1s 500ms 3", "animation:fade 1s reverse forwards", "animation:fade 1s forwards;animation-direction:reverse",
+                "animation:fade 1s alternate 2 forwards", "animation:fade 10s -5s paused", "animation:fade 12s -5s", "animation:var(--a)",
+                "animation:mid 1s forwards", "animation:fade -1s forwards"})
         @DisplayName("an animation that never shows the text, or a transition, leaves it hidden, inline and in a rule")
         void noAnimation(String declaration) {
             String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}"
-                    + "@keyframes dark{from{opacity:0}50%{opacity:0;color:red}to{opacity:.01}}</style>";
+                    + "@keyframes dark{from{opacity:0}50%{opacity:0;color:red}to{opacity:.01}}@keyframes mid{50%{opacity:1}to{opacity:0}}</style>";
             assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>INJECTED</p>").contains("INJECTED"));
             assertFalse(mail(frames + "<p style=\"clip-path:inset(50%);" + declaration + "\">INJECTED</p>").contains("INJECTED"));
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"animation:fade 1s", "animation:2s ease-in 'fade'", "animation:none, fade 300ms infinite", "animation:fade forwards",
-                "animation-name:fade;animation-duration:0s,1s;animation-name:other,fade", "-webkit-animation:fade 1s", "animation:var(--a)",
-                "animation:fade 1s 2s forwards", "animation:fade 10s -5s paused", "animation:fade 1s 500ms 3",
-                "animation:fade 1s;animation-delay:var(--d)"})
+        @ValueSource(strings = {"animation:fade 1s forwards", "animation:2s ease-in both 'fade'", "animation:none, fade 300ms infinite",
+                "animation:fade forwards", "animation-name:fade;animation-duration:0s,1s;animation-fill-mode:both;animation-name:other,fade",
+                "-webkit-animation:fade 1s forwards", "animation:fade 1s 2s forwards", "animation:fade 12s", "animation:fade 1s 500ms 3 BOTH"})
         @DisplayName("one that shows the text keeps it")
         void animation(String declaration) {
             String html = "<style>.f{opacity:0;" + declaration + "}@keyframes fade{to{opacity:1}}</style><p class=f>KEPT</p>";
@@ -419,14 +421,35 @@ class HiddenContentFilterTest {
         }
 
         @Test
-        @DisplayName("an animation defined in a block that depends on the screen may run, and replaces none")
+        @DisplayName("an animation defined in a block that depends on the screen does not count, and replaces none")
         void keyframesWithinMedia() {
             String narrow = "@media (max-width:600px){.x{color:red}@KEYFRAMES /* a */ fade{to{%s:1}}}";
             String rule = ".f{opacity:0;animation:fade 1s forwards}";
-            assertTrue(mail("<style>" + rule + narrow.formatted("opacity") + "</style><p class=f>KEPT</p>").contains("KEPT"));
+            assertFalse(mail("<style>" + rule + narrow.formatted("opacity") + "</style><p class=f>GONE</p>").contains("GONE"));
+            assertTrue(mail("<style>" + rule + narrow.formatted("opacity").replace("(max-width:600px)", "screen") + "</style><p class=f>KEPT</p>")
+                    .contains("KEPT"));
             assertTrue(mail("<style>" + rule + "@keyframes fade{to{opacity:1}}" + narrow.formatted("zoom") + "</style><p class=f>KEPT</p>")
                     .contains("KEPT"));
             assertFalse(mail("<style>" + rule + narrow.formatted("zoom") + "</style><p class=f>GONE</p>").contains("GONE"));
+            assertTrue(mail("<style>.f{opacity:0;animation:Fade 1s forwards}@keyframes Fade{0%{opacity:0}100%{opacity:1}}</style><p class=f>KEPT</p>")
+                    .contains("KEPT"), "a name counts as it is written");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"animation:out 1s infinite", "animation:out 12s", "animation:out 1s forwards"})
+        @DisplayName("an animation hides nothing by itself: blinking text is read")
+        void animatedAway(String declaration) {
+            String frames = "<style>@keyframes out{to{opacity:0}}</style>";
+            assertTrue(mail(frames + "<style>.f{opacity:1;" + declaration + "}</style><p class=f>KEPT</p>").contains("KEPT"));
+            assertTrue(mail(frames + "<p style='" + declaration + "'>KEPT</p>").contains("KEPT"));
+        }
+
+        @Test
+        @DisplayName("of a very long list of animations the first ones are read")
+        void manyAnimations() {
+            String css = "<style>.f{opacity:0;animation:%sfade 1s forwards}@keyframes fade{to{opacity:1}}</style><p class=f>TEXT</p>";
+            assertTrue(mail(css.formatted("a,".repeat(50))).contains("TEXT"));
+            assertFalse(mail(css.formatted("a,".repeat(120))).contains("TEXT"));
         }
 
         @Test
@@ -462,6 +485,10 @@ class HiddenContentFilterTest {
                 "<td style='background:linear-gradient(#102030,#405060)'><font color=white>KEPT</font></td>",
                 "<td class=hero><p style='color:#fff'>KEPT</p></td>", "<td class=dark><p style='color:#fff'>KEPT</p></td>",
                 "<td class=lab><p style='color:#fff'>KEPT</p></td>",
+                "<td style='background:url(a.png) 0 0/2px 2px;color:#fff'>KEPT</td>",
+                "<td style='background:url(hero.jpg) no-repeat center/cover;color:#fff'>KEPT</td>",
+                "<td style='background:url(#),url(hero.jpg) no-repeat -300px 0;color:#fff'>KEPT</td>",
+                "<td background=hero.jpg style='background-repeat:no-repeat;background-size:100% auto'><p style='color:#fff'>KEPT</p></td>",
                 "<td class=hero style='background:#fff'><p style='color:#fff'>GONE</p></td><td>KEPT</td>"})
         @DisplayName("white text over an image, a gradient or a colour from a rule")
         void overAnImage(String cell) {
@@ -478,18 +505,28 @@ class HiddenContentFilterTest {
                 "<td style='background:url(a.png);background-size:0 0;color:#fff'>INJECTED</td>",
                 "<td background=a.png><p style='background:#fff;color:#fff'>INJECTED</p></td>",
                 "<td background=a.png bgcolor=white><p style='color:#fff'>INJECTED</p></td>",
-                "<td class=light><p style='color:#fff'>INJECTED</p></td>"})
+                "<td class=light><p style='color:#fff'>INJECTED</p></td>", "<td background='#'><p style='color:#fff'>INJECTED</p></td>",
+                "<td background='about:blank'><p style='color:#fff'>INJECTED</p></td>",
+                "<td background='data:image/gif;base64,R0lGODlhAQABAAAAACw='><p style='color:#fff'>INJECTED</p></td>",
+                "<td style='background:url(\"#x\");color:#fff'>INJECTED</td>",
+                "<td style='background:url(a.png) no-repeat 0 0/1px 1px;color:#fff'>INJECTED</td>",
+                "<td style='background-image:url(a.png);background-size:2px;background-repeat:no-repeat;color:#fff'>INJECTED</td>",
+                "<td style='background:url(a.png) no-repeat -9999px 0;color:#fff'>INJECTED</td>",
+                "<td background=a.png style='background-size:1px;background-repeat:no-repeat'><p style='color:#fff'>INJECTED</p></td>",
+                "<td class=dot><p style='color:#fff'>INJECTED</p></td>"})
         @DisplayName("white text on white is not, whatever paints the white")
         void onWhite(String cell) {
-            String out = mail("<style>.light{background:#fefefe}</style><table><tr>" + cell + "<td>KEPT</td></tr></table>");
+            String out = mail("<style>.light{background:#fefefe}.dot{background:url(a.png) no-repeat 0 0/1px 1px}</style><table><tr>" + cell
+                    + "<td>KEPT</td></tr></table>");
             assertFalse(out.contains("INJECTED"), out);
             assertTrue(out.contains("KEPT"), out);
         }
 
         @ParameterizedTest
         @ValueSource(strings = {"(nosuch:thing)", "not (display:block)", "(-webkit-touch-callout:none)", "(display:block) and (nosuch:thing)",
-                "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "not (nosuch:thing)", "",
-                "(display:block) and"})
+                "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "",
+                "(display:block) and", "not (-webkit-touch-callout:none)", "(-webkit-overflow-scrolling:touch)", "(gap:)", "(gap:1px!)",
+                "(width:-webkit-fill-available)", "(mso-line-height-rule:exactly)", "(text-wrap:balance)", "not (gap:1px)"})
         @DisplayName("a block for programs that know something hides nothing unless the condition is known to hold")
         void conditionNotKnownToHold(String condition) {
             String out = mail("<style>@supports " + condition + "{p{display:none}}</style><p>KEPT</p>");
@@ -498,7 +535,8 @@ class HiddenContentFilterTest {
 
         @ParameterizedTest
         @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(Display : Block)", "not (display:bogus)", "((color:red))",
-                "(--x:y)",
+                "(--x:y)", "not (nosuch:thing)", "(gap:1px)", "(aspect-ratio:1 / 1)", "(object-fit:cover)", "(width:calc(100% - 10px))",
+                "(scroll-margin-top:1px)", "(background-image:url(a.png))",
                 "(display:block) and (color:red)", "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)",
                 "not ((display:bogus) and (nosuch:thing))"})
         @DisplayName("and hides like any other rule when it does")
@@ -510,7 +548,8 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {".x{display:none}.x{display:block!important}", ".x{display:none}.x{display:block}",
                 ".x{display:none}p.x{display:unset}",
-                "p{display:none}#i{display:block}", "@layer{#i{display:none}}p{display:block}"})
+                "p{display:none}#i{display:block}", "@layer{#i{display:none}}p{display:block}",
+                "@layer a{.x{display:none}}@layer a{#i{display:block}}"})
         @DisplayName("a stronger display wins over display:none")
         void displayWins(String css) {
             assertTrue(mail("<style>" + css + "</style><p class=x id=i>KEPT</p>").contains("KEPT"), css);
@@ -521,7 +560,12 @@ class HiddenContentFilterTest {
                 ".x{display:none}p{display:block}",
                 ".x{display:none;opacity:0}.x{display:block}", ".x{display:none}.x{display:bogus}", ".x{display:none}.x{display:revert-layer}",
                 ".x{display:none}@media (max-width:600px){.x{display:block!important}}", ".x{display:none}.x:hover{display:block}",
-                ".x{display:none}.x{display:block}.x{visibility:hidden}"})
+                ".x{display:none}.x{display:block}.x{visibility:hidden}",
+                "@layer a{.x{display:none}}@layer b{#i{display:block}}", "@layer b{#i{display:block}}@layer a{.x{display:none}}",
+                "@layer{.x{display:none}}@layer{#i{display:block}}",
+                "@layer a{.x{display:none!important}}@layer b{#i{display:block!important}}",
+                "@layer a{p{display:none}#i{display:block}}@layer b{.x{display:none}}",
+                "@layer a{.x{display:none}@layer b{#i{display:block}}}"})
         @DisplayName("a weaker one, or one that does not apply, does not")
         void displayLoses(String css) {
             assertFalse(mail("<style>" + css + "</style><p class=x id=i>INJECTED</p>").contains("INJECTED"), css);
@@ -595,7 +639,7 @@ class HiddenContentFilterTest {
                 ".h{color:transparent}.c{color:initial}",
                 ".h{-webkit-text-fill-color:transparent}.c{-webkit-text-fill-color:currentcolor}", ".h{font-size:0}#j{font-size:14px}.c{font-size:0}",
                 ".h{font-size:0;font-size:14px}", "@layer{p.c{font-size:0}}.c{font-size:14px}",
-                ".h{color:transparent;animation:f 1s}@keyframes f{to{color:red}}",
+                ".h{color:transparent;animation:f 1s both}@keyframes f{to{color:red}}",
                 ".h{color:transparent;background:linear-gradient(red,blue);background-clip:text}", ".h:hover{font-size:0}",
                 ".h + .c{color:transparent}"})
         @DisplayName("text that another rule shows is kept")
@@ -1081,6 +1125,8 @@ class HiddenContentFilterTest {
         void longComparisonsCostMore() {
             String rules = "<style>" + "[title*=zz]{color:red}*:not(#q){color:red}p:empty{color:red}".repeat(100) + "p{font-size:0}</style>";
             long plain = spent(rules + "<p title=a id=a>x</p>");
+            String background = "<style>p{background-image:" + "url(a),".repeat(200) + "none}span{display:none}</style>";
+            assertTrue(spent(background + "<p>x</p>".repeat(100)) > 2 * spent(background.replace("url(a),", "") + "<p>x</p>".repeat(100)));
             for (String element : List.of("<p title='" + "a".repeat(100_000) + "'>x</p>", "<p id='" + "a".repeat(100_000) + "'>x</p>")) {
                 assertTrue(spent(rules + element) > 100 * plain, element.substring(0, 10));
             }

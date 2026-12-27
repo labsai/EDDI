@@ -19,8 +19,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -78,7 +76,7 @@ final class HiddenStylesheetRules {
 
     /** What the rules can say about an element that they do not hide. */
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
-            "background-color", "background-clip", "background-size", "display", "position");
+            "background-color", "background-clip", "background-size", "background-repeat", "background-position", "display", "position");
 
     private HiddenStylesheetRules() {
     }
@@ -88,13 +86,11 @@ final class HiddenStylesheetRules {
     }
 
     /**
-     * The {@code @keyframes} of a document that change something the checks read;
-     * {@code complete} is false when there can be others.
+     * What the last frame of each {@code @keyframes} of a document sets;
+     * {@code complete} is false when there can be others. {@code variables} says
+     * that an animation given by a variable is taken to show the text.
      */
-    record Keyframes(Set<String> names, boolean complete) {
-        boolean reveal(String name) {
-            return !complete || names.contains(name);
-        }
+    record Keyframes(Map<String, Map<String, String>> lastFrames, boolean complete, boolean variables) {
     }
 
     /**
@@ -107,10 +103,11 @@ final class HiddenStylesheetRules {
     }
 
     /**
-     * One selector of a rule that sets {@link #TEXT_PROPERTIES}; {@code order} is
-     * its place among all rules.
+     * One selector of a rule that sets {@link #TEXT_PROPERTIES}; {@code layer} is
+     * the {@code @layer} it is in, 0 for none, and {@code order} its place among
+     * all rules.
      */
-    private record TextRule(CssSelector selector, Map<String, Declared> declarations, boolean layered, int order) implements Rule {
+    private record TextRule(CssSelector selector, Map<String, Declared> declarations, int layer, int order) implements Rule {
 
         /** Whether its {@code property} wins over that of {@code other}. */
         boolean beats(TextRule other, String property) {
@@ -118,13 +115,25 @@ final class HiddenStylesheetRules {
             if (important != other.declarations.get(property).important()) {
                 return important;
             }
-            if (layered != other.layered) {
-                // Outside a layer wins, unless the declarations are important.
-                return layered == important;
+            if (layer != other.layer) {
+                if (layer == 0 || other.layer == 0) {
+                    // Outside a layer wins, unless the declarations are important.
+                    return (layer != 0) == important;
+                }
+                // Which layer is the stronger one is not worked out: what hides stands.
+                boolean hides = hides(property);
+                if (hides != other.hides(property)) {
+                    return hides;
+                }
             }
             return selector.specificity() != other.selector.specificity()
                     ? selector.specificity() > other.selector.specificity()
                     : order >= other.order;
+        }
+
+        private boolean hides(String property) {
+            String value = declarations.get(property).value();
+            return property.equals("display") ? value.equals("none") : HiddenContentFilter.hidesText(property, value);
         }
     }
 
@@ -172,11 +181,11 @@ final class HiddenStylesheetRules {
     }
 
     /** A {@link TextRule} whose selectors are read only when they are needed. */
-    private record Unread(String selectors, Map<String, Declared> declarations, boolean layered, int order) {
+    private record Unread(String selectors, Map<String, Declared> declarations, int layer, int order) {
     }
 
     /** A rule that waits for all {@code @keyframes} to be read. */
-    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, int order) {
+    private record Animated(String selectors, Map<String, String> declarations, Set<String> important, int layer, int order) {
     }
 
     /** What the style blocks of one document say. */
@@ -188,12 +197,14 @@ final class HiddenStylesheetRules {
         private boolean dependsOnDisplay;
         /** Whether a rule or an inline style makes text tiny or transparent. */
         private boolean hidesText;
-        private final Set<String> keyframes = new HashSet<>();
+        private final Map<String, Map<String, String>> keyframes = new HashMap<>();
         private boolean imports;
         private final List<Animated> animated = new ArrayList<>();
-        /** The at-blocks that are open, and how many of them are of these kinds. */
-        private final Deque<String> blocks = new ArrayDeque<>();
-        private int layers;
+        /** Per at-block that is open, the layer around it. */
+        private final Deque<Integer> blocks = new ArrayDeque<>();
+        /** Each layer by the one around it and its name. */
+        private final Map<String, Integer> layers = new HashMap<>();
+        private int layer;
         private int order;
         /** Whether class names and ids are compared without case. */
         private final boolean quirks;
@@ -202,53 +213,68 @@ final class HiddenStylesheetRules {
             this.quirks = quirks;
         }
 
-        /** {@code remote} says that other style sheets can hold more of them. */
-        Keyframes keyframes(boolean remote) {
-            return new Keyframes(keyframes, !remote);
+        /** What the checks may believe of animations in this mode. */
+        Keyframes keyframes(boolean complete, boolean variables) {
+            return new Keyframes(keyframes, complete, variables);
+        }
+
+        private Keyframes own() {
+            return keyframes(true, false);
         }
 
         boolean imports() {
             return imports;
         }
 
-        private void enter(String keyword) {
-            blocks.push(keyword);
-            count(keyword, 1);
+        private void enter(String keyword, String prelude) {
+            blocks.push(layer);
+            if (keyword.equals("layer")) {
+                String name = prelude.strip();
+                // One without a name is a layer of its own.
+                for (String part : name.isEmpty() ? new String[]{"#" + layers.size()} : name.split("\\.")) {
+                    layer = layers.computeIfAbsent(layer + " " + part, k -> layers.size() + 1);
+                }
+            }
         }
 
         /** At a closing brace, which can also be a stray one. */
         private void leave() {
             if (!blocks.isEmpty()) {
-                count(blocks.pop(), -1);
+                layer = blocks.pop();
             }
         }
 
-        private void count(String keyword, int by) {
-            layers += keyword.equals("layer") ? by : 0;
+        private void addKeyframes(String name, Map<String, String> lastFrame) {
+            Map<String, String> known = keyframes.get(name);
+            if (layer != 0 && known != null) {
+                // Which of the two counts is not worked out.
+                known.entrySet().retainAll(lastFrame.entrySet());
+            } else {
+                keyframes.put(name, lastFrame);
+            }
         }
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
-            boolean layered = layers > 0;
             order++;
             if (declarations.containsKey("animation") || declarations.containsKey("animation-name")) {
-                animated.add(new Animated(selectors, declarations, important, layered, order));
+                animated.add(new Animated(selectors, declarations, important, layer, order));
             } else {
-                add(selectors, declarations, important, layered, order);
+                add(selectors, declarations, important, layer, order);
             }
         }
 
-        private void add(String selectors, Map<String, String> declarations, Set<String> important, boolean layered, int place) {
-            Map<String, Declared> text = textDeclarations(declarations, important, keyframes(false));
-            Set<String> hidden = hiddenKinds(declarations, keyframes(false));
+        private void add(String selectors, Map<String, String> declarations, Set<String> important, int in, int place) {
+            Map<String, Declared> text = textDeclarations(declarations, important, own());
+            Set<String> hidden = hiddenKinds(declarations, own());
             if (!text.isEmpty()) {
-                textRules.add(new Unread(selectors, text, layered, place));
+                textRules.add(new Unread(selectors, text, in, place));
                 hidesText = hidesText || text.containsKey("background-color") || text.containsKey("background-image")
                         || text.entrySet().stream().anyMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue().value()));
             }
             if (hidden.isEmpty()) {
                 return;
             }
-            boolean byDisplay = hidesByDisplayOnly(declarations, keyframes(false));
+            boolean byDisplay = hidesByDisplayOnly(declarations, own());
             dependsOnDisplay |= byDisplay || hidden.size() < HiddenContentFilter.DISPLAY_KINDS.size();
             for (CssSelector selector : CssSelector.readList(selectors, quirks)) {
                 if (!selector.isUsable()) {
@@ -259,13 +285,13 @@ final class HiddenStylesheetRules {
         }
 
         private void finish() {
-            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layered(), rule.order()));
+            animated.forEach(rule -> add(rule.selectors(), rule.declarations(), rule.important(), rule.layer(), rule.order()));
             if (!hidesText && !dependsOnDisplay) {
                 return;
             }
             for (Unread rule : textRules) {
                 CssSelector.readList(rule.selectors(), quirks).stream().filter(CssSelector::isUsable)
-                        .forEach(selector -> text.add(new TextRule(selector, rule.declarations(), rule.layered(), rule.order())));
+                        .forEach(selector -> text.add(new TextRule(selector, rule.declarations(), rule.layer(), rule.order())));
             }
         }
 
@@ -276,13 +302,17 @@ final class HiddenStylesheetRules {
             }
             // Read once per element, and only when a matching rule asks for it.
             String kind = null;
+            Boolean displayed = null;
             for (List<HidingRule> rules : candidates) {
                 for (HidingRule rule : rules) {
                     if (kind != null && !rule.displayKinds().contains(kind) || !rule.selector().matches(element, matching)) {
                         continue;
                     }
-                    if (rule.byDisplay() && HiddenContentFilter.isDisplayed(element, cascaded(element, matching))) {
-                        continue;
+                    if (rule.byDisplay()) {
+                        displayed = displayed == null ? HiddenContentFilter.isDisplayed(element, cascaded(element, matching)) : displayed;
+                        if (displayed) {
+                            continue;
+                        }
                     }
                     if (rule.displayKinds().containsAll(HiddenContentFilter.DISPLAY_KINDS)) {
                         return true;
@@ -298,18 +328,26 @@ final class HiddenStylesheetRules {
 
         /** The {@link #TEXT_PROPERTIES} the rules give {@code element}. */
         private Map<String, Declared> cascaded(Element element, CssSelector.Matching matching) {
-            Map<String, TextRule> winners = new HashMap<>();
+            // Per layer first: across layers what hides counts more than the selector.
+            Map<String, Map<Integer, TextRule>> perLayer = new HashMap<>();
             for (List<TextRule> rules : text.candidates(element, matching)) {
                 for (TextRule rule : rules) {
                     if (rule.selector().matches(element, matching)) {
                         matching.tick(rule.declarations().size());
                         rule.declarations().keySet()
-                                .forEach(property -> winners.merge(property, rule, (a, b) -> b.beats(a, property) ? b : a));
+                                .forEach(property -> perLayer.computeIfAbsent(property, p -> new HashMap<>())
+                                        .merge(rule.layer(), rule, (a, b) -> b.beats(a, property) ? b : a));
                     }
                 }
             }
             Map<String, Declared> values = new HashMap<>();
-            winners.forEach((property, rule) -> values.put(property, rule.declarations().get(property)));
+            perLayer.forEach((property, winners) -> {
+                TextRule rule = winners.values().stream().reduce((a, b) -> b.beats(a, property) ? b : a).orElseThrow();
+                Declared declared = rule.declarations().get(property);
+                // Every element it is given reads it again.
+                matching.tick(declared.value().length() / 16);
+                values.put(property, declared);
+            });
             return values;
         }
     }
@@ -447,16 +485,14 @@ final class HiddenStylesheetRules {
             if (c == '{') {
                 String prelude = stripComments(css.substring(keywordEnd[0], i));
                 if (appliesOnScreen(keyword, prelude)) {
-                    sheet.enter(keyword);
+                    sheet.enter(keyword, prelude);
                     return i + 1;
                 }
                 int close = skipBlock(css, i);
                 if (keyword.equals("keyframes") || keyword.equals("-webkit-keyframes")) {
-                    String name = keyframesName(prelude.strip());
-                    sheet.keyframes.remove(name);
-                    readKeyframes(name, inside(css, i, close), sheet);
-                } else {
-                    readKeyframesWithin(css, i, close, sheet);
+                    // Those inside a block that does not apply are not read.
+                    String name = HiddenContentFilter.unescaped(prelude.strip());
+                    sheet.addKeyframes(name.replace("\"", "").replace("'", ""), lastFrame(inside(css, i, close)));
                 }
                 return close;
             }
@@ -470,48 +506,25 @@ final class HiddenStylesheetRules {
         return length;
     }
 
-    private static String keyframesName(String prelude) {
-        boolean quoted = !prelude.isEmpty() && (prelude.charAt(0) == '"' || prelude.charAt(0) == '\'');
-        return quoted ? unescapedString(prelude.substring(1, Math.max(1, prelude.length() - 1))) : readName(prelude, 0, new int[1]);
-    }
-
-    /**
-     * The {@code @keyframes} in a block that is skipped otherwise. It may apply, so
-     * they are taken to exist, but do not replace others of the same name.
-     */
-    private static void readKeyframesWithin(String css, int from, int to, Sheet sheet) {
-        Matcher keyframes = KEYFRAMES.matcher(css).region(from, to);
-        while (keyframes.find()) {
-            int open = css.indexOf('{', keyframes.end());
-            if (open < 0 || open >= to) {
-                return;
-            }
-            int close = Math.min(skipBlock(css, open), to);
-            readKeyframes(keyframesName(stripComments(css.substring(keyframes.end(), open)).strip()), inside(css, open, close), sheet);
-            keyframes.region(close, to);
-        }
-    }
-
-    private static final Keyframes NO_KEYFRAMES = new Keyframes(Set.of(), true);
-
-    private static final Pattern KEYFRAMES = Pattern.compile("@(?:-webkit-)?keyframes(?![\\w-])", Pattern.CASE_INSENSITIVE);
-
-    /**
-     * Of several with one name, the last one counts. A frame that hides the text
-     * itself shows none.
-     */
-    private static void readKeyframes(String name, String frames, Sheet sheet) {
-        for (int open = frames.indexOf('{'); open >= 0; open = frames.indexOf('{', open)) {
+    /** What an animation has set at its end; in a frame no priority counts. */
+    private static Map<String, String> lastFrame(String frames) {
+        Map<String, String> last = new HashMap<>();
+        int from = 0;
+        for (int open = frames.indexOf('{'); open >= 0; open = frames.indexOf('{', from)) {
             int close = skipBlock(frames, open);
-            Map<String, String> declared = HiddenContentFilter.declarations(inside(frames, open, close));
-            if (declared.keySet().stream().anyMatch(HiddenContentFilter.REVEALING::contains)
-                    && hiddenKinds(declared, NO_KEYFRAMES).isEmpty()
-                    && declared.entrySet().stream().noneMatch(e -> HiddenContentFilter.hidesText(e.getKey(), e.getValue()))) {
-                sheet.keyframes.add(name);
-                return;
+            for (String at : stripComments(frames.substring(from, open)).split(",")) {
+                String place = HiddenContentFilter.normalised(at);
+                if (place.equals("to") || place.equals("100%")) {
+                    Set<String> important = new HashSet<>();
+                    Map<String, String> declared = HiddenContentFilter.declarations(inside(frames, open, close), important);
+                    declared.keySet().removeAll(important);
+                    last.putAll(declared);
+                    break;
+                }
             }
-            open = close;
+            from = close;
         }
+        return last;
     }
 
     /**
@@ -578,10 +591,8 @@ final class HiddenStylesheetRules {
         if (inner.startsWith("(") || inner.startsWith("not ") || colon < 0) {
             return supports(inner, nesting + 1);
         }
-        String property = HiddenContentFilter.normalised(inner.substring(0, colon));
-        return property.startsWith("--")
-                ? Boolean.TRUE
-                : HiddenContentFilter.validValue(property, HiddenContentFilter.normalised(inner.substring(colon + 1)));
+        return CssProperties.supported(HiddenContentFilter.normalised(inner.substring(0, colon)),
+                HiddenContentFilter.normalised(inner.substring(colon + 1)));
     }
 
     /**
@@ -761,18 +772,11 @@ final class HiddenStylesheetRules {
         return close;
     }
 
-    /**
-     * Which kinds of element a rule hides. The ways other than {@code display},
-     * {@code visibility} and {@code mso-hide} are often only where an animation
-     * starts, so they do not count beside one.
-     */
+    /** Which kinds of element a rule hides. */
     private static Set<String> hiddenKinds(Map<String, String> declarations, Keyframes keyframes) {
         if ("none".equals(declarations.get("display")) || "hidden".equals(declarations.get("visibility"))
                 || "all".equals(declarations.get("mso-hide"))) {
             return HiddenContentFilter.DISPLAY_KINDS;
-        }
-        if (HiddenContentFilter.animates(declarations, keyframes)) {
-            return Set.of();
         }
         if (declarations.containsKey("display")) {
             return HiddenContentFilter.hidesElement(declarations, keyframes) ? HiddenContentFilter.DISPLAY_KINDS : Set.of();
@@ -792,7 +796,7 @@ final class HiddenStylesheetRules {
 
     /**
      * The {@link #TEXT_PROPERTIES} of a rule. A tiny or transparent value does not
-     * count beside an animation.
+     * count when an animation ends with another one.
      */
     private static Map<String, Declared> textDeclarations(Map<String, String> declarations, Set<String> important, Keyframes keyframes) {
         Map<String, String> read = new HashMap<>(declarations);
@@ -800,14 +804,18 @@ final class HiddenStylesheetRules {
         if (background != null) {
             read.putIfAbsent("background-image", background);
             read.putIfAbsent("background-clip", HiddenContentFilter.clipOf(background));
+            read.putIfAbsent("background-size", HiddenContentFilter.backgroundPart(background, "background-size"));
+            read.putIfAbsent("background-repeat", HiddenContentFilter.backgroundPart(background, "background-repeat"));
+            read.putIfAbsent("background-position", HiddenContentFilter.backgroundPart(background, "background-position"));
             if (HiddenContentFilter.namesColour(background)) {
                 read.putIfAbsent("background-color", background);
             }
         }
-        boolean animates = HiddenContentFilter.animates(declarations, keyframes);
+        Map<String, String> end = HiddenContentFilter.animatedTo(declarations, keyframes);
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
-            boolean dropped = animates && HiddenContentFilter.hidesText(property, value);
+            boolean dropped = HiddenContentFilter.hidesText(property, value)
+                    && (end == null || end.containsKey(property) && !HiddenContentFilter.hidesText(property, end.get(property)));
             if (TEXT_PROPERTIES.contains(property) && !dropped) {
                 boolean first = important.contains(property) || !declarations.containsKey(property) && important.contains("background");
                 text.put(property, new Declared(value, first));

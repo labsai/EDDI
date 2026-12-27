@@ -132,7 +132,8 @@ public final class HiddenContentFilter {
 
     /** The properties read here that browsers also take with {@code -webkit-}. */
     private static final Set<String> PREFIXED = Set.of("clip-path", "filter", "background-clip", "background-size", "transform", "animation",
-            "animation-name", "animation-duration", "animation-fill-mode", "animation-delay", "animation-iteration-count", "animation-play-state");
+            "animation-name", "animation-duration", "animation-fill-mode", "animation-delay", "animation-iteration-count", "animation-play-state",
+            "animation-direction");
 
     /** The colours CSS names, each followed by its hex value. */
     private static final Map<String, Rgb> NAMED_COLOURS = namedColours(
@@ -270,7 +271,7 @@ public final class HiddenContentFilter {
             if (mode == Mode.MAIL) {
                 removed += HiddenStylesheetRules.removeMatching(doc, sheet, rules, work);
             }
-            removed += removeHiddenElements(doc, sheet.keyframes(remote), rules);
+            removed += removeHiddenElements(doc, sheet.keyframes(!remote, mode == Mode.VISIBLE), rules);
         }
         removed += removeInvisibleText(doc, mode, rules);
         return removed;
@@ -424,6 +425,25 @@ public final class HiddenContentFilter {
         if (Collections.disjoint(style.keySet(), HIDING)) {
             return false;
         }
+        if (!hidesBox(style)) {
+            return false;
+        }
+        Map<String, String> end = animatedTo(style, keyframes);
+        return end != null && (end.isEmpty() || hidesBox(overlaid(style, end)));
+    }
+
+    /** The declarations with what an animation leaves them at. */
+    private static Map<String, String> overlaid(Map<String, String> style, Map<String, String> end) {
+        Map<String, String> overlaid = new HashMap<>(style);
+        end.forEach((property, value) -> {
+            if (!property.equals("display")) {
+                overlaid.put(property, value);
+            }
+        });
+        return overlaid;
+    }
+
+    private static boolean hidesBox(Map<String, String> style) {
         Double opacity = number(style.get("opacity"));
         if (opacity != null && opacity <= 0.05) {
             return true;
@@ -447,8 +467,8 @@ public final class HiddenContentFilter {
         if (startsOffScreen(style) || endsAboveThePage(style)) {
             return true;
         }
-        if ((clippedToNothing(style.get("clip-path")) || filteredToNothing(style.get("filter"))
-                || "hidden".equals(style.get("content-visibility")) && hasBox(style)) && !animates(style, keyframes)) {
+        if (clippedToNothing(style.get("clip-path")) || filteredToNothing(style.get("filter"))
+                || "hidden".equals(style.get("content-visibility")) && hasBox(style)) {
             return true;
         }
         String position = style.get("position");
@@ -465,12 +485,6 @@ public final class HiddenContentFilter {
 
     private static final Set<String> NO_WRAP = Set.of("nowrap", "pre");
 
-    /** Changing one of these can show what a declaration hides. */
-    static final Set<String> REVEALING = Set.of("all", "opacity", "clip", "clip-path", "filter", "transform", "translate", "scale", "rotate",
-            "left", "top", "right", "bottom", "inset", "margin", "margin-left", "margin-top", "padding", "padding-left", "padding-top",
-            "text-indent", "width", "max-width", "height", "max-height", "overflow", "position", "display", "visibility", "content-visibility",
-            "font-size", "color", "-webkit-text-fill-color", "background", "background-color", "background-image", "offset-path");
-
     /** Words of an animation that are not a name. */
     private static final Set<String> ANIMATION_WORDS = Set.of("none", "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start",
             "step-end", "infinite", "normal", "reverse", "alternate", "alternate-reverse", "forwards", "backwards", "both", "running", "paused",
@@ -481,20 +495,30 @@ public final class HiddenContentFilter {
 
     private static final Pattern TIME = Pattern.compile("^(" + NUMBER + ")m?s$");
 
+    /** An animation that lasts at least this long shows its text to a reader. */
+    private static final double LONG_SECONDS = 10;
+
+    /** More animations of one element are not read. */
+    private static final int MAX_ANIMATIONS = 100;
+
     /** One layer of an {@code animation}: its words, and the names and times. */
     private record Layer(List<String> items, List<String> names, List<String> times) {
-        boolean lasts() {
-            return !times.isEmpty() && seconds(0) > 0;
-        }
 
         /** Whether it keeps its last frame. */
         boolean fills() {
             return items.contains("forwards") || items.contains("both");
         }
 
-        boolean repeatsNever() {
-            return items.stream().filter(item -> !item.equals("none")).map(HiddenContentFilter::number)
-                    .anyMatch(count -> count != null && count == 0);
+        boolean reversed() {
+            return items.contains("reverse") || items.contains("alternate") || items.contains("alternate-reverse");
+        }
+
+        /** How often it runs. */
+        double count() {
+            return items.contains("infinite")
+                    ? Double.POSITIVE_INFINITY
+                    : items.stream().filter(item -> !item.equals("none")).map(HiddenContentFilter::number).filter(Objects::nonNull).findFirst()
+                            .orElse(1.0);
         }
 
         double seconds(int time) {
@@ -504,50 +528,72 @@ public final class HiddenContentFilter {
     }
 
     private static List<Layer> layers(String value) {
-        return HiddenStylesheetRules.splitTopLevel(value).stream().map(layer -> {
-            List<String> items = items(cssTrim(layer));
+        return HiddenStylesheetRules.splitTopLevel(value).stream().limit(MAX_ANIMATIONS).map(layer -> {
+            // A name keeps its case, the words of CSS have none.
+            List<String> written = items(cssTrim(layer));
+            List<String> items = written.stream().map(HiddenContentFilter::normalised).toList();
             List<String> times = items.stream().filter(item -> TIME.matcher(item).matches()).toList();
-            List<String> names = items.stream()
-                    .filter(item -> !item.isEmpty() && !times.contains(item) && !ANIMATION_WORDS.contains(item) && item.indexOf('(') < 0
-                            && number(item) == null)
+            List<String> names = written.stream().filter(item -> isAnimationName(normalised(item)))
                     .map(name -> name.replace("\"", "").replace("'", "")).toList();
             return new Layer(items, names, times);
         }).toList();
     }
 
+    private static boolean isAnimationName(String item) {
+        return !item.isEmpty() && !TIME.matcher(item).matches() && !ANIMATION_WORDS.contains(item) && item.indexOf('(') < 0 && number(item) == null;
+    }
+
     /**
-     * Whether an animation runs that can change what the checks read: one with a
-     * name that has {@code @keyframes}, with a duration or a last frame that stays,
-     * and not one that is paused, never repeated or far off.
+     * What the animations of an element leave it at, as far as a reader sees that:
+     * the last frame of those that run forwards and keep it, or last long. Empty
+     * when there is none, null when there can be one that is not known here.
      */
-    static boolean animates(Map<String, String> style, Keyframes keyframes) {
+    static Map<String, String> animatedTo(Map<String, String> style, Keyframes keyframes) {
         if (!style.containsKey("animation") && !style.containsKey("animation-duration") && !style.containsKey("animation-fill-mode")) {
             // Nothing lasts, whatever is named.
-            return false;
+            return Map.of();
         }
         String all = style.getOrDefault("animation", "none");
-        if (ANIMATION_LONGHANDS.stream().anyMatch(longhand -> holdsVariable(style.getOrDefault(longhand, all)))) {
-            return true;
+        if (ANIMATION_LONGHANDS.stream().anyMatch(longhand -> holdsVariable(normalised(style.getOrDefault(longhand, all))))) {
+            return keyframes.variables() ? null : Map.of();
         }
         List<List<Layer>> layers = ANIMATION_LONGHANDS.stream().map(longhand -> layers(style.getOrDefault(longhand, all))).toList();
+        Map<String, String> end = new HashMap<>();
         for (int i = 0; i < layers.get(0).size(); i++) {
             int place = i;
             // A shorter list of a longhand starts over.
             List<Layer> of = layers.stream().map(list -> list.get(place % list.size())).toList();
-            List<String> names = of.get(0).names();
-            boolean lasts = of.get(1).lasts() && !of.get(4).repeatsNever();
+            if (of.get(0).names().isEmpty()) {
+                continue;
+            }
+            String name = of.get(0).names().get(0);
+            double duration = of.get(1).seconds(0);
+            boolean fills = of.get(2).fills();
             double delay = of.get(3).seconds(style.containsKey("animation-delay") ? 0 : 1);
-            boolean paused = of.get(5).items().contains("paused") && delay >= 0;
-            if ((lasts || of.get(2).fills()) && delay <= MAX_DELAY_SECONDS && !paused && !names.isEmpty() && keyframes.reveal(names.get(0))) {
-                return true;
+            if (!keyframes.complete() && (duration > 0 || fills) && !keyframes.lastFrames().containsKey(name)) {
+                return null;
+            }
+            if (delay <= MAX_DELAY_SECONDS && !of.get(5).items().contains("paused")
+                    && endsSeen(duration, of.get(4).count(), fills, delay, of.get(6).reversed())) {
+                end.putAll(keyframes.lastFrames().getOrDefault(name, Map.of()));
             }
         }
-        return false;
+        return end;
     }
 
-    /** In the order {@link #animates} reads them. */
+    /** Whether a reader sees the last frame of an animation. */
+    private static boolean endsSeen(double duration, double count, boolean fills, double delay, boolean reversed) {
+        if (count == Double.POSITIVE_INFINITY) {
+            return duration > 0;
+        }
+        // Without a duration one that keeps its last frame is there at once.
+        return !reversed && count > 0
+                && (fills && duration >= 0 && count == Math.rint(count) || duration * count + Math.min(delay, 0) >= LONG_SECONDS);
+    }
+
+    /** In the order {@link #animatedTo} reads them. */
     private static final List<String> ANIMATION_LONGHANDS = List.of("animation-name", "animation-duration", "animation-fill-mode",
-            "animation-delay", "animation-iteration-count", "animation-play-state");
+            "animation-delay", "animation-iteration-count", "animation-play-state", "animation-direction");
 
     /** The two opposite sides that place a box along one axis. */
     private enum Axis {
@@ -1155,7 +1201,14 @@ public final class HiddenContentFilter {
             fontSize = attributeFontSize(cssTrim(element.attr("size")), fontSize);
         }
         if (WITH_BACKGROUND.contains(element.normalName()) && !element.attr("background").isBlank()) {
-            background = null;
+            Map<String, String> placed = declarations(element.attr("style"));
+            rules.forEach((property, declared) -> placed.putIfAbsent(property, declared.value()));
+            if (!placed.containsKey("background")) {
+                placed.putIfAbsent("background-image", "url(" + normalised(element.attr("background")).replaceAll("[()\"' ]", "_") + ")");
+            }
+            if (paintsBackground(placed, background)) {
+                background = null;
+            }
         }
         if (element.hasAttr("bgcolor")) {
             Rgb parsed = colour(element.attr("bgcolor"));
@@ -1319,18 +1372,88 @@ public final class HiddenContentFilter {
 
     /**
      * Whether an image or a gradient lies behind the text. A gradient in the colour
-     * that is there already changes nothing.
+     * that is there already changes nothing, nor does an image that is not seen.
      */
     private static boolean paintsBackground(Map<String, String> style, Rgb behind) {
         String background = style.getOrDefault("background", "none");
-        return !"text".equals(style.getOrDefault("background-clip", clipOf(background)))
-                && items(style.getOrDefault("background-size", "auto")).stream().noneMatch(HiddenContentFilter::isZero)
-                && images(style.getOrDefault("background-image", background)).stream()
-                        .anyMatch(
-                                image -> image.contains("-gradient(") ? hasVisibleStop(image, behind, true) : !EMPTY_IMAGE.matcher(image).matches());
+        if ("text".equals(style.getOrDefault("background-clip", clipOf(background)))) {
+            return false;
+        }
+        String images = style.getOrDefault("background-image", background);
+        List<String> layers = HiddenStylesheetRules.splitTopLevel(images);
+        List<List<String>> parts = Stream.of("background-size", "background-repeat", "background-position")
+                .map(property -> HiddenStylesheetRules.splitTopLevel(style.getOrDefault(property, backgroundPart(images, property)))).toList();
+        for (int i = 0; i < layers.size(); i++) {
+            int place = i;
+            List<List<String>> of = parts.stream().map(list -> items(cssTrim(list.get(place % list.size())))).toList();
+            if (items(cssTrim(layers.get(i))).stream().filter(HiddenContentFilter::isImage).anyMatch(image -> isSeen(image, behind))
+                    && coversText(of.get(0), of.get(1), of.get(2))) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private static final Pattern EMPTY_IMAGE = Pattern.compile("[a-z-]+\\([\\s\"']*\\)");
+    private static boolean isSeen(String image, Rgb behind) {
+        if (image.contains("-gradient(")) {
+            return hasVisibleStop(image, behind, true);
+        }
+        String address = image.substring(image.indexOf('(') + 1, image.length() - 1).replaceAll("^[ \"']+|[ \"']+$", "");
+        return !address.isEmpty() && !address.startsWith("#") && !address.startsWith("about:")
+                && !(address.startsWith("data:") && address.length() < MIN_DATA_LENGTH);
+    }
+
+    /** An image written in fewer characters is hardly more than one pixel. */
+    private static final int MIN_DATA_LENGTH = 150;
+
+    /** A background no wider or no higher than this is a dot or a line. */
+    private static final double DOT_PX = 10;
+
+    /** A background moved this far leaves the box. */
+    private static final double FAR_BACKGROUND_PX = 2000;
+
+    /**
+     * Whether one layer of a background is large enough, and near enough, to lie
+     * behind text.
+     */
+    private static boolean coversText(List<String> size, List<String> repeat, List<String> position) {
+        boolean repeatsX = !repeat.get(0).equals("no-repeat") && !repeat.get(0).equals("repeat-y");
+        boolean repeatsY = !repeat.get(repeat.size() - 1).equals("no-repeat") && !repeat.get(0).equals("repeat-x");
+        String height = size.size() > 1 ? size.get(1) : "auto";
+        if (isZero(size.get(0)) || isZero(height) || !repeatsX && isDot(size.get(0)) || !repeatsY && isDot(height)) {
+            return false;
+        }
+        // Which side a length counts from does not matter this far away.
+        return repeatsX || repeatsY || position.stream().map(HiddenContentFilter::pixels)
+                .noneMatch(offset -> offset != null && Math.abs(offset) >= FAR_BACKGROUND_PX);
+    }
+
+    private static boolean isDot(String size) {
+        Length length = length(size);
+        Double pixels = pixels(size);
+        return length != null && length.unit().equals("%") ? length.amount() <= 1 : pixels != null && pixels <= DOT_PX;
+    }
+
+    /** What the shorthand sets one of its other properties to, per layer. */
+    static String backgroundPart(String background, String property) {
+        return HiddenStylesheetRules.splitTopLevel(background).stream().map(layer -> {
+            // "0 0/1px 1px": the position, a slash, the size.
+            String words = items(cssTrim(layer)).stream().filter(item -> functionName(item) == null).collect(Collectors.joining(" "));
+            int slash = words.indexOf('/');
+            boolean size = property.equals("background-size");
+            String part = size
+                    ? slash < 0 ? "" : words.substring(slash + 1)
+                    : property.equals("background-repeat") || slash < 0 ? words : words.substring(0, slash);
+            String found = items(cssTrim(part)).stream()
+                    .filter(item -> property.equals("background-repeat")
+                            ? REPEAT_KEYWORDS.contains(item)
+                            : length(item) != null || size && SIZE_WORDS.contains(item))
+                    .limit(size ? 2 : 4).collect(Collectors.joining(" "));
+            return !found.isEmpty() ? found : size ? "auto" : property.equals("background-repeat") ? "repeat" : "0";
+        }).collect(Collectors.joining(","));
+    }
+
+    private static final Set<String> SIZE_WORDS = Set.of("auto", "cover", "contain");
 
     /** Whether a background or its colour is one that is seen. */
     static boolean namesColour(String background) {
@@ -1560,6 +1683,9 @@ public final class HiddenContentFilter {
             String raw = normalised(unescaped(declaration.substring(colon + 1)));
             String value = withoutImportant(raw);
             boolean isImportant = value.length() != raw.length();
+            if (property.equals("animation") || property.equals("animation-name")) {
+                value = normalised(unescaped(declaration.substring(colon + 1)), true).substring(0, value.length());
+            }
             if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
                 continue;
             }
@@ -1631,7 +1757,8 @@ public final class HiddenContentFilter {
     }
 
     /** What a shorthand resets when it does not name it. */
-    private static final Map<String, List<String>> LONGHANDS = Map.of("background", List.of("background-image", "background-clip", "background-size"),
+    private static final Map<String, List<String>> LONGHANDS = Map.of("background",
+            List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position"),
             "animation", ANIMATION_LONGHANDS);
 
     /** The properties whose lengths need a unit. */
@@ -2739,6 +2866,10 @@ public final class HiddenContentFilter {
      * ASCII one.
      */
     static String normalised(String text) {
+        return normalised(text, false);
+    }
+
+    private static String normalised(String text, boolean asWritten) {
         StringBuilder out = new StringBuilder(text.length());
         boolean pendingSpace = false;
         for (int i = 0; i < text.length(); i++) {
@@ -2751,7 +2882,7 @@ public final class HiddenContentFilter {
                 out.append(' ');
                 pendingSpace = false;
             }
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+            out.append(!asWritten && c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
         }
         return out.toString();
     }
