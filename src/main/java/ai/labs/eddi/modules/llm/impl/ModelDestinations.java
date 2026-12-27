@@ -125,6 +125,7 @@ public class ModelDestinations {
         }
         addGuardrails(task.getInputGuardrails(), found);
         addGuardrails(task.getOutputGuardrails(), found);
+        addGuardrails(task.getToolCallGuardrails(), found);
 
         DocumentsConfig.Bridge bridge = task.getDocuments() == null ? null : task.getDocuments().getBridge();
         if (bridge != null && bridge.getImages() != null) {
@@ -135,7 +136,7 @@ public class ModelDestinations {
         }
     }
 
-    private void addGuardrails(List<LlmConfiguration.GuardrailConfig> guardrails, Set<Target> found) {
+    private void addGuardrails(List<? extends LlmConfiguration.GuardrailConfig> guardrails, Set<Target> found) {
         for (LlmConfiguration.GuardrailConfig guardrail : guardrails == null ? List.<LlmConfiguration.GuardrailConfig>of() : guardrails) {
             if (guardrail != null && guardrail.getParameters() != null) {
                 add(guardrail.getParameters().get("provider"), guardrail.getParameters(), null, found);

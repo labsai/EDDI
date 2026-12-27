@@ -265,11 +265,13 @@ class ModelDestinationsTest {
                   "toolResponseLimits": {"truncationStrategy": "summarize", "summarizerModel": "short"},
                   "inputGuardrails": [{"type": "regex", "parameters": {"expr": "x"}}],
                   "outputGuardrails": [{"type": "judge", "parameters": {"provider": "ollama", "model": "guard", "baseUrl": "http://guard:11434"}}],
+                  "toolCallGuardrails": [{"type": "classifier", "parameters": {"provider": "mistral", "modelName": "calls"}}],
                   "documents": {"bridge": {"images": {"type": "gemini", "parameters": {"modelName": "images"}},
                                            "audio": {"type": "openai", "parameters": {"modelName": "audio"}}}}}]}
                 """, LlmConfiguration.class);
         assertEquals(List.of("openai main main.example.com", "openai step main.example.com", "anthropic other api.anthropic.com",
                 "mistral judge api.mistral.ai", "anthropic summary api.anthropic.com", "openai short main.example.com", "ollama guard guard",
+                "mistral calls api.mistral.ai",
                 "gemini images generativelanguage.googleapis.com", "openai audio api.openai.com"), shown(destinations.of(configuration)));
 
         // Without a provider of its own the summary runs on the task's, credentials
@@ -310,15 +312,58 @@ class ModelDestinationsTest {
         for (Class<?> type : modelClasses(LlmConfiguration.class, AgentConfiguration.class)) {
             Set<String> names = fieldNames(type);
             for (String name : names) {
-                if (name.toLowerCase().matches(".*(model|provider)$") || "type".equals(name) && names.contains("parameters")) {
+                if (name.toLowerCase().matches(".*(model|provider|llm)$") || "type".equals(name) && names.contains("parameters")) {
                     found.add(type.getSimpleName() + "." + name);
                 }
             }
         }
         assertEquals(new TreeSet<>(Set.of("Task.type", "ModelCascadeConfig.judgeModel", "CascadeStep.type", "JudgeModelConfig.type",
                 "ConversationSummaryConfig.llmProvider", "ConversationSummaryConfig.llmModel", "ToolResponseLimits.summarizerModel",
-                "GuardrailConfig.type", "Model.type", "TitleGeneration.llmProvider", "TitleGeneration.llmModel", "DreamConfig.llmProvider",
+                "GuardrailConfig.type", "Summary.llm", "Model.type", "TitleGeneration.llmProvider", "TitleGeneration.llmModel",
+                "DreamConfig.llmProvider",
                 "DreamConfig.llmModel")), found, "Read a new one in ModelDestinations, then name it here");
+    }
+
+    @Test
+    @DisplayName("no configuration holds one of the classes that name a model in a field that is not listed here")
+    void everyFieldThatHoldsAModel() {
+        Set<Class<?>> all = modelClasses(LlmConfiguration.class, AgentConfiguration.class);
+        List<Class<?>> naming = all.stream().filter(ModelDestinationsTest::namesAModel).toList();
+        Set<String> found = new TreeSet<>();
+        for (Class<?> type : all) {
+            for (Field field : type.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers()) && classesIn(field.getGenericType()).stream()
+                        .anyMatch(held -> naming.stream().anyMatch(model -> model.isAssignableFrom(held) || held.isAssignableFrom(model)))) {
+                    found.add(type.getSimpleName() + "." + field.getName());
+                }
+            }
+        }
+        assertEquals(new TreeSet<>(Set.of("AgentConfiguration.titleGeneration", "Bridge.audio", "Bridge.images", "LlmConfiguration.tasks",
+                "ModelCascadeConfig.judgeModel", "ModelCascadeConfig.steps", "Task.conversationSummary", "Task.inputGuardrails", "Task.modelCascade",
+                "Task.outputGuardrails", "Task.toolCallGuardrails", "Task.toolResponseLimits", "UserMemoryConfig.dream",
+                // Names a language-model configuration, which is read as one of its own.
+                "Large.summary")), found, "Read a new one in ModelDestinations, then name it here");
+    }
+
+    private static boolean namesAModel(Class<?> type) {
+        Set<String> names = fieldNames(type);
+        return names.contains("type") && names.contains("parameters")
+                || names.stream().anyMatch(name -> name.toLowerCase().matches(".*(model|provider|llm)$"));
+    }
+
+    /** Those a type is made of: the elements of a list, the values of a map. */
+    private static Set<Class<?>> classesIn(Type type) {
+        Set<Class<?>> found = new HashSet<>();
+        switch (type) {
+            case ParameterizedType generic -> List.of(generic.getActualTypeArguments()).forEach(one -> found.addAll(classesIn(one)));
+            case WildcardType wildcard -> List.of(wildcard.getUpperBounds()).forEach(one -> found.addAll(classesIn(one)));
+            case Class<?> one when one.isArray() -> found.addAll(classesIn(one.getComponentType()));
+            case Class<?> one when one.getName().startsWith("ai.labs.eddi.") -> found.add(one);
+            default -> {
+                // Not one of ours.
+            }
+        }
+        return found;
     }
 
     /** The configuration classes these are made of. */

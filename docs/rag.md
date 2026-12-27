@@ -2376,7 +2376,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
 an agent version uses:
 
 - **Every model that can receive what was found or an answer based on it**: the tasks' models, the steps and the judge
-  of an enabled cascade, the model of the rolling summary, of tool-response summaries, of guardrails and of attachments,
+  of an enabled cascade, the model of the rolling summary, of tool-response summaries, of guardrails (for questions, answers and tool calls) and of attachments,
   and of the agent itself the one that writes conversation titles and the one that condenses memories. What is switched
   off is not listed.
 - **`address` is the host the provider really uses.** Azure OpenAI reads `endpoint`, most others `baseUrl`; without
