@@ -369,11 +369,15 @@ not survive a HITL pause, so the system releasing an approved tool call must att
 again. Where approvals surface in the integrating platform's own UI — and its backend
 makes the resume call — this is the request it was already going to send.
 
-**Not in a group discussion other people take part in.** A turn that answers into
-such a discussion is refused (`NO_VERIFIED_PRINCIPAL`, HTTP 409), as a `PER_USER`
+**Not in a group discussion other people take part in.** In a turn that answers into
+such a discussion the connection is refused (`NO_VERIFIED_PRINCIPAL`), as a `PER_USER`
 connection is, even when the request carried the credential: what the others wrote
 steers the call, and they read its result. A discussion whose participants cannot be
-read counts as one. The person can ask in a private chat with the agent, or an
+read counts as one. When the agent called an `httpcalls` tool, the refusal comes back
+to it as that tool's error, with the reason, and the turn goes on. A call that a
+behavior rule triggers fails its turn like any other failed call. Only where the
+refusal itself reaches a REST caller is it
+[HTTP 409](#when-a-refusal-escapes-to-a-rest-caller). The person can ask in a private chat with the agent, or an
 administrator binds the connection to `SERVICE`. See
 [Group Conversations](group-conversations.md#discussions-other-people-take-part-in).
 

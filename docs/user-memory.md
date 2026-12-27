@@ -231,8 +231,8 @@ client forged before reserved keys were filtered does not keep working.
 
 ### In a discussion other people take part in
 
-A member's turn in a group discussion that has a HUMAN member other than the person who started it works on that
-person's **group** memories only (see
+A member's turn in a group discussion that somebody other than the person who started it takes part in, for example
+as a HUMAN member, works on that person's **group** memories only (see
 [Discussions other people take part in](group-conversations.md#discussions-other-people-take-part-in)):
 
 - At the start of the member's conversation only `group` entries are loaded as properties, and no document
@@ -247,14 +247,23 @@ person's **group** memories only (see
   waited for an approval, or the memory store failed), it is written when the discussion turns shared, unless the
   store holds a newer value; the discussion does not see it. If that write fails, the memory is lost, with a
   warning in the log and `outcome="dropped_shared_discussion"`. A conversation that gets no further turn writes what
-  it owes as well, but not while [processing is restricted](gdpr-compliance.md) for the user: the memories then stay owed.
+  it owes as well, but not while [processing is restricted](gdpr-compliance.md) for the user: the memories then stay
+  owed. What the user said before their data was erased is not written at all (`outcome="skipped_erased"`).
 - A conversation the member hands work to (`converse_with_agent`, a sub-agent) belongs to no group, so it gets no
   memory tool and loads no memories at all. That is deliberate: group memory is for the agents that are members of
   the group, and the agent a member turns to need not be one. The member has the group's memories and puts what
   the other agent needs into its message.
 
-A group whose only human is its starter, and every 1:1 conversation, uses the user's memories in full. For a
-team with several people, store what all of them should know with visibility `group`.
+Every 1:1 conversation, and a group discussion that only its starter reads, uses the user's memories in full. A
+group whose only HUMAN member is the starter still counts as one other people take part in when
+
+- it names somebody else to decide a tied vote (`HUMAN_DECIDES`), or as the facilitator's `escalateTo` while
+  `ESCALATE_HUMAN` is an allowed move (not for a group that runs as a member of another discussion, whose
+  facilitator cannot escalate),
+- it was started from a discussion that other people take part in, or
+- the people taking part cannot be read at that moment.
+
+For a team with several people, store what all of them should know with visibility `group`.
 
 ## REST API
 
