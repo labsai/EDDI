@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EscalationGuard;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.modules.llm.impl.LlmTelemetryListener;
+import ai.labs.eddi.modules.llm.impl.ToolOutcomeClassifier;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -478,9 +479,11 @@ public class ToolExecutionService {
 
             // 4. Cache result (TTL from the canonical slug, key from the dispatch name)
             // A failure is not an answer: a tool that reports one in-band (an "Error:"
-            // string) must not have it replayed for the whole TTL. ToolFailureException
-            // is the explicit signal and never reaches this line.
-            if (cacheable && !isInBandFailure(result)) {
+            // string, an HTTP call's {"error": …} or a status other than 2xx) must not
+            // have it replayed for the whole TTL. The text of an HTTP call's failure can
+            // also come from a response template, which reads the conversation.
+            // ToolFailureException is the explicit signal and never reaches this line.
+            if (cacheable && ToolOutcomeClassifier.classify(result) == ToolOutcomeClassifier.Outcome.SUCCESS) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 
@@ -907,13 +910,5 @@ public class ToolExecutionService {
             super("tool execution exceeded " + timeoutMs + "ms", null, false, false);
             this.timeoutMs = timeoutMs;
         }
-    }
-
-    /**
-     * The in-band failure convention of built-in tools: a result starting
-     * {@code Error:}.
-     */
-    static boolean isInBandFailure(String result) {
-        return result != null && result.startsWith("Error:");
     }
 }

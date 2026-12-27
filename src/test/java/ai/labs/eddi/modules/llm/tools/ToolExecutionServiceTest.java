@@ -92,13 +92,15 @@ class ToolExecutionServiceTest {
         }
 
         @Test
-        @DisplayName("an in-band 'Error:' result is not cached; a normal answer still is")
+        @DisplayName("a failure reported in-band ('Error:', an HTTP call's error or status) is not cached; a normal answer still is")
         void inBandErrorIsNotCached() {
             when(rateLimiter.tryAcquire("conv-1", "calc", 60)).thenReturn(true);
             when(cacheService.get(SCOPE, "calc", "args")).thenReturn(null);
 
-            var failed = service.executeToolWrapped("calc", "args", SCOPE, "conv-1", () -> "Error: Division by zero", true, true, true, 60);
-            assertEquals("Error: Division by zero", failed);
+            for (String failure : new String[]{"Error: Division by zero", "{\"error\": \"Template rendering failed\"}",
+                    "{\"httpCode\":503,\"body\":\"later\"}"}) {
+                assertEquals(failure, service.executeToolWrapped("calc", "args", SCOPE, "conv-1", () -> failure, true, true, true, 60));
+            }
             verify(cacheService, never()).put(any(), any(ToolInvocation.class), any(), any());
 
             var answered = service.executeToolWrapped("calc", "args", SCOPE, "conv-1", () -> "4", true, true, true, 60);
