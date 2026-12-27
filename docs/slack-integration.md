@@ -581,20 +581,23 @@ uses, unless the saver may edit that other integration. The same holds for a
 deployed agent uses, and for an integration that serves the workspace of such a
 connector's bot token (a legacy connector declares no workspace, so its users are
 named in its token's): it needs edit access to that agent, except in an
-integration that is already stored with the reference and whose `teamId` and
-`botToken` did not change. Every spelling of a reference counts as
+integration that is already stored with the reference and whose `teamId`,
+`botToken` and `signingSecret` did not change. Every spelling of a reference counts as
 the same one (`${vault:x}`, `${eddivault:x}`, `${vault:default/x}`). A team running several
 channel integrations of one Slack app edits all of them and is not affected; an
 administrator never is. What is compared is the `teamId` you declare with the
 workspace the other integration serves: its own `teamId`, else the workspace of
-its bot token. If Slack cannot be asked about the other integration's token, the
-save answers 503 and nothing is stored; retry.
+its bot token. If the other integration's token cannot be read from the vault at the
+moment, or Slack cannot be asked about it, the save answers 503 and nothing is
+stored; retry. If it stays that way, an administrator checks that integration's bot
+token. A token whose secret does not exist, or may not be sent to Slack
+(`allowedHosts`), has no workspace and stops nobody's save.
 
 **When `teamId` has to be entered.** If there is a Slack integration or legacy
 connector you may not edit, a new integration needs a `teamId`: without one the
 save answers 400 and says so. So does a save that changes the `botToken` or the
 `signingSecret` or removes the `teamId`, and a copy (enter the `teamId` in the
-original first). An edit that leaves them as they are is saved as before. To find the id, open Slack
+original first). An edit that leaves them as they are, in whatever spelling, is saved as before. To find the id, open Slack
 in a browser: it is the part of the address after `app.slack.com/client/` that
 starts with `T`. An administrator can save without it. A `teamId` the bot token
 does not belong to is stored, but every event is rejected (previous paragraph).

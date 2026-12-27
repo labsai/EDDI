@@ -88,6 +88,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -2375,10 +2376,17 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     private static boolean slackWorkspaceIsNew(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
         return stored == null || stored.getPlatformConfig() == null || !"slack".equalsIgnoreCase(stored.getChannelType())
                 || !Objects.equals(blankToNull(config.getPlatformConfig().get("teamId")), blankToNull(stored.getPlatformConfig().get("teamId")))
-                || !Objects.equals(blankToNull(config.getPlatformConfig().get("botToken")),
-                        blankToNull(stored.getPlatformConfig().get("botToken")))
-                || !Objects.equals(blankToNull(config.getPlatformConfig().get("signingSecret")),
-                        blankToNull(stored.getPlatformConfig().get("signingSecret")));
+                || !Objects.equals(canonicalCredential(config, "botToken"), canonicalCredential(stored, "botToken"))
+                || !Objects.equals(canonicalCredential(config, "signingSecret"), canonicalCredential(stored, "signingSecret"));
+    }
+
+    /**
+     * The credential under {@code key} with each vault reference in one spelling
+     * (see {@link #vaultReferences}) and the text around them kept.
+     */
+    private static String canonicalCredential(ChannelIntegrationConfiguration config, String key) {
+        return SecretReference.scanner().replaceAll(blankToNull(config.getPlatformConfig().get(key)),
+                match -> SecretReference.of(match).toReferenceString());
     }
 
     /** A legacy connector as an integration that declares no workspace. */
@@ -2391,13 +2399,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * The workspace rule cannot be judged without Slack's answer: the save is
-     * refused for now rather than stored unjudged.
+     * The workspace rule cannot be judged without the token and Slack's answer: the
+     * save is refused for now rather than stored unjudged.
      */
     private static void requireSlackAnswered(SlackWorkspaceVerifier.Workspace workspace) {
         if (workspace.outcome() == SlackWorkspaceVerifier.Outcome.UNAVAILABLE) {
-            throw new ServiceUnavailableException("Slack could not be asked which workspace a bot token belongs to, which is needed "
-                    + "to check this integration against the other Slack integrations. Nothing was saved; please retry in a moment.");
+            throw new ServiceUnavailableException("It could not be determined which workspace the bot token of another Slack "
+                    + "integration belongs to, which is needed to check this one against it: the vault or Slack did not answer. Nothing "
+                    + "was saved; please retry in a moment. If it stays this way, ask an administrator to check the bot tokens.");
         }
     }
 
@@ -2425,10 +2434,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * The workspace the users of a Slack integration are named in: the one it
      * declares ({@code platformConfig.teamId}), else the one Slack names for its
      * bot token — what the webhook uses for an integration that declares none. A
-     * token that cannot be resolved here, whose secret may not be sent to Slack
-     * ({@code allowedHosts}) or that Slack refuses gives no workspace
-     * ({@code REFUSED}); such an integration receives no events either. An allow
-     * list that cannot be read is no answer ({@code UNAVAILABLE}).
+     * token whose secret does not exist or may not be sent to Slack
+     * ({@code allowedHosts}), or that Slack refuses, gives no workspace
+     * ({@code REFUSED}); such an integration receives no events either. A secret or
+     * allow list that cannot be read now is no answer ({@code UNAVAILABLE}).
      */
     private SlackWorkspaceVerifier.Workspace effectiveSlackWorkspace(ChannelIntegrationConfiguration config) {
         String declared = blankToNull(config.getPlatformConfig().get("teamId"));
@@ -2440,6 +2449,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             token = resolvedSlackBotToken(config);
         } catch (VaultHostAllowlist.HostNotAllowedException e) {
             LOG.warnf("The hosts a Slack bot token may be sent to could not be read: %s", sanitize(e.getMessage()));
+            return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
+        } catch (RuntimeException e) {
+            LOG.warnf("A Slack bot token could not be read from the vault: %s", sanitize(e.getMessage()));
             return new SlackWorkspaceVerifier.Workspace(SlackWorkspaceVerifier.Outcome.UNAVAILABLE, null);
         }
         if (slackWorkspaceVerifier == null || token == null) {
@@ -2455,6 +2467,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      *
      * @throws VaultHostAllowlist.HostNotAllowedException
      *             if those hosts could not be read (a refusal gives null)
+     * @throws RuntimeException
+     *             if the vault could not be read; a secret that does not exist, a
+     *             reserved one and a deployment without a vault give null
      */
     private String resolvedSlackBotToken(ChannelIntegrationConfiguration config) {
         String configured = blankToNull(config.getPlatformConfig().get("botToken"));
@@ -2469,16 +2484,20 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 return null;
             }
         }
-        try {
-            // A channel integration is not an agent and the agent grant has never
-            // governed its credentials; the value is only handed to Slack's auth.test.
-            String resolved = secretResolver == null ? configured : secretResolver.resolveValue(configured, CHANNEL_SECRET_ACCESS);
-            // A reference that did not resolve (no vault here, or no such secret yet)
-            // is no token.
-            return resolved == null || resolved.isBlank() || !VaultHostAllowlist.referencesIn(List.of(resolved)).isEmpty() ? null : resolved;
-        } catch (RuntimeException e) {
-            return null;
+        // A channel integration is not an agent and the agent grant has never
+        // governed its credentials; the value is only handed to Slack's auth.test.
+        String resolved = secretResolver == null ? configured : secretResolver.resolveValue(configured, CHANNEL_SECRET_ACCESS);
+        Set<SecretReference> unresolved = vaultReferences(resolved);
+        if (secretResolver != null && !unresolved.isEmpty()) {
+            Set<SecretResolver.UnresolvedReason> reasons = unresolved.stream().map(secretResolver::diagnoseUnresolved)
+                    .collect(Collectors.toSet());
+            if (reasons.equals(Set.of(SecretResolver.UnresolvedReason.PROVIDER_FAILED))) {
+                throw new IllegalStateException("the secret exists or may exist, but could not be read");
+            }
         }
+        // A reference that never resolves (no vault here, or no such secret) is no
+        // token, whatever else the value names.
+        return resolved == null || resolved.isBlank() || !unresolved.isEmpty() ? null : resolved;
     }
 
     /**
