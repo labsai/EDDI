@@ -308,6 +308,17 @@ function ApprovalQueueRow({
                               item.pendingMemberId ||
                               t("hitl.humanTurnMemberFallback", "a member"),
                           })}
+                    {item.pendingMemberRemoved && (
+                      <span
+                        className="mt-0.5 block whitespace-normal text-xs text-warn-700 dark:text-warn-400"
+                        data-testid={`human-turn-member-removed-${item.conversationId}`}
+                      >
+                        {t(
+                          "hitl.humanTurnMemberRemoved",
+                          "This person is no longer a member of the group and cannot answer. Cancel the discussion, or let the turn time out.",
+                        )}
+                      </span>
+                    )}
                   </span>
                 )
               : item.pauseReason || "—"}

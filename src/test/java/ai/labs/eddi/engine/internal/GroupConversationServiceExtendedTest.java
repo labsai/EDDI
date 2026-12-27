@@ -3,6 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 package ai.labs.eddi.engine.internal;
+import java.util.HashMap;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
+import ai.labs.eddi.modules.llm.model.AgentOpsConfig;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.CheckBackChain;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.configs.agents.IAgentStore;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -245,13 +253,78 @@ class GroupConversationServiceExtendedTest {
                     () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
 
             assertEquals(gate, gc.getEmailApprovalGate());
-            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, gc.getSchemaVersion(), "an older pod must refuse a gated discussion");
+            assertEquals(GroupConversation.EMAIL_GATE_SCHEMA_VERSION, gc.getSchemaVersion(), "an older pod must refuse a gated discussion");
             assertEquals(List.of(gate, TurnOrigin.EMAIL), created, "in the document from its first write");
             Object expected = EmailApprovalGate.startContextValue(gate).getValue();
             verify(conversationService, times(3)).startConversation(any(), any(), any(),
                     argThat(context -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(context))
                             && context.get(EmailApprovalGate.CONTEXT_KEY) != null
                             && expected.equals(context.get(EmailApprovalGate.CONTEXT_KEY).getValue())));
+        }
+
+        /**
+         * A discussion started from another one (a nested sub-group, a delegation)
+         * stores where it came from with its first write, and claims the schema version
+         * that keeps an older build from re-saving it without the link.
+         */
+        @Test
+        void discussionStartedFromAnotherOne_storesTheLinkInItsFirstWrite() throws Exception {
+            setupStore(voteConfig(AgentGroupConfiguration.TiePolicy.NO_DECISION));
+            stubAgent("a1", "{\"vote\": \"Ship it\"}");
+            stubAgent("a2", "{\"vote\": \"Ship it\"}");
+            stubAgent("a3", "{\"vote\": \"Hold it\"}");
+            List<Object> created = new ArrayList<>();
+            when(conversationStore.create(any())).thenAnswer(inv -> {
+                GroupConversation stored = inv.getArgument(0);
+                created.add(stored.getOriginGroupConversationId());
+                created.add(stored.getSchemaVersion());
+                return "gc-1";
+            });
+
+            GroupConversation child = DiscussionAudience.callStartedFrom("gc-parent",
+                    () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
+
+            assertEquals("gc-parent", child.getOriginGroupConversationId());
+            assertEquals(List.of("gc-parent", GroupConversation.ORIGIN_DISCUSSION_SCHEMA_VERSION), created);
+
+            created.clear();
+            GroupConversation root = service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class));
+            assertNull(root.getOriginGroupConversationId(), "a discussion started from none");
+            assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, created.get(1));
+        }
+
+        /**
+         * A discussion a turn in a check-back chain starts keeps that turn's place in
+         * the chain: stored with its first write, and given to every member, whose own
+         * bookings then count on from it.
+         */
+        @Test
+        void discussionStartedInACheckBackChain_handsTheDepthToEveryMember() throws Exception {
+            setupStore(voteConfig(AgentGroupConfiguration.TiePolicy.NO_DECISION));
+            stubAgent("a1", "{\"vote\": \"Ship it\"}");
+            stubAgent("a2", "{\"vote\": \"Ship it\"}");
+            stubAgent("a3", "{\"vote\": \"Hold it\"}");
+            List<Object> created = new ArrayList<>();
+            when(conversationStore.create(any())).thenAnswer(inv -> {
+                GroupConversation stored = inv.getArgument(0);
+                created.add(stored.getFollowUpDepth());
+                created.add(stored.getSchemaVersion());
+                return "gc-1";
+            });
+
+            GroupConversation gc = CheckBackChain.callStartedAt(3,
+                    () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
+
+            assertEquals(3, gc.getFollowUpDepth());
+            assertEquals(List.of(3, GroupConversation.ORIGIN_DISCUSSION_SCHEMA_VERSION), created, "in the document from its first write");
+            verify(conversationService, times(3)).startConversation(any(), any(), any(),
+                    argThat(context -> context.get("followUpDepth") != null && "3".equals(context.get("followUpDepth").getValue())));
+            // What the booking tool reads on such a member's turn: the chain is full.
+            var memberTurn = new ConversationMemory("conv-1", "a1", 1, USER_ID);
+            Map<String, Context> memberContext = new HashMap<>();
+            CheckBackChain.put(memberContext, gc.getFollowUpDepth());
+            memberContext.forEach((key, value) -> memberTurn.getCurrentStep().storeData(new Data<>("context:" + key, value)));
+            assertEquals(AgentOpsConfig.DEFAULT_MAX_CHAIN_LENGTH, FollowUpTools.chainDepthOf(memberTurn));
         }
 
         @Test

@@ -349,7 +349,7 @@ public class GroupTieBreakPauses {
         };
         try {
             executorService.submit(callerIdentityContext.withIdentity(
-                    GroupHitlCoordinator.resumeCallerFor(callerIdentityContext.captureOrCurrent(), gc), resumeWork));
+                    GroupHitlCoordinator.resumeCallerFor(callerIdentityContext.callerForStartedTurn(), gc), resumeWork));
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not schedule resumed discussion %s after its tie-break — restoring the pause", groupConversationId);
             synchronized (gc.getTranscript()) {

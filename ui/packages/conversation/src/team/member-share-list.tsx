@@ -16,7 +16,13 @@ export function MemberShareList({
   const shares = conversation.memberShares ?? [];
   if (shares.length === 0) return null;
 
-  const agentOf = new Map(Object.entries(conversation.memberConversationIds ?? {}).map(([agent, conv]) => [conv, agent]));
+  // A conversation a member no longer uses is kept under `<agent>:<its id>`.
+  const agentOf = new Map(
+    Object.entries(conversation.memberConversationIds ?? {}).map(([agent, conv]) => [
+      conv,
+      agent.endsWith(`:${conv}`) ? agent.slice(0, -conv.length - 1) : agent,
+    ]),
+  );
   // The engine's own conversations (`__dissent__<agent>`, `__convergence_judge`)
   // sit in the same map and get the file too, but are not members.
   const isMember = (conversationId: string) => !agentOf.get(conversationId)?.startsWith("__");
@@ -33,7 +39,9 @@ export function MemberShareList({
       </h3>
       <ul className="space-y-1.5">
         {shares.map((share, i) => {
-          const receivers = (share.deliveredTo ?? []).filter((c) => c !== share.sharedByConversationId && isMember(c)).map(nameOf);
+          const receivers = [
+            ...new Set((share.deliveredTo ?? []).filter((c) => c !== share.sharedByConversationId && isMember(c)).map(nameOf)),
+          ];
           return (
             <li
               key={i}

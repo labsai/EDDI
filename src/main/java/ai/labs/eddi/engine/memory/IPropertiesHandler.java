@@ -21,6 +21,15 @@ public interface IPropertiesHandler {
     IUserMemoryStore getUserMemoryStore();
 
     /**
+     * Writes the memories an earlier turn still owes, refusing those of a user
+     * erased since. {@code null} (a handler built without one) writes them through
+     * {@link #getUserMemoryStore()} alone.
+     */
+    default OwedMemoryWriter getOwedMemoryWriter() {
+        return null;
+    }
+
+    /**
      * User memory config from agent configuration — recall settings, default
      * visibility, guardrails. {@code null} when the agent declares no
      * {@code userMemoryConfig} and does not enable the memory tools.
@@ -46,6 +55,18 @@ public interface IPropertiesHandler {
      */
     default ConversationGroups.MembershipCheck getGroupMembershipCheck() {
         return null;
+    }
+
+    /**
+     * Whether somebody other than its starter reads the discussion
+     * {@code discussionId} ({@code DiscussionAudience}): a HUMAN member who is not
+     * the starter, or a roster nobody can read. A turn that answers into such a
+     * discussion loads and stores none of its user's own memories, only those
+     * shared with the group. {@code null} or blank is no discussion: {@code false}.
+     * The default cannot read a roster, so any discussion counts as shared.
+     */
+    default boolean isSharedDiscussion(String discussionId) {
+        return discussionId != null && !discussionId.isBlank();
     }
 
     /** The userId this handler is scoped to. */

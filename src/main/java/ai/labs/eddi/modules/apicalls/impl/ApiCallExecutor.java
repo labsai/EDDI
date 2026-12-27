@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.agenttests.ToolMockRegistry;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.configs.apicalls.model.*;
 import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
+import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -78,6 +79,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import java.io.IOException;
 import static ai.labs.eddi.utils.MatchingUtilities.executeValuePath;
@@ -1091,6 +1093,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
             var headers = withCallerReferencesUnresolved(
                     requestMap.get(IRequest.KEY_HEADERS) instanceof Map<?, ?> h ? (Map<String, ?>) h : Map.<String, Object>of(),
                     built.callerResolvedHeaders());
+            // Not part of what an approval is pinned to: the engine adds this header only
+            // while somebody other than the owner approved, which is known at the resume
+            // and not when the call was previewed. With it in the fingerprint, exactly
+            // those approvals were refused as "the request changed". It still goes out
+            // on the wire, and a configured header of that name is never sent at all.
+            headers.keySet().removeIf(name -> CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER.equalsIgnoreCase(name));
             var queryParams = normalizeQueryParams(requestMap.get(IRequest.KEY_QUERY_PARAMS));
             built.callerResolvedQueryParams().forEach((name, unresolved) -> {
                 if (queryParams.containsKey(name)) {
@@ -1469,6 +1477,19 @@ public class ApiCallExecutor implements IApiCallExecutor {
         if (request != null && origin != null) {
             request.setHttpHeader(TurnOrigin.HEADER, origin);
             request.setHttpHeader(TurnOrigin.APPROVED_HEADER, String.valueOf(approved));
+        }
+        applyStartedTurnsCallerless(request);
+    }
+
+    /**
+     * Sets {@link CallerIdentityContext#STARTED_TURNS_CALLERLESS_HEADER} on
+     * {@code request} while an approver is bound to this thread: an EDDI the
+     * request reaches then starts turns with no caller, whatever token the request
+     * carries.
+     */
+    static void applyStartedTurnsCallerless(IRequest request) {
+        if (request != null && CallerIdentityContext.approverBoundHere()) {
+            request.setHttpHeader(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
         }
     }
 
@@ -2074,6 +2095,12 @@ public class ApiCallExecutor implements IApiCallExecutor {
         boolean headerCarriesCredential = false;
         boolean callerTokenReleased = false;
         for (String headerName : headers.keySet()) {
+            if (CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER.equalsIgnoreCase(headerName)) {
+                // The engine's own header (applyStartedTurnsCallerless): a configured
+                // one of that name is never sent, so nothing a config writes under it
+                // reaches the target, and an approval's pin has nothing of it to bind.
+                continue;
+            }
             String headerValue = prePostUtils.templateValues(headers.get(headerName), templateDataObjects);
             // Resolve global variable references, then vault references in headers
             headerValue = resolveGuardedVariables(headers.get(headerName), headerValue, "header '" + headerName + "'", templateDataObjects,
@@ -2722,6 +2749,130 @@ public class ApiCallExecutor implements IApiCallExecutor {
         } else {
             UrlValidationUtils.rejectCloudMetadataTarget(target, resolver);
         }
+    }
+
+    @Override
+    public ResultAudience resultAudience(ApiCall httpCall, String targetServerUrl, IConversationMemory memory) {
+        try {
+            // The names whose values are the arguments' or the deployment's own.
+            Set<String> known = declaredArguments(httpCall);
+            if (memory != null) {
+                // An argument the model leaves out renders the context entry of its name.
+                memory.getCurrentStep().getAllData(CONTEXT_DATA_PREFIX)
+                        .forEach(entry -> known.remove(entry.getKey().substring(CONTEXT_DATA_PREFIX.length())));
+            }
+            known.add("vars");
+            if (repeatsForConversationData(httpCall, known)) {
+                return ResultAudience.NOBODY;
+            }
+            List<String> parts = new ArrayList<>();
+            parts.add(targetServerUrl);
+            Request request = httpCall.getRequest();
+            if (request != null) {
+                // Rendered as one text with the server.
+                parts.add(targetDestination(targetServerUrl, request.getPath()));
+                parts.add(request.getBody());
+                if (request.getHeaders() != null) {
+                    parts.addAll(request.getHeaders().values());
+                }
+                if (request.getQueryParams() != null) {
+                    parts.addAll(request.getQueryParams().values());
+                }
+            }
+            Map<String, Property> properties = memory != null ? memory.getConversationProperties() : null;
+            return parts.stream().anyMatch(value -> prePostUtils.readsOtherThan(value, known)
+                    || ConfigReferenceGuard.namesAutoVaulted(value, properties) || namesPersonalCredential(value, memory))
+                            ? ResultAudience.NOBODY
+                            : ResultAudience.AS_SCOPED;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("ApiCall (%s): cannot tell whose credential it carries: %s", LogSanitizer.sanitize(httpCall.getName()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return ResultAudience.NOBODY;
+        }
+    }
+
+    /**
+     * The conversation data keys the context entries of a turn are stored under.
+     */
+    private static final String CONTEXT_DATA_PREFIX = "context:";
+
+    /**
+     * A path that names one array and computes nothing. {@link PathNavigator} reads
+     * a hyphen as a minus where the whole name leads nowhere, so only the root,
+     * which is looked up among the known names, may hold one.
+     */
+    private static final Pattern PLAIN_ARRAY_PATH = Pattern.compile("[\\w\\-]+(?:\\[\\d+])?(?:\\.\\w+(?:\\[\\d+])?)*");
+
+    /**
+     * Whether the call runs once per element of something in the conversation, or
+     * picks its elements by it.
+     */
+    private boolean repeatsForConversationData(ApiCall httpCall, Set<String> known) {
+        ForEachInstruction forEach = httpCall.getForEach();
+        if (forEach != null && elementsFromConversation(forEach.getPathToTargetArray(), ForEachItems.iterationName(forEach),
+                forEach.getTemplateFilterExpression(), known)) {
+            return true;
+        }
+        BatchRequestBuildingInstruction batch = httpCall.getPreRequest() != null ? httpCall.getPreRequest().getBatchRequests() : null;
+        return batch != null && elementsFromConversation(batch.getPathToTargetArray(), batch.getIterationObjectName(),
+                batch.getTemplateFilterExpression(), known);
+    }
+
+    private boolean elementsFromConversation(String path, String elementName, String filter, Set<String> known) {
+        if (path == null || !PLAIN_ARRAY_PATH.matcher(path.trim()).matches() || !known.contains(ToolArgumentBodyEscaper.rootKey(path))) {
+            return true;
+        }
+        if (filter == null || filter.isBlank()) {
+            return false;
+        }
+        Set<String> withElement = new HashSet<>(known);
+        withElement.add(elementName != null ? elementName.trim() : "");
+        return prePostUtils.readsOtherThan("{#if " + filter.trim() + "}true{/if}", withElement);
+    }
+
+    /**
+     * The arguments the model writes, by the names the templates read them under.
+     */
+    private static Set<String> declaredArguments(ApiCall httpCall) {
+        Set<String> names = new HashSet<>();
+        if (httpCall.getParameters() != null) {
+            names.addAll(httpCall.getParameters().keySet());
+        }
+        if (httpCall.getArgumentSchema() != null && httpCall.getArgumentSchema().get("properties") instanceof Map<?, ?> declared) {
+            declared.keySet().forEach(name -> names.add(String.valueOf(name)));
+        }
+        // An argument never replaces these (HttpCallToolsProvider).
+        names.removeAll(CONVERSATION_TEMPLATE_KEYS);
+        return names;
+    }
+
+    /**
+     * The configured value is enough: a reference that only conversation data put
+     * into the rendered one is refused ({@link ConfigReferenceGuard}).
+     */
+    private boolean namesPersonalCredential(String configured, IConversationMemory memory) {
+        if (configured == null || !configured.contains("${")) {
+            return false;
+        }
+        // A variable can hold any of the references below.
+        String value = GlobalVariableResolver.expandFully(globalVariableResolver, configured);
+        if (GlobalVariableResolver.containsReference(value) || holdsPersonalReference(value)) {
+            return true;
+        }
+        if (SecretReference.isVaultReference(value)) {
+            // A ${caller:…} inside a secret's value is resolved after it.
+            String resolved = secretResolver.resolveValue(value, secretAccessOf(memory));
+            if (resolved == null || SecretReference.isVaultReference(resolved) || holdsPersonalReference(resolved)) {
+                return true;
+            }
+        }
+        return ConnectionResolver.containsReference(value)
+                && connectionResolver.bindingOf(value.trim()).filter(binding -> binding == Binding.SERVICE).isEmpty();
+    }
+
+    private static boolean holdsPersonalReference(String value) {
+        return CallerIdentityResolver.containsReference(value) || CallerIdentityResolver.containsTokenReference(value)
+                || SecretContextReferences.containsReference(value);
     }
 
     @Override

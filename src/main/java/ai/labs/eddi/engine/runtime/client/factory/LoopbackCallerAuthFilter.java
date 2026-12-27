@@ -95,6 +95,12 @@ public class LoopbackCallerAuthFilter implements ClientRequestFilter {
             // Engine-owned like the taint, always set, so it is never inherited.
             requestContext.getHeaders().putSingle(TurnOrigin.APPROVED_HEADER, String.valueOf(approved()));
         }
+        // A call somebody other than the conversation's owner approved: what the inner
+        // request starts runs with no caller, although it authenticates as the
+        // approver.
+        if (CallerIdentityContext.approverBoundHere()) {
+            requestContext.getHeaders().putSingle(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER, "true");
+        }
         if (requestContext.getHeaders().containsKey(HttpHeaders.AUTHORIZATION)) {
             // An explicit header wins. Nothing sets one today, but a caller that does
             // has said what it wants and should not be silently overridden.

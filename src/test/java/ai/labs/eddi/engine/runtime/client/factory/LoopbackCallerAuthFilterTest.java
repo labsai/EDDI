@@ -242,4 +242,21 @@ class LoopbackCallerAuthFilterTest {
 
         assertFalse(headers.containsKey(TurnOrigin.HEADER));
     }
+
+    @Test
+    @DisplayName("a loopback call made under somebody else's approval carries the callerless header; any other does not")
+    void loopbackUnderAForeignApprovalCarriesTheCallerlessHeader() throws Exception {
+        var approver = new CallerIdentity("approver-tok", "approver", "http://127.0.0.1:7070");
+        MultivaluedMap<String, Object> approved = new MultivaluedHashMap<>();
+        new CallerIdentityContext(null, null).withApprover(approver, () -> {
+            filterFor(approver, null).filter(requestWith(approved));
+            return null;
+        }).call();
+        MultivaluedMap<String, Object> plain = new MultivaluedHashMap<>();
+        filterFor(approver, null).filter(requestWith(plain));
+
+        assertEquals("true", approved.getFirst(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER));
+        assertEquals("Bearer approver-tok", approved.getFirst(HttpHeaders.AUTHORIZATION), "the call itself still authenticates");
+        assertFalse(plain.containsKey(CallerIdentityContext.STARTED_TURNS_CALLERLESS_HEADER));
+    }
 }

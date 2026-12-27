@@ -5,7 +5,10 @@
 package ai.labs.eddi.engine.continuation;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment.Readers;
 import ai.labs.eddi.engine.lifecycle.IConversation;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -31,6 +34,7 @@ import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -244,6 +248,94 @@ class ConversationContinuationsTest {
 
             assertNull(continuations.decide(memory));
             assertEquals(ConversationContinuations.REASON_GROUP_MEMBER, stepValue(memory, ConversationContinuations.STEP_REFUSED));
+        }
+
+        /** Marks the current step as work handed over from the discussion gc-1. */
+        private void handedOver(ConversationMemory memory) {
+            memory.getCurrentStep().storeData(
+                    new Data<>("context:" + DiscussionAudience.CONTEXT_KEY, new Context(Context.ContextType.string, "gc-1")));
+        }
+
+        private void rosterSays(boolean shared) {
+            rosterSays(shared ? Readers.OTHERS : Readers.STARTER_ONLY);
+        }
+
+        private void rosterSays(Readers readers) {
+            var roster = mock(TeamLibraryEnvironment.class);
+            when(roster.readersOf("gc-1")).thenReturn(readers);
+            @SuppressWarnings("unchecked")
+            Instance<TeamLibraryEnvironment> instance = mock(Instance.class);
+            when(instance.isResolvable()).thenReturn(true);
+            when(instance.get()).thenReturn(roster);
+            continuations.teamLibraryEnvironment = instance;
+        }
+
+        private void assertRefusedAsShared(ConversationMemory memory) {
+            double before = refused(ConversationContinuations.REASON_SHARED_DISCUSSION);
+            assertNull(continuations.decide(memory));
+            assertEquals(ConversationContinuations.REASON_SHARED_DISCUSSION, stepValue(memory, ConversationContinuations.STEP_REFUSED));
+            assertEquals(before + 1, refused(ConversationContinuations.REASON_SHARED_DISCUSSION));
+        }
+
+        @Test
+        @DisplayName("work of a discussion other people read does not continue by itself, nor when nobody can say who reads it")
+        void workOfASharedDiscussion() {
+            rosterSays(true);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+            assertRefusedAsShared(memory);
+
+            continuations.teamLibraryEnvironment = null;
+            var unreadable = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(unreadable);
+            assertRefusedAsShared(unreadable);
+        }
+
+        @Test
+        @DisplayName("a discussion that could not be read when the turn asked does not end the job: the fire asks again")
+        void aFailedReadLeavesTheDecisionToTheFire() {
+            rosterSays(Readers.UNKNOWN);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+
+            assertEquals(1, continuations.decide(memory));
+        }
+
+        @Test
+        @DisplayName("work of a discussion only its starter reads continues")
+        void workOfTheStartersOwnDiscussion() {
+            rosterSays(false);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+
+            assertEquals(1, continuations.decide(memory));
+        }
+
+        @Test
+        @DisplayName("a later turn of such a job names no discussion, and is still the discussion's work")
+        void aContinuationTurnFollowsItsJobBack() {
+            rosterSays(false);
+            var memory = memoryWith(new ContinuationPolicy(5, ""), IConversation.CONTINUE_CONVERSATION);
+            handedOver(memory);
+            assertEquals(1, continuations.decide(memory));
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NUMBER, 1));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), List.of(IConversation.CONTINUE_CONVERSATION)));
+
+            rosterSays(true);
+            assertRefusedAsShared(memory);
+        }
+
+        @Test
+        @DisplayName("the user's own turn in a conversation such work went into continues as ever")
+        void theUsersOwnTurnContinues() {
+            rosterSays(true);
+            var memory = memoryWith(new ContinuationPolicy(5, ""));
+            handedOver(memory);
+            memory.startNextStep();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), List.of(IConversation.CONTINUE_CONVERSATION)));
+
+            assertEquals(1, continuations.decide(memory));
         }
     }
 

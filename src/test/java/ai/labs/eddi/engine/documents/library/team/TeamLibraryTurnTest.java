@@ -98,4 +98,26 @@ class TeamLibraryTurnTest {
         assertFalse(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.SELF_ASSERTED, List.of(),
                 new GroupFacts("alice", ENG, List.of(), true, false, ENG))).isEmpty(), "no HUMAN member");
     }
+
+    @Test
+    void calleeOfDiscussionWithOutsiderIsRefused() {
+        // The facts of the discussion a delegation came out of: a HUMAN member who is
+        // not the starter cannot be verified, so the callee reads no team documents.
+        GroupFacts audience = new GroupFacts("alice", ENG, List.of("alice", "xavier"), false);
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(ENG), audience)).isEmpty());
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(ENG),
+                GroupFacts.unreadable())).isEmpty(), "a discussion nobody can read is not vouched for");
+    }
+
+    @Test
+    void calleeOfDiscussionWithOnlyItsStarter_filedInTheTeam_reads() {
+        GroupFacts audience = new GroupFacts("alice", ENG, List.of("alice"), false);
+        assertEquals(1, TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(ENG), audience))
+                .readable().size());
+    }
+
+    @Test
+    void plainOneToOneMemberIsAdmitted() {
+        assertEquals(1, TeamLibraryTurn.of(oneToOne(List.of(ENG), null, List.of(ENG), true)).readable().size());
+    }
 }

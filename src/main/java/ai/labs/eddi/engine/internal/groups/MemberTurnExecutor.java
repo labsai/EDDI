@@ -33,6 +33,8 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetCeilings;
+import ai.labs.eddi.engine.memory.CheckBackChain;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -40,6 +42,7 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -59,6 +62,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -108,8 +112,21 @@ public class MemberTurnExecutor {
      */
     /** The member agent is not deployed. */
     public static final String REASON_NOT_DEPLOYED = "Agent not deployed";
+    /**
+     * Somebody joined while the member's turn waited on a tool call: what it had
+     * done was for the starter alone, so it does not go on or its answer is not
+     * used.
+     */
+    public static final String REASON_SOMEBODY_JOINED = "Somebody joined the discussion while this turn was waiting, and what it had done "
+            + "until then was for the person who started the discussion. The agent takes part again from its next turn";
     /** The deployment lookup for the member agent failed. */
     public static final String REASON_UNAVAILABLE = "Agent unavailable";
+    /**
+     * How often one turn may move to a fresh conversation because its history was
+     * refused ({@code InputData#getHistoryAudience}): once for the history, once
+     * more when somebody joins just as the fresh one starts.
+     */
+    static final int MAX_REFUSED_HISTORIES = 2;
     /** The member's private conversation could not be started. */
     public static final String REASON_START_FAILED = "Failed to start conversation";
     /** A task's selected file part could not be given to the member. */
@@ -497,6 +514,9 @@ public class MemberTurnExecutor {
                 contextBuilder.scopedTranscript(transcriptSnapshot, phase, phaseIdx, member)));
         context.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
         context.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+        // The check-back chain the discussion was started in: a booking this member
+        // makes counts on from it.
+        CheckBackChain.put(context, gc.getFollowUpDepth());
         context.put("groupDepth", new Context(Context.ContextType.string, String.valueOf(gc.getDepth())));
         // F6: the team's budget (and, for a board, the budgets it oversees) as template
         // values.
@@ -534,9 +554,16 @@ public class MemberTurnExecutor {
         GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
 
         inputData.setContext(context);
+        // A person can join while the discussion goes on. The member's conversation is
+        // then refused if it holds a turn made for the starter alone, and the turn
+        // moves to a fresh one below.
+        if (gc.getId() != null) {
+            inputData.setHistoryAudience(Set.of(gc.getId()));
+        }
 
         // Call through ConversationService with retry
         int retries = 0;
+        int refusedHistories = 0;
         boolean replacedEndedConversation = false;
         // Keep both normalisations in step with parallelBatchBudgetSeconds(), which
         // sizes the orchestrator's batch deadline from exactly these two values.
@@ -573,6 +600,8 @@ public class MemberTurnExecutor {
                 // busy or paused by the time it ran): the snapshot is the persisted state,
                 // so there is no contribution and the shared files are still owed.
                 final boolean[] memberSkipped = {false};
+                // ... because somebody joined the discussion while the turn was queued.
+                final boolean[] historyRefused = {false};
 
                 Consumer<String> toolObserver = listener == null ? null : tool -> announceToolCall(member, tool, listener, cancellation);
                 // What the turn spent and created, booked whether it ran or was skipped.
@@ -649,6 +678,8 @@ public class MemberTurnExecutor {
                             memberPaused[0] = true;
                         }
                         memberSkipped[0] = true;
+                        historyRefused[0] = snapshot != null && snapshot.getError() != null
+                                && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code());
                         bookTurn.accept(snapshot);
                         responseFuture.complete(null);
                     }
@@ -681,6 +712,11 @@ public class MemberTurnExecutor {
                     }
                 }
 
+                if (historyRefused[0]) {
+                    // As when say() refuses it at once: continued in a fresh conversation.
+                    throw new IConversationService.ConversationHistoryAudienceException(convId);
+                }
+
                 // #3 / Task 13: member requested human approval mid-turn. A TOOL_CALL
                 // pause is auto-resolved gracefully — the group rejects the gated
                 // tool(s) (system:group REJECTED) via the NORMAL resume path so the
@@ -692,6 +728,9 @@ public class MemberTurnExecutor {
                     if (pausedSnapshot[0] != null && "TOOL_CALL".equals(pausedSnapshot[0].getHitlPauseType())) {
                         TranscriptEntry graceful = tryResolveMemberToolPause(
                                 member, gc, convId, timeout, phaseIdx, phase, entryType, targetAgentId, convKey, cancellation);
+                        if (graceful != null && endedForReaders(graceful)) {
+                            return handleMemberPause(member, convId, phaseIdx, phase, targetAgentId, listener, REASON_SOMEBODY_JOINED);
+                        }
                         if (graceful != null) {
                             // The resumed run failed: the same member failure as an ERROR
                             // without a pause, under the same policy — ABORT stops the phase,
@@ -802,29 +841,39 @@ public class MemberTurnExecutor {
                 // every remaining turn. Give it a fresh conversation, once: it loses only
                 // its private history, since the group transcript rides in with every
                 // turn's context.
-                if (cause instanceof IConversationService.ConversationEndedException && !replacedEndedConversation) {
+                // The same when somebody joined and the conversation holds a turn made for
+                // the starter alone: what it was given then must not reach the model of a
+                // turn other people read. Bounded, since a conversation can also be refused
+                // because its start recorded nothing.
+                boolean ended = cause instanceof IConversationService.ConversationEndedException && !replacedEndedConversation;
+                boolean notForReaders = cause instanceof IConversationService.ConversationHistoryAudienceException
+                        && refusedHistories < MAX_REFUSED_HISTORIES;
+                if (ended || notForReaders) {
                     // K2: a deleted or ended discussion ends its members' conversations
                     // first — that is no reason to start fresh ones for it.
                     if (groupConversationService != null && groupConversationService.discussionEnded(gc.getId())) {
                         throw new GroupConversationService.MemberTurnCancelledException();
                     }
-                    replacedEndedConversation = true;
+                    if (ended) {
+                        replacedEndedConversation = true;
+                    } else {
+                        refusedHistories++;
+                    }
                     try {
-                        String endedConvId = privateConvId;
-                        // Before the fresh conversation's first harvest replaces the
-                        // ended one's total under the same key.
-                        GroupCostLedger.retireConversation(gc, convKey, endedConvId);
-                        privateConvId = startMemberConversation(gc, member, convKey);
+                        String replacedConvId = privateConvId;
+                        privateConvId = replaceMemberConversation(gc, member, convKey, replacedConvId);
                         pendingMarks.clear();
                         if (injectAttachments(gc, privateConvId, context, true, taskAttachments, pendingMarks) > 0) {
                             return handleAgentFailure(member, phaseIdx, phase, protocol, new IllegalStateException(REASON_PARTS_UNDELIVERED),
                                     REASON_PARTS_UNDELIVERED, targetAgentId);
                         }
-                        // Computed again for the new conversation: what the ended one had
+                        // Computed again for the new conversation: what the replaced one had
                         // shared reaches this one as another conversation's file.
                         GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
-                        LOGGER.infof("Member %s's conversation %s had ended; continuing in %s", LogSanitizer.sanitize(member.agentId()),
-                                LogSanitizer.sanitize(endedConvId), LogSanitizer.sanitize(privateConvId));
+                        LOGGER.infof("Member %s's conversation %s %s; continuing in %s", LogSanitizer.sanitize(member.agentId()),
+                                LogSanitizer.sanitize(replacedConvId),
+                                ended ? "had ended" : "holds a turn made before other people took part in the discussion",
+                                LogSanitizer.sanitize(privateConvId));
                         continue;
                     } catch (Exception restartFailure) {
                         if (restartFailure instanceof QuotaRefusal refusal) {
@@ -970,6 +1019,75 @@ public class MemberTurnExecutor {
     }
 
     /**
+     * Starts a fresh private conversation for a member whose conversation
+     * {@code replacedConvId} cannot go on. The replaced one stays on the
+     * discussion, under {@link #replacedKey}: closing, deleting and erasing the
+     * discussion cover it like the others, and its spend stays in the total.
+     */
+    private String replaceMemberConversation(GroupConversation gc, GroupMember member, String convKey, String replacedConvId)
+            throws Exception {
+        // Before the fresh conversation's first harvest replaces the total under the
+        // same key.
+        bookUnreportedStart(gc, convKey, replacedConvId);
+        GroupCostLedger.retireConversation(gc, convKey, replacedConvId);
+        // It has no next turn that would write them, and the fresh one may load them.
+        conversationService.storeOwedMemories(replacedConvId);
+        String fresh = startMemberConversation(gc, member, convKey);
+        gc.getMemberConversationIds().put(replacedKey(convKey, replacedConvId), replacedConvId);
+        return fresh;
+    }
+
+    /**
+     * Books what a turn would have reported for a conversation that is replaced
+     * before any turn of it did: what it spent, and the agents it created, which
+     * the discussion's clean-up only knows from here. Its start can run a model
+     * too. One that has reported is left alone: cost and agents are booked
+     * together.
+     */
+    private void bookUnreportedStart(GroupConversation gc, String convKey, String convId) {
+        if (gc.getMemberCosts().containsKey(convKey)) {
+            return;
+        }
+        try {
+            // Detailed: the default view leaves out the dynamic agent tracking.
+            var snapshot = conversationService.readConversation(convId, true, true, List.of());
+            GroupConversationService.propagateDynamicAgentTracking(snapshot, gc);
+            GroupCostLedger.accumulateMemberCost(gc, convKey, snapshot);
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read what replaced conversation %s spent and created: %s", LogSanitizer.sanitize(convId),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /** The key a member's replaced conversation is kept under. */
+    private static String replacedKey(String convKey, String conversationId) {
+        return convKey + ":" + conversationId;
+    }
+
+    /**
+     * Whether {@code key} names a replaced conversation of a member rather than a
+     * member.
+     */
+    static boolean isReplacedKey(GroupConversation gc, String key) {
+        String conversationId = gc.getMemberConversationIds().get(key);
+        return conversationId != null && key.endsWith(":" + conversationId);
+    }
+
+    /**
+     * {@link #replaceMemberConversation} for a follow-up: also gives the fresh
+     * conversation the discussion's files, as a member's first turn has them.
+     */
+    public String replaceForFollowUp(GroupConversation gc, GroupMember member, String replacedConvId, Map<String, Context> context,
+                                     List<AttachmentSelector> pendingMarks)
+            throws Exception {
+        String fresh = replaceMemberConversation(gc, member, member.agentId(), replacedConvId);
+        pendingMarks.clear();
+        injectAttachments(gc, fresh, context, true, List.of(), pendingMarks);
+        GroupAttachmentBinder.putShareHops(gc, fresh, context);
+        return fresh;
+    }
+
+    /**
      * Start the member's private conversation for this discussion and record it on
      * the group conversation under {@code convKey}.
      */
@@ -977,6 +1095,7 @@ public class MemberTurnExecutor {
         Map<String, Context> groupContext = new LinkedHashMap<>();
         groupContext.put("groupId", new Context(Context.ContextType.string, gc.getGroupId()));
         groupContext.put("groupConversationId", new Context(Context.ContextType.string, gc.getId()));
+        CheckBackChain.put(groupContext, gc.getFollowUpDepth());
         groupContext.put("groupDepth", new Context(Context.ContextType.string, String.valueOf(gc.getDepth())));
         // Without these the startup step's LLM task fell back to the permissive
         // STANDALONE dynamic-agent default — creation enabled though the group
@@ -1013,9 +1132,15 @@ public class MemberTurnExecutor {
      * falls back to the existing member-pause handling (SKIP + cancel). A resume
      * infrastructure failure likewise returns {@code null} so the fallback still
      * terminates the turn cleanly.
+     * <p>
+     * A turn that ran for the starter alone is not used once other people read the
+     * discussion ({@code IConversationService#memberHistoryIsNotFor}): asked before
+     * the resume, by the resume itself, and before its answer is taken.
      *
-     * @return a real contribution entry on graceful success, or {@code null} to
-     *         signal "fall back to SKIP + cancel"
+     * @return a real contribution entry on graceful success, {@code null} to signal
+     *         "fall back to SKIP + cancel", or for a turn that is no longer for its
+     *         readers an entry {@link #endedForReaders} recognises (the caller
+     *         cancels then too)
      */
     public TranscriptEntry tryResolveMemberToolPause(GroupMember member, GroupConversation gc, String convId,
                                                      int timeoutSeconds, int phaseIdx,
@@ -1085,12 +1210,24 @@ public class MemberTurnExecutor {
             throw new GroupConversationService.MemberTurnCancelledException();
         }
 
+        // Somebody joined since the paused turn began: what it already gave the model
+        // was for the starter alone, and the answer would go to everybody. Not run
+        // again in a fresh conversation, which would repeat the calls it already made.
+        if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
+            LOGGER.infof("The paused turn of member %s in discussion %s is not resumed: it ran before other people took part",
+                    LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
+            // What the starter told it before that is still theirs to keep.
+            conversationService.storeOwedMemories(convId);
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
+        }
+
         var decision = new HitlDecision();
         decision.setVerdict(HitlVerdict.REJECTED);
         decision.setDecidedBy("system:group");
         decision.setNote(MEMBER_TOOL_REJECTION_NOTE);
 
         var resumeFuture = new CompletableFuture<SimpleConversationMemorySnapshot>();
+        var refusedForReaders = new AtomicBoolean();
         try {
             // Detailed, as the member's say: the default summary projection drops the
             // dynamic-agent tracking keys, so agents created during the resumed run
@@ -1108,6 +1245,9 @@ public class MemberTurnExecutor {
 
                         @Override
                         public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+                            // The resume asks again when it starts to run.
+                            refusedForReaders.set(snapshot != null && snapshot.getError() != null
+                                    && TurnError.HISTORY_NOT_FOR_AUDIENCE.equals(snapshot.getError().code()));
                             try {
                                 book(snapshot);
                             } finally {
@@ -1164,11 +1304,22 @@ public class MemberTurnExecutor {
             }
         }
 
+        if (refusedForReaders.get()) {
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
+        }
         // Re-paused (still awaiting a human) → the graceful attempt did not resolve.
         if (resumed == null || resumed.getConversationState() == ConversationState.AWAITING_HUMAN) {
             LOGGER.warnf("Member '%s' re-paused after graceful tool rejection (conv %s) — falling back to SKIP+cancel",
                     member.agentId(), convId);
             return null;
+        }
+
+        // Somebody joined while the resumed turn ran: its answer rests on what was
+        // for the starter alone.
+        if (conversationService.memberHistoryIsNotFor(convId, gc.getId())) {
+            LOGGER.infof("The answer of member %s in discussion %s is not used: its turn began before other people took part",
+                    LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()));
+            return somebodyJoined(member, phaseIdx, phase, targetAgentId);
         }
 
         String response = contextBuilder.extractResponse(resumed);
@@ -1213,6 +1364,19 @@ public class MemberTurnExecutor {
 
         return signingGuard.sign(gc, new TranscriptEntry(member.agentId(), member.displayName(), response,
                 phaseIdx, phase.name(), entryType, Instant.now(), null, targetAgentId));
+    }
+
+    private static TranscriptEntry somebodyJoined(GroupMember member, int phaseIdx, DiscussionPhase phase, String targetAgentId) {
+        return TranscriptEntry.notAnswered(member.agentId(), member.displayName(), phaseIdx, phase.name(), TranscriptEntryType.SKIPPED,
+                TurnOutcome.SKIPPED, REASON_SOMEBODY_JOINED, targetAgentId);
+    }
+
+    /**
+     * Whether {@link #tryResolveMemberToolPause} gave the turn up because other
+     * people read the discussion by now.
+     */
+    public static boolean endedForReaders(TranscriptEntry entry) {
+        return REASON_SOMEBODY_JOINED.equals(entry.errorReason());
     }
 
     /** Asks a timed-out resume to stop and waits, bounded, for it to be booked. */
@@ -1291,6 +1455,12 @@ public class MemberTurnExecutor {
         LOGGER.warnf("Member agent '%s' paused for human approval during group discussion %s (phase %d) — "
                 + "member-level HITL is unsupported inside a group; skipping the turn and cancelling the pause",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
+        return handleMemberPause(member, convId, phaseIdx, phase, targetAgentId, listener, MEMBER_PAUSE_NOTE);
+    }
+
+    /** As above, with the reason the discussion shows for the skipped turn. */
+    private TranscriptEntry handleMemberPause(GroupMember member, String convId, int phaseIdx, DiscussionPhase phase, String targetAgentId,
+                                              GroupDiscussionEventListener listener, String reason) {
         try {
             conversationService.cancelConversation(convId, ControlSignal.CANCEL_GRACEFUL, "system:group");
         } catch (Exception e) {
@@ -1300,10 +1470,10 @@ public class MemberTurnExecutor {
         counterGroupMemberPauseSkipped.increment();
         if (listener != null) {
             listener.onMemberPauseSkipped(new GroupConversationEventSink.MemberPauseSkippedEvent(
-                    member.agentId(), member.displayName(), phaseIdx, phase.name(), MEMBER_PAUSE_NOTE));
+                    member.agentId(), member.displayName(), phaseIdx, phase.name(), reason));
         }
         return new TranscriptEntry(member.agentId(), member.displayName(), null, phaseIdx, phase.name(),
-                TranscriptEntryType.SKIPPED, Instant.now(), MEMBER_PAUSE_NOTE, targetAgentId);
+                TranscriptEntryType.SKIPPED, Instant.now(), reason, targetAgentId);
     }
 
     /**
@@ -1377,14 +1547,19 @@ public class MemberTurnExecutor {
             // A GROUP member shares nothing itself, so every member's share counts.
             GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
-                subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
-                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
-                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
-                                // The files this discussion was handed keep their hop state in its sub-groups.
-                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
-                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        hops.depth(), hops.max()))));
+                // ... and this discussion as the one the child is started from: what the
+                // child produces is read here, by this discussion's human members too.
+                // ... and in the check-back chain this discussion was started in.
+                subConversation = DiscussionAudience.callStartedFrom(gc.getId(), () -> CheckBackChain.callStartedAt(gc.getFollowUpDepth(),
+                        () -> A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(),
+                                () -> TurnOrigin.callWith(gc.getOrigin(),
+                                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
+                                                ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
+                                                // The files this discussion was handed keep their hop state in its sub-groups.
+                                                : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
+                                                        attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
+                                                        hops.depth(), hops.max()))))));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

@@ -1168,7 +1168,13 @@ public class AgentGroupConfiguration {
      *            they are recorded, not budgeted
      * @param escalateTo
      *            principal id that {@link FacilitatorMove#ESCALATE_HUMAN} pauses
-     *            for — required at save time when that move is allowed
+     *            for — required at save time when that move is allowed. They are
+     *            shown a question written from the transcript, so while the move is
+     *            allowed the discussion counts as one other people read from its
+     *            start, unless they started it themselves: its member agents then
+     *            use nothing that is the starter's own (personal memories, library,
+     *            linked accounts). Not while the group runs as a GROUP member of
+     *            another discussion, where the move is refused
      */
     public record FacilitatorConfig(boolean enabled, String agentId, List<FacilitatorMove> allowedMoves,
             FacilitatorCheckpoint checkAfter, int maxMovesPerDiscussion, String escalateTo) {
@@ -1223,6 +1229,8 @@ public class AgentGroupConfiguration {
         /**
          * Pause the discussion for input from the configured {@code escalateTo}
          * principal, carrying the facilitator's question (I6 pending-input machinery).
+         * Not offered while the group runs as a GROUP member's turn of another
+         * discussion, which cannot pause.
          */
         ESCALATE_HUMAN
     }

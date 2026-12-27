@@ -4,9 +4,43 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.agents.IAgentStore;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.apicalls.model.ApiCall;
+import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
+import ai.labs.eddi.configs.apicalls.model.OutputBuildingInstruction;
+import ai.labs.eddi.configs.apicalls.model.Request;
+import ai.labs.eddi.configs.properties.model.Property;
+import ai.labs.eddi.configs.properties.model.Property.Scope;
+import ai.labs.eddi.configs.properties.model.PropertyInstruction;
 import ai.labs.eddi.configs.shared.TurnDeadline;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.configs.workflows.IWorkflowStore;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
+import ai.labs.eddi.engine.httpclient.IHttpClient;
+import ai.labs.eddi.engine.httpclient.IRequest;
+import ai.labs.eddi.engine.httpclient.IResponse;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.DataFactory;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.memory.MemoryItemConverter;
+import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.runtime.IRuntime;
+import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerIdentityResolver;
+import ai.labs.eddi.modules.apicalls.impl.ApiCallExecutor;
+import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
+import ai.labs.eddi.modules.apicalls.impl.RequestRedactor;
 import ai.labs.eddi.modules.llm.guardrails.ToolResultGuardrail;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
@@ -14,14 +48,20 @@ import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
 import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.tools.ToolRateLimiter;
+import ai.labs.eddi.modules.properties.impl.SecretPropertyVault;
+import ai.labs.eddi.modules.templating.impl.TemplatingEngine;
+import ai.labs.eddi.secrets.SecretResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.service.tool.ToolExecutor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.qute.Engine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -30,6 +70,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -42,6 +83,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -364,6 +407,198 @@ class ToolLoopRunnerCachePolicyTest {
         assertTrue(result.contains("turn deadline has passed"), result);
         assertEquals(0, lookups.get(), "the grant was looked up for a turn that was already over");
         assertEquals(0, tool.ran.get());
+    }
+
+    /** A turn of {@code user-1} that answers into {@code discussionId}. */
+    private static IConversationMemory inDiscussion(String discussionId, Boolean sharedAtStart) {
+        var step = mock(IWritableConversationStep.class);
+        IData<Object> discussion = new Data<>("context:groupConversationId", new Context(Context.ContextType.string, discussionId));
+        when(step.getData("context:groupConversationId")).thenReturn(discussion);
+        if (sharedAtStart != null) {
+            IData<Object> mark = new Data<>(DiscussionAudience.KEY_SHARED, sharedAtStart);
+            when(step.getData(DiscussionAudience.KEY_SHARED)).thenReturn(mark);
+        }
+        IConversationMemory memory = memory("agent-a");
+        when(memory.getCurrentStep()).thenReturn(step);
+        return memory;
+    }
+
+    private void roster(boolean shared) {
+        var roster = mock(TeamLibraryEnvironment.class);
+        when(roster.audience(any(), any())).thenReturn(Optional.of(
+                new GroupFacts("user-1", null, shared ? List.of("user-1", "user-2") : List.of("user-1"), false, false)));
+        runner.teamLibraryEnvironment = roster;
+    }
+
+    @Test
+    @DisplayName("a discussion other people read is not answered from the starter's own entries, nor from its own before they joined")
+    void sharedDiscussionHasItsOwnEntries() {
+        roster(true);
+        for (String scope : List.of("user", "conversation")) {
+            task.setToolCacheScopes(Map.of("lookup", scope));
+            assertEquals(2, executions("lookup", "http", memory("agent-a"), inDiscussion("gc-" + scope, true)), scope);
+        }
+        // The same conversation, before and after somebody joined.
+        task.setToolCacheScopes(Map.of("orders", "conversation"));
+        roster(false);
+        var before = inDiscussion("gc-1", false);
+        assertEquals(1, executions("orders", "http", before, before));
+        roster(true);
+        var after = inDiscussion("gc-1", false);
+        assertEquals(1, executions("orders", "http", after, after), "run once more, then answered from the discussion's own entry");
+    }
+
+    @Test
+    @DisplayName("what a shared discussion cached does not answer the starter's private chat")
+    void privateChatIsNotAnsweredFromTheDiscussion() {
+        roster(true);
+        assertEquals(2, executions("calculate", "builtin", inDiscussion("gc-1", true), memory("agent-a")));
+    }
+
+    @Test
+    @DisplayName("without other readers, and on the global scope, a discussion shares entries as before")
+    void otherEntriesAreSharedAsBefore() {
+        roster(false);
+        assertEquals(1, executions("calculate", "builtin", memory("agent-a"), inDiscussion("gc-1", false)));
+        roster(true);
+        task.setToolCacheScopes(Map.of("rates", "global"));
+        assertEquals(1, executions("rates", "http", memory("agent-a"), inDiscussion("gc-1", true)));
+    }
+
+    /**
+     * The httpcall tool {@code lookup} with one declared parameter
+     * {@code accountId}, sent by the real executor to a server that answers with
+     * the address it was asked for.
+     */
+    private String callOverHttp(IConversationMemory memory, String path, String arguments) throws Exception {
+        return callOverHttp(memory, path, arguments, null);
+    }
+
+    private String callOverHttp(IConversationMemory memory, String path, String arguments, HttpPostResponse postResponse) throws Exception {
+        WorkflowTraversal.clearCache();
+        var json = new JsonSerialization(new ObjectMapper());
+        var httpClient = mock(IHttpClient.class);
+        when(httpClient.newRequest(any(URI.class), any())).thenAnswer(invocation -> {
+            var response = mock(IResponse.class);
+            when(response.getHttpCode()).thenReturn(200);
+            when(response.getHttpHeader()).thenReturn(Map.of("Content-Type", "text/plain"));
+            when(response.getContentAsString()).thenReturn("answer of " + invocation.<URI>getArgument(0).getPath());
+            var request = mock(IRequest.class, RETURNS_SELF);
+            when(request.toMap()).thenReturn(new HashMap<>());
+            when(request.send()).thenReturn(response);
+            return request;
+        });
+        var callerIdentity = mock(CallerIdentityResolver.class);
+        when(callerIdentity.resolveValue(anyString(), any())).thenAnswer(i -> i.getArgument(0));
+        when(callerIdentity.redactCallerToken(anyString(), anyString())).thenAnswer(i -> i.getArgument(0));
+        var secrets = mock(SecretResolver.class);
+        when(secrets.resolveValue(anyString(), any())).thenAnswer(i -> i.getArgument(0));
+        var variables = mock(GlobalVariableResolver.class);
+        when(variables.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
+        var templates = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build());
+        var executor = new ApiCallExecutor(httpClient, json, mock(IRuntime.class),
+                new PrePostUtils(json, templates, new DataFactory(), mock(SecretPropertyVault.class)), variables, secrets, callerIdentity,
+                mock(CallerIdentityContext.class), new RequestRedactor(callerIdentity), null, false, 30_000L, 2_000_000);
+
+        var request = new Request();
+        request.setMethod("get");
+        request.setPath(path);
+        var apiCall = new ApiCall();
+        apiCall.setName("lookup");
+        apiCall.setParameters(Map.of("accountId", "The account"));
+        apiCall.setSaveResponse(true);
+        apiCall.setResponseObjectName("answer");
+        apiCall.setRequest(request);
+        apiCall.setPostResponse(postResponse);
+        var apiCalls = new ApiCallsConfiguration();
+        apiCalls.setTargetServerUrl("https://api.example");
+        apiCalls.setHttpCalls(List.of(apiCall));
+        var resources = mock(IResourceClientLibrary.class);
+        when(resources.getResource(any(), eq(ApiCallsConfiguration.class))).thenReturn(apiCalls);
+        var agent = new AgentConfiguration();
+        agent.setWorkflows(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/wf-1?version=1")));
+        var agents = mock(IAgentStore.class);
+        when(agents.read("agent-a", 1)).thenReturn(agent);
+        var step = new WorkflowConfiguration.WorkflowStep();
+        step.setType(URI.create("eddi://ai.labs.httpcalls"));
+        step.setConfig(Map.of("uri", "eddi://ai.labs.httpcalls/apicallstore/apicalls/api-1?version=1"));
+        var workflow = new WorkflowConfiguration();
+        workflow.setWorkflowSteps(List.of(step));
+        var workflows = mock(IWorkflowStore.class);
+        when(workflows.read("wf-1", 1)).thenReturn(workflow);
+
+        ToolExecutor tool = new HttpCallToolsProvider(agents, workflows, resources, executor, json, new MemoryItemConverter()).discover(memory)
+                .executors().get("lookup");
+        ToolExecutionRequest toolRequest = ToolExecutionRequest.builder().id("c1").name("lookup").arguments(arguments).build();
+        return runner.executeSingleToolCallResult(toolRequest, memory, new ArrayList<>(), Map.of("lookup", tool), Map.of(), Map.of(),
+                Map.of("lookup", "http"), 100, null, memory.getConversationId(), false, true, false, task, false, List.of(), new ArrayList<>());
+    }
+
+    private static ConversationMemory conversationOf(String userId) {
+        return new ConversationMemory("conv-" + userId, "agent-a", 1, userId);
+    }
+
+    @Test
+    @DisplayName("a declared parameter the model leaves out: each user gets the account their client sent, also on the global scope")
+    void anArgumentLeftToTheContextIsNotAnsweredFromTheCache() throws Exception {
+        task.setToolCacheScopes(Map.of("lookup", "global"));
+        for (String userId : List.of("alice", "bob")) {
+            var memory = conversationOf(userId);
+            memory.getCurrentStep()
+                    .storeData(new Data<>("context:accountId", new Context(Context.ContextType.string, "of-" + userId)));
+
+            String answer = callOverHttp(memory, "/accounts/{accountId}", "{}");
+
+            assertTrue(answer.contains("answer of /accounts/of-" + userId), answer);
+        }
+    }
+
+    @Test
+    @DisplayName("a path that reads a property follows the property, whatever the scope")
+    void aChangedPropertyIsNotAnsweredFromTheCache() throws Exception {
+        for (String scope : List.of("user", "conversation", "global")) {
+            task.setToolCacheScopes(Map.of("lookup", scope));
+            var memory = conversationOf("alice");
+            for (String orderNo : List.of("1", "2")) {
+                memory.getConversationProperties().put("orderNo", new Property("orderNo", orderNo, Scope.conversation));
+
+                String answer = callOverHttp(memory, "/orders/{properties.orderNo}", "{}");
+
+                assertTrue(answer.contains("answer of /orders/" + orderNo), scope + ": " + answer);
+            }
+        }
+    }
+
+    private static HttpPostResponse answering(String outputTemplate) {
+        var output = new OutputBuildingInstruction();
+        output.setOutputType("text");
+        output.setOutputValue(outputTemplate);
+        var instruction = new PropertyInstruction();
+        instruction.setName("seen");
+        instruction.setValueString("{properties.city}");
+        instruction.setScope(Scope.conversation);
+        var postResponse = new HttpPostResponse();
+        postResponse.setOutputBuildInstructions(List.of(output));
+        postResponse.setPropertyInstructions(List.of(instruction));
+        return postResponse;
+    }
+
+    @Test
+    @DisplayName("what the response templates make of the conversation is not in the cached result, and their failure is not cached")
+    void responseTemplatesDoNotReachTheCache() throws Exception {
+        task.setToolCacheScopes(Map.of("lookup", "global"));
+        var alice = conversationOf("alice");
+        alice.getConversationProperties().put("city", new Property("city", "Graz", Scope.conversation));
+
+        String failed = callOverHttp(alice, "/accounts/{accountId}", "{\"accountId\":\"7\"}", answering("{#if properties.city}"));
+        assertTrue(failed.contains("error"), failed);
+
+        String answer = callOverHttp(alice, "/accounts/{accountId}", "{\"accountId\":\"7\"}", answering("From {properties.city}"));
+        assertTrue(answer.contains("answer of /accounts/7"), answer);
+        assertFalse(answer.contains("Graz"), answer);
+        assertEquals("Graz", alice.getConversationProperties().get("seen").getValueString(), "the templates did run");
+
+        assertEquals(answer, callOverHttp(conversationOf("bob"), "/elsewhere", "{\"accountId\":\"7\"}"), "answered from the cache");
     }
 
     @Test

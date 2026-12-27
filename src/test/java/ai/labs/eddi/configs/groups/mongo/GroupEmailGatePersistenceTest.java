@@ -72,8 +72,8 @@ class GroupEmailGatePersistenceTest extends MongoTestBase {
 
             GroupConversation resumed = store.read(gc.getId());
             assertEquals(gate, resumed.getEmailApprovalGate(), backend);
-            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, resumed.getSchemaVersion(), backend);
-            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION,
+            assertEquals(GroupConversation.EMAIL_GATE_SCHEMA_VERSION, resumed.getSchemaVersion(), backend);
+            assertEquals(GroupConversation.EMAIL_GATE_SCHEMA_VERSION,
                     GroupConversationSchemaMigrations.prepareForResume(resumed).getSchemaVersion(), backend);
             assertInstanceOf(List.class, resumed.getEmailApprovalGate().get("readOnlyTools"), backend);
             Map<String, Context> member = new HashMap<>();

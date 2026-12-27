@@ -399,6 +399,16 @@ roster like any agent, but their turn **pauses the discussion**
   accept free text, and the pending-approvals inbox marks these entries
   `pauseType: "HUMAN_TURN"` with the member's id, so a human sees their own
   pending turns without owning the conversation.
+- **A member taken out of the group** while their turn is pending can no longer read the prompt or answer it:
+  the status and the submission answer `403` with a plain text ("You are no longer a member of this group …"),
+  and the turn leaves their inbox. If the group's configuration cannot be read at that moment, nobody can tell:
+  the person is refused for now with a text that says so and asks them to try again, and the turn stays theirs. Membership is the group's current configuration plus the members recruited
+  into the running discussion, not the record of who was ever asked. The owner, an administrator and an approver
+  see `pendingMemberRemoved: true` on the pending entry and in the approval status (the Manager's inbox says
+  so), and end the wait with the controls they already have: cancel the discussion, let `turnTimeout` skip or
+  abort the turn, or (an administrator) answer for the member. Without a `turnTimeout` the turn waits until
+  the discussion is cancelled. A task of a task force assigned to the member is such a turn too. A tie-break decider and a facilitator's escalation addressee need not be
+  members and are not affected.
 - **Timeouts** (`humanMemberConfig`): `turnTimeout` (ISO-8601; unset = wait
   indefinitely) with `onTimeout: SKIP_TURN` (a SKIPPED entry — "no response from
   <name> within <window>" — and the discussion moves on) or `ABORT` (graceful
@@ -419,6 +429,97 @@ roster like any agent, but their turn **pauses the discussion**
   planner/verifier is refused in a group with PLAN or VERIFY phases. A human
   **moderator** is otherwise allowed — every synthesis then waits on that person
   (the save warns about it).
+
+### Discussions other people take part in
+
+A member agent's conversation belongs to the person who started the discussion. As long as that person is the
+only human in it, the agent works for them as in a private chat. Once **another person reads the discussion**
+— the group has a HUMAN member who is not the starter (configured, recruited at runtime, or recorded as asked
+for a turn), it names somebody else who may be asked about the discussion (next paragraph), or its roster
+cannot be read — whatever the agent says is read by that person, and what that person writes is part of the
+agent's prompt. From then on a member's turn uses nothing that is the starter's own (table below).
+
+**People the group names without making them members** count from the start of the discussion, because the
+question they are asked is written from what was said: the facilitator's `escalateTo` while `ESCALATE_HUMAN`
+is one of its `allowedMoves`, and the person who [decides a tie](group-human-decisions.md) of a
+`HUMAN_DECIDES` vote. So **a group with such a person runs without the starter's personal memories, library
+and linked accounts**, also when nobody is ever asked, unless that person is the starter. To keep them, leave
+out the move or choose another tie policy. People who approve a phase or a tool call are not named in the
+group's configuration (it is a role) and do not make a discussion shared, as in a 1:1 chat.
+Editing the group does not change this for a discussion that already runs on phases of its own (a paused one, or one
+whose facilitator inserted a vote): the person who decides a tie there, and somebody the discussion is waiting for, still
+count. A changed `escalateTo` applies from the next time the discussion goes on.
+While the group runs as a GROUP member of another discussion, its `escalateTo` person does not count, because its
+facilitator cannot ask anybody there. The person who decides a tie does: a tied vote shows them its question before the
+parent discussion cancels the wait.
+
+| The starter's own | In a shared discussion | What still works |
+| --- | --- | --- |
+| Personal document library (`listLibraryDocuments`, `openLibraryDocument`, `saveToLibrary`, `removeFromLibrary`) | Not offered; a call that is already under way is refused | Files attached to or [shared into](#members-sharing-files-attachmentconfig) the discussion |
+| Personal memories (properties loaded at start, `rememberFact`, `recallMemories`, `searchMemory`, `forgetFact`) | Only entries with visibility `group`; nothing said here is saved to the starter's own memories | [Group memory](user-memory.md#group-memory) |
+| Document library cards | Not loaded | — |
+| Linked accounts (`PER_USER` [connections](connections.md)) | Refused with a message that names the reason | `SERVICE` connections |
+| Credentials that come with a request: a `CALLER_SUPPLIED` connection, `${caller:token}` in an HTTP call or MCP server | Refused in the same way, whoever sent the request (an approver too) | `SERVICE` connections, a vault secret; `${caller:userId}` is a name and still resolves |
+| [Cached tool results](langchain.md#tool-cache-scoping) (`user` and `conversation` scope) from private chats, or from before others joined | Not used: the first such call runs live | Results cached in this discussion since others read it; the `global` scope |
+| Check-backs (`schedule_followup`, `list_followups`, `cancel_followup`) | Not booked. Those booked in another conversation are not listed (the answer says that there may be some) and cannot be cancelled here | Listing and cancelling what was booked from this same conversation |
+| Team libraries | Not offered ([as before](document-handover.md#team-libraries-in-a-conversation)) | — |
+| Other teams' numbers (`read_team_scorecard`, the budget proposal tools): read with the starter's right to view them | Left out, and the answer says so | The discussion's own group |
+
+The agent is told about it in its system prompt (a short "Shared discussion" paragraph, added only when the
+agent has a library or memory tools) and in the answer of every refused call, so it can say plainly that
+something personal is not available here and suggest the two things that work: sharing the file into the
+discussion, or asking in a private chat. Nobody has to configure anything.
+
+**It follows the work.** The same holds for every conversation the member's turn hands work to: an agent it
+asks with `converse_with_agent`, a sub-agent it creates, a discussion it starts with `delegate_to_group`, and a
+nested sub-group. They answer into the same discussion, so the human members of that discussion (and of every
+discussion further up) count as their readers. A handed-over 1:1 conversation carries the engine-reserved
+context `originGroupConversationId`; a discussion started from another one stores `originGroupConversationId`
+on its document. Discussions stored before this field existed read as started from none.
+
+**What does not change:** a group whose only human is its starter; every 1:1 conversation; group memory; files
+in the discussion; team lessons. A turn the starter sends into a member's conversation themselves, outside the
+discussion, is their own again.
+
+**Conversations continued by id.** `converse_with_agent` can continue an earlier conversation. In a shared
+discussion it does so only when every turn stored in that conversation was handed over from this discussion or
+from one it was started from **and** ran while other people already took part. A conversation the starter began
+themselves, one handed over from here that they later wrote into directly, and one handed over while they were
+still the only human (it loaded their personal memories) hold what is theirs alone, and the model would answer
+from that history into the discussion. The message then goes to a new conversation with the same agent, and the
+answer says so and names the new conversation, so the work goes on. So the first request to an agent after a
+second person joined starts afresh; repeat what it needs to know. The check is made again when the
+conversation's own turn starts, so a message the starter sends into it, or a person who joins, in the meantime
+is seen as well; this covers a conversation the call has only just started, and the first message to a new
+sub-agent. That also holds when a message of the starter's left the conversation waiting for an approval or ended: the agent is not shown the state of a turn it has
+no part in, and files it named go to the new conversation. If it cannot be checked at that moment whose turn it
+was, the agent is told only that the message was not delivered, and to try again shortly or to leave out the
+`conversationId`.
+
+**When somebody joins later.** A member agent has one conversation per discussion. What it was given while the
+starter was the only reader (tool results, opened library files, the rolling summary) stays in that conversation, so
+the member's next turn after somebody joined runs in a fresh one: with the discussion so far and its files, as on a
+first turn, but without the member's own earlier notes. Follow-up questions after the discussion follow the same rule.
+Every turn stored in the conversation must have been this discussion's and have run while other people already read it;
+a conversation stored by a version that did not record this counts as not shared. The earlier conversation stays on the
+discussion (`memberConversationIds`, key `<member key>:<conversationId>`, its spend in `memberCosts` under the same key;
+the member key is the agent id, or the engine's own key for a role such as the facilitator, `__facilitator`),
+so the cost ceiling and the team budget still count it, and closing, deleting or erasing covers it. A turn that is
+running while somebody joins is finished. One that waits for an approval at that moment does not go on, whoever
+decides it (a person, a timeout, the group itself) and on whichever server: who reads the discussion is asked again
+right before the turn would go on, and once more before its answer is taken into the discussion. The turn is skipped,
+the transcript entry says why, and the discussion continues; the member's next turn is a fresh one. Somebody who
+decided the approval over REST and waits for the reply gets a `409` with the reason. A discussion shared from the
+start, or read by its starter alone, keeps one conversation per member.
+
+**No self-continuation.** A conversation the discussion handed work to does not
+[continue by itself](long-jobs.md#when-a-continuation-does-not-run) while other people read the discussion: that next
+turn would be a private one of the starter.
+
+**Know before you start.** The Manager's group editor says this next to the HUMAN member settings. The roster is
+read once when a turn starts and again whenever a tool acts on personal data or a person's own credential is
+about to be released, so a person who joins while a turn runs is caught there. An answer an asked agent is already
+writing at that moment is still delivered.
 
 ## Facilitator with bounded moves (I12)
 
@@ -457,7 +558,12 @@ arithmetic, roster, entry counts, capped excerpts, *never the full transcript*
 - `ESCALATE_HUMAN` — pauses the discussion (`AWAITING_HUMAN_INPUT`) for the
   configured `escalateTo` principal with the facilitator's question, riding
   I6's pending-input machinery whole; the answer records as a peer-visible
-  `FOLLOW_UP` and the discussion resumes.
+  `FOLLOW_UP` and the discussion resumes. While the move is allowed, that person
+  counts as a [reader of the discussion](#discussions-other-people-take-part-in)
+  from its start. While the group runs as a GROUP member of another discussion
+  the move is **not offered**, and refused if chosen anyway: a nested discussion
+  cannot pause, so nobody is asked, that person does not count as a reader, and
+  the facilitator goes on with another move. The same group started on its own, or by `delegate_to_group`, keeps it.
 
 **Bounds and honesty.** The consult itself is a real LLM turn (counted, cost
 on the I1 ledger, skipped once either budget is gone). Executed non-CONTINUE

@@ -12,14 +12,18 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.MemberType;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.spaces.Subjects;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -106,21 +110,52 @@ public class TeamLibraryEnvironment {
      * (the caller then treats the discussion as unverifiable).
      */
     public Optional<GroupFacts> group(String groupConversationId) {
+        return Optional.ofNullable(read(groupConversationId).facts());
+    }
+
+    /**
+     * What a read found. Only {@link #FAILED} can come out differently a moment
+     * later.
+     */
+    private enum Reading {
+        COMPLETE,
+        /** Something it needs is not there (any more). */
+        MISSING,
+        /** The store did not answer. */
+        FAILED;
+
+        static Reading of(Exception e) {
+            return e instanceof IResourceStore.ResourceNotFoundException ? MISSING : FAILED;
+        }
+
+        Reading and(Reading other) {
+            return compareTo(other) >= 0 ? this : other;
+        }
+    }
+
+    /**
+     * @param facts
+     *            {@code null} when the discussion itself was not read
+     */
+    private record DiscussionReading(GroupFacts facts, Reading reading) {
+    }
+
+    private DiscussionReading read(String groupConversationId) {
         if (groupConversationId == null || groupConversationId.isBlank() || groupConversations == null
                 || !groupConversations.isResolvable()) {
-            return Optional.empty();
+            return new DiscussionReading(null, Reading.MISSING);
         }
         try {
             GroupConversation discussion = groupConversations.get().read(groupConversationId);
             if (discussion == null) {
-                return Optional.empty();
+                return new DiscussionReading(null, Reading.MISSING);
             }
             Roster roster = roster(groupConversationId, discussion);
-            return Optional.of(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), roster.humans(),
-                    discussion.isRequiresGroupLease(), roster.unreadable()));
+            return new DiscussionReading(new GroupFacts(discussion.getUserId(), spaceOf(discussion.getGroupId()).orElse(null), roster.humans(),
+                    discussion.isRequiresGroupLease(), roster.unreadable()), roster.reading());
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group discussion for the team library check: %s", e.getClass().getSimpleName());
-            return Optional.empty();
+            return new DiscussionReading(null, Reading.of(e));
         }
     }
 
@@ -139,6 +174,171 @@ public class TeamLibraryEnvironment {
                 : Optional.empty();
         return group(groupConversationId).map(facts -> new GroupFacts(facts.starterUserId(), facts.groupSpaceId(), facts.humanMemberIds(),
                 run.isPresent(), facts.rosterUnreadable(), run.map(GroupConversation::getCadenceLibrarySpace).orElse(null)));
+    }
+
+    /**
+     * The facts of the discussion whose participants read what this turn produces
+     * ({@link DiscussionAudience#idOf(IConversationMemory)}): the discussion the
+     * turn is a member's turn of, or the one its work was handed over from. Empty
+     * for a turn with no such discussion; {@link GroupFacts#unreadable()} when
+     * there is one that cannot be read.
+     */
+    public Optional<GroupFacts> audience(IConversationMemory memory) {
+        return audience(DiscussionAudience.idOf(memory), memory);
+    }
+
+    /**
+     * As {@link #audience(IConversationMemory)}, for a discussion id the caller
+     * already resolved; {@code null} or blank is no discussion.
+     */
+    public Optional<GroupFacts> audience(String discussionId, IConversationMemory memory) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return Optional.empty();
+        }
+        return Optional.of(group(discussionId, memory).orElse(GroupFacts.unreadable()));
+    }
+
+    /**
+     * Whether somebody other than the discussion's starter reads it: a HUMAN member
+     * who is not the starter, somebody else the group names to break a tie or to
+     * answer a facilitator's escalation, or a roster that cannot be read. What such
+     * a turn produces is not for the starter alone, so nothing that is the
+     * starter's own may go into it.
+     */
+    public static boolean sharedWithOtherHumans(GroupFacts group) {
+        return group != null && (group.rosterUnreadable() || hasOtherHumans(group));
+    }
+
+    private static boolean hasOtherHumans(GroupFacts group) {
+        return group.humanMemberIds() != null && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId()));
+    }
+
+    /**
+     * Whether what this turn produces is read by somebody other than the user of
+     * its conversation, as the turn recorded it when it started
+     * ({@link DiscussionAudience#markedShared}); a turn that recorded nothing is
+     * judged now ({@link #sharedNow}). What a turn is <em>offered</em> is decided
+     * by this.
+     *
+     * @param environment
+     *            {@code null} when none is wired: a turn with a discussion then
+     *            counts as shared
+     */
+    public static boolean sharedAtStart(TeamLibraryEnvironment environment, IConversationMemory memory) {
+        Boolean marked = DiscussionAudience.markedShared(memory);
+        return marked != null ? marked : sharedNow(environment, memory);
+    }
+
+    /**
+     * As {@link #sharedAtStart}, read from the discussion as it is now: a person
+     * can join while a turn runs, so whatever acts on somebody's own data asks this
+     * when it runs.
+     */
+    public static boolean sharedNow(TeamLibraryEnvironment environment, IConversationMemory memory) {
+        String discussionId = DiscussionAudience.idOf(memory);
+        if (discussionId == null) {
+            return false;
+        }
+        return environment == null || environment.audience(discussionId, memory).map(TeamLibraryEnvironment::sharedWithOtherHumans).orElse(true);
+    }
+
+    /**
+     * The ids of the discussion {@code discussionId} and of every discussion it was
+     * started from, as far as they can be read ({@link #MAX_ORIGIN_HOPS} at most).
+     * Empty for {@code null} or blank.
+     */
+    public Set<String> discussionChain(String discussionId) {
+        Set<String> chain = new LinkedHashSet<>();
+        String id = discussionId;
+        while (id != null && !id.isBlank() && chain.size() <= MAX_ORIGIN_HOPS && chain.add(id)) {
+            String next = null;
+            try {
+                GroupConversation discussion = groupConversations != null && groupConversations.isResolvable()
+                        ? groupConversations.get().read(id)
+                        : null;
+                next = discussion == null ? null : discussion.getOriginGroupConversationId();
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read a discussion of the chain: %s", e.getClass().getSimpleName());
+            }
+            id = next;
+        }
+        return chain;
+    }
+
+    /**
+     * Whether somebody other than its starter reads the discussion
+     * {@code discussionId}; one that cannot be read counts as shared, {@code null}
+     * or blank is no discussion.
+     */
+    public boolean isShared(String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return false;
+        }
+        return group(discussionId).map(TeamLibraryEnvironment::sharedWithOtherHumans).orElse(true);
+    }
+
+    /**
+     * As {@link #isShared(String)}, for a caller that may have no environment to
+     * ask: a discussion then counts as shared.
+     */
+    public static boolean isShared(Instance<TeamLibraryEnvironment> environment, String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return false;
+        }
+        return environment == null || !environment.isResolvable() || environment.get().isShared(discussionId);
+    }
+
+    /** Who reads a discussion besides its starter. */
+    public enum Readers {
+        STARTER_ONLY,
+        /**
+         * Somebody else does, or nobody can say any more: the discussion, or something
+         * its participants are read from, is gone.
+         */
+        OTHERS,
+        /** A store did not answer; asking again later may tell. */
+        UNKNOWN
+    }
+
+    /**
+     * As {@link #isShared(Instance, String)}, for a caller that can ask again: only
+     * a read that failed is told apart, everything else that counts as shared is
+     * {@link Readers#OTHERS}.
+     */
+    public static Readers readersOf(Instance<TeamLibraryEnvironment> environment, String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return Readers.STARTER_ONLY;
+        }
+        return environment == null || !environment.isResolvable() ? Readers.OTHERS : environment.get().readersOf(discussionId);
+    }
+
+    /** As {@link #readersOf(Instance, String)}. */
+    public Readers readersOf(String discussionId) {
+        if (discussionId == null || discussionId.isBlank()) {
+            return Readers.STARTER_ONLY;
+        }
+        DiscussionReading read = read(discussionId);
+        if (read.facts() != null) {
+            if (hasOtherHumans(read.facts())) {
+                return Readers.OTHERS;
+            }
+            if (!read.facts().rosterUnreadable()) {
+                return Readers.STARTER_ONLY;
+            }
+        }
+        return read.reading() == Reading.FAILED ? Readers.UNKNOWN : Readers.OTHERS;
+    }
+
+    /**
+     * Whether a credential that is a person's own (a linked account, a credential
+     * or token that came with their request) must not be used for this turn: it
+     * answers into a discussion other people take part in, so what others wrote
+     * steers the call and they read its result. True when the turn recorded that at
+     * its start, and when it is so now, since a person can join while the turn
+     * runs. Never for a turn with no discussion.
+     */
+    public static boolean refusesPersonalCredentials(Instance<TeamLibraryEnvironment> environment, ResolutionPrincipal principal) {
+        return principal != null && (principal.sharedDiscussion() || isShared(environment, principal.discussionId()));
     }
 
     /**
@@ -176,48 +376,129 @@ public class TeamLibraryEnvironment {
         return liveDiscussions.get().getForMember(groupConversationId, memberConversationId).filter(LiveDiscussionRegistry::isCadenceRun);
     }
 
-    private record Roster(List<String> humans, boolean unreadable) {
+    private record Roster(List<String> humans, Reading reading) {
+
+        boolean unreadable() {
+            return reading != Reading.COMPLETE;
+        }
     }
 
     /**
-     * Every HUMAN member of the discussion: those its group configuration declares
-     * (the principal ids in {@code agentId}), as it is stored now and as the
-     * running discussion was started with, those recruited into it at runtime, and
-     * those recorded as having been asked for a turn. A configuration that cannot
-     * be read marks the roster unreadable: the discussion is then treated as having
-     * a member outside the team.
+     * How many discussions up the roster follows
+     * {@code GroupConversation#getOriginGroupConversationId()}. Discussions nest
+     * and delegate only a few levels deep; a longer chain, or one that returns to
+     * itself, is not followed and makes the roster unreadable.
+     */
+    static final int MAX_ORIGIN_HOPS = 8;
+
+    /**
+     * Every HUMAN who reads what the discussion produces: its own HUMAN members —
+     * those its group configuration declares (the principal ids in
+     * {@code agentId}), as it is stored now and as the running discussion was
+     * started with, those recruited into it at runtime, and those recorded as
+     * having been asked for a turn —, the people that configuration names to be
+     * asked without being members ({@link GroupGapsValidation#peopleWhoMayBeAsked})
+     * and, for a discussion started from another one (a nested sub-group, a
+     * delegation), the same of every discussion up that chain together with its
+     * starter, since the result goes back there. A configuration or a discussion up
+     * the chain that cannot be read marks the roster unreadable: the discussion is
+     * then treated as having a member outside the team.
      */
     private Roster roster(String groupConversationId, GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
-        boolean unreadable = false;
+        Reading reading = addHumansOf(humans, groupConversationId, discussion);
+        Set<String> seen = new LinkedHashSet<>();
+        seen.add(groupConversationId);
+        String originId = discussion.getOriginGroupConversationId();
+        for (int hop = 0; originId != null; hop++) {
+            if (hop >= MAX_ORIGIN_HOPS || !seen.add(originId)) {
+                reading = reading.and(Reading.MISSING);
+                break;
+            }
+            GroupConversation origin = null;
+            Reading ofOrigin = Reading.MISSING;
+            try {
+                origin = groupConversations.get().read(originId);
+            } catch (Exception e) {
+                LOGGER.debugf("Could not read the discussion a discussion was started from: %s", e.getClass().getSimpleName());
+                ofOrigin = Reading.of(e);
+            }
+            if (origin == null) {
+                reading = reading.and(ofOrigin);
+                break;
+            }
+            reading = reading.and(addHumansOf(humans, originId, origin));
+            // Its starter reads its transcript: somebody else than this discussion's
+            // starter is one more reader.
+            if (origin.getUserId() != null && !origin.getUserId().isBlank()) {
+                humans.add(origin.getUserId());
+            }
+            originId = origin.getOriginGroupConversationId();
+        }
+        return new Roster(new ArrayList<>(humans), reading);
+    }
+
+    /**
+     * Adds the people who read one discussion besides its starter to
+     * {@code humans}.
+     *
+     * @return how its group configuration was read
+     */
+    private Reading addHumansOf(Set<String> humans, String groupConversationId, GroupConversation discussion) {
+        Reading reading = Reading.COMPLETE;
+        AgentGroupConfiguration config = null;
         try {
-            AgentGroupConfiguration config = null;
             if (groups != null && groups.isResolvable() && discussion.getGroupId() != null) {
                 IAgentGroupStore store = groups.get();
                 var current = store.getCurrentResourceId(discussion.getGroupId());
                 config = current == null ? null : store.read(current.getId(), current.getVersion());
             }
             if (config == null) {
-                unreadable = true;
+                reading = Reading.MISSING;
             } else {
-                addHumans(humans, config.getMembers());
+                addConfigured(humans, config, discussion);
             }
         } catch (Exception e) {
             LOGGER.debugf("Could not read a group configuration for the team library check: %s", e.getClass().getSimpleName());
-            unreadable = true;
+            reading = Reading.of(e);
         }
         addJoined(humans, discussion);
+        addAskedByTheDiscussion(humans, discussion, config);
+        final AgentGroupConfiguration stored = config;
         // The running discussion knows of a member who joined since it was stored, and
         // of one it was started with who was taken out of the configuration since.
         if (liveDiscussions != null && liveDiscussions.isResolvable()) {
             liveDiscussions.get().get(groupConversationId).ifPresent(running -> {
                 addJoined(humans, running);
+                addAskedByTheDiscussion(humans, running, running.getGoverningConfig() != null ? running.getGoverningConfig() : stored);
                 if (running.getGoverningConfig() != null) {
-                    addHumans(humans, running.getGoverningConfig().getMembers());
+                    addConfigured(humans, running.getGoverningConfig(), running);
                 }
             });
         }
-        return new Roster(new ArrayList<>(humans), unreadable);
+        return reading;
+    }
+
+    /**
+     * The HUMAN members a configuration declares, and the people it names who may
+     * be asked about the discussion without being members.
+     */
+    private static void addConfigured(Set<String> humans, AgentGroupConfiguration config, GroupConversation discussion) {
+        addHumans(humans, config.getMembers());
+        humans.addAll(GroupGapsValidation.peopleWhoMayBeAsked(config, discussion));
+    }
+
+    /**
+     * The people the discussion itself may still ask, whatever its group says by
+     * now: whoever decides a tie in the phases it stored to run on, and whoever it
+     * is waiting for.
+     */
+    private static void addAskedByTheDiscussion(Set<String> humans, GroupConversation discussion, AgentGroupConfiguration config) {
+        humans.addAll(GroupGapsValidation.tieDeciders(discussion.getRuntimePhases(), config));
+        var pending = discussion.getPendingHumanInput();
+        if (pending != null && pending.memberId() != null && !pending.memberId().isBlank()) {
+            humans.add(pending.memberId());
+        }
     }
 
     private static void addJoined(Set<String> humans, GroupConversation discussion) {

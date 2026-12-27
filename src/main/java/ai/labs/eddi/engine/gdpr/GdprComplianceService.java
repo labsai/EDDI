@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.OwedMemoryWriter;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.runtime.BoundedLogStore;
@@ -1096,6 +1097,11 @@ public class GdprComplianceService {
         // reports what the user had when the erasure started.
         try {
             userMemoryStore.deleteAllForUser(userId);
+            if (erasureGuard != null) {
+                // An owed memory that could not be withdrawn is a memory still to remove.
+                // No row count: a turn may write between the delete and the count.
+                erasureGuard.verifyUserErased(OwedMemoryWriter.NAME, userId, () -> 0);
+            }
         } catch (Exception e) {
             recordFailure(failedSteps, "userMemoriesResweep", e, pseudonym);
         }
