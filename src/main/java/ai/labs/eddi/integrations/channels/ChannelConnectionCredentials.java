@@ -307,6 +307,13 @@ public class ChannelConnectionCredentials {
         }
         String name = integration.getName();
         try {
+            // A proof that ended after the caller looked stored its outcome before it gave
+            // up the key: look again now that the key is held.
+            ProofOutcome meanwhile = proofOutcomes.get(cacheKey);
+            if (meanwhile != null && meanwhile.expiresAtMillis() > System.currentTimeMillis()) {
+                inFlightProofs.remove(cacheKey);
+                return;
+            }
             Thread.startVirtualThread(OrgPropagation.wrap(() -> {
                 boolean proven = false;
                 try {
@@ -318,7 +325,7 @@ public class ChannelConnectionCredentials {
                     inFlightProofs.remove(cacheKey);
                 }
             }));
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             inFlightProofs.remove(cacheKey);
             throw e;
         }
