@@ -639,7 +639,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     private static PendingCleanup linked(PendingCleanup cleanup, String token) {
         return new PendingCleanup(cleanup.cleanupKey(), cleanup.ragConfigId(), cleanup.knowledgeBase(), cleanup.source(),
                 cleanup.recordedAt(), cleanup.destination(), cleanup.attempts(), cleanup.lastAttemptAt(), cleanup.vectorsRemoved(),
-                cleanup.recordId(), cleanup.stateGeneration(), token);
+                cleanup.recordId(), cleanup.stateGeneration(), token, cleanup.contentForgotten());
     }
 
     @Override
@@ -709,7 +709,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 cleanup.knowledgeBase(), cleanup.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts() + 1, at,
-                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(), existing.erasureToken()));
+                existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(), existing.erasureToken(),
+                existing.contentForgotten()));
         return true;
     }
 
@@ -727,7 +728,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
                 existing.knowledgeBase(), existing.source(), existing.recordedAt(),
                 existing.destination() != null ? existing.destination() : cleanup.destination(), existing.attempts(),
-                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration(), existing.erasureToken()));
+                existing.lastAttemptAt(), true, existing.recordId(), existing.stateGeneration(), existing.erasureToken(),
+                existing.contentForgotten()));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markPendingCleanupContentForgotten(PendingCleanup cleanup) {
+        PendingCleanup existing = pendingCleanups.get(cleanup.cleanupKey());
+        if (!cleanup.sameRecord(existing)) {
+            return false;
+        }
+        pendingCleanups.put(cleanup.cleanupKey(), new PendingCleanup(existing.cleanupKey(), existing.ragConfigId(),
+                existing.knowledgeBase(), existing.source(), existing.recordedAt(), existing.destination(), existing.attempts(),
+                existing.lastAttemptAt(), existing.vectorsRemoved(), existing.recordId(), existing.stateGeneration(),
+                existing.erasureToken(), true));
         return true;
     }
 

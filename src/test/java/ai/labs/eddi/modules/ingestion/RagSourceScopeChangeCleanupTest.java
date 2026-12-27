@@ -72,6 +72,7 @@ class RagSourceScopeChangeCleanupTest {
         chunks = new RecordingEmbeddingStore();
         storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(chunks);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         var connector = mock(SourceConnector.class);
         when(connector.type()).thenReturn(IngestionSource.TYPE_GOOGLE_DRIVE);

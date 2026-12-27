@@ -1223,8 +1223,11 @@ operator removes them from the vector store by hand.
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
   `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
   owed removal is at the same store or cannot be told apart from it; one owed at a store that is
-  certainly another does not block the run. The
-  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  certainly another does not block the run. Neither does what a single run left after its source was
+  removed, or when the knowledge base could not be read as it ended: beside a source of the other type
+  the retry removes only the chunks of that run, and that source embeds its documents again once,
+  however many retries it takes. The run checks this again, under its claim, for the store it
+  actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
   files are deleted only in the version the retry listed, and the version check is part of the
   delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
@@ -2562,11 +2565,11 @@ first, and it is marked gone after that.
   sources or changing their type. A node of an earlier release also still gives up on a queued deletion
   after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
   such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
-- **A source removed and replaced while its run was still ending.** If that run ends when no source of
-  the id exists and its cleanup fails, the removal of everything under the id is recorded. A source of
-  another type that has taken the id at the same vector location, and has finished a run before the
-  removal is retried, loses its chunks to it. Its next run embeds its documents again; without a `cron`,
-  use **Run now**.
+- **A source removed and replaced while its run was still ending.** What that run left is recorded for
+  the run alone, so a source of another type that has taken the id keeps its chunks. A node of an
+  earlier release that retries the record removes everything under the id at that vector location, as
+  does a retry of a record such a node wrote. The next run embeds the documents again; without a
+  `cron`, use **Run now**.
 - **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
   (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too: its

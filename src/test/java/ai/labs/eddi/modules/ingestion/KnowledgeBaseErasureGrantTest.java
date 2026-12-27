@@ -327,6 +327,10 @@ class KnowledgeBaseErasureGrantTest {
         service.usePseudonymizer(pseudonymizer);
     }
 
+    private void oweByHand(RagConfiguration knowledgeBase) {
+        service.oweRemovalByHand(KB, knowledgeBase, service.pinStore(KB, knowledgeBase));
+    }
+
     private void storeFails() {
         var down = new IllegalStateException("connection refused");
         when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenThrow(down);
@@ -347,6 +351,21 @@ class KnowledgeBaseErasureGrantTest {
 
         assertEquals(1, stateStore.pendingCleanups(KB).size());
         assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+    }
+
+    @Test
+    @DisplayName("the store a late removal failed at is the one on record, also when a variable is changed meanwhile")
+    void recordedWhereTheRemovalWasTried() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        storeFails();
+        Map<String, String> tried = Map.of("host", "db.example");
+        doReturn(tried, Map.of("host", "elsewhere.example")).when(stores).credentialBinding(any());
+
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+
+        verify(stores).getOrCreate(anyString(), any(RagConfiguration.class), eq(tried), any());
+        assertEquals(pipeline.destinationOf(KB, personal(crawl()), tried), stateStore.pendingCleanups(KB).get(0).destination());
     }
 
     @Test
@@ -447,7 +466,7 @@ class KnowledgeBaseErasureGrantTest {
         assertEquals(1, stateStore.pendingCleanups(KB).size(), "held while the parameters lead to another store");
 
         when(stores.credentialBinding(any())).thenReturn(Map.of("host", "db.example"));
-        service.oweRemovalByHand(KB, personal());
+        oweByHand(personal());
         service.retryAllPendingCleanups();
         assertEquals(1, stateStore.pendingCleanups(KB).size());
         assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
@@ -591,7 +610,7 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("vectors left for a permitted caller are owed to the person, no retry opens the store, and that caller clears them")
     void owedByHandUntilAPermittedCaller() {
         tokens();
-        service.oweRemovalByHand(KB, personal(crawl()));
+        oweByHand(personal(crawl()));
 
         PendingCleanup owed = stateStore.pendingCleanups(KB).get(0);
         assertFalse((owed.knowledgeBase() + owed.erasureToken()).contains("alice"), "the record names nobody");
@@ -649,7 +668,7 @@ class KnowledgeBaseErasureGrantTest {
     void owedByHandIsJudgedByTheBindingUsed() {
         tokens();
         doReturn(Map.of("host", "db.example", "password", "${vault:own}")).when(stores).credentialBinding(any());
-        service.oweRemovalByHand(KB, personal());
+        oweByHand(personal());
         doReturn(Map.of("host", "db.example", "password", "${vault:t.finance/key}")).when(stores).credentialBinding(any());
         // As a guard that judged the parameters before the variable was changed.
         Predicate<RagConfiguration> notFinance = target -> !target.getStoreParameters().containsValue("${vault:t.finance/key}");
@@ -667,7 +686,7 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("a permitted caller's removal that is refused or fails stays on record")
     void owedByHandStaysUntilRemoved() {
         tokens();
-        service.oweRemovalByHand(KB, personal());
+        oweByHand(personal());
         grantRefuses();
         assertEquals(List.of(true), service.settleOwedByHand(KB, target -> true).stream().map(StillByHand::notGranted).toList());
 
@@ -682,7 +701,7 @@ class KnowledgeBaseErasureGrantTest {
     @DisplayName("emptying the same store another way settles what was owed by hand")
     void anotherRemovalSettlesWhatIsOwedByHand() {
         tokens();
-        service.oweRemovalByHand(KB, personal());
+        oweByHand(personal());
 
         assertEquals(Erasure.COMPLETE, service.eraseContent(KB, personal()));
 
@@ -692,7 +711,7 @@ class KnowledgeBaseErasureGrantTest {
     @Test
     @DisplayName("without the owner's token nothing is recorded by hand, so the delete does not go on")
     void owedByHandNeedsTheToken() {
-        assertThrows(IllegalStateException.class, () -> service.oweRemovalByHand(KB, personal()));
+        assertThrows(IllegalStateException.class, () -> oweByHand(personal()));
         assertTrue(stateStore.pendingCleanups(KB).isEmpty());
     }
 

@@ -595,9 +595,11 @@ token. A token whose secret does not exist, or may not be sent to Slack
 
 **When `teamId` has to be entered.** If there is a Slack integration or legacy
 connector you may not edit, a new integration needs a `teamId`: without one the
-save answers 400 and says so. So does a save that changes the `botToken` or the
-`signingSecret` or removes the `teamId`, and a copy (enter the `teamId` in the
-original first). An edit that leaves them as they are, in whatever spelling, is saved as before. To find the id, open Slack
+save answers 400 with `error: "SLACK_TEAM_ID_NEEDED"` and says so. The same goes for a
+save that changes the `botToken` or the `signingSecret` or removes the `teamId`, and
+for a copy (enter the `teamId` in the original first). An edit that leaves them as
+they are, in whatever spelling, is saved as before. In the Manager it is the field
+**Workspace ID** of the integration. To find the id, open Slack
 in a browser: it is the part of the address after `app.slack.com/client/` that
 starts with `T`. An administrator can save without it. A `teamId` the bot token
 does not belong to is stored, but every event is rejected (previous paragraph).

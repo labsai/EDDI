@@ -391,8 +391,9 @@ public class RagSourceIngestionService {
             current = keepingItsSources(ragConfigId).orElse(null);
         } catch (RuntimeException e) {
             // On record, so that a retry decides once it can be read: it drops the record
-            // when the source is still there.
-            boolean owed = recordPendingCleanup(ragConfigId, ranWith, source, false, null);
+            // when the source is still there. Of this run: the source may have been
+            // replaced by one of another kind, which has written under the same key.
+            boolean owed = recordRunCleanup(ragConfigId, ranWith, source, runId, null);
             LOGGER.warnf(e, "Could not re-read knowledge base %s after a run of source '%s'; if the source was "
                     + "removed while it ran, what it wrote in the meantime %s",
                     LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(source.getName()),
@@ -473,7 +474,7 @@ public class RagSourceIngestionService {
         if (!forgetContent(ragConfigId, source, runId)) {
             return;
         }
-        if (pipeline.forgetRun(ragConfigId, current, source, runId) == IngestionPipeline.ForgetOutcome.FAILED) {
+        if (pipeline.forgetRun(ragConfigId, current, source, runId, null) == IngestionPipeline.ForgetOutcome.FAILED) {
             oweRunRemoval(ragConfigId, source, runId);
         }
     }
@@ -557,11 +558,12 @@ public class RagSourceIngestionService {
      * save during a run.
      *
      * <p>
-     * A delete that fails is recorded: as the removal of the whole source where
-     * nothing that is still wanted shares the key and the place, and otherwise as
-     * this run's chunks, which the source's next run removes. So is one that was
-     * not tried because the content could not be forgotten first, in the former
-     * case only: that retry forgets it before it deletes ({@link #removeOwed}).
+     * A delete that fails is recorded: for a retry of its own where nothing that is
+     * still wanted shares the key and the place ({@link #recordRunCleanup}), and
+     * otherwise as this run's chunks, which the source's next run removes. So is
+     * one that was not tried because the content could not be forgotten first, in
+     * the former case only: that retry forgets it before it deletes
+     * ({@link #removeOwed}).
      *
      * @param replacedBy
      *            the current configuration when it has a source of that id, of
@@ -591,8 +593,10 @@ public class RagSourceIngestionService {
             if (!forgotten && shared) {
                 return;
             }
-            IngestionPipeline.ForgetOutcome outcome = forgotten
-                    ? pipeline.forgetRun(ragConfigId, ranWith, source, runId)
+            // One expansion for the delete and for the record of a delete that failed.
+            IngestionPipeline.PinnedDestination pinned = pinnedOrNull(ragConfigId, ranWith);
+            IngestionPipeline.ForgetOutcome outcome = forgotten && pinned != null
+                    ? pipeline.forgetRun(ragConfigId, ranWith, source, runId, pinned)
                     : IngestionPipeline.ForgetOutcome.FAILED;
             boolean removed = outcome == IngestionPipeline.ForgetOutcome.REMOVED;
             if (outcome == IngestionPipeline.ForgetOutcome.FAILED) {
@@ -600,7 +604,7 @@ public class RagSourceIngestionService {
                     oweRunRemoval(ragConfigId, source, runId);
                     return;
                 }
-                if (recordPendingCleanup(ragConfigId, ranWith, source, false, null)) {
+                if (recordRunCleanup(ragConfigId, ranWith, source, runId, pinned == null ? null : pinned.destination())) {
                     LOGGER.warnf("Source '%s' of knowledge base %s: what run %s wrote could not be removed yet; the removal is "
                             + "recorded and retried on the knowledge base's next update or run, and at startup",
                             LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
@@ -1967,15 +1971,17 @@ public class RagSourceIngestionService {
      * No retry acts on the record; {@link #settleOwedByHand} does, for a caller who
      * may.
      *
+     * @param pinned
+     *            the store the caller was judged for ({@link #pinStore}); recorded
+     *            as it is, never expanded again
      * @throws RuntimeException
      *             when it could not be recorded, or not linked to the owner; the
      *             caller must not finish then
      */
-    public void oweRemovalByHand(String ragConfigId, RagConfiguration knowledgeBase) {
+    public void oweRemovalByHand(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
         String person = KnowledgeBaseAudience.personOf(knowledgeBase);
         String token = person == null ? null : erasureTokenOf(person);
-        String destination = pipeline.pinDestination(ragConfigId, knowledgeBase).destination();
-        if (!recordWholeRemoval(PendingCleanup.BY_HAND, ragConfigId, knowledgeBase, destination, token)) {
+        if (!recordWholeRemoval(PendingCleanup.BY_HAND, ragConfigId, knowledgeBase, pinned.destination(), token)) {
             throw new IllegalStateException("What is left in the vector store of knowledge base " + ragConfigId + " could not be recorded");
         }
     }
@@ -2560,6 +2566,56 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Starts the {@link PendingCleanup#recordId} of a removal owed for what one run
+     * wrote, followed by the run.
+     */
+    private static final String OF_RUN = "run:";
+
+    /**
+     * Records what an ended run may have left, under a key of its own: beside a
+     * removal of the whole source, which it neither replaces nor becomes. Its retry
+     * settles it as any other, except where a source of another kind has taken the
+     * key over: then only what the run wrote is removed.
+     *
+     * @param addressedDestination
+     *            as for {@link #recordPendingCleanup}
+     * @return whether it was recorded
+     */
+    private boolean recordRunCleanup(String ragConfigId, RagConfiguration ranWith, IngestionSource source, String runId,
+                                     String addressedDestination) {
+        try {
+            String destination = addressedDestination != null ? addressedDestination : pipeline.destinationOf(ragConfigId, ranWith);
+            String recordId = OF_RUN + runId;
+            stateStore.recordPendingCleanup(new PendingCleanup(pendingCleanupKey(ragConfigId, ranWith, source, destination) + "#" + recordId,
+                    ragConfigId, jsonSerialization.serialize(deletionTarget(ranWith)), jsonSerialization.serialize(sourceIdentity(source)),
+                    Instant.now(), destination, 0, null, false, recordId, generationAt(ragConfigId, source, destination),
+                    linkOf(ragConfigId, ranWith)));
+            return true;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.errorf(e, "Could not record for a retry what run %s of source %s of knowledge base %s wrote",
+                    LogSanitizer.sanitize(runId), LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return false;
+        }
+    }
+
+    /** The run whose content alone {@code cleanup} may owe, or {@code null}. */
+    private static String runOf(PendingCleanup cleanup) {
+        return cleanup.recordId() != null && cleanup.recordId().startsWith(OF_RUN)
+                ? cleanup.recordId().substring(OF_RUN.length())
+                : null;
+    }
+
+    private IngestionPipeline.PinnedDestination pinnedOrNull(String ragConfigId, RagConfiguration knowledgeBase) {
+        try {
+            return pipeline.pinDestination(ragConfigId, knowledgeBase);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not tell which vector store knowledge base %s uses: %s", LogSanitizer.sanitize(ragConfigId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
+    /**
      * Whether a retry may act on {@code cleanup}. Always for a removal that is
      * owed. An announced one is dropped here when its update was not stored, and
      * left alone while that is open.
@@ -3090,7 +3146,9 @@ public class RagSourceIngestionService {
      * <li>a source of that id but the other kind at the same destination: removed
      * like an absent one — its runs are refused while this removal is owed (see
      * {@link #requireNoConflictingRemoval}), so nothing under the key is its own
-     * yet, and sharing the key it could never tell its chunks from these;</li>
+     * yet, and sharing the key it could never tell its chunks from these. A record
+     * of one run ({@link #recordRunCleanup}) holds no run up: only what that run
+     * wrote is removed;</li>
      * <li>a source of that id at a destination that may or may not be the recorded
      * one (a pgvector table named once with a schema and once without): held, since
      * either reading could delete the re-added source's vectors.</li>
@@ -3313,7 +3371,12 @@ public class RagSourceIngestionService {
         }
         // Against the recorded destination, which the pinned parameters were verified
         // to address.
-        switch (IngestionPipeline.compareDestinations(pinned.destination(), pipeline.destinationOf(ragConfigId, knowledgeBase))) {
+        IngestionPipeline.DestinationMatch match = IngestionPipeline.compareDestinations(pinned.destination(),
+                pipeline.destinationOf(ragConfigId, knowledgeBase));
+        if (runOf(cleanup) != null && !now.sameTypeAs(source) && match != IngestionPipeline.DestinationMatch.DIFFERENT) {
+            return removeOwedOfRun(cleanup, current.get(), target, pinned, source, files, lease);
+        }
+        switch (match) {
             case DIFFERENT -> {
                 LOGGER.infof("Source %s is part of knowledge base %s again, at another vector location; only the vectors left at "
                         + "the old one are removed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
@@ -3341,6 +3404,66 @@ public class RagSourceIngestionService {
             }
             default -> throw new IllegalStateException("Unknown destination match");
         }
+    }
+
+    /**
+     * Removes what one run wrote, and the files of its source, beside a source of
+     * another kind that uses the same key: its own chunks stay. The content is
+     * forgotten first, as {@link #withdrawWhatTheRunWrote} explains, and once: that
+     * source embeds everything again each time.
+     *
+     * @param current
+     *            the record as it is stored now
+     * @return the record when it is still owed, {@code null} once it is settled
+     */
+    private PendingCleanup removeOwedOfRun(PendingCleanup cleanup, PendingCleanup current, RagConfiguration target,
+                                           IngestionPipeline.PinnedDestination pinned, IngestionSource source, List<StoredFile> files,
+                                           MaintenanceClaimLease lease) {
+        String ragConfigId = cleanup.ragConfigId();
+        if (!lease.held()) {
+            return cleanup;
+        }
+        if (!forgetContentOnce(current, IngestionPipeline.stateKey(ragConfigId, source))) {
+            return null;
+        }
+        IngestionPipeline.ForgetOutcome outcome = pipeline.forgetRun(ragConfigId, target, source, runOf(cleanup), pinned);
+        if (outcome == IngestionPipeline.ForgetOutcome.FAILED || !lease.confirm()) {
+            return cleanup;
+        }
+        // Before the files, as in removeOwed: a retry after this deals with them alone.
+        PendingCleanup owed = cleanup.withVectorsRemoved();
+        if (!stateStore.markPendingCleanupVectorsRemoved(owed)) {
+            return null;
+        }
+        if (outcome == IngestionPipeline.ForgetOutcome.REMOVED) {
+            LOGGER.infof("Removed what run %s of the replaced source %s had left in knowledge base %s",
+                    LogSanitizer.sanitize(runOf(cleanup)), LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+        } else {
+            // Final, as in discardWhatTheRunWrote: another try would only make the source
+            // that is there now embed everything again.
+            LOGGER.errorf("What run %s of the replaced source %s wrote into knowledge base %s could NOT be removed, because its "
+                    + "vector store cannot delete by metadata; those chunks stay retrievable",
+                    LogSanitizer.sanitize(runOf(cleanup)), LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+        }
+        if (!deleteFiles(ragConfigId, source, files, lease.claimId())) {
+            return owed;
+        }
+        clearPendingCleanup(owed);
+        return null;
+    }
+
+    /**
+     * Forgets the source's content unless that was done for this record before.
+     * Noted right after, so a stop in between only repeats it.
+     *
+     * @return {@code false} when the record is gone
+     */
+    private boolean forgetContentOnce(PendingCleanup current, String sourceKey) {
+        if (current.contentForgotten()) {
+            return true;
+        }
+        stateStore.invalidateContent(sourceKey);
+        return stateStore.markPendingCleanupContentForgotten(current);
     }
 
     /**
@@ -3393,14 +3516,14 @@ public class RagSourceIngestionService {
         // touch (#1179).
         // A record with no generation is one whose generation could not be told when it
         // was written (the read failed): the state now present may be the very one that
-        // vouches for the vectors about to go, so its content is forgotten too. The
-        // cost
-        // is a re-embed, never a document reported "unchanged" over deleted chunks.
-        // So is a newer generation at this destination: the source purged and rebuilt
-        // after an announced removal read the generation and before its update was
-        // stored. The delete matches by source key and takes its chunks too.
-        if (cleanup.stateGeneration() == null || Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())
-                || !stateIsElsewhere(sourceKey, pinned)) {
+        // vouches for the vectors about to go, so its content is forgotten too, unless
+        // it was written elsewhere: a source running there would embed everything again
+        // at every retry. So is a newer generation at this destination: the source
+        // purged and rebuilt after an announced removal read the generation and before
+        // its update was stored. The delete matches by source key and takes its chunks
+        // too.
+        if (!stateIsElsewhere(sourceKey, pinned) || cleanup.stateGeneration() != null
+                && cleanup.stateGeneration().equals(currentGeneration(sourceKey))) {
             stateStore.invalidateContent(sourceKey);
         }
         boolean removed;
@@ -3519,7 +3642,8 @@ public class RagSourceIngestionService {
      */
     private PendingCleanup settleFilesUnderClaim(PendingCleanup cleanup, IngestionSource source, MaintenanceClaimLease lease) {
         String ragConfigId = cleanup.ragConfigId();
-        if (stillRecorded(cleanup).isEmpty()) {
+        Optional<PendingCleanup> current = stillRecorded(cleanup);
+        if (current.isEmpty()) {
             return null;
         }
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
@@ -3528,12 +3652,12 @@ public class RagSourceIngestionService {
                 : List.of();
         RagConfiguration knowledgeBase = keepingItsSources(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
-        if (cleanup.recordId() == null) {
+        if (cleanup.recordId() == null && !forgetContentOnce(current.get(), sourceKey)) {
             // Written before records carried ids — and before the state was purged with
             // the vectors rather than after the files: the state under the key may still
             // vouch for the removed vectors. Not purged, since it may be a re-added
             // source's by now; forgotten as content, which re-embeds rather than loses.
-            stateStore.invalidateContent(sourceKey);
+            return null;
         }
         if (now != null && now.isUpload() && source.isUpload()) {
             LOGGER.infof("Source %s is part of knowledge base %s again; the uploaded files a removal still owed are its own "
@@ -3668,9 +3792,10 @@ public class RagSourceIngestionService {
             if (cleanup.cleanupKey() == null || !cleanup.cleanupKey().startsWith(prefix)) {
                 continue;
             }
-            if (cleanup.vectorsRemoved()) {
+            if (cleanup.vectorsRemoved() || runOf(cleanup) != null) {
                 // Only files are owed, under a key a source of the other kind takes no
-                // files under; nothing it writes could be mistaken for what is owed.
+                // files under, or only what one run wrote; nothing this source writes
+                // could be mistaken for what is owed.
                 continue;
             }
             IngestionSource removed = readSource(cleanup);

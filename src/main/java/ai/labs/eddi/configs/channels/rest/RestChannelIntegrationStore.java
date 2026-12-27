@@ -2324,10 +2324,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             boolean sameTeam = !sameToken && !sameSigning && servesTheWorkspaceOf(existing, config, workspaceIsNew);
             if (sameTeam || sameToken || sameSigning) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
-                throw new BadRequestException("Another Slack integration you may not edit already serves this Slack workspace (its "
-                        + "platformConfig.teamId, or the workspace of its bot token) or uses this platformConfig.botToken or "
-                        + "platformConfig.signingSecret reference. Ask its owner to share it with you for editing, or an administrator "
-                        + "to save it.");
+                throw slackRefusal(CODE_SLACK_IDENTITY_NOT_YOURS,
+                        "Another Slack integration you may not edit already serves this Slack workspace (its "
+                                + "platformConfig.teamId, or the workspace of its bot token) or uses this platformConfig.botToken or "
+                                + "platformConfig.signingSecret reference. Ask its owner to share it with you for editing, or an administrator "
+                                + "to save it.");
             }
         });
     }
@@ -2354,11 +2355,29 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 return false;
             }
             channelTypes.recordRejected("slack", "workspace_not_declared");
-            throw new BadRequestException(SLACK_TEAM_ID_NEEDED);
+            throw slackRefusal(CODE_SLACK_TEAM_ID_NEEDED, SLACK_TEAM_ID_NEEDED);
         }
         SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(other);
         requireSlackAnswered(theirs);
         return declared.equals(theirs.team());
+    }
+
+    /**
+     * {@code error} of the 400 that asks for the workspace id of a Slack
+     * integration.
+     */
+    public static final String CODE_SLACK_TEAM_ID_NEEDED = "SLACK_TEAM_ID_NEEDED";
+
+    /**
+     * {@code error} of the 400 for a workspace or credential of a Slack connection
+     * the caller may not edit.
+     */
+    public static final String CODE_SLACK_IDENTITY_NOT_YOURS = "SLACK_IDENTITY_NOT_YOURS";
+
+    /** A 400 with a code beside its sentence, so a form can say it at its field. */
+    private static BadRequestException slackRefusal(String code, String message) {
+        return new BadRequestException(message, Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("error", code, "message", message)).build());
     }
 
     static final String SLACK_TEAM_ID_NEEDED = "Please enter the Slack workspace id as platformConfig.teamId. It is needed here because "
@@ -2542,7 +2561,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (!agentIds.isEmpty()) {
             channelTypes.recordRejected("slack", "workspace_not_yours");
-            throw new BadRequestException("The legacy channel connector of a deployed agent you may not edit already uses this "
+            throw slackRefusal(CODE_SLACK_IDENTITY_NOT_YOURS, "The legacy channel connector of a deployed agent you may not edit already uses this "
                     + "platformConfig.botToken or platformConfig.signingSecret reference, or serves the same Slack workspace. Ask the "
                     + "agent's owner to share it with you for editing, or an administrator to save the integration.");
         }

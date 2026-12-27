@@ -248,7 +248,7 @@ class RestRagStoreSpaceMembershipTest {
                     warnings(response).get(0));
             var order = inOrder(sources, ragStore);
             order.verify(sources).linkOwedRemovalsTo(KB, "alice");
-            order.verify(sources).oweRemovalByHand(KB, stored);
+            order.verify(sources).oweRemovalByHand(KB, stored, PINNED);
             order.verify(ragStore).deleteAllPermanently(KB);
         }
 
@@ -259,10 +259,25 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
             names(FOREIGN_TENANT);
             gone();
-            doThrow(new IllegalStateException("database down")).when(sources).oweRemovalByHand(KB, stored);
+            doThrow(new IllegalStateException("database down")).when(sources).oweRemovalByHand(KB, stored, PINNED);
 
             assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
 
+            verify(ragStore, never()).deleteAllPermanently(any());
+        }
+
+        @Test
+        @DisplayName("when the store cannot be determined, a permanent delete stops before the files go")
+        void undeterminedStoreKeepsTheFiles() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+            when(sources.pinStore(KB, stored)).thenThrow(new IllegalStateException("not defined"));
+
+            assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+
+            verify(sources, never()).eraseContentWithoutStore(any(), any());
             verify(ragStore, never()).deleteAllPermanently(any());
         }
 

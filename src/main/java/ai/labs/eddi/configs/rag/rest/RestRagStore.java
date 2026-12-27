@@ -153,8 +153,10 @@ public class RestRagStore implements IRestRagStore {
      * decided for.
      *
      * @param pinned
-     *            what the removal has to use; {@code null} where no membership is
-     *            asked for, and the removal then expands the parameters itself
+     *            what the removal, or the record of what is left, has to use;
+     *            {@code null} where no membership is asked for (the removal then
+     *            expands the parameters itself) or the parameters could not be
+     *            expanded, which is not allowed
      */
     private record StoreAccess(boolean allowed, PinnedDestination pinned) {
 
@@ -171,15 +173,13 @@ public class RestRagStore implements IRestRagStore {
      * removal use a secret the caller was not judged by.
      */
     private StoreAccess storeAccessOf(String id, RagConfiguration stored) {
-        if (!mayOpenStoreOf(stored)) {
-            return new StoreAccess(false, null);
-        }
-        if (stored == null || spaceReferenceGuard == null || !spaceReferenceGuard.isEnforcing()) {
+        boolean allowed = mayOpenStoreOf(stored);
+        if (allowed && (stored == null || spaceReferenceGuard == null || !spaceReferenceGuard.isEnforcing())) {
             return new StoreAccess(true, null);
         }
         try {
             PinnedDestination pinned = sourceIngestionService.pinStore(id, stored);
-            return new StoreAccess(spaceReferenceGuard.isSpaceMember(pinned.binding(), "knowledge base"), pinned);
+            return new StoreAccess(allowed && spaceReferenceGuard.isSpaceMember(pinned.binding(), "knowledge base"), pinned);
         } catch (RuntimeException e) {
             LOGGER.warnf("The store parameters of knowledge base %s could not be expanded, so its store is not opened: %s",
                     LogSanitizer.sanitize(id), LogSanitizer.sanitize(e.getMessage()));
@@ -1430,10 +1430,15 @@ public class RestRagStore implements IRestRagStore {
             // still fails the request, which can then be repeated.
             StoreAccess access = storeAccessOf(id, newest);
             if (!access.allowed()) {
+                boolean leavesVectors = holdsVectorsElsewhere(newest);
+                if (leavesVectors && access.pinned() == null) {
+                    // Before the files go: without the store there is nothing to put on record.
+                    throw new IllegalStateException("The vector store of knowledge base " + id + " could not be determined");
+                }
                 sourceIngestionService.eraseContentWithoutStore(id, newest);
                 linkOwedToOwner(id, newest);
-                if (holdsVectorsElsewhere(newest)) {
-                    sourceIngestionService.oweRemovalByHand(id, newest);
+                if (leavesVectors) {
+                    sourceIngestionService.oweRemovalByHand(id, newest, access.pinned());
                     leftBehind.add(leftInStore(id, newest, version));
                 }
             } else if (sourceIngestionService.eraseContent(id, newest, access.pinned()) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {

@@ -198,6 +198,8 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         for (String token : List.of("xoxb-elsewhere", "xoxb-refused", "xoxb-unanswered", "${vault:some-secret}")) {
             var refused = assertThrows(BadRequestException.class, () -> sut.createChannel(slack("mallory", "CMALLORY01", null, token)));
             assertEquals(RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED, refused.getMessage(), token);
+            assertEquals(Map.of("error", "SLACK_TEAM_ID_NEEDED", "message", RestChannelIntegrationStore.SLACK_TEAM_ID_NEEDED),
+                    refused.getResponse().getEntity(), "what the Manager goes by");
         }
         verify(verifier, never()).workspaceOf(any());
         verify(channelStore, never()).create(any());

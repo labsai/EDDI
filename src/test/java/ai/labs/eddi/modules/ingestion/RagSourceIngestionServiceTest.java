@@ -2261,6 +2261,53 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("while a removal at the old location keeps failing, a source running at the new one does not forget its content")
+        void aFailingRemovalElsewhereForgetsNothingHere() throws Exception {
+            when(pipeline.destinationOf(anyString(), any()))
+                    .thenAnswer(invocation -> "dest:" + ((RagConfiguration) invocation.getArgument(1)).getName());
+            var source = crawlSource("src-web");
+            ranAt(keyOf(source), "https://example.com/b", "gen-b", "dest:product-docs-2024");
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
+            assertNull(owed().stateGeneration());
+            var moved = knowledgeBase(crawlSource("src-web"));
+            moved.setName("product-docs-2024");
+            currentIs(moved);
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(false);
+
+            service.discardRemovedSources(KB_ID, knowledgeBase(), moved, List.of());
+
+            verify(pipeline).removeSourceVectors(eq(KB_ID), any(), any(), any());
+            assertEquals(1, owed().attempts());
+            assertEquals("hash-https://example.com/b",
+                    stateStore.lookup(keyOf(source), "https://example.com/b").orElseThrow().contentHash());
+        }
+
+        @Test
+        @DisplayName("a files-only record from before ids forgets the content once, however often its files fail")
+        void aFilesOnlyRecordWithoutAnIdForgetsOnce() throws Exception {
+            fileStore = new FailsOnceOnDeleteVersion();
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            var upload = uploadSource("src-1");
+            var crawl = crawlSource("src-1");
+            fileStore.store(keyOf(upload), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
+            stateStore.recordPendingCleanup(new IIngestionStateStore.PendingCleanup(keyOf(upload) + "@dest:default", KB_ID,
+                    JSON.serialize(knowledgeBase()), JSON.serialize(upload), Instant.now(), "dest:default", 0, null, true));
+            currentIs(knowledgeBase(crawl));
+            ranAt(keyOf(crawl), "https://example.com/a", "gen-a", "dest:default");
+
+            service.retryAllPendingCleanups();
+            assertEquals(1, owed().attempts(), "the file could not be deleted");
+            assertNull(stateStore.lookup(keyOf(crawl), "https://example.com/a").orElseThrow().contentHash());
+
+            ranAt(keyOf(crawl), "https://example.com/a", "gen-a", "dest:default");
+            service.retryAllPendingCleanups();
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+            assertEquals("hash-https://example.com/a",
+                    stateStore.lookup(keyOf(crawl), "https://example.com/a").orElseThrow().contentHash());
+        }
+
+        @Test
         @DisplayName("a retry pinned elsewhere after another retry pinned the record removes nothing there (#1179)")
         void aRecordPinnedByAnotherRetryIsNotRemovedHere() throws Exception {
             var source = crawlSource("src-web");
@@ -3094,11 +3141,11 @@ class RagSourceIngestionServiceTest {
             String key = keyOf(source);
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 
-            verify(pipeline).forgetRun(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), eq("run-ended"));
+            verify(pipeline).forgetRun(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), eq("run-ended"), any());
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
             assertTrue(stateStore.activeRun(key).isEmpty(), "the cleanup's claim went with the purge");
             // The purge took the claim's row; releasing it again only logs a "reaped"
@@ -3116,7 +3163,7 @@ class RagSourceIngestionServiceTest {
             stateStore.recordIngested(key, "late.md", "hash", null, null, "run-ended");
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 

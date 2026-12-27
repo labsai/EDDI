@@ -4157,6 +4157,12 @@
     "inboxReason": "{{member}}님이 투표를 결정하기를 기다리는 중"
   },
   "channels": {
+    "workspaceId": "워크스페이스 ID(선택 사항)",
+    "workspaceIdHint": "Slack 워크스페이스의 ID이며 T로 시작합니다. 찾으려면 브라우저에서 Slack을 여세요. 주소에서 app.slack.com/client/ 다음에 오는 부분입니다. 입력하라는 요청을 받은 경우에만 필요하며, 그 외에는 워크스페이스를 봇 토큰에서 가져옵니다.",
+    "workspaceIdNeeded": "워크스페이스 ID를 입력하세요. 편집 권한이 없는 다른 Slack 연동이 있고, 이 연동이 같은 워크스페이스를 담당해서는 안 되므로 필요합니다. 아직 아무것도 저장되지 않았습니다.",
+    "slackIdentityNotYours": "이 Slack 워크스페이스, 봇 토큰 또는 서명 비밀은 편집 권한이 없는 다른 Slack 연동 또는 에이전트에서 이미 사용 중입니다. 소유자에게 편집 권한 공유를 요청하거나 관리자에게 이 연동의 저장을 요청하세요.",
+    "duplicateNeedsWorkspaceId": "복제하지 않았습니다. 사본에는 워크스페이스 ID가 필요하지만 원본에 없습니다. 원본을 열어 워크스페이스 ID를 입력하고 저장한 다음 다시 복제하세요.",
+    "openOriginal": "원본 열기",
     "agentIdPlaceholder": "메시지를 처리할 에이전트 ID",
     "botToken": "봇 토큰",
     "botTokenHint": "봇 사용자 OAuth 토큰. 보안을 위해 볼트 참조를 사용하세요.",

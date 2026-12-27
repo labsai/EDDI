@@ -735,6 +735,32 @@ class ConversationServiceContinuationTest {
             assertEquals(true, described.describe().get("credentialsWithheld"));
         }
 
+        @Test
+        @DisplayName("is decided once for a turn: its caller, its mark and its dead letter agree when the chain is judged differently a moment later")
+        void decidedOnce() throws Exception {
+            var judged = mock(CallerTokenChainPolicy.class);
+            conversationService.callerTokenChainPolicy = judged;
+            // The turn's description asks first, then the turn.
+            doReturn(false, true, false).when(judged).outerChainWithholds();
+            var callers = new CallerIdentityContext(null, null);
+            callers.bind(new CallerIdentity("token", USER_ID, null, Map.of(), false));
+            try {
+                say(new InputData("hello", new HashMap<>()));
+            } finally {
+                callers.clear();
+            }
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> queued = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), queued.capture());
+            assertEquals(true, ((IDescribedTask) queued.getValue()).describe().get("credentialsWithheld"));
+
+            queued.getValue().call();
+
+            assertEquals(List.of(true), callerWithheld);
+            assertEquals(List.of("NOT_PERMITTED"), personal);
+            assertEquals(true, stepValue(persistedSnapshot(), CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD));
+        }
+
         /** The person's next request, over what the last turn stored. */
         private void next(InputData input, boolean rerun) throws Exception {
             doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);

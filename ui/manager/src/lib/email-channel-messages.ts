@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
+import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import {
   EMAIL_MAX_ALIASES,
   EMAIL_MAX_CONSULTABLE_PER_TARGET,
@@ -250,6 +251,22 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
 
 /** A hint, not a problem: given for every save without a workspace ID by somebody who is no administrator. */
 const SLACK_WORKSPACE_FROM_TOKEN = "slack-workspace-from-token";
+
+/** Whether a refused save asks for the workspace ID of a Slack integration. */
+export function isSlackWorkspaceNeeded(err: unknown): boolean {
+  return isApiError(err) && (err as { code?: string }).code === "SLACK_TEAM_ID_NEEDED";
+}
+
+/** What to say about a refused channel save: a translated sentence where the code has one, else the server's. */
+export function channelErrorMessage(err: unknown, t: TFunction): string {
+  if (isApiError(err) && (err as { code?: string }).code === "SLACK_IDENTITY_NOT_YOURS") {
+    return t(
+      "channels.slackIdentityNotYours",
+      "The Slack workspace, the bot token or the signing secret already belongs to another Slack integration or agent that you may not edit. Ask its owner to share it with you for editing, or ask an administrator to save this one.",
+    );
+  }
+  return getErrorMessage(err);
+}
 
 /** The translated text of one `X-Eddi-Warnings` code; an unknown code is shown as it is. */
 export function channelWarningMessage(code: string, t: TFunction): string {

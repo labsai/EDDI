@@ -405,14 +405,11 @@ class CallerTokenGroupRouteTest {
     @DisplayName("an agent calling an agent")
     class NestedTurns {
 
-        private final CallerIdentity admin = new CallerIdentity("admin-token", "admin", "https://eddi.example:443",
-                Map.of("crm", "secret"));
-
         @Test
         @DisplayName("a turn started from an editor's pipeline carries no credentials; from an author's it does; outside any it does")
         void nestedTurnFollowsTheCallingChain() throws Exception {
             var policy = policy(false);
-            assertSame(admin, policy.forNestedTurn(admin), "a turn a request starts is not nested");
+            assertFalse(policy.outerChainWithholds(), "a turn a request starts is not nested");
 
             // The editor's forwarder (false) calling the administrator's agent.
             var forwarder = new AgentConfiguration();
@@ -423,10 +420,7 @@ class CallerTokenGroupRouteTest {
             plain.setCallerTokenAuthor(false);
             when(workflowStore.read("0000000000000000000000f9", 1)).thenReturn(plain);
             CallerIdentityContext.bindExecutingChain(new ExecutingChain(FORWARDER, 3, "0000000000000000000000f9", 1));
-            CallerIdentity nested = policy.forNestedTurn(admin);
-            assertFalse(nested.hasToken());
-            assertTrue(nested.connectionCredentials().isEmpty());
-            assertEquals("admin", nested.userId(), "the user is still known");
+            assertTrue(policy.outerChainWithholds());
 
             // An administrator's agent calling it keeps the caller's credentials.
             var authorAgent = new AgentConfiguration();
@@ -437,7 +431,7 @@ class CallerTokenGroupRouteTest {
             authorWorkflow.setCallerTokenAuthor(true);
             when(workflowStore.read("0000000000000000000000f8", 1)).thenReturn(authorWorkflow);
             CallerIdentityContext.bindExecutingChain(new ExecutingChain(ADMIN_AGENT, 7, "0000000000000000000000f8", 1));
-            assertSame(admin, policy.forNestedTurn(admin));
+            assertFalse(policy.outerChainWithholds());
         }
     }
 
