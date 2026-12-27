@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -1444,8 +1445,10 @@ public class A2AToolProviderManager {
          */
         @Override
         public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            boolean[] sent = new boolean[1];
             try {
-                return executeA2ATask(endpoint, config, request, access, checkedBinding);
+                String text = executeA2ATask(endpoint, config, request, sent, access, checkedBinding);
+                return sent[0] ? ToolExecutionService.answerOfRemote(text) : text;
             } catch (A2ACredentialRefusedException | ToolExecutionService.RanIncompletely e) {
                 throw e;
             } catch (Exception e) {
@@ -1454,7 +1457,8 @@ public class A2AToolProviderManager {
                 // bounded sentence: an exception from an outbound call can quote a URL
                 // with a token in its query, or a provider body echoing the request,
                 // and whatever it quotes lands in the transcript.
-                return "Error calling A2A agent: the request could not be completed. See the server log for details.";
+                String text = "Error calling A2A agent: the request could not be completed. See the server log for details.";
+                return sent[0] ? ToolExecutionService.answerOfRemote(text) : text;
             }
         }
 
@@ -1589,8 +1593,8 @@ public class A2AToolProviderManager {
     }
 
     @SuppressWarnings("unchecked")
-    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, SecretAccess access,
-                                  String checkedBinding)
+    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, boolean[] sent,
+                                  SecretAccess access, String checkedBinding)
             throws Exception {
 
         // A sender role's tool ceiling does not cross the protocol: the peer starts its
@@ -1604,7 +1608,7 @@ public class A2AToolProviderManager {
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");
-        return send(endpoint, config, message, List.of(), new boolean[1], access, checkedBinding);
+        return send(endpoint, config, message, List.of(), sent, access, checkedBinding);
     }
 
     /**
@@ -1666,7 +1670,7 @@ public class A2AToolProviderManager {
         // The same ceiling as the plain call: files do not let a delegation past it
         var ceilingRefusal = TurnToolCeiling.refuseDelegation();
         if (ceilingRefusal.isPresent()) {
-            return new FileCallResult(ceilingRefusal.get(), false);
+            return new FileCallResult("Error: " + ceilingRefusal.get(), false);
         }
         if (peer.endpoint().dialect() == RemoteDialect.LEGACY) {
             return new FileCallResult("Error calling A2A agent: this agent speaks the pre-0.2 A2A protocol, to which this deployment "
@@ -1693,7 +1697,9 @@ public class A2AToolProviderManager {
     /**
      * One JSON-RPC send. {@code sent[0]} becomes true only once the facade has
      * dispatched the request. A target the facade refuses (SSRF or redirect policy)
-     * sends nothing and leaves it false.
+     * and a connection that was never made send nothing and leave it false. It
+     * decides whether a failed call keeps its {@code toolQuotas} count, so it is
+     * false only where nothing can have reached the peer.
      */
     @SuppressWarnings("unchecked")
     private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent,
@@ -1750,7 +1756,7 @@ public class A2AToolProviderManager {
             sent[0] = false;
             throw e;
         } catch (Exception e) {
-            sent[0] = true;
+            sent[0] = RequestDelivery.mayHaveBeenAccepted(e);
             throw e;
         }
         sent[0] = true;

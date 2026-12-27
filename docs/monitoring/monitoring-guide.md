@@ -201,7 +201,8 @@ error text is redacted and capped, never copied raw (it can echo the prompt).
 Every tool call the model makes gets an `execute_tool {tool}` span (kind
 `INTERNAL`), including the ones that never reach the tool: a cache hit carries
 `eddi.tool.cache_hit=true`, a rate-limited call `error.type=rate_limited`, a
-timed-out one `error.type=timeout`, and a failing one `error.type=<exception class>`,
+timed-out one `error.type=timeout`, a failing one `error.type=<exception class>`, and
+one that returned its failure (`Error: …`, a status other than 2xx) `error.type=tool_error`,
 each with status ERROR except the cache hit. `eddi.tool.source` is one of `builtin`,
 `http`, `mcp`, `a2a`, `dynamic`, `memory`, `recall`, `team` (the team-handoff tool). Tools run by an `mcpcalls`
 workflow step get the span too, without a source or call id.
@@ -551,8 +552,11 @@ saturation alerts tend to follow.
 More than 25% of one tool's executions failed for 10 minutes (at least 5
 failures). Failures include rate-limit refusals (`eddi_tool_execution_ratelimited_total`)
 and timeouts (`eddi_tool_execution_timeout_total`); the remainder are the tool's
-own errors, logged as `Tool '<name>' failed`. An HTTP tool failing on every call
-usually has a moved endpoint or an expired credential.
+own errors: thrown ones, logged as `Tool '<name>' failed`, and ones it returned, such
+as an HTTP status other than 2xx or an `Error: …` text, which show in the turn's trace.
+An HTTP tool failing on every call usually has a moved endpoint or an expired
+credential. For a tool where 404 is a normal answer the ratio can be high without a
+fault; exclude it by its `tool` label.
 
 ### EddiVaultErrors
 

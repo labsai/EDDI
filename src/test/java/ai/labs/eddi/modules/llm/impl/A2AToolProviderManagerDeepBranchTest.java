@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.secrets.SecretResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -17,6 +18,7 @@ import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.*;
+import java.util.function.Supplier;
 
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import static org.junit.jupiter.api.Assertions.*;
@@ -376,7 +378,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .name(toolName)
                     .arguments("{\"message\": \"test\"}")
                     .build();
-            String toolResult = executor.execute(toolRequest, null);
+            String toolResult = sentWithoutAnswer(() -> executor.execute(toolRequest, null));
             assertTrue(toolResult.contains("HTTP 500"));
         }
 
@@ -411,7 +413,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .name(toolName)
                     .arguments("{\"message\": \"test\"}")
                     .build();
-            String toolResult = executor.execute(toolRequest, null);
+            String toolResult = sentWithoutAnswer(() -> executor.execute(toolRequest, null));
             assertTrue(toolResult.contains("A2A error"));
         }
 
@@ -444,7 +446,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .name(toolName)
                     .arguments("{\"message\": \"test\"}")
                     .build();
-            String toolResult = executor.execute(toolRequest, null);
+            String toolResult = sentWithoutAnswer(() -> executor.execute(toolRequest, null));
             assertEquals("Error: No result from A2A agent", toolResult);
         }
 
@@ -477,7 +479,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .name(toolName)
                     .arguments("{\"message\": \"test\"}")
                     .build();
-            String toolResult = executor.execute(toolRequest, null);
+            String toolResult = sentWithoutAnswer(() -> executor.execute(toolRequest, null));
             assertTrue(toolResult.contains("Invalid A2A response"));
         }
 
@@ -547,7 +549,7 @@ class A2AToolProviderManagerDeepBranchTest {
                     .name(toolName)
                     .arguments("{\"message\": \"test\"}")
                     .build();
-            String toolResult = executor.execute(toolRequest, null);
+            String toolResult = sentWithoutAnswer(() -> executor.execute(toolRequest, null));
             assertTrue(toolResult.contains("size limit"));
         }
 
@@ -690,5 +692,10 @@ class A2AToolProviderManagerDeepBranchTest {
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(body);
         }
+    }
+
+    /** The text of a call that reached the peer and brought no answer. */
+    private static String sentWithoutAnswer(Supplier<String> call) {
+        return assertThrows(ToolExecutionService.RanIncompletely.class, call::get).getMessage();
     }
 }

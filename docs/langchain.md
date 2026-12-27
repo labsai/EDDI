@@ -2523,7 +2523,11 @@ cache hit, a rate-limited call, a call refused by the conversation budget or the
 call a human rejected, and a call that never ran are **never counted**. If the execution then fails, the
 reservation is **given back**: an exception, a tool-reported error, and for an HTTP tool a non-2xx
 status or a transport failure. A call that **times out** keeps its count: the abandoned worker cannot be
-stopped and may still complete the tool's side effect. The reservation is an atomic
+stopped and may still complete the tool's side effect. An **A2A** call keeps its count once its request
+was sent, and an **MCP** call once the server answered it, whatever the answer says: a failed task, an
+HTTP 500 from the peer, an MCP error result or a reply worded like a refusal does not give the slot back.
+An A2A call that sent nothing (a refused credential or target, a connection that could not be made) does.
+The reservation is an atomic
 increment-if-below-limit in the datastore (MongoDB and PostgreSQL), so with three calls left a batch of
 five parallel calls runs exactly three, from one node or from several.
 

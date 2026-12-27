@@ -219,7 +219,7 @@ eddi_conversation_redo_duration_seconds     # Redo latency (timer)
 
 ```text
 eddi_tool_execution_success_total           # Successful executions
-eddi_tool_execution_failure_total           # Failed executions
+eddi_tool_execution_failure_total           # Failed executions, also those the tool reports in its result (see below)
 eddi_tool_execution_cached_total            # Cache-served executions
 eddi_tool_execution_ratelimited_total       # Rate-limited executions
 eddi_tool_execution_timeout_total           # Executions abandoned at their per-tool timeout
@@ -239,12 +239,20 @@ All execution metrics support a `tool` label for per-tool breakdown (except `edd
 rate(eddi_tool_execution_success_total{tool="weather"}[5m])
 ```
 
+A call counts as failed when it threw, timed out or was rate limited, and also when
+its result says so: a text starting with `Error:`, an HTTP call's `{"error": …}` or a
+status other than 2xx. That is the reading the `tool_result` event, the trace and the
+repeat guard use. A result that says the call did not run
+(`{"status":"NOT_EXECUTED"}`) is in neither counter. An HTTP tool that often answers
+404 therefore has a high failure rate, also in the `EddiToolFailureRatio` alert.
+
 **Which call was slow — tracing.** The duration timer says a tool is slow on
 average; a trace says which call, in which turn, and where the time went. With
 tracing on (`QUARKUS_OTEL_SDK_DISABLED=false` plus an OTLP endpoint) every tool
 call is an `execute_tool <tool>` span with `gen_ai.tool.name`,
 `gen_ai.tool.call.id`, `eddi.tool.source` and, when it never reached the tool,
-`eddi.tool.cache_hit=true` or `error.type=rate_limited`/`timeout`. While it runs,
+`eddi.tool.cache_hit=true` or `error.type=rate_limited`/`timeout`; a failure the tool
+returned in its result is `error.type=tool_error`. While it runs,
 EDDI sends that span's W3C `traceparent` to the httpcall, MCP (header and
 `params._meta`), A2A or built-in-tool endpoint it calls, so a traced downstream
 service shows up as its child. Switch the propagation off with

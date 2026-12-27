@@ -27,7 +27,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
@@ -39,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -211,7 +215,7 @@ class A2AOutboundFilesTest {
                 A2AToolProviderManager.FileCallResult result = manager().executeWithFiles(peer, "x", List.of(file()));
 
                 assertFalse(result.sent());
-                assertTrue(result.text().startsWith("Refused"), result.text());
+                assertTrue(result.text().startsWith("Error: Refused"), result.text());
                 verify(http, never()).send(any(), any());
             } finally {
                 principals.clear();
@@ -287,6 +291,20 @@ class A2AOutboundFilesTest {
             var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
 
             assertTrue(manager().executeWithFiles(peer, "x", List.of(file())).sent());
+
+            doThrow(new HttpTimeoutException("request timed out")).when(http).send(any(), any());
+            assertTrue(manager().executeWithFiles(peer, "x", List.of(file())).sent());
+        }
+
+        @Test
+        @DisplayName("a connection that was never made sent nothing")
+        void noConnectionIsNotSent() throws Exception {
+            var peer = new PeerBinding(new RemoteEndpoint("https://peer.example.com/a2a", RemoteDialect.V1_0), new A2AAgentConfig());
+            for (IOException failure : List.of(new ConnectException("refused"), new HttpConnectTimeoutException("connect timed out"))) {
+                doThrow(failure).when(http).send(any(), any());
+
+                assertFalse(manager().executeWithFiles(peer, "x", List.of(file())).sent(), failure.toString());
+            }
         }
     }
 

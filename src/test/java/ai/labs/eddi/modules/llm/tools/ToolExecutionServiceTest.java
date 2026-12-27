@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaGate;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.exception.ToolArgumentsException;
 import dev.langchain4j.exception.ToolExecutionException;
@@ -18,6 +19,7 @@ import org.mockito.Mock;
 import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -106,6 +108,37 @@ class ToolExecutionServiceTest {
             var answered = service.executeToolWrapped("calc", "args", SCOPE, "conv-1", () -> "4", true, true, true, 60);
             assertEquals("4", answered);
             verify(cacheService).put(eq(SCOPE), any(ToolInvocation.class), eq("args"), eq("4"));
+        }
+
+        @Test
+        @DisplayName("a failure reported in-band is counted as a failure, an answer as a success, a call that did not run as neither")
+        void inBandErrorIsCountedAsFailure() {
+            for (String failure : new String[]{"Error: Division by zero", "{\"error\": \"Template rendering failed\"}",
+                    "{\"httpCode\":404,\"body\":\"no\"}"}) {
+                service.executeToolWrapped("calc", "args", null, "conv-1", () -> failure, false, false, false, 60);
+            }
+            service.executeToolWrapped("calc", "args", null, "conv-1", () -> "4", false, false, false, 60);
+            service.executeToolWrapped("calc", "args", null, "conv-1", () -> "{\"status\":\"NOT_EXECUTED\"}", false, false, false, 60);
+
+            assertEquals(3.0, meterRegistry.counter("eddi.tool.execution.failure", "tool", "calc").count());
+            assertEquals(1.0, meterRegistry.counter("eddi.tool.execution.success", "tool", "calc").count());
+        }
+
+        @Test
+        @DisplayName("a failure after the tool did its work keeps its quota, is not cached and is counted as a failure")
+        void failureAfterTheWorkKeepsTheQuota() {
+            when(cacheService.get(SCOPE, "ask_peer", "args")).thenReturn(null);
+            ToolQuotaGate gate = mock(ToolQuotaGate.class);
+            when(gate.reserve()).thenReturn(Optional.empty());
+
+            var result = service.executeToolWrapped(ToolInvocation.of("ask_peer"), "args", SCOPE, "conv-1", () -> {
+                throw new ToolExecutionService.RanIncompletely("Error: A2A agent returned HTTP 503");
+            }, false, true, false, 60, ToolExecutionService.TIMEOUT_DISABLED, gate);
+
+            assertEquals("Error: A2A agent returned HTTP 503", result);
+            verify(gate, never()).settle(any(), any());
+            verify(cacheService, never()).put(any(), any(ToolInvocation.class), any(), any());
+            assertEquals(1.0, meterRegistry.counter("eddi.tool.execution.failure", "tool", "ask_peer").count());
         }
 
         @Test

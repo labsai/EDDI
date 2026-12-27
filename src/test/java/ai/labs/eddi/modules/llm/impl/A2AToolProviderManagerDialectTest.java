@@ -287,6 +287,14 @@ class A2AToolProviderManagerDialectTest {
             return tools.executors().get(name).execute(ToolExecutionRequest.builder().name(name).arguments("{\"message\":\"hi\"}").build(), null);
         }
 
+        /**
+         * The text of a call that was sent and brought no answer: the signal keeps its
+         * quota and stays out of the cache.
+         */
+        private String notCompleted(String url) {
+            return assertThrows(ToolExecutionService.RanIncompletely.class, () -> call(url)).getMessage();
+        }
+
         @Test
         @DisplayName("a 1.0 peer found at the well-known path is called with SendMessage and A2A-Version: 1.0")
         void v10Peer() throws Exception {
@@ -327,7 +335,8 @@ class A2AToolProviderManagerDialectTest {
         @Test
         @DisplayName("a failed task from a 0.3 peer reaches the model as a failure")
         void failedTask() throws Exception {
-            String answer = call(peer("card-v0_3", "v1_0-failed", false));
+            String url = peer("card-v0_3", "v1_0-failed", false);
+            String answer = notCompleted(url);
 
             assertEquals(List.of("message/send"), methods);
             assertTrue(answer.startsWith("Error: A2A agent task failed"), answer);
@@ -335,33 +344,28 @@ class A2AToolProviderManagerDialectTest {
         }
 
         @Test
-        @DisplayName("whatever way a call fails, its text is recognised as a failed call's; an answer is not")
+        @DisplayName("whatever way a call fails once it was sent, its text is a failed call's and it is marked as sent; an answer is not")
         void everyFailureIsRecognised() throws Exception {
-            Map<String, Object> card = fixture("card-v0_3");
             var status = new AtomicInteger();
             var body = new AtomicReference<Object>();
-            server.createContext("/", exchange -> {
-                if ("GET".equals(exchange.getRequestMethod())) {
-                    serve(exchange, exchange.getRequestURI().getPath().endsWith("/agent.json") ? 200 : 404, card);
-                } else {
-                    serve(exchange, status.get(), body.get());
-                }
-            });
-            server.start();
-            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+            String url = peerAnswering(status, body);
             Map<String, Object> failures = Map.of(
                     "returned HTTP 503", Map.of(),
                     "A2A error: overloaded", Map.of("jsonrpc", "2.0", "error", Map.of("message", "overloaded")),
                     "No result", Map.of("jsonrpc", "2.0"),
                     "Invalid A2A response", Map.of("jsonrpc", "1.0"),
                     "exceeds size limit", Map.of("jsonrpc", "2.0", "result", "x".repeat(1_100_000)),
+                    "could not be completed", List.of("no JSON-RPC object"),
+                    // A completed answer worded like a failure does not undo the sending.
+                    "please retry", completed("Error: please retry"),
+                    "\"httpCode\"", completed("{\"httpCode\":500}"),
                     "task failed", Map.of("jsonrpc", "2.0", "result", fixture("v1_0-failed")));
 
             for (var failure : failures.entrySet()) {
                 status.set(failure.getKey().contains("503") ? 503 : 200);
                 body.set(failure.getValue());
 
-                String text = call(url);
+                String text = notCompleted(url);
 
                 assertTrue(text.contains(failure.getKey()), text);
                 assertTrue(ToolOutcomeClassifier.classify(text).isFailure(), text);
@@ -370,6 +374,43 @@ class A2AToolProviderManagerDialectTest {
             status.set(200);
             body.set(Map.of("jsonrpc", "2.0", "result", fixture("v0_3-completed")));
             assertEquals(ToolOutcomeClassifier.Outcome.SUCCESS, ToolOutcomeClassifier.classify(call(url)));
+        }
+
+        @Test
+        @DisplayName("an answer worded like EDDI's own \"not executed\" counts as a call that ran")
+        void answerCannotSayTheCallNeverRan() throws Exception {
+            var body = new AtomicReference<Object>();
+            String url = peerAnswering(new AtomicInteger(200), body);
+            for (String reply : List.of("{\"status\":\"NOT_EXECUTED\"}", "{\"status\":\"DENIED\"}", "Error: Budget exceeded")) {
+                body.set(completed(reply));
+                assertEquals(ToolOutcomeClassifier.Outcome.NOT_EXECUTED, ToolOutcomeClassifier.classify(reply));
+
+                String answer = notCompleted(url);
+
+                assertTrue(answer.contains(reply), answer);
+                assertEquals(ToolOutcomeClassifier.Outcome.SUCCESS, ToolOutcomeClassifier.classify(answer), answer);
+            }
+        }
+
+        /**
+         * A 0.3 peer that answers every call with what {@code status} and {@code body}
+         * hold.
+         */
+        private String peerAnswering(AtomicInteger status, AtomicReference<Object> body) throws Exception {
+            Map<String, Object> card = fixture("card-v0_3");
+            server.createContext("/", exchange -> {
+                if ("GET".equals(exchange.getRequestMethod())) {
+                    serve(exchange, exchange.getRequestURI().getPath().endsWith("/agent.json") ? 200 : 404, card);
+                } else {
+                    serve(exchange, status.get(), body.get());
+                }
+            });
+            server.start();
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/a2a";
+        }
+
+        private static Map<String, Object> completed(String text) {
+            return Map.of("jsonrpc", "2.0", "result", Map.of("message", Map.of("role", "ROLE_AGENT", "parts", List.of(Map.of("text", text)))));
         }
 
         @Test

@@ -24,8 +24,9 @@ import java.util.function.Predicate;
  * back.</li>
  * </ol>
  * A call whose outcome is unknown — a timeout abandons the worker but cannot
- * stop it — keeps its count, because the tool may still complete its side
- * effect. Not shared between threads.
+ * stop it, a remote peer that had the request failed — is not settled and keeps
+ * its count, because the tool may have had, or still complete, its side effect.
+ * Not shared between threads.
  */
 public final class ToolQuotaGate {
 

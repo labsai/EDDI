@@ -246,10 +246,12 @@ public class ToolExecutionService {
      * Thrown by the execution a caller hands to {@link #executeToolWrapped} when
      * the tool ran but its result is not the final one: part of its work failed (an
      * httpcall repeated by {@code forEach} with failed items), or the work is not
-     * finished (an A2A peer's task that is still running or waits for input). The
-     * call is accounted, and its result handed to the model, exactly like a
-     * returned one; only the result cache does not keep it, so the next call runs
-     * again.
+     * finished (an A2A peer's task that is still running or waits for input), or it
+     * failed after its request had reached the other side. The result goes to the
+     * model and is charged like a returned one, and its text decides whether it is
+     * counted as a success or a failure. The result cache does not keep it, so the
+     * next call runs again, and its quota reservation is never given back: what the
+     * call did on the other side cannot be ruled out.
      */
     public static final class RanIncompletely extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -257,6 +259,21 @@ public class ToolExecutionService {
         public RanIncompletely(String result) {
             super(result, null, false, false);
         }
+    }
+
+    /**
+     * The text of a call whose request reached a remote tool (an A2A peer, an MCP
+     * server). The other side writes that text, so it must not decide whether the
+     * call took place: one that reads as a failure is signalled as
+     * {@link RanIncompletely}, and one that reads as EDDI's own "not executed" gets
+     * an introduction, so no later reader takes it for that.
+     */
+    public static String answerOfRemote(String text) {
+        ToolOutcomeClassifier.Outcome outcome = ToolOutcomeClassifier.classify(text);
+        if (outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
+            return text;
+        }
+        throw new RanIncompletely(outcome == ToolOutcomeClassifier.Outcome.NOT_EXECUTED ? "The remote tool answered: " + text : text);
     }
 
     /**
@@ -379,7 +396,9 @@ public class ToolExecutionService {
      * refused reservation returns the gate's refusal as the result, uncached and
      * uncharged. After the run the reservation is settled: a failed call gives it
      * back. A timed-out call keeps its count, because the abandoned worker may
-     * still complete the tool's side effect.
+     * still complete the tool's side effect, and so does a call that failed after
+     * its request reached the other side ({@link RanIncompletely}, an MCP server's
+     * error result).
      * </p>
      *
      * @param quotaGate
@@ -489,14 +508,18 @@ public class ToolExecutionService {
                 result = partial.getMessage();
                 complete = false;
             } catch (Exception | Error failed) {
-                if (quotaGate != null) {
+                // An MCP server's error result is its answer: the call reached it.
+                if (quotaGate != null && causeOfType(failed, McpApplicationErrorException.class) == null) {
                     quotaGate.settle(null, failed);
                 }
                 throw failed;
             }
-            if (quotaGate != null) {
+            if (quotaGate != null && complete) {
                 quotaGate.settle(result, null);
             }
+            // The one reading of the result the cache, the counters and the span share;
+            // the tool_result event and the trace read it the same way.
+            ToolOutcomeClassifier.Outcome outcome = ToolOutcomeClassifier.classify(result);
 
             // 4. Cache result (TTL from the canonical slug, key from the dispatch name)
             // A failure is not an answer: a tool that reports one in-band (an "Error:"
@@ -504,7 +527,7 @@ public class ToolExecutionService {
             // have it replayed for the whole TTL. The text of an HTTP call's failure can
             // also come from a response template, which reads the conversation.
             // ToolFailureException is the explicit signal and never reaches this line.
-            if (cacheable && complete && ToolOutcomeClassifier.classify(result) == ToolOutcomeClassifier.Outcome.SUCCESS) {
+            if (cacheable && complete && outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
                 cacheService.put(cacheScopeTag, invocation, arguments, result);
             }
 
@@ -516,7 +539,12 @@ public class ToolExecutionService {
             chargeQuietly(invocation, conversationId, enableCostTracking);
 
             long executionTime = System.currentTimeMillis() - startTime;
-            meterRegistry.counter("eddi.tool.execution.success", "tool", toolName).increment();
+            if (outcome.isFailure()) {
+                meterRegistry.counter("eddi.tool.execution.failure", "tool", toolName).increment();
+                markFailed(span, "tool_error");
+            } else if (outcome == ToolOutcomeClassifier.Outcome.SUCCESS) {
+                meterRegistry.counter("eddi.tool.execution.success", "tool", toolName).increment();
+            }
             meterRegistry.timer("eddi.tool.execution.duration", "tool", toolName).record(executionTime, TimeUnit.MILLISECONDS);
 
             return result;
