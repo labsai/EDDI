@@ -2275,7 +2275,8 @@ public class RagSourceIngestionService {
      * version does not know that rule, and its save turns the knowledge base into
      * an ordinary one under the same id: then the removal is held
      * ({@link #isInOrdinaryUse}). It runs under a claim of its own, one per
-     * knowledge base, and only while the record is there when read under that claim.
+     * knowledge base, and only while the record is there when read under that
+     * claim.
      * <p>
      * What one direct ingestion left ({@link PendingCleanup#ingestionId}) is
      * settled the same way, by its own id as well as the tag: its knowledge base
