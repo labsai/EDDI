@@ -700,7 +700,8 @@ How it holds:
    the user; a failure keeps the conversations, which is how a re-run finds them. And
    last, no pending removal of the user may be left, **whatever writer recorded it**
    (`asyncWritePending`) — one of a writer without a participant, or of one no longer
-   deployed, keeps the erasure failed rather than being overlooked. A re-run first
+   deployed, keeps the erasure failed rather than being overlooked. For a long-term
+   memory a turn still owed, `userMemoriesResweep` fails as well. A re-run first
    retries the pending removals, so it completes once the store accepts the removal.
 
 **How long an erasure can take.** The barrier adds at most one drain timeout on the
