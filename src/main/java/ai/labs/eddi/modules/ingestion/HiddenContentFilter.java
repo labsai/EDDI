@@ -265,7 +265,8 @@ public final class HiddenContentFilter {
         int removed = removeComments(doc);
         Map<Element, Map<String, Declared>> rules = new IdentityHashMap<>();
         if (mode != Mode.PAGE) {
-            Sheet sheet = HiddenStylesheetRules.read(doc);
+            // Only mail is refused when it takes too much work.
+            Sheet sheet = HiddenStylesheetRules.read(doc, mode == Mode.MAIL ? work : new HtmlWork(Long.MAX_VALUE));
             // Mail is shown without what it would have to fetch.
             boolean remote = mode == Mode.VISIBLE && (sheet.imports() || !doc.select("link[rel~=(?i)stylesheet]").isEmpty());
             if (mode == Mode.MAIL) {
@@ -324,7 +325,8 @@ public final class HiddenContentFilter {
         if (!element.hasAttr("style")) {
             return false;
         }
-        Map<String, String> style = declarations(element.attr("style"));
+        Set<String> important = new HashSet<>();
+        Map<String, String> style = declarations(element.attr("style"), important);
         // Attributes that say what these properties say; a declaration wins over them.
         if (element.attr("dir").equalsIgnoreCase("rtl")) {
             style.putIfAbsent("direction", "rtl");
@@ -334,7 +336,7 @@ public final class HiddenContentFilter {
             style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
         style.putIfAbsent("display", defaultDisplay(element));
-        return hidesElement(style, keyframes);
+        return hidesElement(style, important, keyframes);
     }
 
     /** Elements whose {@code background} attribute names an image. */
@@ -416,9 +418,9 @@ public final class HiddenContentFilter {
 
     /**
      * Whether these declarations hide an element with everything in it, whatever
-     * its descendants declare.
+     * its descendants declare. {@code important} names the ones with priority.
      */
-    static boolean hidesElement(Map<String, String> style, Keyframes keyframes) {
+    static boolean hidesElement(Map<String, String> style, Set<String> important, Keyframes keyframes) {
         if ("none".equals(style.get("display")) || "all".equals(style.get("mso-hide"))) {
             return true;
         }
@@ -428,7 +430,7 @@ public final class HiddenContentFilter {
         if (!hidesBox(style)) {
             return false;
         }
-        Map<String, String> end = animatedTo(style, keyframes);
+        Map<String, String> end = animatedTo(style, important, keyframes);
         return end != null && (end.isEmpty() || hidesBox(overlaid(style, end)));
     }
 
@@ -501,6 +503,12 @@ public final class HiddenContentFilter {
     /** More animations of one element are not read. */
     private static final int MAX_ANIMATIONS = 100;
 
+    /** What reading one of them costs, in steps of {@link HtmlWork}. */
+    private static final long LAYER_STEPS = 100;
+
+    /** The {@code animation-timeline} of an animation that runs by itself. */
+    private static final Set<String> CLOCKS = Set.of("auto", "initial", "unset", "revert");
+
     /** One layer of an {@code animation}: its words, and the names and times. */
     private record Layer(List<String> items, List<String> names, List<String> times) {
 
@@ -546,24 +554,31 @@ public final class HiddenContentFilter {
     /**
      * What the animations of an element leave it at, as far as a reader sees that:
      * the last frame of those that run forwards and keep it, or last long. Empty
-     * when there is none, null when there can be one that is not known here.
+     * when there is none, null when there can be one that is not known here. An
+     * animation does not change what is {@code important}.
      */
-    static Map<String, String> animatedTo(Map<String, String> style, Keyframes keyframes) {
+    static Map<String, String> animatedTo(Map<String, String> style, Set<String> important, Keyframes keyframes) {
         if (!style.containsKey("animation") && !style.containsKey("animation-duration") && !style.containsKey("animation-fill-mode")) {
             // Nothing lasts, whatever is named.
             return Map.of();
         }
         String all = style.getOrDefault("animation", "none");
-        if (ANIMATION_LONGHANDS.stream().anyMatch(longhand -> holdsVariable(normalised(style.getOrDefault(longhand, all))))) {
+        String timeline = style.getOrDefault("animation-timeline", "auto");
+        if (Stream.concat(Stream.of(all, timeline), ANIMATION_LONGHANDS.stream().map(style::get).filter(Objects::nonNull))
+                .anyMatch(value -> holdsVariable(normalised(value)))) {
             return keyframes.variables() ? null : Map.of();
         }
-        List<List<Layer>> layers = ANIMATION_LONGHANDS.stream().map(longhand -> layers(style.getOrDefault(longhand, all))).toList();
+        List<Layer> shorthand = layers(all);
+        List<List<Layer>> layers = ANIMATION_LONGHANDS.stream()
+                .map(longhand -> style.containsKey(longhand) ? layers(style.get(longhand)) : shorthand).toList();
+        keyframes.work().spend(LAYER_STEPS * (shorthand.size() + layers.stream().filter(list -> list != shorthand).mapToLong(List::size).sum()));
+        List<String> timelines = HiddenStylesheetRules.splitTopLevel(timeline);
         Map<String, String> end = new HashMap<>();
         for (int i = 0; i < layers.get(0).size(); i++) {
             int place = i;
             // A shorter list of a longhand starts over.
             List<Layer> of = layers.stream().map(list -> list.get(place % list.size())).toList();
-            if (of.get(0).names().isEmpty()) {
+            if (of.get(0).names().isEmpty() || !CLOCKS.contains(cssTrim(timelines.get(place % timelines.size())))) {
                 continue;
             }
             String name = of.get(0).names().get(0);
@@ -575,9 +590,12 @@ public final class HiddenContentFilter {
             }
             if (delay <= MAX_DELAY_SECONDS && !of.get(5).items().contains("paused")
                     && endsSeen(duration, of.get(4).count(), fills, delay, of.get(6).reversed())) {
-                end.putAll(keyframes.lastFrames().getOrDefault(name, Map.of()));
+                Map<String, String> last = keyframes.lastFrames().getOrDefault(name, Map.of());
+                keyframes.work().spend(last.size());
+                end.putAll(last);
             }
         }
+        end.keySet().removeAll(important);
         return end;
     }
 
@@ -1382,7 +1400,9 @@ public final class HiddenContentFilter {
         String images = style.getOrDefault("background-image", background);
         List<String> layers = HiddenStylesheetRules.splitTopLevel(images);
         List<List<String>> parts = Stream.of("background-size", "background-repeat", "background-position")
-                .map(property -> HiddenStylesheetRules.splitTopLevel(style.getOrDefault(property, backgroundPart(images, property)))).toList();
+                .map(property -> HiddenStylesheetRules
+                        .splitTopLevel(style.containsKey(property) ? style.get(property) : backgroundPart(images, property)))
+                .toList();
         for (int i = 0; i < layers.size(); i++) {
             int place = i;
             List<List<String>> of = parts.stream().map(list -> items(cssTrim(list.get(place % list.size())))).toList();
@@ -1394,11 +1414,13 @@ public final class HiddenContentFilter {
         return false;
     }
 
+    private static final Pattern LEADING_QUOTES = Pattern.compile("^[ \"']+");
+
     private static boolean isSeen(String image, Rgb behind) {
         if (image.contains("-gradient(")) {
             return hasVisibleStop(image, behind, true);
         }
-        String address = image.substring(image.indexOf('(') + 1, image.length() - 1).replaceAll("^[ \"']+|[ \"']+$", "");
+        String address = LEADING_QUOTES.matcher(image.substring(image.indexOf('(') + 1, image.length() - 1)).replaceFirst("");
         return !address.isEmpty() && !address.startsWith("#") && !address.startsWith("about:")
                 && !(address.startsWith("data:") && address.length() < MIN_DATA_LENGTH);
     }
@@ -1759,7 +1781,7 @@ public final class HiddenContentFilter {
     /** What a shorthand resets when it does not name it. */
     private static final Map<String, List<String>> LONGHANDS = Map.of("background",
             List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position"),
-            "animation", ANIMATION_LONGHANDS);
+            "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The properties whose lengths need a unit. */
     private static final Set<String> LENGTHS = Set.of("font-size", "height", "max-height", "width", "max-width", "text-indent", "left", "top",

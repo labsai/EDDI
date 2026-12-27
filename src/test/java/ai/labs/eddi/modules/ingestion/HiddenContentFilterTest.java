@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -401,7 +402,9 @@ class HiddenContentFilterTest {
                 "animation:fade 1s 0", "animation:fade 1s;animation-iteration-count:0", "animation:dark 1s forwards", "animation:Fade 1s forwards",
                 "animation:fade 1s 500ms 3", "animation:fade 1s reverse forwards", "animation:fade 1s forwards;animation-direction:reverse",
                 "animation:fade 1s alternate 2 forwards", "animation:fade 10s -5s paused", "animation:fade 12s -5s", "animation:var(--a)",
-                "animation:mid 1s forwards", "animation:fade -1s forwards"})
+                "animation:mid 1s forwards", "animation:fade -1s forwards",
+                "animation:fade 1s forwards;animation-timeline:scroll()", "animation:fade 1s forwards;animation-timeline:none",
+                "opacity:0!important;animation:fade 1s forwards"})
         @DisplayName("an animation that never shows the text, or a transition, leaves it hidden, inline and in a rule")
         void noAnimation(String declaration) {
             String frames = "<style>@keyframes fade{from{opacity:0}to{opacity:1}}@keyframes still{to{letter-spacing:1px}}"
@@ -413,7 +416,9 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"animation:fade 1s forwards", "animation:2s ease-in both 'fade'", "animation:none, fade 300ms infinite",
                 "animation:fade forwards", "animation-name:fade;animation-duration:0s,1s;animation-fill-mode:both;animation-name:other,fade",
-                "-webkit-animation:fade 1s forwards", "animation:fade 1s 2s forwards", "animation:fade 12s", "animation:fade 1s 500ms 3 BOTH"})
+                "-webkit-animation:fade 1s forwards", "animation:fade 1s 2s forwards", "animation:fade 12s", "animation:fade 1s 500ms 3 BOTH",
+                "animation-timeline:scroll();animation:fade 1s forwards", "animation:fade 1s forwards;animation-timeline:auto",
+                "animation:fade 1s forwards;color:red!important"})
         @DisplayName("one that shows the text keeps it")
         void animation(String declaration) {
             String html = "<style>.f{opacity:0;" + declaration + "}@keyframes fade{to{opacity:1}}</style><p class=f>KEPT</p>";
@@ -433,6 +438,18 @@ class HiddenContentFilterTest {
             assertFalse(mail("<style>" + rule + narrow.formatted("zoom") + "</style><p class=f>GONE</p>").contains("GONE"));
             assertTrue(mail("<style>.f{opacity:0;animation:Fade 1s forwards}@keyframes Fade{0%{opacity:0}100%{opacity:1}}</style><p class=f>KEPT</p>")
                     .contains("KEPT"), "a name counts as it is written");
+        }
+
+        @Test
+        @DisplayName("an important declaration stands against an animation, inline and in a rule")
+        void importantAgainstAnimation() {
+            String css = "<style>@keyframes show{to{opacity:1;color:red}}.t{color:transparent%s;animation:show 1s forwards}</style>";
+            for (String priority : List.of("", "!important")) {
+                boolean shown = priority.isEmpty();
+                assertEquals(shown, mail(css.formatted(priority) + "<p class=t>TEXT</p>").contains("TEXT"), priority);
+                assertEquals(shown, mail(css.formatted("") + "<p style='opacity:0" + priority + ";animation:show 1s forwards'>TEXT</p>")
+                        .contains("TEXT"), priority);
+            }
         }
 
         @ParameterizedTest
@@ -569,6 +586,22 @@ class HiddenContentFilterTest {
         @DisplayName("a weaker one, or one that does not apply, does not")
         void displayLoses(String css) {
             assertFalse(mail("<style>" + css + "</style><p class=x id=i>INJECTED</p>").contains("INJECTED"), css);
+        }
+
+        @Test
+        @DisplayName("of very many layers the last ones are not told apart: what hides stands there, and a rule outside them wins")
+        void manyLayers() {
+            StringBuilder css = new StringBuilder("<style>");
+            for (int i = 0; i < 80; i++) {
+                css.append("@layer l").append(i).append("{b{color:red}}");
+            }
+            String hidden = "@layer y{.x{display:none}}@layer z{#i{display:block}}";
+            String text = "</style><p class=x id=i>TEXT</p>";
+            assertFalse(mail(css + hidden + text).contains("TEXT"));
+            assertFalse(mail(css + "@layer z{#i{display:block}}@layer y{.x{display:none}}" + text).contains("TEXT"));
+            assertFalse(mail(css + "@layer l1{#i{display:block}}@layer y{.x{display:none}}" + text).contains("TEXT"));
+            assertFalse(mail(css + "@layer l1{.x{display:none}}@layer y{#i{display:block}}" + text).contains("TEXT"));
+            assertTrue(mail(css + hidden + "p{display:block}" + text).contains("TEXT"));
         }
 
         @Test
@@ -1130,6 +1163,34 @@ class HiddenContentFilterTest {
             for (String element : List.of("<p title='" + "a".repeat(100_000) + "'>x</p>", "<p id='" + "a".repeat(100_000) + "'>x</p>")) {
                 assertTrue(spent(rules + element) > 100 * plain, element.substring(0, 10));
             }
+        }
+
+        @Test
+        @DisplayName("layers, animations and long values are paid for by each element they are read for")
+        void perElementWork() {
+            StringBuilder layers = new StringBuilder("<style>.z{color:transparent}");
+            for (int i = 0; i < 400; i++) {
+                layers.append("@layer l").append(i).append("{.a{font-size:14px;color:red}}");
+            }
+            String animated = "<style>@keyframes f{to{opacity:1}}</style>"
+                    + ("<p style='opacity:0;animation:" + "f 1s,".repeat(99) + "f 1s'>x</p>").repeat(100);
+            String backgrounds = "<style>.z{color:transparent}.a{background:" + "url(a) 0 0/2px 2px no-repeat,".repeat(30) + "none}</style>";
+            for (String html : List.of(layers + "</style>" + "<p class=a>x</p>".repeat(400), animated,
+                    backgrounds + "<p class=a>x</p>".repeat(400))) {
+                assertThrows(HiddenContentUndecidedException.class, () -> converter.convertMail(Jsoup.parse(html), 0, new HtmlWork(900_000)),
+                        html.substring(0, 40));
+            }
+        }
+
+        @Test
+        @DisplayName("of the last frame of an animation only properties browsers know are kept")
+        void lastFrameIsSmall() {
+            StringBuilder frame = new StringBuilder("<style>@keyframes f{to{opacity:1;");
+            for (int i = 0; i < 1000; i++) {
+                frame.append("made-up").append(i).append(":1;");
+            }
+            var sheet = HiddenStylesheetRules.read(Jsoup.parse(frame + "}}</style>"), new HtmlWork());
+            assertEquals(Map.of("f", Map.of("opacity", "1")), sheet.keyframes(true, false).lastFrames());
         }
 
         private long spent(String html) {

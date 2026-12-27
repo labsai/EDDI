@@ -94,6 +94,11 @@ final class CssProperties {
     private CssProperties() {
     }
 
+    /** Whether some browser may know the property. */
+    static boolean isKnown(String property) {
+        return STANDARD.contains(property) || SOME.contains(property) || property.equals("-webkit-text-fill-color");
+    }
+
     /**
      * Whether browsers take the declaration, null when that differs or cannot be
      * told. A name nobody knows is taken by none.
