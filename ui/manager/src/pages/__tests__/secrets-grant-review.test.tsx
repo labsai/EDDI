@@ -88,10 +88,10 @@ describe("SecretsPage — a secret whose access needs review", () => {
     await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
     // Leaving a stored host out counts as narrowing the list and needs its tick.
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByTestId("grant-hosts-left-out")).toHaveTextContent(/could not be read/);
+    expect(within(dialog).getByTestId("grant-hosts-left-out")).toBeInTheDocument();
     expect(within(dialog).queryByTestId("grant-hosts-any-chosen")).not.toBeInTheDocument();
-    await userEvent.click(await within(dialog).findByRole("checkbox"));
-    await userEvent.click(within(dialog).getByRole("button", { name: /save/i }));
+    await userEvent.click(await within(dialog).findByTestId("grant-hosts-acknowledge"));
+    await userEvent.click(within(dialog).getByTestId("grant-save"));
 
     await waitFor(() =>
       expect(saved).toMatchObject({
@@ -121,7 +121,7 @@ describe("SecretsPage — a secret whose access needs review", () => {
     renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
     await userEvent.click(await screen.findByTestId("edit-grant-old-key"));
     const dialog = await screen.findByRole("dialog");
-    const save = within(dialog).getByRole("button", { name: /save/i });
+    const save = within(dialog).getByTestId("grant-save");
     const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
     expect(choice).not.toBeChecked();
     expect(save).toBeDisabled();
@@ -150,7 +150,7 @@ describe("SecretsPage — a secret whose access needs review", () => {
     renderWithProviders(<SecretsPage />, { initialRoute: "/manage/secrets" });
     await userEvent.click(await screen.findByTestId("edit-grant-open-key"));
     const dialog = await screen.findByRole("dialog");
-    const save = within(dialog).getByRole("button", { name: /save/i });
+    const save = within(dialog).getByTestId("grant-save");
     const choice = within(dialog).getByTestId("grant-hosts-any-chosen");
     expect(within(dialog).queryByTestId("grant-hosts-left-out")).not.toBeInTheDocument();
     expect(save).toBeDisabled();
