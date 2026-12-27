@@ -4191,6 +4191,12 @@
     "deleted": "Binding deleted"
   },
   "channels": {
+    "workspaceId": "Workspace ID (optional)",
+    "workspaceIdHint": "The ID of your Slack workspace; it starts with T. To find it, open Slack in a browser: it is the part of the address after app.slack.com/client/. You only need to enter it when you are asked to; otherwise the workspace is taken from the bot token.",
+    "workspaceIdNeeded": "Please enter the workspace ID. It is needed because there are other Slack integrations that you may not edit, and this one must not serve the same workspace. Nothing was saved yet.",
+    "slackIdentityNotYours": "The Slack workspace, the bot token or the signing secret already belongs to another Slack integration or agent that you may not edit. Ask its owner to share it with you for editing, or ask an administrator to save this one.",
+    "duplicateNeedsWorkspaceId": "Not duplicated: the copy needs a workspace ID, and the original has none. Open the original, enter its workspace ID, save it, and duplicate it again.",
+    "openOriginal": "Open original",
     "agentIdPlaceholder": "Agent ID to handle messages",
     "botToken": "Bot Token",
     "botTokenHint": "Bot User OAuth Token. Use a vault reference for security.",

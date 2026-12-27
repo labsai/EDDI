@@ -4182,6 +4182,12 @@
     "inboxReason": "Aguardando {{member}} decidir a votação"
   },
   "channels": {
+    "workspaceId": "ID do workspace (opcional)",
+    "workspaceIdHint": "O ID do seu workspace do Slack; começa com T. Para encontrá-lo, abra o Slack em um navegador: é a parte do endereço depois de app.slack.com/client/. Você só precisa informá-lo quando for solicitado; caso contrário, o workspace é obtido do token do bot.",
+    "workspaceIdNeeded": "Informe o ID do workspace. Ele é necessário porque há outras integrações do Slack que você não pode editar, e esta não pode atender o mesmo workspace. Nada foi salvo ainda.",
+    "slackIdentityNotYours": "O workspace do Slack, o token do bot ou o segredo de assinatura já pertence a outra integração do Slack ou a um agente que você não pode editar. Peça ao proprietário que o compartilhe com você para edição ou a um administrador que salve esta integração.",
+    "duplicateNeedsWorkspaceId": "Não duplicado: a cópia precisa de um ID de workspace, e o original não tem nenhum. Abra o original, informe o ID do workspace, salve e duplique novamente.",
+    "openOriginal": "Abrir original",
     "agentIdPlaceholder": "ID do agente para processar mensagens",
     "botToken": "Token do bot",
     "botTokenHint": "Token OAuth do bot. Use uma referência de cofre para maior segurança.",

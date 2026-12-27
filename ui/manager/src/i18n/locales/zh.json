@@ -4150,6 +4150,12 @@
     "inboxReason": "等待 {{member}} 裁决投票"
   },
   "channels": {
+    "workspaceId": "工作区 ID（可选）",
+    "workspaceIdHint": "您的 Slack 工作区的 ID，以 T 开头。查找方法：在浏览器中打开 Slack，地址中 app.slack.com/client/ 之后的部分就是它。只有在系统要求时才需要输入；否则工作区取自机器人令牌。",
+    "workspaceIdNeeded": "请输入工作区 ID。之所以需要它，是因为存在您无权编辑的其他 Slack 集成，而此集成不能服务于同一工作区。尚未保存任何内容。",
+    "slackIdentityNotYours": "该 Slack 工作区、机器人令牌或签名密钥已属于您无权编辑的另一个 Slack 集成或智能体。请让其所有者与您共享编辑权限，或请管理员保存此集成。",
+    "duplicateNeedsWorkspaceId": "未复制：副本需要工作区 ID，而原集成没有。请打开原集成，输入其工作区 ID 并保存，然后重新复制。",
+    "openOriginal": "打开原集成",
     "agentIdPlaceholder": "处理消息的代理 ID",
     "botToken": "机器人令牌",
     "botTokenHint": "机器人用户 OAuth 令牌。使用保管库引用以提高安全性。",

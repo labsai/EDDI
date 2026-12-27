@@ -9,7 +9,7 @@ import { EMAIL_CONVERSATION_KEYS, initialEmailPlatformConfig } from "./email-cha
  * not know.
  */
 const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
-  slack: ["channelId", "botToken", "signingSecret", "hitlApprovalChannel", "hitlApproverUserIds"],
+  slack: ["channelId", "teamId", "botToken", "signingSecret", "hitlApprovalChannel", "hitlApproverUserIds"],
   webhook: [
     "signingSecret",
     "signatureScheme",

@@ -4182,6 +4182,12 @@
     "inboxReason": "En attente de {{member}} pour trancher le vote"
   },
   "channels": {
+    "workspaceId": "Identifiant de l'espace de travail (facultatif)",
+    "workspaceIdHint": "L'identifiant de votre espace de travail Slack ; il commence par T. Pour le trouver, ouvrez Slack dans un navigateur : c'est la partie de l'adresse après app.slack.com/client/. Vous ne devez le saisir que si on vous le demande ; sinon, l'espace de travail est déduit du jeton de bot.",
+    "workspaceIdNeeded": "Veuillez saisir l'identifiant de l'espace de travail. Il est nécessaire, car il existe d'autres intégrations Slack que vous ne pouvez pas modifier, et celle-ci ne doit pas desservir le même espace de travail. Rien n'a encore été enregistré.",
+    "slackIdentityNotYours": "L'espace de travail Slack, le jeton de bot ou le secret de signature appartient déjà à une autre intégration Slack ou à un agent que vous ne pouvez pas modifier. Demandez à son propriétaire de vous en donner l'accès en modification, ou à un administrateur d'enregistrer celle-ci.",
+    "duplicateNeedsWorkspaceId": "Non dupliqué : la copie a besoin d'un identifiant d'espace de travail, et l'original n'en a pas. Ouvrez l'original, saisissez son identifiant d'espace de travail, enregistrez-le, puis dupliquez-le de nouveau.",
+    "openOriginal": "Ouvrir l'original",
     "agentIdPlaceholder": "ID de l’agent pour traiter les messages",
     "botToken": "Jeton de bot",
     "botTokenHint": "Jeton OAuth du bot. Utilisez une référence coffre-fort pour la sécurité.",

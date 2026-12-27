@@ -4150,6 +4150,12 @@
     "kbdClose": "schließen"
   },
   "channels": {
+    "workspaceId": "Workspace-ID (optional)",
+    "workspaceIdHint": "Die ID Ihres Slack-Workspace; sie beginnt mit T. So finden Sie sie: Öffnen Sie Slack im Browser, es ist der Teil der Adresse nach app.slack.com/client/. Sie müssen sie nur angeben, wenn Sie dazu aufgefordert werden; sonst wird der Workspace aus dem Bot-Token übernommen.",
+    "workspaceIdNeeded": "Bitte geben Sie die Workspace-ID an. Sie wird benötigt, weil es andere Slack-Integrationen gibt, die Sie nicht bearbeiten dürfen, und diese hier nicht denselben Workspace bedienen darf. Es wurde noch nichts gespeichert.",
+    "slackIdentityNotYours": "Der Slack-Workspace, das Bot-Token oder das Signierungsgeheimnis gehört bereits zu einer anderen Slack-Integration oder einem Agenten, die Sie nicht bearbeiten dürfen. Bitten Sie die zuständige Person um eine Freigabe zum Bearbeiten, oder lassen Sie diese Integration von der Administration speichern.",
+    "duplicateNeedsWorkspaceId": "Nicht dupliziert: Die Kopie braucht eine Workspace-ID, und das Original hat keine. Öffnen Sie das Original, geben Sie dort die Workspace-ID an, speichern Sie es und duplizieren Sie es erneut.",
+    "openOriginal": "Original öffnen",
     "agentIdPlaceholder": "Agenten-ID zur Nachrichtenverarbeitung",
     "botToken": "Bot-Token",
     "botTokenHint": "Bot-Benutzer-OAuth-Token. Verwenden Sie eine Tresor-Referenz für mehr Sicherheit.",
