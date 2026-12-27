@@ -57,7 +57,7 @@ describe("the agents of a personal knowledge base", () => {
     await waitFor(() => expect(screen.getByTestId("rag-approval-a1-2")).toHaveTextContent("Approved"));
     await user.click(screen.getByRole("button", { name: "Take back the approval of Helper" }));
     await waitFor(() => expect(screen.getByTestId("rag-approval-a1-2")).toHaveTextContent("Waiting"));
-    expect(calls).toEqual(["approve a1 ?agentVersion=2", "revoke a1 ?agentVersion=2"]);
+    expect(calls).toEqual(["approve a1 ?agentVersion=2", "revoke a1 "]);
   });
 
   it("names the built-in tools and says that they can send text out too, only when there are some", async () => {
@@ -103,7 +103,7 @@ describe("the agents of a personal knowledge base", () => {
     );
   });
 
-  it("takes back the approval that is there when the agent changed since", async () => {
+  it("takes back every approval of the agent, also when it changed since", async () => {
     overview = overviewOf([
       { ...waiting, version: 3, state: "CHANGED", approvedVersion: 1, changes: ["PROMPT"] },
       { ...waiting, agentId: "a2", state: "CHANGED", approvedVersion: 2, problem: "Write the values out." },
@@ -115,7 +115,7 @@ describe("the agents of a personal knowledge base", () => {
     expect(screen.getByTestId("rag-revoke-a2-2")).toBeInTheDocument();
     expect(screen.queryByTestId("rag-revoke-a3-2")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("rag-revoke-a1-3"));
-    await waitFor(() => expect(calls).toEqual(["revoke a1 ?agentVersion=1"]));
+    await waitFor(() => expect(calls).toEqual(["revoke a1 "]));
   });
 
   it("says what changed since the approved version", async () => {

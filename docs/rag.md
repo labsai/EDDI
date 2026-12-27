@@ -2314,8 +2314,8 @@ Until then the knowledge base is not searched, the model is told why, and everyt
 - **In the Manager**, open the knowledge base: it lists the agents that use it (their current and their deployed
   versions), whether each is approved, waiting, or changed since the last approval, what changed, and
   [where the text can go](#where-the-text-can-go). *Approve* and *Take back* count from the next question on. *Take
-  back* is there for an agent that changed since, too: the approval you gave still counts for the version you gave it
-  for. Deploying an agent that uses your own knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
+  back* removes every approval the agent has for this knowledge base, whichever version it was given for. It is there
+  for an agent that changed since, too. Deploying an agent that uses your own knowledge base asks you there and then. Somebody else who deploys it is told that its owner has to approve.
 - **Over REST:**
 
 | Request | What it does | Who |

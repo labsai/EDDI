@@ -82,18 +82,11 @@ function ApprovalRow({ kbId, approval, mayApprove }: { kbId: string; approval: A
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  // One that is no longer used goes with every version; there is nothing left to choose from.
-  // One that changed: the approval there is, which still counts for the version it was given for.
-  const revoked =
-    approval.state === "UNUSED"
-      ? undefined
-      : approval.state === "CHANGED"
-        ? (approval.approvedVersion ?? undefined)
-        : approval.version;
   const change = useMutation({
     mutationFn: async (approve: boolean) => {
       if (approve) await approveAgentForKnowledgeBase(kbId, approval.agentId, approval.version, approval.seen);
-      else await revokeAgentForKnowledgeBase(kbId, approval.agentId, revoked);
+      // Of every version: an older approval would still count for the version it was given for.
+      else await revokeAgentForKnowledgeBase(kbId, approval.agentId);
     },
     onMutate: () => setError(null),
     onError: (e) => setError(getErrorMessage(e)),
