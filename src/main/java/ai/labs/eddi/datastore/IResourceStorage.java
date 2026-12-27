@@ -135,6 +135,17 @@ public interface IResourceStorage<T> {
     void removeAllPermanently(String id);
 
     /**
+     * Removes the current row only while every listed field matches, decided inside
+     * the one delete; {@code null} means the field must be absent, as in
+     * {@link #storeIfFieldsEqual}. History rows are not touched.
+     *
+     * @return whether the row was removed
+     */
+    default boolean removeIfFieldsEqual(String id, Map<String, String> expectedFields) {
+        throw new UnsupportedOperationException("removeIfFieldsEqual is not implemented by " + getClass().getName());
+    }
+
+    /**
      * Removes {@code id}'s version history, but only while {@code id} has no
      * current version — unlike {@link #removeAllPermanently}, it never removes a
      * current version. For finishing a permanent delete that removed the current

@@ -305,27 +305,32 @@ public class AgentTestRunStore implements IAgentTestRunStore {
         int deleted = 0;
         // Bounded sweep: anything beyond one page of surplus is caught by the next run.
         for (var id : idsByAgent(agentId, keep, IResourceStorage.MAX_RESULT_LIMIT)) {
-            if (mustStay(id.getId())) {
-                continue;
+            if (deleteEnded(id.getId())) {
+                deleted++;
             }
-            storage.removeAllPermanently(id.getId());
-            deleted++;
         }
         return deleted;
     }
 
     /**
      * A run that executes stores its result here, and the conversations of a closed
-     * run are found through its record only.
+     * run are found through its record only. The delete checks both again: a run
+     * can be marked after it was read here.
      */
-    private boolean mustStay(String runId) {
+    private boolean deleteEnded(String runId) {
         try {
             AgentTestRun run = readIfPresent(runId);
-            return run != null && (run.status() == AgentTestRun.Status.RUNNING || run.conversationCleanup() != null);
+            if (run == null || run.status() == AgentTestRun.Status.RUNNING || run.conversationCleanup() != null) {
+                return false;
+            }
+            Map<String, String> expected = new HashMap<>();
+            expected.put(FIELD_STATUS, run.status().name());
+            expected.put(FIELD_CONVERSATION_CLEANUP, null);
+            return storage.removeIfFieldsEqual(runId, expected);
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {
-            LOGGER.warnf("Agent test run %s is older than the runs to keep, but was not deleted: whether it has ended could not be "
-                    + "read: %s", sanitize(runId), sanitize(e.getMessage()));
-            return true;
+            LOGGER.warnf("Agent test run %s is older than the runs to keep, but was not deleted: %s", sanitize(runId),
+                    sanitize(e.getMessage()));
+            return false;
         }
     }
 

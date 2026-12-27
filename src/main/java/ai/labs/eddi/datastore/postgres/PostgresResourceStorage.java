@@ -530,11 +530,18 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         if (expectedFields.isEmpty()) {
             throw new IllegalArgumentException("expectedFields must name at least one field");
         }
-        // One conjunctive predicate inside the one UPDATE. A null expected value is
-        // IS NULL (absent key and JSON null alike), parity with {field: null} on
-        // MongoDB; only the non-null values are bound, in predicate order.
-        List<String> predicates = new ArrayList<>();
         List<String> params = new ArrayList<>();
+        String predicate = fieldsEqual(expectedFields, params);
+        updateIfMatches(newResource, String.join("+", expectedFields.keySet()), String.valueOf(expectedFields.values()), predicate, params);
+    }
+
+    /**
+     * One conjunctive predicate for the one statement. A null expected value is IS
+     * NULL (absent key and JSON null alike), parity with {field: null} on MongoDB;
+     * only the non-null values are added to {@code params}, in predicate order.
+     */
+    private static String fieldsEqual(Map<String, String> expectedFields, List<String> params) {
+        List<String> predicates = new ArrayList<>();
         expectedFields.forEach((field, value) -> {
             String path = toTextPathExpression(field);
             if (value == null) {
@@ -544,8 +551,30 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                 params.add(value);
             }
         });
-        updateIfMatches(newResource, String.join("+", expectedFields.keySet()), String.valueOf(expectedFields.values()),
-                String.join(" AND ", predicates), params);
+        return String.join(" AND ", predicates);
+    }
+
+    @Override
+    public boolean removeIfFieldsEqual(String id, Map<String, String> expectedFields) {
+        if (!PostgresIds.isStorableId(id)) {
+            return false;
+        }
+        List<String> params = new ArrayList<>();
+        String predicate = fieldsEqual(expectedFields, params);
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?" + (predicate.isEmpty() ? "" : " AND " + predicate)
+                + org.sql();
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, collectionName);
+            for (int i = 0; i < params.size(); i++) {
+                ps.setString(3 + i, params.get(i));
+            }
+            org.bind(ps, 3 + params.size());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to remove resource", e);
+        }
     }
 
     @Override

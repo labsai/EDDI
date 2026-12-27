@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -32,6 +33,8 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /**
  * The run record's HITL fields through the real stores: what a run recorded
@@ -149,6 +152,46 @@ class AgentTestRunHitlPersistenceTest extends MongoTestBase {
 
         assertEquals(1, store.pruneOlderRuns(agentId, 1), backend);
         assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.read(running), backend);
+    }
+
+    static Stream<Arguments> storages() {
+        String collection = "agenttestruns" + SEQ.incrementAndGet();
+        return Stream.of(Arguments.of("mongo", new MongoResourceStorage<>(getDatabase(), collection, documentBuilder, AgentTestRun.class)),
+                Arguments.of("postgres", new PostgresResourceStorage<>(PostgresTestBase.createDataSourceInstance().get(), collection,
+                        jsonSerialization, AgentTestRun.class)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("storages")
+    @DisplayName("a run marked for clean-up after pruning has read it is kept with its mark")
+    void runMarkedWhilePruningIsKept(String backend, IResourceStorage<AgentTestRun> real) throws Exception {
+        var storage = spy(real);
+        var store = new AgentTestRunStore(new IResourceStorageFactory() {
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> IResourceStorage<T> create(String name, IDocumentBuilder builder, Class<T> type, String... indexes) {
+                return (IResourceStorage<T>) storage;
+            }
+        }, documentBuilder);
+        AgentTestRun ended = run(List.of());
+        String marked = store.create(ended);
+        store.create(new AgentTestRun(null, ended.suiteId(), 1, "s", ended.agentId(), 2, AgentTestRun.Status.PASSED, "alice", 5000L, 6000L, 1000L,
+                0.0, 1.0, false, List.of(), 0, 0, 0, List.of(), false, null, "node/boot", 6000L));
+        var once = new AtomicBoolean(true);
+        doAnswer(call -> {
+            var read = call.callRealMethod();
+            if (once.getAndSet(false)) {
+                store.updateIfHeartbeat(ended.withId(marked).withPendingCleanup().withHeartbeat(2001L), 2000L);
+            }
+            return read;
+        }).when(storage).read(marked, 1);
+
+        assertEquals(0, store.pruneOlderRuns(ended.agentId(), 1), backend);
+
+        assertEquals(List.of(marked), store.listAwaitingCleanup(10).stream().map(AgentTestRun::id).toList(), backend);
+        AgentTestRun cleaned = store.read(marked).withoutPendingCleanup();
+        store.updateIfHeartbeat(cleaned, 2001L);
+        assertEquals(1, store.pruneOlderRuns(ended.agentId(), 1), backend);
     }
 
     @ParameterizedTest(name = "{0}")

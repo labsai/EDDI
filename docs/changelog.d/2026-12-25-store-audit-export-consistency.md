@@ -41,7 +41,8 @@
   delete. A GDPR erasure and export now also reach descriptors that earlier releases left without a memory. How an
   administrator finds them is in [GDPR](../gdpr-compliance.md), under "A deletion is all or nothing".
 - **A test conversation that could not be deleted when its run ended is deleted later.** The run shows
-  `"conversationCleanup": "PENDING"` until then; its result does not change.
+  `"conversationCleanup": "PENDING"` until then; its result does not change. Removing old runs checks this again in the
+  delete itself.
 - **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
   as `ABORTED` a few minutes later, also when its server did not restart.
 - **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type

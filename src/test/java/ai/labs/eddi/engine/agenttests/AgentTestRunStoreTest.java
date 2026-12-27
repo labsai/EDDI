@@ -17,11 +17,14 @@ import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -31,6 +34,13 @@ class AgentTestRunStoreTest {
 
     private static final String AGENT_ID = "0123456789abcdef01234567";
     private static final String RUN_ID = "aaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /** What the delete requires of the stored record. */
+    private static final Map<String, String> ENDED_WITHOUT_MARK = new HashMap<>();
+    static {
+        ENDED_WITHOUT_MARK.put("status", "ABORTED");
+        ENDED_WITHOUT_MARK.put("conversationCleanup", null);
+    }
 
     private IResourceStorage<AgentTestRun> storage;
     private AgentTestRunStore store;
@@ -180,11 +190,14 @@ class AgentTestRunStoreTest {
         var old2 = mock(IResourceStore.IResourceId.class);
         when(old2.getId()).thenReturn("dddddddddddddddddddddddd");
         when(storage.findResources(any(), eq("startedAt"), eq(5), anyInt())).thenReturn(List.of(old1, old2));
+        var ended = resource(RUN_ID, run(null).aborted("closed", 2000L).withoutPendingCleanup());
+        when(storage.read(anyString(), eq(1))).thenReturn(ended);
+        when(storage.removeIfFieldsEqual(anyString(), anyMap())).thenReturn(true);
 
         assertEquals(2, store.pruneOlderRuns(AGENT_ID, 5));
 
-        verify(storage).removeAllPermanently("cccccccccccccccccccccccc");
-        verify(storage).removeAllPermanently("dddddddddddddddddddddddd");
+        verify(storage).removeIfFieldsEqual("cccccccccccccccccccccccc", ENDED_WITHOUT_MARK);
+        verify(storage).removeIfFieldsEqual("dddddddddddddddddddddddd", ENDED_WITHOUT_MARK);
     }
 
     @Test
@@ -199,6 +212,7 @@ class AgentTestRunStoreTest {
         assertEquals(0, store.pruneOlderRuns(AGENT_ID, 5));
 
         verify(storage, never()).removeAllPermanently(anyString());
+        verify(storage, never()).removeIfFieldsEqual(anyString(), anyMap());
     }
 
     @Test
@@ -213,6 +227,7 @@ class AgentTestRunStoreTest {
         assertEquals(0, store.pruneOlderRuns(AGENT_ID, 1));
 
         verify(storage, never()).removeAllPermanently(anyString());
+        verify(storage, never()).removeIfFieldsEqual(anyString(), anyMap());
     }
 
     @Test
@@ -233,10 +248,11 @@ class AgentTestRunStoreTest {
         when(storage.read(unreachable, 1)).thenThrow(new IllegalStateException("database down"));
         var finished = resource(RUN_ID, run(null).aborted("closed", 2000L).withoutPendingCleanup());
         when(storage.read(RUN_ID, 1)).thenReturn(finished);
+        when(storage.removeIfFieldsEqual(anyString(), anyMap())).thenReturn(true);
 
         assertEquals(1, store.pruneOlderRuns(AGENT_ID, 5));
 
-        verify(storage).removeAllPermanently(RUN_ID);
-        verify(storage, times(1)).removeAllPermanently(anyString());
+        verify(storage).removeIfFieldsEqual(RUN_ID, ENDED_WITHOUT_MARK);
+        verify(storage, times(1)).removeIfFieldsEqual(anyString(), anyMap());
     }
 }

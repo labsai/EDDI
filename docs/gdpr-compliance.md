@@ -1335,12 +1335,15 @@ descriptor, with its title and user id. An erasure of that user deletes it too
 (`additionalDeleted.strandedConversationDescriptors`), and an export carries it.
 No listing shows such a descriptor; the metric
 `eddi.conversations.listing.orphaned_descriptors` counts those a listing skipped. An
-administrator finds the ids in the database: MongoDB
-`db.descriptors.aggregate([{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$lookup: {from: "conversationmemories", localField: "_id", foreignField: "_id", as: "memory"}}, {$match: {memory: []}}, {$project: {resource: 1}}])`,
+administrator finds the ids, also of soft-deleted ones, in the database: MongoDB
+`db.descriptors.aggregate([{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$project: {_id: 1}}, {$unionWith: {coll: "descriptors.history", pipeline: [{$match: {resource: /^eddi:\/\/ai\.labs\.conversation\//}}, {$project: {_id: "$_id._id"}}]}}, {$group: {_id: "$_id"}}, {$lookup: {from: "conversationmemories", localField: "_id", foreignField: "_id", as: "memory"}}, {$match: {memory: []}}, {$project: {_id: 1}}])`,
 PostgreSQL
-`SELECT d.id FROM resources d WHERE d.collection_name = 'descriptors' AND d.data->>'resource' LIKE 'eddi://ai.labs.conversation/%' AND NOT EXISTS (SELECT 1 FROM conversation_memories m WHERE m.id = d.id)`.
+`SELECT d.id FROM (SELECT id FROM resources WHERE collection_name = 'descriptors' AND data->>'resource' LIKE 'eddi://ai.labs.conversation/%' UNION SELECT id FROM resources_history WHERE collection_name = 'descriptors' AND data->>'resource' LIKE 'eddi://ai.labs.conversation/%') d WHERE NOT EXISTS (SELECT 1 FROM conversation_memories m WHERE m.id = d.id)`.
+The queries read every conversation descriptor, so run them at a quiet time. `mongosh` shows 20
+results at a time: type `it` for more, or append `.toArray()`. Descriptors from before
+5.1.6 without a user id are found only this way, not by an erasure.
 `DELETE /conversationstore/conversations/{conversationId}?deletePermanently=true`
-removes each.
+removes each conversation found.
 
 **A turn still running is stopped.** A conversation that has not ended yet is
 ended through the conversation service before anything is deleted, which signals
