@@ -804,11 +804,12 @@ class ApiCallExecutorConfigReferenceTest {
     class PersonalKnowledgeBase {
 
         private final ChainFixture chain = new ChainFixture();
+        private final IKnowledgeBaseApprovalStore store = mock(IKnowledgeBaseApprovalStore.class);
         private static final String TYPED = "see ${vars:host}";
 
         @BeforeEach
         void setUp() {
-            executor.knowledgeBaseApprovals = new KnowledgeBaseApprovals(mock(IKnowledgeBaseApprovalStore.class), chain.reader, chain.namedValues,
+            executor.knowledgeBaseApprovals = new KnowledgeBaseApprovals(store, chain.reader, chain.namedValues,
                     mock(IRagStore.class), mock(KnowledgeBaseOwnerGuard.class), mock(IDocumentDescriptorStore.class), () -> chain.workflowStore,
                     () -> chain.agentStore, () -> null, mock(ResourceAccessGuard.class), mock(SpaceReferenceGuard.class), new SimpleMeterRegistry());
             when(memory.getAgentId()).thenReturn(ChainFixture.AGENT);
@@ -933,6 +934,48 @@ class ApiCallExecutorConfigReferenceTest {
             send("{memory.current.input}", data(TYPED));
             verify(request, times(2)).setBodyEntity(eq("see vars.example.com"), any(), any());
             verify(chain.agentStore, times(1)).read(ChainFixture.AGENT, 1);
+            verifyNoInteractions(store);
+        }
+
+        @Test
+        @DisplayName("sends nothing once the knowledge base it names without a version is deleted, whether an approval is left or not")
+        void deleted() throws Exception {
+            var workflow = ChainFixture.workflow(1, 1, 1);
+            workflow.getWorkflowSteps().set(0, ChainFixture.step("ai.labs.rag", ChainFixture.uri("ai.labs.rag", ChainFixture.KB, 0)));
+            chain.put(ChainFixture.WORKFLOW, 1, workflow);
+            chain.documents.remove(ChainFixture.KB + "#1");
+            refused("{memory.current.input}", data(TYPED));
+            when(store.hasApproval(ChainFixture.AGENT)).thenReturn(true);
+            refused("{memory.current.input}", data(TYPED));
+        }
+
+        @Test
+        @DisplayName("nor when a version was approved and the agent cannot be read as it is written")
+        void approvedBefore() throws Exception {
+            chain.put(ChainFixture.AGENT, 1, new IllegalArgumentException("not readable"));
+            when(store.hasApproval(ChainFixture.AGENT)).thenReturn(true);
+            refused("{memory.current.input}", data(TYPED));
+            refused("{memory.current.input}", data(TYPED));
+            verify(chain.agentStore, times(1)).read(ChainFixture.AGENT, 1);
+        }
+
+        @Test
+        @DisplayName("nor when nobody can tell whether one was")
+        void approvalsUnknown() throws Exception {
+            chain.put(ChainFixture.AGENT, 1, new IllegalArgumentException("not readable"));
+            when(store.hasApproval(ChainFixture.AGENT)).thenThrow(new IllegalStateException("no connection"));
+            String message = refused("{memory.current.input}", data(TYPED));
+            assertTrue(message.contains("Try again in a moment"), message);
+        }
+
+        @Test
+        @DisplayName("the newest version of a knowledge base named without one is as personal")
+        void newerVersion() throws Exception {
+            var workflow = ChainFixture.workflow(1, 1, 1);
+            workflow.getWorkflowSteps().set(0, ChainFixture.step("ai.labs.rag", ChainFixture.uri("ai.labs.rag", ChainFixture.KB, 0)));
+            chain.put(ChainFixture.WORKFLOW, 1, workflow);
+            chain.put(ChainFixture.KB, 2, ChainFixture.personal());
+            refused("{memory.current.input}", data(TYPED));
         }
 
         @Test
@@ -942,7 +985,10 @@ class ApiCallExecutorConfigReferenceTest {
             agent.setWorkflows(new ArrayList<>(List.of(URI.create("eddi://ai.labs.somethingelse/x"))));
             chain.put(ChainFixture.AGENT, 1, agent);
             send("{memory.current.input}", data(TYPED));
-            verify(request).setBodyEntity(eq("see vars.example.com"), any(), any());
+            chain.put(ChainFixture.AGENT, 2, new IllegalArgumentException("not readable"));
+            when(memory.getAgentVersion()).thenReturn(2);
+            send("{memory.current.input}", data(TYPED));
+            verify(request, times(2)).setBodyEntity(eq("see vars.example.com"), any(), any());
         }
     }
 }

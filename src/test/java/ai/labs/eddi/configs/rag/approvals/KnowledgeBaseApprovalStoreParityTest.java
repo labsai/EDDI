@@ -62,6 +62,21 @@ class KnowledgeBaseApprovalStoreParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
+    void anAgentHasAnApprovalWhoeverGaveIt(String name, Supplier<IKnowledgeBaseApprovalStore> factory) {
+        IKnowledgeBaseApprovalStore store = factory.get();
+        String agent = fresh("agent");
+        String kb = fresh("kb");
+        assertFalse(store.hasApproval(agent));
+        store.approve(approval(kb, fresh("owner"), agent, 3, "d"));
+
+        assertTrue(store.hasApproval(agent));
+        assertFalse(store.hasApproval(agent + "0"));
+        store.deleteByKnowledgeBase(kb);
+        assertFalse(store.hasApproval(agent));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
     void approvingAVersionAgainReplacesItsApproval(String name, Supplier<IKnowledgeBaseApprovalStore> factory) {
         IKnowledgeBaseApprovalStore store = factory.get();
         String kb = fresh("kb");

@@ -27,6 +27,11 @@ public class InMemoryKnowledgeBaseApprovalStore implements IKnowledgeBaseApprova
     }
 
     @Override
+    public boolean hasApproval(String agentId) {
+        return rows.stream().anyMatch(row -> row.agentId().equals(agentId));
+    }
+
+    @Override
     public List<KnowledgeBaseApproval> findByKnowledgeBase(String ragId, String ownerUserId, int limit) {
         return find(row -> row.ragId().equals(ragId) && row.ownerUserId().equals(ownerUserId), limit);
     }

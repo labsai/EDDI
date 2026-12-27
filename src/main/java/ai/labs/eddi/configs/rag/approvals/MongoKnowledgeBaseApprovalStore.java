@@ -54,6 +54,7 @@ public class MongoKnowledgeBaseApprovalStore implements IKnowledgeBaseApprovalSt
         this.approvals.createIndex(Indexes.ascending(RAG_ID, OWNER, AGENT_ID, AGENT_VERSION),
                 new IndexOptions().name("idx_kb_approval").unique(true));
         this.approvals.createIndex(Indexes.ascending(OWNER), new IndexOptions().name("idx_kb_approval_owner"));
+        this.approvals.createIndex(Indexes.ascending(AGENT_ID), new IndexOptions().name("idx_kb_approval_agent"));
     }
 
     private static Bson scoped(Bson filter) {
@@ -100,6 +101,11 @@ public class MongoKnowledgeBaseApprovalStore implements IKnowledgeBaseApprovalSt
             return false;
         }
         return approvals.find(scoped(Filters.and(ofAgent(ragId, ownerUserId, agentId), Filters.eq(DIGEST, digest)))).first() != null;
+    }
+
+    @Override
+    public boolean hasApproval(String agentId) {
+        return approvals.find(scoped(Filters.eq(AGENT_ID, agentId))).first() != null;
     }
 
     @Override
