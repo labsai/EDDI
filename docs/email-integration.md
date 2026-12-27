@@ -1331,7 +1331,7 @@ the earliest). If no poll gets that far for more than an hour, the waiting queue
 |---|---|
 | `GET /channelstore/channels/email-held` | The queues of every integration the caller may review (what the Approvals page reads: an `eddi-approver` cannot list integrations) |
 | `GET /channelstore/channels/{id}/email-held` | The queue: `rowId`, sender, `authVerdict`, `heldFor`, `heldAt`, `expiresAt`, `runAndAllowOffered`, `runsAnonymously` |
-| `GET /channelstore/channels/{id}/email-held/{rowId}` | A **live** preview: the mail is re-read from the mailbox by its Message-ID (polled, move and Held folders) and shown only when it hashes as the mail that was held. Sender, verdict, subject, the first 4,000 characters of the text (quoted history stripped), attachment names. Never stored or cached |
+| `GET /channelstore/channels/{id}/email-held/{rowId}` | A **live** preview: the mail is re-read from the mailbox by its Message-ID (polled, move and Held folders) and shown only when it hashes as the mail that was held. Sender, verdict, subject, the first 4,000 characters of the text (quoted history stripped), attachment names. Never stored or cached. If the mail was moved and very many mails in that folder carry the same Message-ID, the search ends at its limits (200 mails read, the smallest first): there is no preview then, and an approved mail waits for the next poll, until the others are removed |
 | `POST /channelstore/channels/{id}/email-held/{rowId}/decision` | `{"decision": "discard" \| "runOnce" \| "runAndAllow", "note": "..."}` |
 | MCP `list_held_email`, `decide_held_email` | The same, for an MCP client. The Platform Operator can only list the queue; a person previews and decides held mail on the Approvals page |
 

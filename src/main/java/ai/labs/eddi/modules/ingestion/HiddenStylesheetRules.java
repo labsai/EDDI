@@ -48,7 +48,7 @@ import java.util.stream.Collectors;
  * <p>
  * Rules inside an at-block that holds on every screen are read as if written at
  * the top level, however deeply such blocks nest: {@code @layer},
- * {@code @supports} with a condition known to hold ({@link #supports}), and
+ * {@code @supports} with a condition that holds ({@link CssSupports}), and
  * {@code @media} with no query or a query of type {@code all} or {@code screen}
  * ({@code only} allowed) or {@code not} another type. Otherwise a hiding rule
  * wrapped in {@code @media screen} would hide text from every reader and still
@@ -473,7 +473,8 @@ final class HiddenStylesheetRules {
                 return i + 1;
             }
             if (c == '{') {
-                String prelude = stripComments(css.substring(keywordEnd[0], i));
+                // Between "not" and a parenthesis a comment separates.
+                String prelude = stripComments(css.substring(keywordEnd[0], i), keyword.equals("supports") ? " " : "");
                 if (appliesOnScreen(keyword, prelude)) {
                     sheet.enter(keyword, prelude);
                     return i + 1;
@@ -525,64 +526,10 @@ final class HiddenStylesheetRules {
     private static boolean appliesOnScreen(String keyword, String prelude) {
         return switch (keyword) {
             case "layer" -> true;
-            case "supports" -> Boolean.TRUE.equals(supports(prelude, 0));
+            case "supports" -> CssSupports.holds(prelude);
             case "media" -> prelude.isBlank() || splitTopLevel(prelude).stream().anyMatch(HiddenStylesheetRules::isScreenQuery);
             default -> false;
         };
-    }
-
-    /**
-     * Whether a browser meets the condition of an {@code @supports} block, null
-     * when this class cannot tell. Blocks written for one mail program test
-     * something other programs do not have, and hide what those are to show, so a
-     * condition that is not known to hold counts for nothing.
-     */
-    private static Boolean supports(String condition, int nesting) {
-        List<String> words = HiddenContentFilter.items(HiddenContentFilter.normalised(condition));
-        if (nesting > CssSelector.MAX_NESTING) {
-            return null;
-        }
-        if (words.size() == 2 && words.getFirst().equals("not")) {
-            Boolean negated = supportsTerm(words.getLast(), nesting);
-            return negated == null ? null : Boolean.valueOf(!negated);
-        }
-        String connector = words.size() > 1 ? words.get(1) : "and";
-        // One false term decides "and", one true term decides "or".
-        boolean decisive = connector.equals("or");
-        Boolean result = !decisive;
-        for (int i = 0; i < words.size(); i++) {
-            if (i % 2 == 1) {
-                if (!words.get(i).equals(connector) || !decisive && !connector.equals("and") || i == words.size() - 1) {
-                    return null;
-                }
-                continue;
-            }
-            Boolean term = supportsTerm(words.get(i), nesting);
-            if (term == null) {
-                result = result != null && result == decisive ? result : null;
-            } else if (term == decisive) {
-                result = decisive;
-            }
-        }
-        return result;
-    }
-
-    private static Boolean supportsTerm(String term, int nesting) {
-        if (term.startsWith("selector(") && term.endsWith(")")) {
-            // One read here is one every browser knows.
-            var read = CssSelector.readList(term.substring(term.indexOf('(') + 1, term.length() - 1), false);
-            return !read.isEmpty() && read.stream().allMatch(CssSelector::isUsable) ? Boolean.TRUE : null;
-        }
-        if (!term.startsWith("(") || !term.endsWith(")")) {
-            return null;
-        }
-        String inner = HiddenContentFilter.normalised(term.substring(1, term.length() - 1));
-        int colon = inner.indexOf(':');
-        if (inner.startsWith("(") || inner.startsWith("not ") || inner.startsWith("selector(") || colon < 0) {
-            return supports(inner, nesting + 1);
-        }
-        return CssProperties.supported(HiddenContentFilter.normalised(inner.substring(0, colon)),
-                HiddenContentFilter.normalised(inner.substring(colon + 1)));
     }
 
     /**
@@ -809,6 +756,10 @@ final class HiddenStylesheetRules {
     }
 
     private static String stripComments(String css) {
+        return stripComments(css, "");
+    }
+
+    private static String stripComments(String css, String replacement) {
         if (!css.contains("/*")) {
             return css;
         }
@@ -820,7 +771,7 @@ final class HiddenStylesheetRules {
                 out.append(css, i, css.length());
                 break;
             }
-            out.append(css, i, open);
+            out.append(css, i, open).append(replacement);
             int end = css.indexOf("*/", open + 2);
             i = end < 0 ? css.length() : end + 2;
         }

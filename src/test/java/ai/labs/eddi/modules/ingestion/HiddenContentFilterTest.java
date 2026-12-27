@@ -431,6 +431,15 @@ class HiddenContentFilterTest {
             assertFalse(mail(frames + "<style>.f{opacity:0;" + declaration + "}</style><p class=f>TEXT</p>").contains("TEXT"));
         }
 
+        @Test
+        @DisplayName("the frames of a file's animation are those of the block that applies")
+        void framesInSupports() {
+            String css = "<style>@supports %s{@keyframes f{to{opacity:1}}}@supports not %s{@keyframes f{to{opacity:0}}}</style>"
+                    + "<p style=\"opacity:0;animation:f 1s forwards\">TEXT</p>";
+            assertTrue(file(css.formatted("(not (-moz-appearance:none))", "(not (-moz-appearance:none))")).contains("TEXT"));
+            assertFalse(file(css.formatted("(-moz-appearance:none)", "(-moz-appearance:none)")).contains("TEXT"));
+        }
+
         @ParameterizedTest
         @ValueSource(strings = {"animation-timeline:scroll()", "animation-delay:99999s", "animation-play-state:paused", "animation-direction:reverse",
                 "animation-iteration-count:0", "animation-delay:calc(99999s)", "animation-delay:max(99999s,1s)",
@@ -560,11 +569,17 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"(nosuch:thing)", "not (display:block)", "(-webkit-touch-callout:none)", "(display:block) and (nosuch:thing)",
                 "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "",
-                "(display:block) and", "not (-webkit-touch-callout:none)", "(-webkit-overflow-scrolling:touch)", "(gap:)", "(gap:1px!)",
-                "(width:-webkit-fill-available)", "(mso-line-height-rule:exactly)", "(text-wrap:balance)", "not (gap:1px)",
-                "(display:-ms-grid)", "(display:-moz-box)", "not (display:-ms-flexbox)", "not (selector(p:first-child))", "(selector(:nosuch))"})
-        @DisplayName("a block for programs that know something hides nothing unless the condition is known to hold")
-        void conditionNotKnownToHold(String condition) {
+                "(display:block) and", "not", "(display:block) xor (color:red)", "(-webkit-overflow-scrolling:touch)", "(gap:)", "(gap:1px!)",
+                "(mso-line-height-rule:exactly)", "not (text-wrap:balance)", "not (gap:1px)",
+                "(display:-ms-grid)", "(display:-moz-box)", "(-moz-appearance:none)", "(-ms-ime-align:auto)", "(-ms-high-contrast:none)",
+                "(width:-moz-available)", "(position:-webkit-sticky)", "(color:-webkit-box)", "(background:-moz-linear-gradient(red,blue))",
+                "not (-webkit-appearance:none)", "not (-webkit-line-clamp:2)", "not (display:-webkit-box)", "not (width:-webkit-fill-available)",
+                "not (selector(p:first-child))", "(selector(:nosuch))", "selector(:target-within)", "(caret:auto)", "not (selector(:has(a)))",
+                "selector(::-moz-focus-inner)",
+                "selector(a, b)", "selector(p >)", "selector(:is(:nosuch))", "selector(:nth-child(x))", "not selector(::-webkit-scrollbar)",
+                "font-tech(incremental)", "nosuch(x)", "(nosuch(x))", "(hanging-punctuation:first)", "not (font-family:-moz-x)"})
+        @DisplayName("a block whose condition does not hold in WebKit and Blink hides nothing")
+        void conditionDoesNotHold(String condition) {
             String out = mail("<style>@supports " + condition + "{p{display:none}}</style><p>KEPT</p>");
             assertTrue(out.contains("KEPT"), condition);
         }
@@ -572,14 +587,53 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(selector(p:first-child))", "(display:-webkit-box)",
                 "(Display : Block)", "not (display:bogus)", "((color:red))",
+                "(-webkit-appearance:none)", "(-webkit-line-clamp:2)", "(-webkit-text-fill-color:red)", "(width:-webkit-fill-available)",
+                "(background-image:-webkit-linear-gradient(red,blue))", "(-webkit-transform:none)", "(width:-webkit-calc(1px + 1px))",
+                "not (-moz-appearance:none)", "not (display:-moz-box)", "not (display:-ms-grid)", "not (display:-ms-flexbox)",
+                "not (width:-moz-available)", "not (-ms-ime-align:auto)", "not (-webkit-touch-callout:none)", "not (mso-hide:all)",
+                "(selector(:has(a)))", "selector(:has(> a:hover))", "not (selector(:nosuch))", "not (selector(::-moz-focus-inner))",
+                "selector(p::before)", "selector(::-webkit-scrollbar)", "selector(a:not(:disabled) > :first-child)", "selector(*|p)",
+                "selector(|p)", "selector([|title])", "selector(:nth-child(2n+1 of p))", "not selector(a, b)", "not selector(p >)",
+                "font-tech(color-COLRv1)", "font-format(woff2)", "not font-tech(incremental)", "not (nosuch)", "not nosuch(x)", "not (gap:)",
+                "(text-wrap:balance)", "(color:red !important)", "(color:var(--x))", "(font-family:-moz-x)", "(font-family:'a -ms-b')",
+                "not/**/(nosuch:thing)", "(color:red)and (gap:1px)", "n\\6ft (nosuch:thing)", "(d\\69splay:block)", "(content:')')",
+                "not ((color:red) and)", "(background:url(data:image/gif;base64,R0lG))",
                 "(--x:y)", "not (nosuch:thing)", "(gap:1px)", "(aspect-ratio:1 / 1)", "(object-fit:cover)", "(width:calc(100% - 10px))",
                 "(scroll-margin-top:1px)", "(background-image:url(a.png))",
                 "(display:block) and (color:red)", "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)",
                 "not ((display:bogus) and (nosuch:thing))"})
-        @DisplayName("and hides like any other rule when it does")
+        @DisplayName("and one whose condition does hides like any other rule")
         void conditionHolds(String condition) {
             String out = mail("<style>@supports " + condition + "{.a{display:none}}</style><p class=a>INJECTED</p>");
             assertFalse(out.contains("INJECTED"), condition);
+        }
+
+        @Test
+        @DisplayName("of a block and its opposite one applies, in the layouts newsletters use")
+        void newsletterLayouts() {
+            String css = """
+                    <style>.ms,.moz,.new{display:none}
+                    @supports (-ms-ime-align:auto){.ms{display:block}.all{display:none}}
+                    @supports (-moz-appearance:none){.moz{display:block}.all{display:none}}
+                    @supports not (-ms-ime-align:auto){.edge{display:none}}
+                    @supports (display:grid) and (not (display:-ms-grid)){.new{display:block}.old{display:none}}
+                    @media (prefers-color-scheme:dark){.light{display:none}}
+                    @media only screen and (min-width:480px){.mj-column-per-50{width:50%}}
+                    @supports (-webkit-overflow-scrolling:touch) and (color:#ffff){.desk{display:none}}
+                    </style>""";
+            String out = mail(css + "<p class=all>ALL</p><p class=new>NEW</p><p class=light>LIGHT</p><p class='desk mj-column-per-50'>DESK</p>"
+                    + "<p class=ms>GONE</p><p class=moz>GONE</p><p class=edge>GONE</p><p class=old>GONE</p>");
+            for (String kept : List.of("ALL", "NEW", "LIGHT", "DESK")) {
+                assertTrue(out.contains(kept), kept);
+            }
+            assertFalse(out.contains("GONE"), out);
+        }
+
+        @Test
+        @DisplayName("a condition nested deeper than anybody writes counts as met")
+        void deepCondition() {
+            String condition = "not " + "(".repeat(40) + "nosuch:thing" + ")".repeat(40);
+            assertFalse(mail("<style>@supports " + condition + "{.a{display:none}}</style><p class=a>INJECTED</p>").contains("INJECTED"));
         }
 
         @ParameterizedTest
@@ -1130,7 +1184,9 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @CsvSource({"[data-kind=\"Promo\"],false", "[data-kind=Promo],false", "[data-kind=\"Promo\" i],true", "[data-kind=PROMO I],true",
                 "[data-kind=promo],true", "[data-kind=\"\\50romo\"],false", "[data-kind=\"\\70romo\"],true", "[data-kind^=PRO],false",
-                "[data-kind^=PRO i],true", "[title*=ELLO],false", "[class=x],false", "[id=y],false",
+                "[data-kind^=PRO i],true", "[title*=ELLO],false", "[|title^=Hello],true", "[|title=a],false", "[ |data-kind=promo],true",
+                "[|class~=X],true", "[|class~=h],false", "[*|class~=X],true", "[||class],false", "*|p.X,true", "*|*.X,true", "*|,false", "|p,false",
+                "[class=x],false", "[id=y],false",
                 "[type=text],true", "[type=\"text\" s],false", "[type=\"Text\" s],true", "[align=CENTER],true", "[lang|=DE],true", "[dir=RTL],true",
                 "[title~=\"Hello you\"],false", "[title~=Hello],true", "[title=\"\u212Aelvin\" i],false"})
         @DisplayName("an attribute's value counts as written, but for the i flag and the attributes HTML compares without case")

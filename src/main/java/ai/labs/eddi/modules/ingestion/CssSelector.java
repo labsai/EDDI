@@ -364,6 +364,102 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         return new CssSelector(List.copyOf(parts), reader.specificity(), reader.partlyKnown ? Verdict.PARTLY_KNOWN : Verdict.OPEN);
     }
 
+    /** Whether a browser would parse the selector, for {@code @supports}. */
+    static boolean isSupported(String selector) {
+        return HiddenStylesheetRules.splitTopLevel(selector).size() == 1 && parses(selector);
+    }
+
+    private static boolean allParse(String selectors) {
+        return HiddenStylesheetRules.splitTopLevel(selectors).stream().allMatch(CssSelector::parses);
+    }
+
+    /**
+     * Pseudo-classes and -elements are looked up by name, and the rest is read
+     * without them. The caller limits the nesting.
+     */
+    private static boolean parses(String selector) {
+        String text = selector.strip();
+        StringBuilder rest = new StringBuilder(text.length());
+        int[] end = new int[1];
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            int from = i;
+            if (c == ':') {
+                boolean element = text.startsWith("::", i);
+                String name = HiddenStylesheetRules.readName(text, i + (element ? 2 : 1), end);
+                i = end[0];
+                String argument = null;
+                if (i < text.length() && text.charAt(i) == '(') {
+                    int close = HiddenStylesheetRules.skipParentheses(text, i);
+                    argument = text.substring(i + 1, Math.max(i + 1, close - 1)).strip();
+                    i = close;
+                }
+                if (!(element ? isPseudoElement(name, argument) : isPseudoClass(name, argument))) {
+                    return false;
+                }
+                if (rest.isEmpty() || " >+~\t\n\r\f".indexOf(rest.charAt(rest.length() - 1)) >= 0) {
+                    rest.append('*');
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                i = HiddenContentFilter.skipString(text, i);
+            } else {
+                i = Math.min(text.length(), i + (c == '\\' ? 2 : 1));
+            }
+            rest.append(text, from, i);
+        }
+        return read(NO_NAMESPACE.matcher(rest).replaceAll(""), false, 0).verdict() != Verdict.UNKNOWN;
+    }
+
+    private static boolean isPseudoElement(String name, String argument) {
+        return argument == null
+                ? PSEUDO_ELEMENTS.contains(name) || WEBKIT_PARTS.matcher(name).matches()
+                : !argument.isEmpty() && PSEUDO_ELEMENT_FUNCTIONS.contains(name);
+    }
+
+    private static boolean isPseudoClass(String name, String argument) {
+        if (argument == null) {
+            return STATES.contains(name) && !name.equals("target-within") || PSEUDO_CLASSES.contains(name);
+        }
+        return switch (name) {
+            case "nth-child", "nth-last-child" -> {
+                String[] parts = OF.split(argument, 2);
+                yield Reader.nth(false, false, parts[0]) != null && (parts.length == 1 || allParse(parts[1]));
+            }
+            case "nth-of-type", "nth-last-of-type" -> Reader.nth(false, false, argument) != null;
+            case "is", "where", "not", "-webkit-any", "host", "host-context" -> allParse(argument);
+            case "has" -> HiddenStylesheetRules.splitTopLevel(argument).stream()
+                    .allMatch(relative -> parses(LEADING_COMBINATOR.matcher(relative).replaceFirst("")));
+            case "lang", "dir", "state", "active-view-transition-type" -> !argument.isEmpty();
+            default -> false;
+        };
+    }
+
+    /** Those besides {@link #STATES} that WebKit and Blink know. */
+    private static final Set<String> PSEUDO_CLASSES = Set.of(("first-child last-child only-child first-of-type last-of-type only-of-type empty "
+            + "root scope link any-link -webkit-any-link checked defined read-only read-write enabled disabled required optional valid invalid "
+            + "in-range out-of-range indeterminate default placeholder-shown open host before after first-line first-letter paused "
+            + "active-view-transition picture-in-picture -webkit-full-screen -webkit-drag").split(" "));
+
+    private static final Set<String> PSEUDO_ELEMENTS = Set.of("before", "after", "first-line", "first-letter", "marker", "selection",
+            "placeholder", "backdrop", "cue", "file-selector-button", "target-text", "grammar-error", "spelling-error", "details-content",
+            "view-transition");
+
+    private static final Set<String> PSEUDO_ELEMENT_FUNCTIONS = Set.of("slotted", "part", "highlight", "cue", "view-transition-group",
+            "view-transition-image-pair", "view-transition-old", "view-transition-new");
+
+    private static final Pattern WEBKIT_PARTS = Pattern.compile("-webkit-(?:scrollbar(?:-(?:button|corner|thumb|track|track-piece))?|resizer"
+            + "|slider-(?:container|runnable-track|thumb)|search-cancel-button|input-placeholder"
+            + "|file-upload-button|inner-spin-button|calendar-picker-indicator|color-swatch(?:-wrapper)?"
+            + "|meter-(?:bar|even-less-good-value|inner-element|optimum-value|suboptimum-value)|progress-(?:bar|inner-element|value)"
+            + "|date-and-time-value|datetime-edit(?:-[a-z-]+)?|media-[a-z-]+)");
+
+    private static final Pattern NO_NAMESPACE = Pattern.compile("(?<![^\\s>+~])\\|(?=[^|=])");
+    private static final Pattern LEADING_COMBINATOR = Pattern.compile("^\\s*[>+~]");
+    private static final Pattern OF = Pattern.compile("(?i)\\sof\\s");
+
     private static final Pattern SPACES = Pattern.compile("\\s+");
     private static final Pattern AN_PLUS_B = Pattern.compile("(?:([+-]?)(\\d*)n)?(?:([+-]?)(\\d+))?");
 
@@ -435,6 +531,13 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         Compound compound() {
             int start = at;
             String tag = null;
+            if (text.startsWith("*|", at)) {
+                // In any namespace.
+                at += 2;
+                if (at == text.length() || ".#[:".indexOf(text.charAt(at)) >= 0) {
+                    return null;
+                }
+            }
             if (isAt('*')) {
                 at++;
             } else if (at < text.length() && ".#[:".indexOf(text.charAt(at)) < 0) {
@@ -483,9 +586,8 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         /** The filter whose {@code [} was just read. */
         private Attribute attribute() {
             skipSpaces();
-            if (text.startsWith("*|", at)) {
-                at += 2;
-            }
+            // An attribute in any namespace, or in none, as those of HTML are.
+            at += text.startsWith("*|", at) ? 2 : isAt('|') ? 1 : 0;
             String name = name();
             skipSpaces();
             if (name == null) {

@@ -1202,7 +1202,7 @@ bound, a parse that fails halfway refuses the message instead of reaching the ca
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, also when a style rule sets that size or colour and nothing on the element or below it sets another,
 elements scaled to nothing, text the colour of its background (only where inline styles or attributes set the colours),
-off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks whose condition is known to hold, but not those behind a media
+off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks whose condition holds in WebKit and Blink (in Blink where the two differ; `-moz-` and `-ms-` terms never hold, and their `not` does), but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
 or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
 cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
