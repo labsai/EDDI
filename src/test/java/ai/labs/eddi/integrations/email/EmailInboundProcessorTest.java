@@ -989,6 +989,31 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail that was put on hold meanwhile is not refused: no audit entry says so")
+        void heldMeanwhile() {
+            AuditLedgerService audit = mock(AuditLedgerService.class);
+            when(audit.isEnabled()).thenReturn(true);
+            when(audits.isResolvable()).thenReturn(true);
+            when(audits.get()).thenReturn(audit);
+            EmailTestMail mail = EmailTestMail.mail();
+            Instant now = Instant.now();
+            when(pseudonymizer.pseudonymFor(any())).thenReturn("p");
+            when(authenticator.authenticate(any(), any(), any(), any()))
+                    .thenReturn(new MailAuthentication(MailAuthentication.Verdict.FAIL, null, "dns", true, List.of())).thenAnswer(invocation -> {
+                        assertTrue(ledger.transitionReview(row(mail).id(), State.RECEIVED, State.HELD, "held:not_allowlisted", null, null,
+                                now.plus(Duration.ofDays(1)), "held:not_allowlisted", now));
+                        return new MailAuthentication(MailAuthentication.Verdict.FAIL, null);
+                    });
+            processor.process(context(Map.of()), mail.polled(1), now);
+
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), mail.polled(1), now.plus(Duration.ofHours(2))));
+
+            assertEquals(State.HELD, row(mail).state());
+            verify(audit, never()).submit(any());
+            assertTrue(meters.find(EmailMetrics.INBOUND).tag("outcome", EmailMetrics.UNAUTHENTICATED).counters().isEmpty());
+        }
+
+        @Test
         @DisplayName("a refusal is audited by reason category, with the sender only as domain and keyed pseudonym")
         void refusalAudited() {
             AuditLedgerService audit = mock(AuditLedgerService.class);

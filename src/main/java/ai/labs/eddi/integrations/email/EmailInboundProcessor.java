@@ -2982,9 +2982,11 @@ public class EmailInboundProcessor {
     }
 
     private Disposition refuse(IntegrationContext ctx, LedgerEntry row, String reason, String outcome, Instant now) {
-        if (!finish(row, State.REFUSED, reason, now)
-                && ledger.findById(row.id()).filter(current -> dispositionOf(current, now) != Disposition.SETTLED).isPresent()) {
-            // Another poll holds it: nothing was refused.
+        if (!finish(row, State.REFUSED, reason, now)) {
+            // Another poll holds it, or it is settled already: nothing was refused.
+            if (ledger.findById(row.id()).filter(current -> dispositionOf(current, now) != Disposition.SETTLED).isEmpty()) {
+                return Disposition.SETTLED;
+            }
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;
         }
