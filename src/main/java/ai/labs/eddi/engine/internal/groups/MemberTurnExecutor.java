@@ -729,7 +729,7 @@ public class MemberTurnExecutor {
                         TranscriptEntry graceful = tryResolveMemberToolPause(
                                 member, gc, convId, timeout, phaseIdx, phase, entryType, targetAgentId, convKey, cancellation);
                         if (graceful != null && endedForReaders(graceful)) {
-                            return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener, REASON_SOMEBODY_JOINED);
+                            return handleMemberPause(member, convId, phaseIdx, phase, targetAgentId, listener, REASON_SOMEBODY_JOINED);
                         }
                         if (graceful != null) {
                             // The resumed run failed: the same member failure as an ERROR
@@ -1455,12 +1455,12 @@ public class MemberTurnExecutor {
         LOGGER.warnf("Member agent '%s' paused for human approval during group discussion %s (phase %d) — "
                 + "member-level HITL is unsupported inside a group; skipping the turn and cancelling the pause",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
-        return handleMemberPause(member, gc, convId, phaseIdx, phase, targetAgentId, listener, MEMBER_PAUSE_NOTE);
+        return handleMemberPause(member, convId, phaseIdx, phase, targetAgentId, listener, MEMBER_PAUSE_NOTE);
     }
 
     /** As above, with the reason the discussion shows for the skipped turn. */
-    private TranscriptEntry handleMemberPause(GroupMember member, GroupConversation gc, String convId, int phaseIdx, DiscussionPhase phase,
-                                              String targetAgentId, GroupDiscussionEventListener listener, String reason) {
+    private TranscriptEntry handleMemberPause(GroupMember member, String convId, int phaseIdx, DiscussionPhase phase, String targetAgentId,
+                                              GroupDiscussionEventListener listener, String reason) {
         try {
             conversationService.cancelConversation(convId, ControlSignal.CANCEL_GRACEFUL, "system:group");
         } catch (Exception e) {
