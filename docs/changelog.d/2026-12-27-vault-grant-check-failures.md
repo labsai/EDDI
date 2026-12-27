@@ -30,6 +30,21 @@
   period allows; the row is tagged at a later read or pass.
 - `grantsNeedConfirmation` in the answer of `adopt-master-key` follows from the stored secrets,
   so repeating an interrupted adoption still says what is left to confirm.
+- Confirming grants needs the key the vault stores now. A server whose key was replaced answers
+  `409` and asks for its restart instead of writing tags the other servers refuse.
+- An acceptance window opens only when there is no record, no secret carries a tag and the
+  server has not read a record before. A record that cannot be read opens none. A window opened
+  on a vault that holds secrets is a `[SECURITY]` warning in the log.
+- An accepted message on the older MCP transport leaves another account's provisional claim and
+  its remaining time as they are.
+- Storing an existing secret again with lists is audited as a grant edit, for the vault and for a
+  space. An edit that ends in an error is recorded with the lists stored afterwards, or as unknown.
+- Agent setup names the vault's reason and the repair call to administrators only; other callers
+  are told to ask an administrator to confirm the key.
+- The messages for a damaged salt, master key check and system value name the entry and how to
+  repair it, and a damaged marker left over from a finished salt migration is removed at the start.
+- The Manager's access dialog asks for "no restriction" to be chosen also when a secret awaiting
+  review has no destinations.
 - Both stores' guarded writes agree that a list holding `null` is neither an absent nor an
   empty list.
 
@@ -46,3 +61,6 @@
 
 Finish the upgrade on all servers before adopting a master key: a server of the earlier release opens a new acceptance
 window when it adopts one.
+
+Before putting a database back to a copy from before the upgrade, stop every server. A server that keeps running refuses
+the untagged secrets until `accept-stored-grants`; earlier it opened a new acceptance window by itself.

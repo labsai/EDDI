@@ -595,7 +595,14 @@ leave the tags valid.
   `taskId: vault.grant.confirm`): the actor, the secret, the two lists as confirmed, and
   where it came from (`grant/accept`, `accept-stored-grants` or `adopt-master-key`).
   An edit through `PUT …/grant` is written there too (`taskId: vault.grant.update`), with
-  the actor and both lists before and after: names only, never a value.
+  the actor and both lists before and after: names only, never a value. So is storing an
+  existing secret again with lists, here (`origin: rest`) or for a space
+  (`origin: space`). When such an edit ends in an error, the entry holds the lists as they
+  are stored afterwards, or says in `result` that they are unknown; an edit that changed
+  nothing leaves no entry.
+- **Confirming needs the current key.** A server that was not restarted after the vault's
+  key was replaced (an adoption, a master key rotation) answers a confirm call with `409`
+  and asks for its restart, because the other servers would refuse what it confirms.
 - **A list with an entry that is not text** (`null` or a number, from old data or another
   tool) cannot be verified or confirmed. That secret alone is refused, also inside the
   upgrade period, and marked `grantUnverified`; the listing and every other secret are not
@@ -658,14 +665,21 @@ leave the tags valid.
   start, as for `eddi.vault.grant-enforcement`.
   The record of when the window opened lives in the same database as the secrets.
   Removing it while any secret carries a tag does not open a new window, with or
-  without the tag key (that is refused and logged), but somebody who can write the
-  database could remove the record *and* every tag, which looks like a deployment
-  that has not been upgraded. The record of the last pass lives there too: taking it
+  without the tag key (that is refused and logged). Neither does a record that is there
+  and cannot be read, nor one that disappears while a server that has read it is running.
+  But somebody who can write the
+  database could remove the record *and* every tag, which looks to the next server that
+  starts like a deployment that has not been upgraded. A window opened on a vault that
+  already holds secrets is therefore logged as a `[SECURITY]` warning with their number:
+  expect it once, at the first start of this version. The record of the last pass lives there too: taking it
   away, or putting an earlier copy of the vault metadata back, makes the pass look
   owed again, but only until twice the period has passed since the window opened,
   because that instant comes from the signed record and cannot be moved. `enforce`
   closes both: it never waits for a window or a pass. Set it once the upgrade has
   settled.
+  To put a database back to a copy from before the upgrade, stop every EDDI server first;
+  the next start then tags the secrets as at the first upgrade. If a server was running
+  meanwhile and refuses them, review them and confirm them with `accept-stored-grants`.
 - **What a tag does not show.** That a list is the newest one. An older list put back
   together with its own older tag still verifies.
 
