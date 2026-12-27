@@ -496,8 +496,9 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
             return PERSONAL_CREDENTIAL;
         }
         String discussionId = DiscussionAudience.idOf(memory);
-        return "conversation data of " + userId
-                + (discussionId == null ? "" : "|" + discussionId + "|" + Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)));
+        // The length says where a user id ends, whatever characters it holds.
+        return "conversation data of " + userId.length() + ":" + userId
+                + (discussionId == null ? "" : "|" + Boolean.TRUE.equals(DiscussionAudience.markedShared(memory)) + "|" + discussionId);
     }
 
     /**

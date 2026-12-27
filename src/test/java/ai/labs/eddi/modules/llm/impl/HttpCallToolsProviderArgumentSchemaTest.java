@@ -223,6 +223,14 @@ class HttpCallToolsProviderArgumentSchemaTest {
         String shared = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
 
         assertEquals(3, new HashSet<>(List.of(ownChat, starterOnly, shared)).size());
+
+        // Another user's own chat, whatever their id looks like.
+        when(memory.getCurrentStep()).thenReturn(new ConversationMemory("conv-2", AGENT_ID, AGENT_VERSION, "x").getCurrentStep());
+        for (String userId : List.of("alice|gc-1|true", "alice|true|gc-1", "alice|gc-1|false", "alice|false|gc-1")) {
+            when(memory.getUserId()).thenReturn(userId);
+            String other = ToolLoopRunner.credentialCheck(executor, TOOL).partition();
+            assertFalse(List.of(ownChat, starterOnly, shared).contains(other), userId);
+        }
     }
 
     @Test
