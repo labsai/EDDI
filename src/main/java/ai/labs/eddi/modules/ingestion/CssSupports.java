@@ -13,8 +13,10 @@ import java.util.regex.Pattern;
  * <p>
  * Only a short list of terms is known, those that mail uses, each written out
  * whole. The answer is that of WebKit and Blink, which show nearly all HTML
- * mail; for what only iOS takes it is no. Whatever else a condition holds makes
- * it unknown, so a term belongs on these lists only when its answer is certain.
+ * mail; for what only iOS takes it is no. What came to them in recent years is
+ * not listed, since older ones are still in use. Whatever else a condition
+ * holds makes it unknown, so a term belongs on these lists only when its answer
+ * is certain.
  */
 final class CssSupports {
 
@@ -32,12 +34,12 @@ final class CssSupports {
             + "|position:(?:static|relative|absolute|fixed|sticky)|object-fit:(?:contain|cover|fill|none|scale-down)"
             + "|(?:color|background-color|-webkit-text-fill-color):(?:transparent|black|white|red|green|blue|#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8}))"
             + "|(?:-webkit-)?(?:appearance|transform|filter):none|(?:-webkit-)?background-clip:text|(?:-webkit-)?animation:none"
-            + "|-webkit-line-clamp:[1-9]|-webkit-font-smoothing:antialiased|text-wrap:balance|overflow:hidden|visibility:hidden"
+            + "|-webkit-line-clamp:[1-9]|-webkit-font-smoothing:antialiased|overflow:hidden|visibility:hidden"
             + "|opacity:(?:0|1|0?\\.\\d)|color-scheme:(?:light|dark|light dark)|mix-blend-mode:(?:normal|multiply|screen|overlay|difference)"
-            + "|aspect-ratio:[1-9]\\d?(?: ?/ ?[1-9]\\d?)?|content-visibility:auto|backdrop-filter:(?:none|blur\\(\\d{1,2}px\\))"
+            + "|aspect-ratio:[1-9]\\d?(?: ?/ ?[1-9]\\d?)?"
             + "|(?:gap|grid-gap|row-gap|column-gap|inset|top|left|border-radius|font-size|padding|margin|(?:min-|max-)?(?:width|height)):" + LENGTH
             + "|(?:min-|max-)?(?:width|height):-webkit-fill-available|(?:min-|max-)?width:(?:-webkit-)?(?:fit|min|max)-content"
-            + "|(?:min-|max-)?height:\\d{1,3}[dsl]?vh|--[a-z][-a-z0-9]*:[a-z0-9]+");
+            + "|(?:min-|max-)?height:\\d{1,3}vh|--[a-z][-a-z0-9]*:[a-z0-9]+");
 
     private static final Pattern NOT_TAKEN = Pattern.compile("(?:-(?:ms|moz)|mso)-[a-z][-a-z]*:[-a-z0-9%.# ]+"
             + "|display:-(?:ms-(?:inline-)?(?:grid|flexbox)|moz-(?:inline-)?box)"

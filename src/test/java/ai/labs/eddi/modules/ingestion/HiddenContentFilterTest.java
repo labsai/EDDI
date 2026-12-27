@@ -572,9 +572,9 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"(display:grid)", "(display:-webkit-box)", "(Display : Block)", "((color:red))", "(color:#ffff)",
                 "(-webkit-appearance:none)", "(-webkit-line-clamp:2)", "(-webkit-text-fill-color:red)", "(width:-webkit-fill-available)",
-                "(-webkit-transform:none)", "(-webkit-background-clip:text)", "(text-wrap:balance)", "(object-fit:cover)", "(gap:1px)",
-                "(aspect-ratio:1 / 1)", "(aspect-ratio:1)", "(inset:0)", "(content-visibility:auto)", "(backdrop-filter:blur(4px))", "(--x:y)",
-                "(max-width:100%)", "(height:100dvh)", "(position:sticky) or (position:-webkit-sticky)",
+                "(-webkit-transform:none)", "(-webkit-background-clip:text)", "(object-fit:cover)", "(gap:1px)",
+                "(aspect-ratio:1 / 1)", "(aspect-ratio:1)", "(inset:0)", "(--x:y)",
+                "(max-width:100%)", "(height:100vh)", "(position:sticky) or (position:-webkit-sticky)",
                 "selector(a > b)", "selector(*)", "(selector(p:first-child))", "(selector(:has(a)))", "selector(a.b:hover c)",
                 "selector(p::before)", "selector(::-webkit-scrollbar)", "(display:block) and (color:red)", "(display:/* ( */block)",
                 "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)", "(display:grid) and (not (display:-ms-grid))",
@@ -606,7 +606,8 @@ class HiddenContentFilterTest {
                 "font-tech(color-COLRv1)", "font-format(woff2)", "nosuch(x)", "(hanging-punctuation:first)", "(font-family:-moz-x)",
                 "(background:-moz-linear-gradient(red,blue))", "(background-image:-webkit-linear-gradient(red,blue))", "(d\\69splay:block)",
                 "(font-family:'a -ms-b')", "(color:red !important)", "(-webkit-backdrop-filter:none)", "(width:calc(100% - 10px))",
-                "(scroll-margin-top:1px)", "((color:red) and)",
+                "(scroll-margin-top:1px)", "((color:red) and)", "(text-wrap:balance)", "(content-visibility:auto)", "(backdrop-filter:blur(4px))",
+                "(height:100dvh)",
                 "(((((((((((((nosuch:thing)))))))))))))",
                 "(((((((((((((((((((((((((((((((((((((((display:grid)))))))))))))))))))))))))))))))))))))))"})
         @DisplayName("in a block whose condition is not known, what hides counts and what shows does not")
@@ -661,6 +662,81 @@ class HiddenContentFilterTest {
         @DisplayName("a stronger rule that applies shows the text all the same, and what is ordinary hides nothing")
         void unknownBlockLoses(String certain, String unknown) {
             assertTrue(mail("<style>" + certain + "@supports (gap:bogus){" + unknown + "}</style><p class=a>TEXT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {"linear-gradient(red,blue)|background-clip:border-box", "linear-gradient(red,blue)|background-size:0 0",
+                "linear-gradient(red,blue) 5000px 0|background-repeat:no-repeat", "linear-gradient(red,blue) no-repeat|background-position:5000px 0",
+                "linear-gradient(red,blue)|background-image:none", "linear-gradient(red,blue)|background-image:linear-gradient(#fff,#fff)",
+                "linear-gradient(red,blue)|background-image:url(x.png)", "linear-gradient(red,blue)|background:#eee",
+                "linear-gradient(red,blue)|background:none"})
+        @DisplayName("each part of a background in such a block can take the picture away that shows the text, unless a stronger one stands")
+        void unknownBackgroundPart(String picture, String unknown) {
+            String own = "color:transparent;background:" + picture + " text";
+            String longhands = "color:transparent;background-image:linear-gradient(red,blue);background-clip:text";
+            String doubt = "<style>@supports (gap:bogus){.a{" + unknown + "}.b{" + unknown + "!important}}</style>";
+            assertFalse(mail(doubt + "<p class=b style='" + own + "'>TEXT</p>").contains("TEXT"));
+            assertTrue(mail(doubt + "<p class=a style='" + own + "'>TEXT</p>").contains("TEXT"), "the shorthand sets each part");
+            assertEquals(!picture.contains("5000"), mail(doubt + "<p class=b style='" + own + "!important'>TEXT</p>").contains("TEXT"),
+                    "a place in the shorthand is not judged, so neither is its priority");
+            assertFalse(mail(doubt + "<style>.a{" + own + "}</style><p class='a b'>TEXT</p>").contains("TEXT"));
+            assertTrue(mail(doubt + "<style>p.a{" + own + "}</style><p class=a>TEXT</p>").contains("TEXT"));
+            if (!unknown.contains("repeat") && !unknown.contains("position")) {
+                boolean said = !unknown.startsWith("background-size");
+                assertEquals(said, mail(doubt + "<p class=a style='" + longhands + "'>TEXT</p>").contains("TEXT"));
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"background-size:cover", "background-size:200% auto", "background-repeat:repeat", "background-position:center",
+                "background-position:0 50%", "background-image:linear-gradient(green,yellow)", "background-color:#fff",
+                "background-origin:content-box",
+                "background-attachment:fixed"})
+        @DisplayName("what leaves the picture where it is keeps the text")
+        void harmlessBackgroundPart(String unknown) {
+            assertTrue(mail("<style>.a{color:transparent;background:linear-gradient(red,blue) text}@supports (gap:bogus){p.a{" + unknown
+                    + "}}</style><p class=a>TEXT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {"background:#000|background:none", "background:#000|background-color:transparent",
+                "background:#000|background:#fff", "background:url(x.png)|background-image:none", "background:url(x.png)|background-size:0",
+                "background:linear-gradient(red,blue)|background-clip:text", "background:linear-gradient(red,blue)|background:inherit"})
+        @DisplayName("nor is a background certain that such a block can take from behind the text")
+        void unknownBackgroundBehind(String own, String unknown) {
+            String css = "<style>@supports (gap:bogus){.a{" + unknown + "!important}}</style>";
+            String text = "' class=a><p style='color:#fff'>TEXT</p></div>";
+            assertTrue(mail("<div style='" + own + text).contains("TEXT"));
+            assertFalse(mail(css + "<div style='" + own + text).contains("TEXT"));
+            assertTrue(mail(css + "<div style='" + own + "'  class=a><p style='color:#333'>TEXT</p></div>").contains("TEXT"));
+            assertTrue(mail(css + "<div style='" + own + text.replace("<p", "<p bgcolor=x").replace("color:#fff", "color:#fff;background:#000"))
+                    .contains("TEXT"));
+            assertEquals(!own.contains("url"), mail(css + "<div style='" + own + "!important" + text).contains("TEXT"),
+                    "whether a browser takes a shorthand with an address is not judged");
+        }
+
+        @Test
+        @DisplayName("a doubtful display or position counts only when it can win over the element's own")
+        void unknownKindAndInlineStyle() {
+            String css = "<style>.k{content-visibility:hidden}@supports (gap:bogus){.s{display:block}.t{position:absolute}.i{display:block!important}}</style>";
+            String text = "<span class='k %s' style='%s'>TEXT</span>";
+            for (String shown : List.of("s|display:inline", "s|display:inline!important", "i|display:inline!important", "t|position:static")) {
+                assertTrue(mail(css + text.formatted((Object[]) shown.split("\\|"))).contains("TEXT"), shown);
+            }
+            for (String hidden : List.of("s|color:red", "i|display:inline", "t|display:inline")) {
+                assertFalse(mail(css + text.formatted((Object[]) hidden.split("\\|"))).contains("TEXT"), hidden);
+            }
+        }
+
+        @Test
+        @DisplayName("a shorthand of a rule takes the colour behind the text away too, and a picture far off the text does not show it")
+        void backgroundShorthandOfRules() {
+            String white = "<p class=a style='background-color:#000;color:#fff'>TEXT</p>";
+            assertFalse(mail("<style>.a{background:none!important}</style>" + white).contains("TEXT"));
+            assertTrue(mail("<style>.a{background:none}</style>" + white).contains("TEXT"));
+            String far = "<p style='color:transparent;background:linear-gradient(red,blue) 5000px 0 %s text'>TEXT</p>";
+            assertFalse(mail(far.formatted("no-repeat")).contains("TEXT"));
+            assertTrue(mail(far.formatted("repeat")).contains("TEXT"));
         }
 
         @Test
@@ -1129,6 +1205,17 @@ class HiddenContentFilterTest {
             assertStillApplied("@media screen {".repeat(140_000));
             assertStillApplied("@layer{@supports (x){".repeat(100_000) + "}}".repeat(100_000));
             assertStillApplied("@supports (gap:x){@media screen{.r{color:inherit}".repeat(60_000));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0 ", "0,", "(", "linear-gradient(", "linear-gradient(red,blue),", "url(x.png) ", "center/0 ", "text,"})
+        @DisplayName("3 MB of a background in a block whose condition is not known")
+        void longBackground(String part) {
+            String many = part.repeat(100_000 / part.length());
+            for (String property : List.of("background", "background-image", "background-size", "background-position", "background-repeat",
+                    "background-clip", "background-color")) {
+                assertStillApplied(("@supports (gap:x){p{" + property + ":" + many + "}}").repeat(30));
+            }
         }
 
         @ParameterizedTest

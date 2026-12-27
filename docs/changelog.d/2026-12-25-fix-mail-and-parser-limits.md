@@ -88,9 +88,9 @@
   are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
 - **Visible text in newsletters is kept**: text over a background picture or gradient whatever its colour, an element a stronger
   rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is
-  known not to hold. The terms mail uses are known, with the answer of WebKit and Blink; those for Firefox, old Edge or iOS alone do
+  known not to hold. The terms mail uses are known, with the answer of WebKit and Blink on a desktop; those for Firefox, old Edge or iOS alone do
   not hold, and `not` before them does. With any other condition, what the block hides is left out, unless a stronger rule that
-  applies shows it, and what the block shows does not count. `*|` and `|` before a name in a selector are read.
+  applies shows it, and what the block shows does not count; each part of a background it sets counts for itself. `*|` and `|` before a name in a selector are read.
 - **What shows hidden text again has to do so for certain**: a rule in another cascade layer never does, and in mail no animation or
   transition does, as many mail programs run none. In an uploaded HTML file read for its visible text an animation counts by its last
   frame, under its exact name, when that frame stays or the animation runs for ten seconds or without end, unless the hiding

@@ -337,7 +337,7 @@ final class HiddenStylesheetRules {
                     }
                     if (kind == null) {
                         Map<String, Declared> declared = cascaded(element, matching);
-                        if (declared.containsKey(DOUBTFUL + "display") || declared.containsKey(DOUBTFUL + "position")) {
+                        if (HiddenContentFilter.isKindDoubtful(element, declared)) {
                             return true;
                         }
                         kind = HiddenContentFilter.displayKind(element, declared);
@@ -782,9 +782,7 @@ final class HiddenStylesheetRules {
             read.putIfAbsent("background-size", HiddenContentFilter.backgroundPart(background, "background-size"));
             read.putIfAbsent("background-repeat", HiddenContentFilter.backgroundPart(background, "background-repeat"));
             read.putIfAbsent("background-position", HiddenContentFilter.backgroundPart(background, "background-position"));
-            if (HiddenContentFilter.namesColour(background)) {
-                read.putIfAbsent("background-color", background);
-            }
+            read.putIfAbsent("background-color", HiddenContentFilter.namesColour(background) ? background : "transparent");
         }
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
@@ -799,8 +797,8 @@ final class HiddenStylesheetRules {
     /**
      * What is left of the declarations of a block that may not apply. One that
      * hides stays, one that can only show is dropped. One that depends on the
-     * parents is kept under a name of its own ({@link #DOUBTFUL}): it hides what
-     * its parents would hide, and shows nothing.
+     * parents, or on the element's other declarations, is kept under a name of its
+     * own ({@link #DOUBTFUL}): the text shows when it does with it and without it.
      */
     private static Map<String, Declared> hidingOnly(Map<String, Declared> text) {
         Map<String, Declared> hiding = new HashMap<>();
@@ -820,11 +818,13 @@ final class HiddenStylesheetRules {
                         hiding.put(DOUBTFUL + property, declared.hiding(value));
                     }
                 }
-                case "background-color" -> {
-                    // Says nothing for certain about what is behind the text.
+                case "background-color" -> hiding.put(DOUBTFUL + property, declared.hiding(value));
+                default -> {
+                    String worst = HiddenContentFilter.takesPictureAway(property, value);
+                    if (worst != null) {
+                        hiding.put(DOUBTFUL + property, declared.hiding(worst));
+                    }
                 }
-                // Any other part can take away the picture that shows the text.
-                default -> hiding.merge("background-image", declared.hiding("none"), (a, b) -> a.important() ? a : b);
             }
         });
         return hiding;
