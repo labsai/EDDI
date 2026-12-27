@@ -1309,6 +1309,19 @@ public final class HiddenContentFilter {
                     rootFont = fontSize != null ? fontSize : Double.valueOf(DEFAULT_FONT_PX);
                 }
             }
+            // What may be declared: the text shows when it does either way.
+            String doubtfulColour = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "color");
+            transparentText |= doubtfulColour != null && inherited.transparentText();
+            String doubtfulFill = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "-webkit-text-fill-color");
+            if (doubtfulFill != null && (fill == null || !fill.transparent())) {
+                Fill other = fill(doubtfulFill, inherited.fill(), mail);
+                fill = other == null || other.transparent() ? other : fill;
+            }
+            String doubtfulSize = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "font-size");
+            Double other = doubtfulSize == null ? null : fontSizePx(doubtfulSize, inherited.fontSizePx(), mail, rootFont);
+            if (other != null && (fontSize == null ? other <= 1.0 : other < fontSize)) {
+                fontSize = other;
+            }
             String visibility = style.get("visibility");
             if (honourVisibility && visibility != null) {
                 // Page mode leaves visibility alone: script toggles it like display. A
@@ -1328,11 +1341,12 @@ public final class HiddenContentFilter {
     /** The rules' values that count beside the element's own {@code style}. */
     private static Map<String, String> winning(Map<String, Declared> rules, Map<String, String> style, Set<String> important) {
         Map<String, String> winning = new HashMap<>();
-        rules.forEach((property, declared) -> {
+        rules.forEach((name, declared) -> {
+            String property = name.startsWith(HiddenStylesheetRules.DOUBTFUL) ? name.substring(HiddenStylesheetRules.DOUBTFUL.length()) : name;
             // The shorthand sets the longhands too.
             boolean reset = property.startsWith("background-") && style.containsKey("background");
             if (wins(declared, property, style, important) && !(reset && !declared.important())) {
-                winning.put(property, declared.value());
+                winning.put(name, declared.value());
             }
         });
         return winning;
@@ -1345,6 +1359,24 @@ public final class HiddenContentFilter {
         }
         Double size = property.equals("font-size") ? fontSizePx(value, null, true, DEFAULT_FONT_PX) : null;
         return size != null && size <= 1.0;
+    }
+
+    /** {@link #hidesText}, and a size that is a small part of the parent's. */
+    static boolean hidesAnywhere(String property, String value) {
+        if (hidesText(property, value)) {
+            return true;
+        }
+        Double size = property.equals("font-size") ? fontSizePx(value, DEFAULT_FONT_PX, true, DEFAULT_FONT_PX) : null;
+        return size != null && size < DEFAULT_FONT_PX / 2 && !showsAnywhere(property, value);
+    }
+
+    /** Whether the value shows the text whatever its parents declare. */
+    static boolean showsAnywhere(String property, String value) {
+        if (!property.equals("font-size")) {
+            return !isTransparent(value) && !INHERITING_COLOURS.contains(value) && Boolean.TRUE.equals(validColour(value));
+        }
+        Double size = fontSizePx(value, DEFAULT_FONT_PX, true, DEFAULT_FONT_PX);
+        return size != null && size > 1.0 && size.equals(fontSizePx(value, 2 * DEFAULT_FONT_PX, true, 2 * DEFAULT_FONT_PX));
     }
 
     private static final Pattern FONT_SIZE_ATTRIBUTE = Pattern.compile("([+-]?)0*(\\d{1,3})\\D?.*");

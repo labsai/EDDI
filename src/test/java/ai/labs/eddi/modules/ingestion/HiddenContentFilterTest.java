@@ -438,6 +438,9 @@ class HiddenContentFilterTest {
                     + "<p style=\"opacity:0;animation:f 1s forwards\">TEXT</p>";
             assertTrue(file(css.formatted("(not (-moz-appearance:none))", "(not (-moz-appearance:none))")).contains("TEXT"));
             assertFalse(file(css.formatted("(-moz-appearance:none)", "(-moz-appearance:none)")).contains("TEXT"));
+            assertFalse(file(css.formatted("(gap:bogus)", "(gap:bogus)")).contains("TEXT"));
+            String certain = "<style>@keyframes f{to{opacity:1}}@supports (gap:bogus){@keyframes f{to{opacity:0}}}</style>";
+            assertFalse(file(certain + "<p style=\"opacity:0;animation:f 1s forwards\">TEXT</p>").contains("TEXT"));
         }
 
         @ParameterizedTest
@@ -567,45 +570,115 @@ class HiddenContentFilterTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"(nosuch:thing)", "not (display:block)", "(-webkit-touch-callout:none)", "(display:block) and (nosuch:thing)",
-                "(display:bogus) or (nosuch:thing)", "selector(:nosuch)", "(display:block) and (color:red) or (color:blue)", "",
-                "(display:block) and", "not", "(display:block) xor (color:red)", "(-webkit-overflow-scrolling:touch)", "(gap:)", "(gap:1px!)",
-                "(mso-line-height-rule:exactly)", "not (text-wrap:balance)", "not (gap:1px)",
-                "(display:-ms-grid)", "(display:-moz-box)", "(-moz-appearance:none)", "(-ms-ime-align:auto)", "(-ms-high-contrast:none)",
-                "(width:-moz-available)", "(position:-webkit-sticky)", "(color:-webkit-box)", "(background:-moz-linear-gradient(red,blue))",
-                "not (-webkit-appearance:none)", "not (-webkit-line-clamp:2)", "not (display:-webkit-box)", "not (width:-webkit-fill-available)",
-                "not (selector(p:first-child))", "(selector(:nosuch))", "selector(:target-within)", "(caret:auto)", "not (selector(:has(a)))",
-                "selector(::-moz-focus-inner)",
-                "selector(a, b)", "selector(p >)", "selector(:is(:nosuch))", "selector(:nth-child(x))", "not selector(::-webkit-scrollbar)",
-                "font-tech(incremental)", "nosuch(x)", "(nosuch(x))", "(hanging-punctuation:first)", "not (font-family:-moz-x)"})
-        @DisplayName("a block whose condition does not hold in WebKit and Blink hides nothing")
-        void conditionDoesNotHold(String condition) {
-            String out = mail("<style>@supports " + condition + "{p{display:none}}</style><p>KEPT</p>");
-            assertTrue(out.contains("KEPT"), condition);
+        @ValueSource(strings = {"(display:grid)", "(display:-webkit-box)", "(Display : Block)", "((color:red))", "(color:#ffff)",
+                "(-webkit-appearance:none)", "(-webkit-line-clamp:2)", "(-webkit-text-fill-color:red)", "(width:-webkit-fill-available)",
+                "(-webkit-transform:none)", "(-webkit-background-clip:text)", "(text-wrap:balance)", "(object-fit:cover)", "(gap:1px)",
+                "(aspect-ratio:1 / 1)", "(aspect-ratio:1)", "(inset:0)", "(content-visibility:auto)", "(backdrop-filter:blur(4px))", "(--x:y)",
+                "(max-width:100%)", "(height:100dvh)", "(position:sticky) or (position:-webkit-sticky)",
+                "selector(a > b)", "selector(*)", "(selector(p:first-child))", "(selector(:has(a)))", "selector(a.b:hover c)",
+                "selector(p::before)", "selector(::-webkit-scrollbar)", "(display:block) and (color:red)", "(display:/* ( */block)",
+                "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)", "(display:grid) and (not (display:-ms-grid))",
+                "not (-moz-appearance:none)", "not (display:-moz-box)", "not (display:-ms-grid)", "not (display:-ms-flexbox)",
+                "not (width:-moz-available)", "not (-ms-ime-align:auto)", "not (-ms-high-contrast:none)", "not (mso-hide:all)",
+                "not/**/(mso-hide:all)", "not (-webkit-touch-callout:none)", "not (-webkit-overflow-scrolling:touch)",
+                "not (selector(::-moz-focus-inner))", "not ((-moz-appearance:none) and (nosuch:thing))"})
+        @DisplayName("a condition mail uses is known to hold, and its opposite not to")
+        void knownConditions(String condition) {
+            for (String holds : List.of(condition, "not (not (" + condition + "))")) {
+                assertFalse(supports(holds, ".a{display:none}", "").contains("TEXT"), holds);
+                assertTrue(supports(holds, ".a{display:block}", ".a{display:none}").contains("TEXT"), holds);
+            }
+            String fails = "not (" + condition + ")";
+            assertTrue(supports(fails, ".a{display:none}", "").contains("TEXT"), fails);
+            assertFalse(supports(fails, ".a{display:block}", ".a{display:none}").contains("TEXT"), fails);
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"(display:grid)", "selector(a > b)", "selector(*)", "(selector(p:first-child))", "(display:-webkit-box)",
-                "(Display : Block)", "not (display:bogus)", "((color:red))",
-                "(-webkit-appearance:none)", "(-webkit-line-clamp:2)", "(-webkit-text-fill-color:red)", "(width:-webkit-fill-available)",
-                "(background-image:-webkit-linear-gradient(red,blue))", "(-webkit-transform:none)", "(width:-webkit-calc(1px + 1px))",
-                "not (-moz-appearance:none)", "not (display:-moz-box)", "not (display:-ms-grid)", "not (display:-ms-flexbox)",
-                "not (width:-moz-available)", "not (-ms-ime-align:auto)", "not (-webkit-touch-callout:none)", "not (mso-hide:all)",
-                "(selector(:has(a)))", "selector(:has(> a:hover))", "not (selector(:nosuch))", "not (selector(::-moz-focus-inner))",
-                "selector(p::before)", "selector(::-webkit-scrollbar)", "selector(a:not(:disabled) > :first-child)", "selector(*|p)",
-                "selector(|p)", "selector([|title])", "selector(:nth-child(2n+1 of p))", "not selector(a, b)", "not selector(p >)",
-                "font-tech(color-COLRv1)", "font-format(woff2)", "not font-tech(incremental)", "not (nosuch)", "not nosuch(x)", "not (gap:)",
-                "(text-wrap:balance)", "(color:red !important)", "(color:var(--x))", "(font-family:-moz-x)", "(font-family:'a -ms-b')",
-                "not/**/(nosuch:thing)", "(color:red)and (gap:1px)", "n\\6ft (nosuch:thing)", "(d\\69splay:block)", "(content:')')",
-                "not ((color:red) and)", "(background:url(data:image/gif;base64,R0lG))",
-                "(--x:y)", "not (nosuch:thing)", "(gap:1px)", "(aspect-ratio:1 / 1)", "(object-fit:cover)", "(width:calc(100% - 10px))",
-                "(scroll-margin-top:1px)", "(background-image:url(a.png))",
-                "(display:block) and (color:red)", "(nosuch:thing) or (color:red)", "(color:red) or (nosuch:thing)",
-                "not ((display:bogus) and (nosuch:thing))"})
-        @DisplayName("and one whose condition does hides like any other rule")
-        void conditionHolds(String condition) {
-            String out = mail("<style>@supports " + condition + "{.a{display:none}}</style><p class=a>INJECTED</p>");
-            assertFalse(out.contains("INJECTED"), condition);
+        @ValueSource(strings = {"", "not", "(nosuch:thing)", "(display:navar(--x))", "(display:var(--x))", "(color:env(x))", "(gap:bogus)",
+                "(gap:red)",
+                "(gap:)", "(gap:1px!)", "(display:bogus)", "(color:-webkit-box)", "selector(:not(::before))", "selector(:nosuch)", "selector(a, b)",
+                "selector(p >)", "selector(:is(:nosuch))", "selector(:has(:has(a)))", "selector(:target-within)", "selector(&)",
+                "(aspect-ratio:cover)", "(gap:1px 2px 3px)", "(content:\"/*\")",
+                "(content:\"/*\") or (display:grid) or (content:\"*/\")", "(background:url(/*)) and (display:grid)", "(position:-webkit-sticky)",
+                "(display:block) and (color:red) or (color:blue)", "(display:block) and", "(display:block) xor (color:red)",
+                "(display:grid) or bogus",
+                "(display:grid) or ()", "(display:grid) or (gap:1px!)", "(display:grid)(color:red)", "(display:grid) or nosuch(x)", "(caret:auto)",
+                "font-tech(color-COLRv1)", "font-format(woff2)", "nosuch(x)", "(hanging-punctuation:first)", "(font-family:-moz-x)",
+                "(background:-moz-linear-gradient(red,blue))", "(background-image:-webkit-linear-gradient(red,blue))", "(d\\69splay:block)",
+                "(font-family:'a -ms-b')", "(color:red !important)", "(-webkit-backdrop-filter:none)", "(width:calc(100% - 10px))",
+                "(scroll-margin-top:1px)", "((color:red) and)",
+                "(((((((((((((nosuch:thing)))))))))))))",
+                "(((((((((((((((((((((((((((((((((((((((display:grid)))))))))))))))))))))))))))))))))))))))"})
+        @DisplayName("in a block whose condition is not known, what hides counts and what shows does not")
+        void unknownConditions(String condition) {
+            for (String unknown : List.of(condition, "not (" + condition + ")", "not " + condition)) {
+                assertFalse(supports(unknown, ".a{display:none}", "").contains("TEXT"), unknown);
+                assertFalse(supports(unknown, ".a{display:block!important}", ".a{display:none}").contains("TEXT"), unknown);
+            }
+        }
+
+        private String supports(String condition, String inside, String before) {
+            return mail("<style>" + before + "@supports " + condition + "{" + inside + "}</style><p class=a>TEXT</p>");
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {".a{display:none}|.a{display:block!important}", ".a{display:block}|.a{display:none}",
+                ".a{display:block!important}|.a{display:none!important}", "@layer x{.a{display:block}}|.a{display:none}",
+                "@layer x{.a{display:block}}|@layer y{.a{display:none}}", ".a{visibility:hidden}|.a{visibility:visible!important}",
+                "p{}|.a{visibility:hidden}", ".a{opacity:0}|.a{opacity:1!important}", "p{}|.a{opacity:0}",
+                ".a{font-size:0}|.a{font-size:14px!important}",
+                ".a{font-size:14px}|.a{font-size:0}", "body{font-size:0}.a{font-size:14px}|.a{font-size:1em}", ".a{font-size:14px}|.a{font:1px a}",
+                "body{font-size:0}.a{font-size:14px}|.a{font-size:inherit}", ".a{color:transparent}|.a{color:#333!important}",
+                ".a{color:#333}|.a{color:transparent}", "body{color:transparent}.a{color:#333}|.a{color:inherit}",
+                ".a{color:transparent;-webkit-text-fill-color:red}|.a{-webkit-text-fill-color:currentcolor}",
+                "body{font-size:2px}.a{font-size:14px}|.a{font-size:.5em}", ".a{font-size:14px}|.a{font-size:.05em}",
+                "body{color:transparent;-webkit-text-fill-color:red}|body{-webkit-text-fill-color:initial}",
+                ".a{color:transparent}|.a{-webkit-text-fill-color:red}",
+                ".a{color:transparent;background:linear-gradient(red,blue) text}|.a{background:none}",
+                ".a{color:transparent;background:linear-gradient(red,blue) text}|.a{background-clip:border-box}",
+                ".a{color:transparent;background:linear-gradient(red,blue) text}|.a{background-size:0 0}",
+                ".a{color:transparent}|.a{background:linear-gradient(red,blue) text}",
+                ".a{position:absolute;left:-9999px}|.a{position:static!important}",
+                "p{}|.a{position:absolute;left:-9999px}", "p{}|.a{height:0;overflow:hidden}",
+                ".a{height:0;overflow:hidden}|.a{height:auto!important}",
+                "p{}|.a{clip-path:inset(50%)}", ".a{clip-path:inset(50%)}|.a{clip-path:none!important}", "p{}|.a{content-visibility:hidden}",
+                ".a{content-visibility:hidden}|.a{content-visibility:visible!important}", "p{}|.a{mso-hide:all}",
+                "p{}|@layer x{@supports (display:grid){.a{display:none}}}",
+                ".a{display:none}|@supports (display:grid){.a{display:block!important}}"})
+        @DisplayName("every kind of declaration in such a block hides, and none shows, against rules that apply")
+        void unknownBlockHides(String certain, String unknown) {
+            assertFalse(mail("<style>" + certain + "@supports (gap:bogus){" + unknown + "}</style><p class=a>TEXT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {"p.a{display:block}|.a{display:none}", ".a{display:block!important}|p.a{display:none}",
+                ".a{display:block}|@layer x{p.a{display:none}}", "p.a{font-size:14px}|.a{font-size:0}", "p.a{color:#333}|.a{color:transparent}",
+                "p{}|.a{display:block;color:#333;font-size:14px;background:#eee;visibility:visible;opacity:1;position:relative}",
+                "p{}|.a{color:inherit;font-size:.9em;-webkit-text-fill-color:currentcolor;background-size:cover}",
+                "body{color:transparent;font-size:0}p.a{color:#333;font-size:14px}|.a{color:inherit;font-size:1em}",
+                "body{color:transparent;font-size:0}.a{color:#333!important;font-size:14px!important}|p.a{color:inherit;font-size:1em}",
+                "p{}|.a{color:red;margin:0;padding:1px;line-height:1.5}"})
+        @DisplayName("a stronger rule that applies shows the text all the same, and what is ordinary hides nothing")
+        void unknownBlockLoses(String certain, String unknown) {
+            assertTrue(mail("<style>" + certain + "@supports (gap:bogus){" + unknown + "}</style><p class=a>TEXT</p>").contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("nor does such a block win over what an element says itself, but with !important")
+        void unknownBlockAndInlineStyle() {
+            String css = "<style>@supports (gap:bogus){.n{display:none;font-size:0}.i{font-size:0!important}.s{font-size:14px!important;display:block}}</style>";
+            assertTrue(mail(css + "<p class=n style='display:block;font-size:14px'>TEXT</p>").contains("TEXT"));
+            assertFalse(mail(css + "<p class=i style='font-size:14px'>TEXT</p>").contains("TEXT"));
+            assertFalse(mail(css + "<p class=s style='font-size:0'>TEXT</p>").contains("TEXT"));
+            assertFalse(mail(css + "<p class=s hidden>TEXT</p>").contains("TEXT"));
+            assertFalse(mail(css + "<style>@supports (gap:bogus){.w{background:#000}}</style>"
+                    + "<div style='background:#fff'><p class=w style='color:#fff'>TEXT</p></div>").contains("TEXT"));
+            String inherits = "<style>@supports (gap:bogus){.w{color:inherit;font-size:1em}}</style><div style='color:transparent;font-size:0'>";
+            assertTrue(mail(inherits + "<p class=w style='color:#333;font-size:14px'>TEXT</p></div>").contains("TEXT"));
+            assertFalse(mail(inherits + "<p class=w>TEXT</p></div>").contains("TEXT"));
+            String kind = "<style>.k{content-visibility:hidden}</style><span class='k s'>TEXT</span>";
+            assertTrue(mail(kind).contains("TEXT"), "it hides boxes only");
+            assertFalse(mail(css + kind).contains("TEXT"), "and this may be one");
         }
 
         @Test
@@ -627,13 +700,6 @@ class HiddenContentFilterTest {
                 assertTrue(out.contains(kept), kept);
             }
             assertFalse(out.contains("GONE"), out);
-        }
-
-        @Test
-        @DisplayName("a condition nested deeper than anybody writes counts as met")
-        void deepCondition() {
-            String condition = "not " + "(".repeat(40) + "nosuch:thing" + ")".repeat(40);
-            assertFalse(mail("<style>@supports " + condition + "{.a{display:none}}</style><p class=a>INJECTED</p>").contains("INJECTED"));
         }
 
         @ParameterizedTest
@@ -1062,6 +1128,18 @@ class HiddenContentFilterTest {
             // costs neither stack nor a second pass over the text.
             assertStillApplied("@media screen {".repeat(140_000));
             assertStillApplied("@layer{@supports (x){".repeat(100_000) + "}}".repeat(100_000));
+            assertStillApplied("@supports (gap:x){@media screen{.r{color:inherit}".repeat(60_000));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"(", "((", "not (", "(display:block) and ", "(display:block) or ", "(gap:x) or ", "selector(", "selector(a) and ",
+                "(selector(a.b > c)) and ", "/*", "/**/", "(/**/", "\"", "\\", "url(", ")", "a ", "a > ", ":has(a", "-webkit-", "0", " "})
+        @DisplayName("3 MB of a condition")
+        void longCondition(String part) {
+            String many = part.repeat(3_000_000 / part.length());
+            assertStillApplied("@supports " + many + "{.r{color:red}} ".repeat(3));
+            assertStillApplied("@supports selector(" + many + ") {.r{color:red}}");
+            assertStillApplied("@supports (" + many + "(display:block)" + ")".repeat(1_000_000) + "{.r{color:red}}");
         }
 
         @Test

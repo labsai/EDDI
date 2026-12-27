@@ -4,129 +4,119 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * Whether the condition of an {@code @supports} block holds.
+ * Whether the condition of an {@code @supports} block holds: yes, no, or not
+ * known, which is {@code null}.
  * <p>
- * Every term gets one answer, so of a block and its opposite exactly one
- * applies, and a block cannot hide text from readers but not from here. The
- * answer is that of WebKit and Blink, which show nearly all HTML mail; where
- * those two differ, it is Blink's. {@code -moz-} and {@code -ms-} are therefore
- * supported by nothing. As in CSS, what is well-formed but unknown is not
- * supported, and its {@code not} holds; a condition that is not well-formed
- * drops the block.
+ * Only a short list of terms is known, those that mail uses, each written out
+ * whole. The answer is that of WebKit and Blink, which show nearly all HTML
+ * mail; for what only iOS takes it is no. Whatever else a condition holds makes
+ * it unknown, so a term belongs on these lists only when its answer is certain.
  */
 final class CssSupports {
 
-    private static final Set<String> FONT_FORMATS = Set.of("collection", "opentype", "truetype", "woff", "woff2");
+    private static final int MAX_NESTING = 8;
 
-    private static final Set<String> FONT_TECHS = Set.of("features-opentype", "features-aat", "variations", "palettes", "color-colrv0",
-            "color-colrv1",
-            "color-sbix", "color-cbdt");
+    private static final int MAX_TERM_LENGTH = 200;
+
+    /** What a condition of known terms can be written with. */
+    private static final Pattern PLAIN = Pattern.compile("[-\\w .,%#()/+*:>~]+");
+
+    private static final String LENGTH = "(?:0|\\d{1,4}(?:\\.\\d{1,4})?(?:px|em|rem|%))";
+
+    private static final Pattern TAKEN = Pattern.compile("display:(?:none|block|inline|inline-block|flow-root|list-item|contents"
+            + "|table|table-cell|flex|inline-flex|grid|inline-grid|-webkit-(?:inline-)?(?:box|flex))"
+            + "|position:(?:static|relative|absolute|fixed|sticky)|object-fit:(?:contain|cover|fill|none|scale-down)"
+            + "|(?:color|background-color|-webkit-text-fill-color):(?:transparent|black|white|red|green|blue|#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8}))"
+            + "|(?:-webkit-)?(?:appearance|transform|filter):none|(?:-webkit-)?background-clip:text|(?:-webkit-)?animation:none"
+            + "|-webkit-line-clamp:[1-9]|-webkit-font-smoothing:antialiased|text-wrap:balance|overflow:hidden|visibility:hidden"
+            + "|opacity:(?:0|1|0?\\.\\d)|color-scheme:(?:light|dark|light dark)|mix-blend-mode:(?:normal|multiply|screen|overlay|difference)"
+            + "|aspect-ratio:[1-9]\\d?(?: ?/ ?[1-9]\\d?)?|content-visibility:auto|backdrop-filter:(?:none|blur\\(\\d{1,2}px\\))"
+            + "|(?:gap|grid-gap|row-gap|column-gap|inset|top|left|border-radius|font-size|padding|margin|(?:min-|max-)?(?:width|height)):" + LENGTH
+            + "|(?:min-|max-)?(?:width|height):-webkit-fill-available|(?:min-|max-)?width:(?:-webkit-)?(?:fit|min|max)-content"
+            + "|(?:min-|max-)?height:\\d{1,3}[dsl]?vh|--[a-z][-a-z0-9]*:[a-z0-9]+");
+
+    private static final Pattern NOT_TAKEN = Pattern.compile("(?:-(?:ms|moz)|mso)-[a-z][-a-z]*:[-a-z0-9%.# ]+"
+            + "|display:-(?:ms-(?:inline-)?(?:grid|flexbox)|moz-(?:inline-)?box)"
+            + "|(?:min-|max-)?(?:width|height):-moz-(?:available|fit-content|min-content|max-content)"
+            + "|-webkit-touch-callout:(?:none|default)|-webkit-overflow-scrolling:(?:touch|auto)");
+
+    private static final String PARTS = "(?:[.#][a-z][-a-z0-9]*+|:(?:first-child|last-child|hover|focus|checked|empty|root))";
+    private static final String COMPOUND = "(?:(?:\\*|[a-z][-a-z0-9]*+)" + PARTS + "*+|" + PARTS + "++)";
+
+    /** What stands in {@code selector()}. */
+    private static final Pattern PARSED = Pattern.compile(COMPOUND + "(?:(?: ?[>+~] ?| )" + COMPOUND + ")*+"
+            + "|(?:\\*|[a-z][-a-z0-9]*+)?:(?:has|not)\\(" + COMPOUND + "\\)"
+            + "|(?:\\*|[a-z][-a-z0-9]*+)?::(?:before|after|placeholder|-webkit-scrollbar)");
+
+    private static final Pattern NOT_PARSED = Pattern.compile("(?:\\*|[a-z][-a-z0-9]*+)?::?-(?:ms|moz)-[a-z][-a-z]*");
 
     private CssSupports() {
     }
 
-    /** {@code condition} is without comments. */
-    static boolean holds(String condition) {
-        // One nested deeper than anybody writes counts as met: it could hide text.
-        return isTooDeep(condition) || Boolean.TRUE.equals(evaluate(condition));
-    }
-
-    private static boolean isTooDeep(String condition) {
-        int depth = 0;
-        for (int i = 0; i < condition.length(); i++) {
-            char c = condition.charAt(i);
-            depth += c == '(' ? 1 : c == ')' ? -1 : 0;
-            if (depth > CssSelector.MAX_NESTING) {
-                return true;
-            }
+    static Boolean holds(String condition) {
+        if (condition.indexOf('"') >= 0 || condition.indexOf('\'') >= 0 || condition.indexOf('\\') >= 0) {
+            return null;
         }
-        return false;
+        // A comment separates, and url() keeps what looks like one.
+        String plain = HiddenContentFilter.normalised(HiddenContentFilter.withoutComments(condition));
+        return PLAIN.matcher(plain).matches() && !plain.contains("url(") ? evaluate(plain, 0) : null;
     }
 
-    /** Null when {@code condition} is not a well-formed one. */
-    private static Boolean evaluate(String condition) {
-        List<String> words = words(condition);
-        if (words.size() == 2 && words.getFirst().equals("not")) {
-            Boolean negated = term(words.getLast());
-            return negated == null ? null : Boolean.valueOf(!negated);
+    private static Boolean evaluate(String condition, int nesting) {
+        List<String> words = HiddenContentFilter.items(condition);
+        boolean negated = words.size() == 2 && words.getFirst().equals("not");
+        if (negated) {
+            words = List.of(words.getLast());
+        }
+        if (nesting > MAX_NESTING || words.size() % 2 == 0) {
+            return null;
         }
         String connector = words.size() > 1 ? words.get(1) : "and";
         boolean either = connector.equals("or");
-        if (words.size() % 2 == 0 || !either && !connector.equals("and")) {
-            return null;
-        }
-        boolean result = !either;
+        Boolean result = !either;
         for (int i = 0; i < words.size(); i++) {
-            if (i % 2 == 1) {
-                if (!words.get(i).equals(connector)) {
-                    return null;
-                }
-                continue;
-            }
-            Boolean term = term(words.get(i));
-            if (term == null) {
+            String word = words.get(i);
+            if (i % 2 == 1 ? !word.equals(connector) || !either && !word.equals("and") : !isTerm(word)) {
+                // The browser may drop the whole condition, whatever its other terms say.
                 return null;
             }
-            result = either ? result || term : result && term;
+            if (i % 2 == 0) {
+                Boolean term = term(word, nesting);
+                // One true term decides "or", one false term decides "and".
+                boolean decided = result != null && result == either;
+                result = decided || term != null && term != either ? result : term;
+            }
         }
-        return result;
+        return result == null ? null : Boolean.valueOf(result != negated);
     }
 
-    /** What stands in parentheses, or a function; null for anything else. */
-    private static Boolean term(String word) {
-        int open = word.indexOf('(');
-        if (open < 0 || !word.endsWith(")")) {
+    /** Whether the word is something in parentheses, or a {@code selector()}. */
+    private static boolean isTerm(String word) {
+        int open = word.startsWith("selector(") ? word.indexOf('(') : 0;
+        return word.length() > open + 2 && word.charAt(open) == '(' && word.endsWith(")")
+                && HiddenStylesheetRules.skipParentheses(word, open) == word.length();
+    }
+
+    private static Boolean term(String word, int nesting) {
+        String inner = word.substring(word.indexOf('(') + 1, word.length() - 1).strip();
+        if (word.startsWith("selector(")) {
+            return listed(inner, PARSED, NOT_PARSED);
+        }
+        if (inner.startsWith("(") || inner.startsWith("not ") || inner.startsWith("selector(")) {
+            return evaluate(inner, nesting + 1);
+        }
+        int colon = inner.indexOf(':');
+        return colon < 0 ? null : listed(inner.substring(0, colon).strip() + ":" + inner.substring(colon + 1).strip(), TAKEN, NOT_TAKEN);
+    }
+
+    private static Boolean listed(String text, Pattern yes, Pattern no) {
+        if (text.length() > MAX_TERM_LENGTH) {
             return null;
         }
-        String inner = word.substring(open + 1, word.length() - 1).strip();
-        if (open > 0) {
-            return switch (word.substring(0, open)) {
-                case "selector" -> CssSelector.isSupported(inner);
-                case "font-format" -> FONT_FORMATS.contains(HiddenContentFilter.normalised(inner));
-                case "font-tech" -> FONT_TECHS.contains(HiddenContentFilter.normalised(inner));
-                default -> false;
-            };
-        }
-        Boolean nested = evaluate(inner);
-        if (nested != null) {
-            return nested;
-        }
-        int[] end = new int[1];
-        String property = HiddenStylesheetRules.readName(inner, 0, end);
-        String rest = inner.substring(end[0]).strip();
-        return rest.startsWith(":")
-                && CssProperties.isSupported(property, HiddenContentFilter.normalised(HiddenContentFilter.unescaped(rest.substring(1))));
-    }
-
-    /**
-     * The words of a condition: names, functions and parentheses with all they
-     * hold, and any other character by itself.
-     */
-    private static List<String> words(String condition) {
-        List<String> words = new ArrayList<>();
-        int[] end = new int[1];
-        int i = 0;
-        while (i < condition.length()) {
-            if (Character.isWhitespace(condition.charAt(i))) {
-                i++;
-                continue;
-            }
-            String name = HiddenStylesheetRules.readName(condition, i, end);
-            int next = Math.max(i, end[0]);
-            if (next < condition.length() && condition.charAt(next) == '(') {
-                int close = HiddenStylesheetRules.skipParentheses(condition, next);
-                words.add(name + condition.substring(next, close));
-                i = close;
-            } else {
-                words.add(next == i ? condition.substring(i, i + 1) : name);
-                i = Math.max(next, i + 1);
-            }
-        }
-        return words;
+        return yes.matcher(text).matches() ? Boolean.TRUE : no.matcher(text).matches() ? Boolean.FALSE : null;
     }
 }

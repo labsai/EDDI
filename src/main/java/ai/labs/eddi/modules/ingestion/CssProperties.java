@@ -5,11 +5,9 @@
 package ai.labs.eddi.modules.ingestion;
 
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
- * Which CSS declarations browsers take, for the condition of an
- * {@code @supports} block.
+ * Which CSS properties browsers know, for the frames of an animation.
  */
 final class CssProperties {
 
@@ -82,107 +80,11 @@ final class CssProperties {
             + "timeline-scope transition-behavior vector-effect view-timeline view-timeline-axis view-timeline-inset "
             + "view-timeline-name view-transition-class view-transition-name white-space-collapse white-space-trim x y").split(" "));
 
-    /** The parts of these families are too many to list. */
-    private static final Pattern PARTS = Pattern
-            .compile("(?:scroll-margin|scroll-padding)-(?:top|right|bottom|left|block|inline|(?:block|inline)-(?:start|end))");
-
-    /** Those of {@link #SOME} that Blink does not know. */
-    private static final Set<String> NOT_IN_BLINK = Set
-            .of(("caret font-synthesis-position font-width speak-as text-spacing hanging-punctuation image-resolution ime-mode "
-                    + "initial-letter-align item-flow item-tolerance line-clamp mask-border mask-border-source "
-                    + "ruby-merge text-align-all text-group-align white-space-trim")
-                    .split(" "));
-
-    /** What WebKit and Blink take with {@code -webkit-}. */
-    private static final Set<String> WEBKIT = Set
-            .of(("align-content align-items align-self animation animation-delay animation-direction animation-duration "
-                    + "animation-fill-mode animation-iteration-count animation-name animation-play-state "
-                    + "animation-timing-function appearance backface-visibility background-clip background-origin "
-                    + "background-size border-bottom-left-radius border-bottom-right-radius border-horizontal-spacing "
-                    + "border-image border-radius border-top-left-radius border-top-right-radius border-vertical-spacing "
-                    + "box-align box-decoration-break box-direction box-flex box-ordinal-group box-orient box-pack box-reflect "
-                    + "box-shadow box-sizing clip-path column-break-after column-break-before column-break-inside column-count "
-                    + "column-gap column-rule column-rule-color column-rule-style column-rule-width column-span column-width "
-                    + "columns filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap "
-                    + "font-feature-settings font-smoothing justify-content line-break line-clamp locale logical-height "
-                    + "logical-width margin-after margin-before margin-end margin-start mask mask-box-image mask-clip "
-                    + "mask-composite mask-image mask-origin mask-position mask-repeat mask-size max-logical-height "
-                    + "max-logical-width min-logical-height min-logical-width opacity order padding-after padding-before "
-                    + "padding-end padding-start perspective perspective-origin print-color-adjust rtl-ordering "
-                    + "shape-image-threshold shape-margin shape-outside tap-highlight-color text-combine text-emphasis "
-                    + "text-emphasis-color text-emphasis-position text-emphasis-style text-fill-color text-orientation "
-                    + "text-security text-size-adjust text-stroke text-stroke-color text-stroke-width transform transform-origin "
-                    + "transform-style transition transition-delay transition-duration transition-property "
-                    + "transition-timing-function user-drag user-modify user-select writing-mode hyphenate-character ruby-position")
-                    .split(" "));
-
-    /**
-     * Their value can hold a name the author chose, which may look like a prefix.
-     */
-    private static final Pattern TAKES_NAMES = Pattern.compile("font-family|font|(?:-webkit-)?(?:animation(?:-name)?|transition(?:-property)?)"
-            + "|will-change|container(?:-name)?|counter-(?:increment|reset|set)|list-style(?:-type)?|grid(?:-.+)?|view-transition-name|page");
-
-    private static final Pattern IMPORTANT = Pattern.compile(" ?! ?important$");
-
-    private static final Pattern QUOTED = Pattern.compile("\"[^\"]*+\"|'[^']*+'|url\\([^)]*+\\)");
-
-    /** {@code -webkit-box} and the like, also inside a value. */
-    private static final Pattern PREFIXED = Pattern.compile("(?:^|[ (,/])-[a-z]+-");
-
-    /** {@code property:value} with a prefixed keyword WebKit and Blink take. */
-    private static final Pattern WEBKIT_KEYWORD = Pattern.compile("display:-webkit-(?:inline-)?(?:box|flex)"
-            + "|(?:min-|max-)?(?:width|height|inline-size|block-size):-webkit-(?:fill-available|fit-content|min-content|max-content)"
-            + "|text-align:-webkit-(?:auto|center|left|right|match-parent)|cursor:-webkit-(?:grab|grabbing|zoom-in|zoom-out)"
-            + "|unicode-bidi:-webkit-(?:isolate|isolate-override|plaintext)");
-
-    private static final Pattern WEBKIT_IMAGE = Pattern
-            .compile("-webkit-(?:(?:repeating-)?(?:linear|radial)-gradient|gradient|image-set|cross-fade)\\(");
-
-    private static final Pattern TAKES_IMAGES = Pattern
-            .compile("(?:-webkit-)?(?:background|mask|border-image|list-style)(?:-image|-source)?|content|cursor");
-
-    private static final Pattern PLAUSIBLE = Pattern.compile("[-\\w .,%#()/+*\\[\\]\\u0080-\\uFFFF]+");
-
     private CssProperties() {
     }
 
     /** Whether some browser may know the property. */
     static boolean isKnown(String property) {
         return STANDARD.contains(property) || SOME.contains(property) || property.equals("-webkit-text-fill-color");
-    }
-
-    /**
-     * Whether WebKit and Blink take the declaration, Blink's answer where they
-     * differ. A value no check here knows counts as taken when it looks like one.
-     */
-    static boolean isSupported(String property, String declared) {
-        if (property.startsWith("--")) {
-            return true;
-        }
-        if (!STANDARD.contains(property) && !PARTS.matcher(property).matches() && (!SOME.contains(property) || NOT_IN_BLINK.contains(property))
-                && !(property.startsWith("-webkit-") && WEBKIT.contains(property.substring("-webkit-".length())))) {
-            return false;
-        }
-        String value = IMPORTANT.matcher(declared).replaceFirst("");
-        if (value.contains("var(") || value.contains("env(")) {
-            // Only the element can tell, so the declaration itself is taken.
-            return true;
-        }
-        String bare = QUOTED.matcher(value).replaceAll("x");
-        boolean prefixed = PREFIXED.matcher(bare).find();
-        if (prefixed && !WEBKIT_KEYWORD.matcher(property + ":" + bare).matches()) {
-            String rest = bare.replace("-webkit-calc(", "calc(");
-            rest = TAKES_IMAGES.matcher(property).matches() ? WEBKIT_IMAGE.matcher(rest).replaceAll("x(") : rest;
-            boolean name = TAKES_NAMES.matcher(property).matches() && !(property.equals("font") && rest.startsWith("-"));
-            if (!name && PREFIXED.matcher(rest).find()) {
-                return false;
-            }
-        }
-        Boolean valid = prefixed ? null : HiddenContentFilter.validValue(unprefixed(property), value);
-        return valid != null ? valid : PLAUSIBLE.matcher(bare).matches();
-    }
-
-    private static String unprefixed(String property) {
-        return property.startsWith("-webkit-") && !isKnown(property) ? property.substring("-webkit-".length()) : property;
     }
 }
