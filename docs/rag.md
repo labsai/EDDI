@@ -1100,6 +1100,8 @@ their documents unchanged would leave files the new scope lists out of the store
 error naming the run. If the delete itself fails, it is recorded with the source as owed, and the
 source's next run removes the chunks before it does anything else. A source without a `cron` is woken
 for it about an hour later.
+If the knowledge base could not be read as the run ended, the changed scope is not noticed: what that run
+published stays retrievable until reconciliation removes it, like the chunks of earlier runs.
 In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
 those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
