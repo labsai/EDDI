@@ -137,6 +137,21 @@ In the Manager: the agent's page, **Response time and disconnects** (in seconds 
 | `modelCascade.steps[i].maxFormatRetries` | Per-step override of `maxRetries` | task value |
 | `modelCascade.steps[i].timeoutMs` | Per-step timeout; also caps the step model's request `timeout` | `30000` |
 
+### What the setup wizard writes
+
+An agent created by the Agent Setup Wizard, `setup_agent` or `create_api_agent` **with quick replies or sentiment
+analysis** answers in JSON (`convertToObject`), so its LLM task is created with:
+
+- `responseValidation`: one re-ask for an empty, truncated or non-JSON reply (`maxRetries: 1`), then
+  `fallbackMessage` in `fallbackField: "htmlResponseText"`, the field its output template reads;
+- `onError: { "action": "fallback" }`: a failed model call serves the same message instead of failing the turn.
+
+Edit or remove both in the LLM configuration like any other setting. A rejected API key or a wrong model name also
+reaches the user as that message: the cause is in the log ("serving the configured fallback") and under
+`llm:error:<taskId>`. An agent without these two features gets neither block, because a policy that can replace the
+answer would buffer it instead of streaming it. Agents created by an earlier version are not changed; if their
+deployment logs "convertToObject is on but there is no fallback path", add the two blocks by hand.
+
 ### Per request
 
 | Header | Meaning |

@@ -454,6 +454,41 @@ class AgentSetupServiceTest {
             assertTrue(task.getParameters().get("systemMessage").contains("You are helpful"));
         }
 
+        @ParameterizedTest(name = "quickReplies={0}, sentiment={1}")
+        @CsvSource({"true,false", "false,true", "true,true"})
+        @DisplayName("a JSON-answering agent gets fallback settings the output template can render")
+        void jsonAgentGetsFallbackSettings(boolean quickReplies, boolean sentiment) {
+            var task = service.createLlmConfig("anthropic", "claude-sonnet-4-6", "key", "prompt", false, null, null,
+                    AgentSetupService.buildPromptResponseJson(quickReplies, sentiment), quickReplies, sentiment, null).tasks().getFirst();
+
+            var validation = task.getResponseValidation();
+            assertNotNull(validation);
+            assertTrue(validation.isEnabled());
+            assertEquals("retry", validation.getOnEmpty());
+            assertEquals("retry", validation.getOnTruncation());
+            assertEquals("fallback", validation.getOnContentFilter());
+            assertEquals("retry", validation.getOnInvalidJson());
+            assertEquals(1, validation.getMaxRetries());
+            assertEquals("fallback", validation.getFallbackAction());
+            assertFalse(validation.getFallbackMessage().isBlank());
+            assertTrue(task.getOnError().isFallback());
+
+            // The fallback is stored as {"<fallbackField>": "..."}; a field the output
+            // template does not read would show the user an empty answer.
+            assertEquals("{" + task.getResponseObjectName() + "." + validation.getFallbackField() + "}",
+                    task.getPostResponse().getOutputBuildInstructions().getFirst().getOutputValue());
+        }
+
+        @Test
+        @DisplayName("a plain-text agent gets none: validation would buffer its streamed answer")
+        void plainTextAgentKeepsStreaming() {
+            var task = service.createLlmConfig("anthropic", "claude-sonnet-4-6", "key", "prompt", false, null, null, null, false, false, null)
+                    .tasks().getFirst();
+
+            assertNull(task.getResponseValidation());
+            assertNull(task.getOnError());
+        }
+
         /**
          * The wizard used to hardcode {@code logRequests="true"} and
          * {@code logResponses="true"}, which makes {@code ObservableChatModel} write

@@ -23,6 +23,10 @@ import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.api.IRestAgentAdministration;
+import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
+import ai.labs.eddi.engine.setup.AgentSetupService;
+import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
 import ai.labs.eddi.modules.apicalls.impl.PrePostUtils;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -205,6 +209,51 @@ class LlmTaskFallbackTest {
     private double recovery(String trigger) {
         var counter = meterRegistry.find("eddi.llm.recovery").tag("action", "fallback").tag("outcome", "served").tag("trigger", trigger).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    @Nested
+    @DisplayName("an agent the setup wizard creates with quick replies")
+    class SetupWizardAgentTests {
+
+        private LlmConfiguration.Task wizardTask() {
+            var wizard = new AgentSetupService(mock(IRestInterfaceFactory.class), mock(IRestAgentAdministration.class),
+                    mock(ISecretProvider.class), "http://localhost:11434");
+            var task = wizard.createLlmConfig("anthropic", "claude-sonnet-4-6", "key", "prompt", false, null, null,
+                    AgentSetupService.buildPromptResponseJson(true, true), true, true, null).tasks().getFirst();
+            task.setActions(List.of("action1"));
+            var retry = new RetryConfiguration();
+            retry.setMaxAttempts(1);
+            task.setRetry(retry);
+            return task;
+        }
+
+        /** What the generated output template finds under its response object. */
+        private void assertOutputTemplateReadsTheFallback(LlmConfiguration.Task task) {
+            assertEquals("{aiOutput.htmlResponseText}", task.getPostResponse().getOutputBuildInstructions().getFirst().getOutputValue());
+            assertEquals(Map.of("htmlResponseText", task.getResponseValidation().getFallbackMessage()), templateData.get("aiOutput"));
+        }
+
+        @Test
+        @DisplayName("a failed model call serves the message where the output template reads it")
+        void failedCall() throws Exception {
+            liveModelReplies(Step.status(401));
+            var task = wizardTask();
+
+            run(task);
+
+            assertOutputTemplateReadsTheFallback(task);
+        }
+
+        @Test
+        @DisplayName("replies that are never JSON serve it too")
+        void neverJson() throws Exception {
+            liveModelReplies(Step.text("Just some prose."));
+            var task = wizardTask();
+
+            run(task);
+
+            assertOutputTemplateReadsTheFallback(task);
+        }
     }
 
     @Nested
