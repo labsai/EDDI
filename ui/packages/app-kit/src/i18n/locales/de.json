@@ -1569,6 +1569,7 @@
     "signInToken": "Dieser Agent leitet außerdem das Anmelde-Token der Person weiter, die mit ihm chattet. Dieselbe Freigabe gibt auch dieses Token frei. Prüfen Sie daher, wohin jeder dieser Aufrufe es sendet.",
     "nonAdmin": "Nur ein Administrator kann das freigeben. Bitten Sie einen darum und stellen Sie dann die freigegebene Version bereit. Für Ihre eigenen Tests können Sie ihn schon jetzt bereitstellen.",
     "deployUnapproved": "Ohne Freigabe bereitstellen",
-    "approve": "Diese Version freigeben"
+    "approve": "Diese Version freigeben",
+    "notRead": "Was Sie freigeben würden, konnte nicht geladen werden. Deshalb können Sie es noch nicht freigeben."
   }
 }

@@ -123,6 +123,7 @@ describe("deploying an agent that acts with people's own accounts", () => {
     await user.click(screen.getByTestId("personal-account-approve"));
     const deployApproved = await screen.findByTestId("personal-account-deploy-approved");
     expect(screen.getByTestId("personal-account-approved")).toHaveTextContent("4");
+    expect(screen.getByTestId("personal-account-deploy-approved")).toHaveFocus();
     // Approving deploys nothing by itself.
     // (The assessment may be read again: the approval refreshes what is known about the agent.)
     const acted = () => calls.filter((call) => call !== "read");
@@ -145,6 +146,25 @@ describe("deploying an agent that acts with people's own accounts", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByTestId("outcome")).toHaveTextContent("cancelled"));
     expect(calls).not.toContain("deploy v3");
+  });
+
+  it("nobody approves what could not be loaded: a retry shows it first", async () => {
+    serve();
+    server.use(
+      http.get("*/agentstore/agents/:agentId/personal-accounts", () => new HttpResponse(null, { status: 500 }), { once: true }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+
+    expect(await screen.findByTestId("personal-account-not-read")).toBeInTheDocument();
+    expect(screen.getByTestId("personal-account-approve")).toBeDisabled();
+
+    await user.click(screen.getByTestId("personal-account-retry"));
+    expect(await screen.findByTestId("personal-account-connections")).toHaveTextContent("personal-mail");
+    expect(screen.queryByTestId("personal-account-not-read")).not.toBeInTheDocument();
+    expect(screen.getByTestId("personal-account-approve")).toBeEnabled();
+    expect(calls.filter((call) => call.startsWith("approve"))).toEqual([]);
   });
 
   it("a refused approval is said in the dialog and nothing is deployed", async () => {
@@ -226,6 +246,7 @@ describe("deploying an agent that acts with people's own accounts", () => {
     await user.click(await screen.findByTestId("personal-account-approve"));
 
     expect(await screen.findByTestId("personal-account-approved")).toHaveTextContent("4");
+    expect(screen.getByTestId("personal-account-deploy-approved")).toHaveFocus();
     expect(screen.getByTestId("personal-account-error")).toHaveTextContent("capabilities were not registered");
     await user.click(screen.getByTestId("personal-account-deploy-approved"));
     await waitFor(() => expect(calls).toContain("deploy v4"));

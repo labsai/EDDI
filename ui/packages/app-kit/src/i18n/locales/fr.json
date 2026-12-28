@@ -1578,6 +1578,7 @@
     "signInToken": "Cet agent transmet aussi le jeton de connexion de la personne qui discute avec lui. La même approbation libère ce jeton : vérifiez donc où chacun de ces appels l'envoie.",
     "nonAdmin": "Seul un administrateur peut approuver cela. Demandez-le à l'un d'eux, puis déployez la version approuvée. Vous pouvez le déployer dès maintenant pour vos propres tests.",
     "deployUnapproved": "Déployer sans approbation",
-    "approve": "Approuver cette version"
+    "approve": "Approuver cette version",
+    "notRead": "Ce que vous approuveriez n’a pas pu être chargé. Vous ne pouvez donc pas encore l’approuver."
   }
 }

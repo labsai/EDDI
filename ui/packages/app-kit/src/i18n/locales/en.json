@@ -1569,6 +1569,7 @@
     "signInToken": "It also forwards the sign-in token of whoever chats with it. The same approval releases that token: check where each call sends it.",
     "nonAdmin": "Only an administrator can approve this. You can deploy it now for your own testing.",
     "deployUnapproved": "Deploy without approval",
-    "approve": "Approve this version"
+    "approve": "Approve this version",
+    "notRead": "What you would approve could not be loaded, so you cannot approve it yet."
   }
 }
