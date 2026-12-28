@@ -299,6 +299,11 @@ class OpenAiCompatibleLanguageModelBuilderTest {
             Map<String, String> withHeaders = withKey();
             withHeaders.put("customHeaders", "{\"X-Title\":\"Mine\"}");
             assertEquals("{\"X-Title\":\"Mine\"}", merged(builderFor("trustedrouter"), withHeaders).get("customHeaders"));
+
+            setUp();
+            Map<String, String> otherCase = withKey();
+            otherCase.put("customHeaders", "{\"x-title\":\"Mine\"}");
+            assertEquals("{\"X-Title\":\"Mine\"}", merged(builderFor("trustedrouter"), otherCase).get("customHeaders"));
         }
 
         @Test
