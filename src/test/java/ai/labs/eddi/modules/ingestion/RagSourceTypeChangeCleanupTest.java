@@ -1360,6 +1360,19 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("source with another scope: when its content cannot be forgotten, what the run wrote stays and a retry removes it")
+    void aWithdrawnRunWaitsUntilTheContentCanBeForgotten() throws Exception {
+        runWritesWhile(drive("folderOld"), () -> {
+            knowledgeBaseIs(atVariable(drive("folderNew")));
+            doThrow(new IllegalStateException("database down")).when(stateStore).invalidateContent(anyString());
+        });
+
+        owedAtA();
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
+        settledOnceBackAtA();
+    }
+
+    @Test
     @DisplayName("a run that wrote nothing leaves no record when the knowledge base cannot be read at its end")
     void aRunThatWroteNothingOwesNothing() throws Exception {
         storesByVariable();

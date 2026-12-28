@@ -490,6 +490,8 @@ public class RagSourceIngestionService {
         // round, a failed delete leaves the chunks retrievable and the next run
         // re-embeds over them.
         if (!forgetContent(ragConfigId, source, runId)) {
+            // The retry forgets the content first, too.
+            recordRunCleanup(ragConfigId, ranWith, source, WITHDRAWN + runId, wroteTo.destination());
             return;
         }
         if (pipeline.forgetRun(ragConfigId, current, source, runId, wroteTo) == IngestionPipeline.ForgetOutcome.FAILED) {
@@ -553,9 +555,9 @@ public class RagSourceIngestionService {
             return true;
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Source '%s' of knowledge base %s: could not forget what its documents were embedded as, "
-                    + "so what run %s wrote is kept rather than removed (removing it would leave documents the "
-                    + "state still calls unchanged out of the store); it stays retrievable until later complete runs "
-                    + "stop listing it", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                    + "so what run %s wrote is kept for now rather than removed (removing it would leave documents the "
+                    + "state still calls unchanged out of the store); it stays retrievable until a retry removes it",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
                     LogSanitizer.sanitize(runId));
             return false;
         }
@@ -630,6 +632,10 @@ public class RagSourceIngestionService {
                             KnowledgeBaseStorage.locationKey(ragConfigId, replacedBy))
                     && leadsTo(ragConfigId, replacedBy, runStore.destination());
             if (!forgotten && shared) {
+                if (runStore.written()) {
+                    // The retry forgets the content first, too.
+                    recordRunCleanup(ragConfigId, ranWith, source, runId, runStore.destination().destination());
+                }
                 return;
             }
             IngestionPipeline.ForgetOutcome outcome;
