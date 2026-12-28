@@ -211,7 +211,7 @@ chat model, against langchain4j's per-provider usage classes:
 | Provider | Input as reported | What EDDI does |
 |---|---|---|
 | Anthropic, Bedrock | excludes cache reads and writes | adds cache reads and writes to input, keeps both as `cacheReadTokens` / `cacheWriteTokens` |
-| OpenAI and every OpenAI-client type (xAI, DeepSeek, Moonshot, Qwen, Zhipu, MiniMax, OpenRouter, Groq, `openai-compatible`) | `prompt_tokens`, cached included | keeps input; takes the cached subset from `prompt_tokens_details` |
+| OpenAI and every OpenAI-client type (xAI, DeepSeek, Moonshot, Qwen, Zhipu, MiniMax, OpenRouter, TrustedRouter, Groq, `openai-compatible`) | `prompt_tokens`, cached included | keeps input; takes the cached subset from `prompt_tokens_details` |
 | Gemini (Google AI) | cached content included; **output excludes thinking** | adds `thoughtsTokenCount` to output |
 | Gemini on Vertex | thinking only visible as `total − input − output` | adds that residual to output |
 | Azure OpenAI, Mistral, Ollama, Hugging Face, Jlama, Oracle GenAI | no cache detail | passes through |

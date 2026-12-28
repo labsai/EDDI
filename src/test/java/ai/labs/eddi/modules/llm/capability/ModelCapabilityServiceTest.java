@@ -73,6 +73,8 @@ class ModelCapabilityServiceTest {
                 "minimax,MiniMax-M2.7,false",
                 "groq,openai/gpt-oss-120b,false",
                 "openrouter,openrouter/auto,true",
+                "trustedrouter,trustedrouter/auto,true",
+                "trustedrouter,deepseek/deepseek-v4-pro,false",
                 "unknown-provider,some-model,false"})
         void visionDefaults(String provider, String model, boolean expected) {
             assertEquals(expected, service.supportsVision(provider, model),

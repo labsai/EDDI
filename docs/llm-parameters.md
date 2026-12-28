@@ -1311,6 +1311,85 @@ Model-specific behaviour:
 | `appReferer` → header `HTTP-Referer` | string |  | Your app's URL, sent as the HTTP-Referer header so OpenRouter can attribute usage to your app. |
 | `appTitle` → header `X-Title` | string |  | Your app's display name on OpenRouter; needs the app URL too. |
 
+## TrustedRouter (`trustedrouter`)
+
+OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does, plus the vendor fields below. Model-version rules listed here are specific to this provider.
+
+
+### Sampling
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `temperature` | double | 0–2 | Higher values make answers more varied, lower values more predictable. |
+| `topP` | double | 0–1 | Only consider the most likely words whose probabilities add up to this share; change this or temperature, not both. |
+| `frequencyPenalty` | double | -2–2 | Positive values discourage the model from repeating the same words. |
+| `presencePenalty` | double | -2–2 | Positive values encourage the model to move on to new topics. |
+| `seed` | int |  | Ask for repeatable answers to identical requests; best effort only. |
+| `logitBias` | json |  | Make specific tokens more or less likely, as a JSON object of token id to a bias between -100 and 100. |
+| `topK` → `top_k` | int | 0– | Only consider this many of the most likely next words, on models that support it. |
+| `minP` → `min_p` | double | 0–1 | Drop words whose probability is below this share of the most likely word's, on models that support it. |
+| `repetitionPenalty` → `repetition_penalty` | double | 0–2; default `1` | Values above 1 discourage repetition, on models that support it. |
+
+### Reasoning and thinking
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `reasoningEffort` | enum | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | How much the model thinks before answering; more effort is slower and costs more. |
+| `returnThinking` | boolean |  | Keep the model's reasoning text from the response instead of discarding it. |
+| `sendThinking` | boolean |  | Send earlier reasoning back to the model on the next request, which some providers require during tool use. |
+
+### Output
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `maxTokens` | int | 1– | Legacy cap on the answer length; reasoning models need maxCompletionTokens instead. |
+| `maxCompletionTokens` | int | 1– | Upper limit on the tokens the model may produce, including its hidden reasoning. |
+| `stopSequences` | stringList |  | Up to four pieces of text that make the model stop writing when it produces them. |
+| `responseFormat` | enum | `text` / `json` | Set to json to make the model answer with a JSON object. |
+| `verbosity` | enum | `low` / `medium` / `high` | How long and detailed the answer should be (GPT-5 and later). |
+| `strictJsonSchema` | boolean |  | Make structured JSON answers follow the requested schema exactly. |
+
+### Tools
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `parallelToolCalls` | boolean | default `true` | Allow the model to call several tools in one step. |
+| `strictTools` | boolean |  | Make tool call arguments follow the tool's schema exactly. |
+
+### Caching
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `promptCacheKey` | string |  | Requests that share this key are more likely to reuse cached prompt prefixes. |
+| `promptCacheRetention` | enum | `in_memory` / `24h` | How long a cached prompt prefix is kept. |
+
+### Safety
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `user` | string |  | Legacy identifier of the end user; prefer safetyIdentifier and promptCacheKey. |
+| `safetyIdentifier` | string |  | A stable, hashed id of the end user that helps OpenAI detect abuse; never send personal data. |
+
+### Connection
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
+| `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
+| `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
+
+### Advanced
+
+| Parameter | Type | Values | Description |
+| --- | --- | --- | --- |
+| `store` | boolean |  | Keep the request and answer in your OpenAI account for evaluations and distillation. |
+| `metadata` | json |  | Up to 16 tags stored with the completion, as a JSON object of string keys and values. |
+| `customHeaders` | json |  | Extra HTTP headers sent with every request, as a JSON object of header name to value. |
+| `customQueryParams` | json |  | Extra URL query parameters, as a JSON object of name to value. |
+| `customParameters` | json |  | Extra top-level request body fields, as a JSON object; these win over every other setting. |
+| `appTitle` → header `X-Title` | string | default `EDDI` | Name sent as the X-Title header so TrustedRouter can attribute usage to your app. |
+
 ## Groq (`groq`)
 
 OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does, plus the vendor fields below. Model-version rules listed here are specific to this provider.

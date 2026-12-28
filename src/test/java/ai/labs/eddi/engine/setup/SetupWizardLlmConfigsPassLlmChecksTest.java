@@ -39,7 +39,7 @@ class SetupWizardLlmConfigsPassLlmChecksTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"anthropic", "openai", "gemini", "mistral", "azure-openai", "bedrock", "oracle-genai", "ollama", "jlama",
-            "huggingface", "openai-compatible", "xai", "deepseek", "openrouter", "groq"})
+            "huggingface", "openai-compatible", "xai", "deepseek", "openrouter", "trustedrouter", "groq"})
     void generatedLlmConfigPassesTheStrictChecks(String provider) {
         for (boolean tooling : new boolean[]{true, false}) {
             LlmConfiguration config = wizard.createLlmConfig(provider, "some-model", "${vault:llm-key}", "You are a test assistant.", tooling, null,

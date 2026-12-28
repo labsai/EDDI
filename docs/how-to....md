@@ -28,7 +28,7 @@
 
 If an output text or quick reply uses `{...}` placeholders, also add `eddi://ai.labs.templating` after the output step. The system message needs no such step; the LLM task renders it itself.
 
-See [LLM Integration](langchain.md) for the complete guide with all 19 named providers (eleven model builders plus eight OpenAI-compatible providers with their own type; any other OpenAI-compatible endpoint works through `openai` with a `baseUrl`).
+See [LLM Integration](langchain.md) for the complete guide with all 20 named providers (eleven model builders plus nine OpenAI-compatible providers with their own type; any other OpenAI-compatible endpoint works through `openai` with a `baseUrl`).
 
 ---
 

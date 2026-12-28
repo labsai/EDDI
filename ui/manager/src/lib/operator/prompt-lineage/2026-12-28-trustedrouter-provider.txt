@@ -1,0 +1,2 @@
+# Lines of the default operator instructions that revision note 2026-12-28-trustedrouter-provider added. Generated; see history.txt.
+83eb38f0

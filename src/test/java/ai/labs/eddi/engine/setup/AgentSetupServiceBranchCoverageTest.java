@@ -51,7 +51,7 @@ class AgentSetupServiceBranchCoverageTest {
     class DefaultModel {
 
         @ParameterizedTest
-        @ValueSource(strings = {"xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter", "groq"})
+        @ValueSource(strings = {"xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter", "trustedrouter", "groq"})
         @DisplayName("a named OpenAI-compatible provider gets its own default model, not the Claude one")
         void compatibleProviderDefaultModel(String provider) {
             var resolved = service.resolveParams(provider, null, null, null);

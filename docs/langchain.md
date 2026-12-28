@@ -8,7 +8,7 @@ The **LLM Lifecycle Task** (formerly "Langchain") is EDDI's unified integration 
 
 By default, it provides **simple chat** with any LLM provider. Optionally, you can enable **agent mode** to give your LLM access to built-in tools (calculator, web search, weather, etc.).
 
-EDDI supports **19 named LLM providers** (plus the generic `openai-compatible` type) out of the box — eleven model builders (OpenAI, Anthropic, Google Gemini (`gemini`), Google Vertex AI (`gemini-vertex`), Mistral AI, Azure OpenAI, Amazon Bedrock, Oracle GenAI, Ollama, Hugging Face and Jlama) plus eight first-class OpenAI-compatible providers (xAI Grok, DeepSeek, Moonshot Kimi, Alibaba Qwen, Z.ai GLM, MiniMax, OpenRouter and Groq; see [OpenAI-compatible providers](#openai-compatible-providers)). Any other OpenAI-compatible endpoint works through the `openai` type and a `baseUrl`.
+EDDI supports **20 named LLM providers** (plus the generic `openai-compatible` type) out of the box — eleven model builders (OpenAI, Anthropic, Google Gemini (`gemini`), Google Vertex AI (`gemini-vertex`), Mistral AI, Azure OpenAI, Amazon Bedrock, Oracle GenAI, Ollama, Hugging Face and Jlama) plus nine first-class OpenAI-compatible providers (xAI Grok, DeepSeek, Moonshot Kimi, Alibaba Qwen, Z.ai GLM, MiniMax, OpenRouter, TrustedRouter and Groq; see [OpenAI-compatible providers](#openai-compatible-providers)). Any other OpenAI-compatible endpoint works through the `openai` type and a `baseUrl`.
 
 The task automatically detects which mode to use based on your configuration—no manual switching required.
 
@@ -46,7 +46,7 @@ User Input → Parser → Behavior Rules → [LLM Task] → Output Generation
 The LLM task integrates with multiple LLM providers via the langchain4j library:
 
 - **OpenAI** (GPT-5 and GPT-6 families)
-- **OpenAI-compatible providers** with their own type: `xai`, `deepseek`, `moonshot`, `qwen`, `zhipu`, `minimax`, `openrouter`, `groq` ([details](#openai-compatible-providers))
+- **OpenAI-compatible providers** with their own type: `xai`, `deepseek`, `moonshot`, `qwen`, `zhipu`, `minimax`, `openrouter`, `trustedrouter`, `groq` ([details](#openai-compatible-providers))
 - **Self-hosted OpenAI-compatible servers** — vLLM, llama.cpp's `llama-server`, TGI, KServe, LiteLLM and the like — with type `openai-compatible` and per-endpoint capability flags ([details](#self-hosted-openai-compatible-servers))
 - **Anthropic** (Claude)
 - **Google Gemini** (`gemini` - AI Studio API, `gemini-vertex` - Vertex AI)
@@ -797,7 +797,7 @@ the builder does read; `threadCount` is deliberately absent from it — see
 
 #### OpenAI-compatible providers
 
-Eight providers that speak the OpenAI chat-completions protocol have a type of their own, so
+Nine providers that speak the OpenAI chat-completions protocol have a type of their own, so
 the config needs only a key. The endpoint, the default model and the vendor's reasoning quirks
 come from a preset (`src/main/resources/llm/openai-compatible-providers.json`), which the
 Manager mirrors for its provider picker.
@@ -811,6 +811,7 @@ Manager mirrors for its provider picker.
 | `zhipu` | Z.ai GLM (Zhipu) | `https://api.z.ai/api/paas/v4` | `intl`, `cn` | `glm-5.3` |
 | `minimax` | MiniMax | `https://api.minimax.io/v1` | `intl`, `cn` | `MiniMax-M3` |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | | `openrouter/auto` |
+| `trustedrouter` | TrustedRouter | `https://api.trustedrouter.com/v1` | | `trustedrouter/auto` |
 | `groq` | Groq | `https://api.groq.com/openai/v1` | | `openai/gpt-oss-120b` |
 
 Model ids and endpoints were checked against the vendors' documentation on 2026-12-22. Vendors
@@ -843,22 +844,23 @@ providers require it back on the next request of a tool loop. The presets set:
 | `deepseek`, `moonshot` | `true` | `true` | The API rejects a tool-loop follow-up that omits the previous turn's reasoning |
 | `zhipu` | `true` | `true` | Z.ai asks that the historical `reasoning_content` be returned during tool use |
 | `minimax` | `true` | `true` | With `reasoning_split: true` (sent by the preset) thinking arrives in `reasoning_content`, and MiniMax's docs say the full assistant message must be appended to the history |
-| `qwen`, `xai`, `openrouter`, `groq` | default | default | Nothing to echo |
+| `qwen`, `xai`, `openrouter`, `trustedrouter`, `groq` | default | default | Nothing to echo |
 
 `returnThinking` and `sendThinking` are ordinary parameters and also work on `type: openai`
 (both default to `false` there, so existing configs are unchanged). Today `returnThinking` only
 matters together with `sendThinking`: EDDI does not read a response's thinking for any other
 purpose, so returning it without echoing it buys nothing. `minimax` additionally sends the
-request-body field `reasoning_split`; that is fixed by the preset. A parameter left blank
+request-body field `reasoning_split`; that is fixed by the preset. `trustedrouter` sends the
+header `X-Title: EDDI`; set `appTitle` to send your own app name instead. A parameter left blank
 (`""`) counts as not set, so the preset default still applies.
 
 **Capabilities.** `jsonResponseFormat: auto` sends a JSON response format to `xai`, `deepseek`,
 `moonshot`, `qwen`, `zhipu` and `groq` when the request carries no tools (never with tools), and
-never to `minimax` or `openrouter`. Image input is enabled by model id: `grok-4*`,
+never to `minimax`, `openrouter` or `trustedrouter`. Image input is enabled by model id: `grok-4*`,
 `deepseek-flash`/`deepseek-v4-flash`, `kimi-k3`, the Qwen
 `qwen3.8*`, `qwen3.7-plus`, `qwen3.7-flash`, `qwen3.6-plus`, `qwen3.6-flash` and
 `qwen3-vl`/`qwen-vl`/`qvq` families (not the text-only `qwen3.7-max`), `glm-5.4`, `glm-5.3-flash`,
-`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m4`, `minimax-m3`, `openrouter/auto` and
+`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m4`, `minimax-m3`, `openrouter/auto`, `trustedrouter/auto` and
 Groq's `qwen3.8-27b`. Override either per task or per deployment as usual.
 
 ```json
@@ -3144,7 +3146,7 @@ Layer 2 is applied **per request**, never baked into the model instance, and it 
 | `gemini`, `gemini-vertex` | ✅ | ❌ — the Gemini API rejects `responseMimeType: application/json` together with `tools` |
 | `anthropic`, `bedrock` | ❌ — both reject a JSON format without a schema | ❌ |
 | `xai`, `deepseek`, `moonshot`, `qwen`, `zhipu`, `groq` | ✅ | ❌ — no verified tools + JSON support |
-| `minimax`, `openrouter` | ❌ | ❌ |
+| `minimax`, `openrouter`, `trustedrouter` | ❌ | ❌ |
 | `openai-compatible` | the endpoint's `jsonMode` (default ❌) | the endpoint's `jsonModeWithTools` (default ❌) |
 | `ollama`, `jlama`, `huggingface`, `oracle-genai` | ❌ (not verified — opt in with `jsonResponseFormat: "on"`) | ❌ |
 
@@ -3752,7 +3754,7 @@ This means:
 The LLM Lifecycle Task provides a flexible, unified interface for integrating LLMs into EDDI agents:
 
 1. ✅ **Simple by Default** - Start with basic chat, add tools when needed
-2. ✅ **19 Provider Support (plus generic `openai-compatible`)** - OpenAI, Anthropic, Google Gemini, Google Vertex AI, Mistral, Azure, Bedrock, Oracle, Ollama, Hugging Face, Jlama + xAI, DeepSeek, Kimi, Qwen, GLM, MiniMax, OpenRouter, Groq (and any other OpenAI-compatible endpoint via `baseUrl`)
+2. ✅ **20 Provider Support (plus generic `openai-compatible`)** - OpenAI, Anthropic, Google Gemini, Google Vertex AI, Mistral, Azure, Bedrock, Oracle, Ollama, Hugging Face, Jlama + xAI, DeepSeek, Kimi, Qwen, GLM, MiniMax, OpenRouter, TrustedRouter, Groq (and any other OpenAI-compatible endpoint via `baseUrl`)
 3. ✅ **Built-in Tools** - 9 tools available when you enable agent mode
 4. ✅ **Tool Execution Pipeline** - Rate limiting, caching, cost tracking for every tool call
 5. ✅ **Security Hardened** - SSRF protection, sandboxed math evaluation, input validation

@@ -27,7 +27,8 @@ import static org.mockito.Mockito.when;
 @DisplayName("LlmModule")
 class LlmModuleTest {
 
-    private static final Set<String> COMPATIBLE_IDS = Set.of("xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter", "groq");
+    private static final Set<String> COMPATIBLE_IDS = Set.of("xai", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "openrouter",
+            "trustedrouter", "groq");
 
     @SuppressWarnings("unchecked")
     private static LlmModule module(Map<String, Provider<ILanguageModelBuilder>> builders) {
@@ -42,7 +43,7 @@ class LlmModuleTest {
     }
 
     @Test
-    @DisplayName("registers a builder for every built-in type and all eight named compatible providers")
+    @DisplayName("registers a builder for every built-in type and all nine named compatible providers")
     void registersCompatibleProviders() {
         Map<String, Provider<ILanguageModelBuilder>> builders = new HashMap<>();
         module(builders);

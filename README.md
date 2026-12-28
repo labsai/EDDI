@@ -20,7 +20,7 @@ EDDI (E.D.D.I, Enhanced Dialog Driven Interface) is a server you run between you
 
 EDDI is built around the four things you need before an agent is allowed to act:
 
-- **Run.** Agents work alone or [as a team](docs/group-conversations.md), with any of 19 model providers, local models included, on your own servers. It installs with one Docker command or on Kubernetes and OpenShift, on MongoDB or PostgreSQL.
+- **Run.** Agents work alone or [as a team](docs/group-conversations.md), with any of 20 model providers, local models included, on your own servers. It installs with one Docker command or on Kubernetes and OpenShift, on MongoDB or PostgreSQL.
 - **Limit.** An agent holds only the tools its configuration grants, within rate limits and cost budgets. Agents cannot run arbitrary code: there is no `eval` and no script engine, and custom logic runs in external MCP servers. Secrets sit in an envelope-encrypted [vault](docs/secrets-vault.md).
 - **Approve.** Whole turns, single tool calls or phases of a group discussion can [wait for a person](docs/hitl.md), in the Manager, in Slack or Discord, or over MCP.
 - **Record.** Every step lands in an append-only [audit ledger](docs/audit-ledger.md), HMAC-signed once a signing key is configured. GDPR/CCPA erasure and export are built in, and there are deployment guides (guides, not certifications) for HIPAA and the EU AI Act.
@@ -149,7 +149,7 @@ Underneath, each message runs through a pipeline of steps that share the convers
 | Area | What you get | Read more |
 | --- | --- | --- |
 | 🤖 **Multi-agent** | Group conversations in 7 preset discussion styles, with voting, shared artifacts, humans as members and standing teams; intent-routed managed conversations; capability matching | [Groups](docs/group-conversations.md) · [Managed agents](docs/managed-agents.md) · [Capabilities](docs/capability-match-guide.md) |
-| 🧠 **LLMs** | 19 providers, among them OpenAI, Anthropic, Gemini, Mistral, Azure OpenAI, Bedrock, Vertex AI and Ollama, plus any OpenAI-compatible endpoint; tool calling; cost-aware model cascading | [LLM configuration](docs/langchain.md) · [Model cascading](docs/model-cascade.md) |
+| 🧠 **LLMs** | 20 providers, among them OpenAI, Anthropic, Gemini, Mistral, Azure OpenAI, Bedrock, Vertex AI and Ollama, plus any OpenAI-compatible endpoint; tool calling; cost-aware model cascading | [LLM configuration](docs/langchain.md) · [Model cascading](docs/model-cascade.md) |
 | 💭 **Memory** | Persistent user memory across conversations, background consolidation, token-aware windowing, rolling summaries with recall | [User memory](docs/user-memory.md) · [Conversation memory](docs/conversation-memory.md) |
 | 📚 **RAG** | 8 embedding providers, 6 vector stores, a web crawler, Google Shared Drives, SharePoint, file uploads and scheduled ingestion | [RAG](docs/rag.md) |
 | 📄 **Documents** | Agents work through a PDF chapter by chapter, with its tables and figures; search inside it, hand parts to other agents or to the group, and keep files in a personal library | [Document handover](docs/document-handover.md) · [LLM configuration](docs/langchain.md#documents-documents) |
@@ -250,7 +250,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 | Cloud APIs | OpenAI · Anthropic Claude · Google Gemini · Mistral AI |
 | Enterprise cloud | Azure OpenAI · Amazon Bedrock · Oracle GenAI · Google Vertex AI |
 | Self-hosted | Ollama · Jlama · Hugging Face |
-| OpenAI-compatible | xAI Grok · DeepSeek · Moonshot Kimi · Alibaba Qwen · Z.ai GLM · MiniMax · OpenRouter · Groq |
+| OpenAI-compatible | xAI Grok · DeepSeek · Moonshot Kimi · Alibaba Qwen · Z.ai GLM · MiniMax · OpenRouter · TrustedRouter · Groq |
 | Any endpoint | Anything else that is OpenAI-compatible, through `baseUrl` |
 
 - **Tool calling:** native function calling on every provider that supports it.
