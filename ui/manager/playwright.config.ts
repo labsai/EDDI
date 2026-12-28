@@ -38,7 +38,8 @@ const AGAINST_BACKEND =
   process.argv.includes("--project=operator") ||
   // …and so do its real-upgrade and OIDC variants, each on a stack of its own.
   process.argv.includes("--project=operator-upgrade") ||
-  process.argv.includes("--project=operator-oidc");
+  process.argv.includes("--project=operator-oidc") ||
+  process.argv.includes("--project=operator-oidc-upgrade");
 
 /**
  * Seeded localStorage (onboarding already dismissed), re-pointed at whatever
@@ -200,8 +201,8 @@ export default defineConfig({
       testMatch: "**/*.operator.spec.ts",
       use: { ...devices["Desktop Chrome"] },
     },
-    // ── Tier 5b: Operator upgraded from the PREVIOUS release's image ──
-    // The spec starts and swaps its own compose stack (the previous release,
+    // ── Tier 5b: Operator upgraded from OLDER releases' images ──
+    // The spec starts and swaps its own compose stack (an older release,
     // then the image under test on the same MongoDB volume), so it needs Docker
     // and EDDI_IMAGE, and nothing else running on :7070 / :8089.
     {
@@ -218,6 +219,15 @@ export default defineConfig({
       name: "operator-oidc",
       testDir: "./e2e/operator",
       testMatch: "**/*.oidc.spec.ts",
+      use: { ...devices["Desktop Chrome"] },
+    },
+    // ── Tier 5d: The real upgrade of 5b with login on ──
+    // Starts and swaps its own Keycloak stack, so like 5b it needs Docker,
+    // EDDI_IMAGE and free ports (8180 too), plus the realm (`npm run realm:test`).
+    {
+      name: "operator-oidc-upgrade",
+      testDir: "./e2e/operator",
+      testMatch: "**/*.oidc-upgrade.spec.ts",
       use: { ...devices["Desktop Chrome"] },
     },
 

@@ -5170,7 +5170,8 @@
       "unregister": "Operator abmelden",
       "unregisterConfirmTitle": "Plattform-Operator abmelden?",
       "unregisterConfirmBody": "Nur die gespeicherte Operator-Konfiguration wird entfernt. Der registrierte Agent konnte nicht als ein von diesem Manager eingerichteter Operator verifiziert werden, daher wird er weder bereitgestellt noch zurückgezogen oder gelöscht – prüfen Sie ihn auf der Agenten-Seite.",
-      "unverifiedActions": "Dieser Agent konnte nicht als ein vom Manager eingerichteter Operator verifiziert werden. Diese Seite prüft, zieht zurück oder löscht ihn daher nicht. „Neu konfigurieren“ richtet einen neuen Operator ein und lässt diesen Agenten unverändert."
+      "unverifiedActions": "Dieser Agent konnte nicht als ein vom Manager eingerichteter Operator verifiziert werden. Diese Seite prüft, zieht zurück oder löscht ihn daher nicht. „Neu konfigurieren“ richtet einen neuen Operator ein und lässt diesen Agenten unverändert.",
+      "preMarkerActions": "Dieser Operator wurde von einer EDDI-Version vor 6.6 eingerichtet. „Aktualisieren“ oder „Neu konfigurieren“ ersetzt ihn durch einen neuen und entfernt ihn."
     },
     "chat": {
       "empty": "Fragen Sie nach Ihrer Installation. Der Operator schlägt nach und zeigt Ihnen jeden Aufruf, den er macht.",
@@ -5312,6 +5313,8 @@
       "reasonMarker": "Er trägt die Plattform-Operator-Markierung nicht und ist daher möglicherweise nicht der vom Manager bereitgestellte Agent.",
       "reasonGate": "Sein Freigabe-Gate konnte nicht verifiziert werden: {{detail}}",
       "reasonUnreadable": "Die Prüfungen konnten nicht abgeschlossen werden: {{detail}}",
+      "preMarkerTitle": "Aktualisieren Sie den Plattform-Operator, um ihn weiter zu nutzen",
+      "preMarkerBody": "Dieser Operator wurde von einer EDDI-Version vor 6.6 eingerichtet. Sie hat ihn nicht so markiert, wie dieser Manager es vor dem Öffnen eines Chats prüft. Beim Aktualisieren wird er durch einen neuen ersetzt; Ihre Einstellungen bleiben erhalten.",
       "recheck": "Erneut prüfen",
       "manage": "Operator-Bildschirm öffnen"
     },

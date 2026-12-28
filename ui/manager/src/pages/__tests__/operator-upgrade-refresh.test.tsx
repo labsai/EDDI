@@ -80,6 +80,8 @@ interface Backend {
   oldDeleted: boolean;
   newDeployed: boolean;
   setupPrompts: string[];
+  /** The old agent was set up before the Manager stamped the marker (EDDI 6.5 and earlier). */
+  preMarker?: boolean;
 }
 
 function serveBackend(state: Backend) {
@@ -107,17 +109,31 @@ function serveBackend(state: Backend) {
     ),
     http.get("*/agentstore/agents/:id", ({ params }) =>
       exists(String(params.id))
-        ? HttpResponse.json({ hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals: buildToolApprovals() } })
+        ? HttpResponse.json({
+            hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals: buildToolApprovals() },
+            workflows: ["eddi://ai.labs.workflow/workflowstore/workflows/wf1?version=1"],
+          })
         : HttpResponse.text("not found", { status: 404 }),
     ),
     http.get("*/descriptorstore/descriptors/:id", ({ params }) =>
       HttpResponse.json({
         resource: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=1`,
         name: "EDDI Platform Operator",
-        description: OPERATOR_DESCRIPTOR_DESCRIPTION,
+        description: state.preMarker && String(params.id) === OLD_AGENT ? "" : OPERATOR_DESCRIPTOR_DESCRIPTION,
         createdOn: 0,
         lastModifiedOn: 0,
       }),
+    ),
+    http.get("*/workflowstore/workflows/wf1", () =>
+      HttpResponse.json({
+        workflowSteps: [
+          { type: "eddi://ai.labs.httpcalls", config: { uri: "eddi://ai.labs.httpcalls/apicallstore/apicalls/api1?version=1" } },
+        ],
+      }),
+    ),
+    http.get("*/apicallstore/apicalls/api1", () => HttpResponse.json({ targetServerUrl: "http://127.0.0.1:7070", httpCalls: [] })),
+    http.get("*/administration/operator/self-url", () =>
+      HttpResponse.json({ baseUrl: "http://127.0.0.1:7070", source: "loopback" }),
     ),
     http.get("*/administration/:env/deploymentstatus/:agentId", ({ params }) => {
       const id = String(params.agentId);
@@ -230,7 +246,10 @@ describe("OperatorPage — the operator upgrade, end to end against a stateful b
     focusManager.setFocused(undefined);
   });
 
-  it("preselects Replace, carries the grant over without a prompt, and never shows a stale banner", async () => {
+  it.each([
+    ["a marked operator", false],
+    ["an operator from before the marker (6.5)", true],
+  ])("%s: preselects Replace, carries the grant over without a prompt, and never shows a stale banner", async (_name, preMarker) => {
     const state: Backend = {
       config: oldOperator(),
       grant: [OLD_AGENT],
@@ -238,6 +257,7 @@ describe("OperatorPage — the operator upgrade, end to end against a stateful b
       oldDeleted: false,
       newDeployed: false,
       setupPrompts: [],
+      preMarker,
     };
     serveBackend(state);
     const grantPrompts: unknown[] = [];
@@ -258,7 +278,16 @@ describe("OperatorPage — the operator upgrade, end to end against a stateful b
     observer = new MutationObserver(record);
     observer.observe(document.body, { childList: true, subtree: true });
 
-    await userEvent.click(await screen.findByTestId("operator-upgrade-start"));
+    const start = await screen.findByTestId("operator-upgrade-start");
+    if (preMarker) {
+      // Upgradeable, and nothing more: no chat, no redeploy, no delete.
+      expect(screen.getByTestId("operator-pre-marker")).toBeInTheDocument();
+      expect(screen.queryByTestId("operator-untrusted")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("operator-input")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("operator-reset")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("operator-kill-switch")).not.toBeInTheDocument();
+    }
+    await userEvent.click(start);
     // (a) A trimmed default is replaced, not kept.
     expect(await screen.findByTestId("operator-upgrade-use-default")).toBeChecked();
     expect(screen.getByTestId("operator-upgrade-lineage")).toHaveAttribute("data-lineage", "only-removes");
@@ -274,6 +303,10 @@ describe("OperatorPage — the operator upgrade, end to end against a stateful b
     await new Promise((resolve) => setTimeout(resolve, 400));
     record();
     expect([...seen], "a stale health banner was shown during or after the upgrade").toEqual([]);
+
+    // The replacement carries the marker, so chat is back.
+    expect(await screen.findByTestId("operator-input")).toBeInTheDocument();
+    expect(screen.queryByTestId("operator-superseded-warning")).not.toBeInTheDocument();
 
     // The new default went to setup-api.
     expect(state.setupPrompts).toHaveLength(1);

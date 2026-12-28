@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { Loader2, ShieldAlert } from "lucide-react";
+import { ArrowUpCircle, Loader2, ShieldAlert } from "lucide-react";
 import { Button } from "@eddi/ui";
 import type { OperatorTrust } from "@/lib/operator/operator-trust";
 
@@ -40,6 +40,40 @@ export function OperatorUntrusted({ trust, agentId, onRecheck, manageHref, compa
       >
         <Loader2 className="h-4 w-4 animate-spin" />
         {t("operator.trust.checking", "Verifying the operator before opening chat…")}
+      </div>
+    );
+  }
+
+  // Nothing is wrong with this one: it predates the marker. Chat still waits for
+  // the upgrade, which the operator page offers and the drawer links to.
+  if (trust.preMarker) {
+    return (
+      <div
+        className={
+          compact
+            ? "flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+            : "flex flex-1 flex-col items-center justify-center gap-3 rounded-md border border-primary/40 bg-primary/5 p-8 text-center"
+        }
+        role="status"
+        data-testid="operator-pre-marker"
+      >
+        <ArrowUpCircle className="h-8 w-8 text-primary" aria-hidden="true" />
+        <p className="text-sm font-medium text-foreground">
+          {t("operator.trust.preMarkerTitle", "Upgrade the Platform Operator to keep using it")}
+        </p>
+        <p className="max-w-md text-sm text-muted-foreground">
+          {t(
+            "operator.trust.preMarkerBody",
+            "This operator was set up by an EDDI release before 6.6, which did not mark it the way this Manager checks before opening a chat. Upgrading replaces it with a new one; your settings are kept.",
+          )}
+        </p>
+        {manageHref && (
+          <Button asChild size="sm">
+            <Link to={manageHref} data-testid="operator-trust-manage">
+              {t("operator.trust.manage", "Open the operator screen")}
+            </Link>
+          </Button>
+        )}
       </div>
     );
   }

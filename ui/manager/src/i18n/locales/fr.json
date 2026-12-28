@@ -5211,7 +5211,8 @@
       "unregister": "Désinscrire l'opérateur",
       "unregisterConfirmTitle": "Désinscrire l'opérateur de plateforme ?",
       "unregisterConfirmBody": "Seule la configuration enregistrée de l'opérateur est supprimée. L'agent enregistré n'a pas pu être vérifié comme un opérateur mis en place par ce Manager : il n'est donc ni déployé, ni retiré, ni supprimé — vérifiez-le sur l'écran Agents.",
-      "unverifiedActions": "Cet agent n'a pas pu être vérifié comme un opérateur mis en place par le Manager ; cet écran ne le sondera, ne le retirera ni ne le supprimera donc pas. « Reconfigurer » provisionne un nouvel opérateur et laisse cet agent en place."
+      "unverifiedActions": "Cet agent n'a pas pu être vérifié comme un opérateur mis en place par le Manager ; cet écran ne le sondera, ne le retirera ni ne le supprimera donc pas. « Reconfigurer » provisionne un nouvel opérateur et laisse cet agent en place.",
+      "preMarkerActions": "Cet opérateur a été configuré par une version d'EDDI antérieure à 6.6. La mise à niveau ou « Reconfigurer » le remplace par un nouveau et le supprime."
     },
     "chat": {
       "empty": "Interrogez votre déploiement. L'opérateur fait les recherches et vous montre chaque appel qu'il effectue.",
@@ -5355,6 +5356,8 @@
       "reasonMarker": "Il ne porte pas le marqueur d'opérateur de plateforme ; ce n'est donc peut-être pas l'agent provisionné par le Manager.",
       "reasonGate": "Sa porte d'approbation n'a pas pu être vérifiée : {{detail}}",
       "reasonUnreadable": "Les vérifications n'ont pas pu aboutir : {{detail}}",
+      "preMarkerTitle": "Mettez à niveau l'opérateur de plateforme pour continuer à l'utiliser",
+      "preMarkerBody": "Cet opérateur a été configuré par une version d'EDDI antérieure à 6.6, qui ne lui a pas donné le marqueur que ce Manager vérifie avant d'ouvrir un chat. La mise à niveau le remplace par un nouveau ; vos paramètres sont conservés.",
       "recheck": "Vérifier à nouveau",
       "manage": "Ouvrir l'écran de l'opérateur"
     },
