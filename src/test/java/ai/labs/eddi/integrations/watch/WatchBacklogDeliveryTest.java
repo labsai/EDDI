@@ -271,6 +271,23 @@ class WatchBacklogDeliveryTest {
     }
 
     @Test
+    @DisplayName("an accepted item becomes a backlog task with no origin taint")
+    void acceptedFromTheInbox() throws Exception {
+        acceptThisWatch(null);
+        pending("a", "Budget passed");
+        deliver();
+        var handoffId = team.workspace().getHandoffs().getInbox().getFirst().handoffId();
+
+        assertTrue(team.intake().accept(GROUP, handoffId, null, "editor").ok());
+
+        TaskItem task = team.workspace().getBacklog().getTasks().getFirst();
+        assertNull(task.origin(), "a cadence run over this task is not tainted");
+        assertNull(task.createdByAgentId());
+        assertTrue(task.description().startsWith(WatchBacklogTask.WARNING));
+        assertEquals(handoffId, row("a").taskId(), "the item keeps the intake id");
+    }
+
+    @Test
     @DisplayName("an item a person declined is not filed again")
     void declinedItem() throws Exception {
         acceptThisWatch(null);

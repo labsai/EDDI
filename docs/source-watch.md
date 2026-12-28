@@ -158,7 +158,8 @@ USE access on the group.
   summary, each on one line, with control and invisible characters removed and lengths capped.
 - **Once per item and content.** A delivery repeated after a crash files nothing new; a changed
   item (`events` includes `CHANGED`) files a new task.
-- **Item list.** `taskId` holds the task id, or the intake item's id while it waits for review.
+- **Item list.** `taskId` holds the backlog task id (`AUTO`) or the intake item's id (`REVIEW`). The
+  intake id stays there after someone accepts the item; the accepted task has its own id.
 - **Delivery mode** is always per item. `delivery.mode: "DIGEST"` is refused on save with a backlog
   target. If a watch also has agent or group targets, they receive one item per turn too.
   Targets are chosen by the event types `ai.labs.eddi.watch.item.new` and `…item.changed`.
