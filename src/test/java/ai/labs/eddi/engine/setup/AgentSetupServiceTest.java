@@ -471,7 +471,9 @@ class AgentSetupServiceTest {
             assertEquals(1, validation.getMaxRetries());
             assertEquals("fallback", validation.getFallbackAction());
             assertFalse(validation.getFallbackMessage().isBlank());
-            assertTrue(task.getOnError().isFallback());
+            // A failed model call must still end the turn in ERROR: schedules, long jobs
+            // and A2A peers read that state to retry or to report the failure.
+            assertNull(task.getOnError());
 
             // The fallback is stored as {"<fallbackField>": "..."}; a field the output
             // template does not read would show the user an empty answer.

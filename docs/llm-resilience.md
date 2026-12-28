@@ -140,17 +140,20 @@ In the Manager: the agent's page, **Response time and disconnects** (in seconds 
 ### What the setup wizard writes
 
 An agent created by the Agent Setup Wizard, `setup_agent` or `create_api_agent` **with quick replies or sentiment
-analysis** answers in JSON (`convertToObject`), so its LLM task is created with:
+analysis** answers in JSON (`convertToObject`), so its LLM task is created with `responseValidation`: one re-ask for
+an empty, truncated or non-JSON reply (`maxRetries: 1`), then `fallbackMessage` in
+`fallbackField: "htmlResponseText"`, the field its output template reads. Edit or remove it in the LLM configuration
+like any other setting.
 
-- `responseValidation`: one re-ask for an empty, truncated or non-JSON reply (`maxRetries: 1`), then
-  `fallbackMessage` in `fallbackField: "htmlResponseText"`, the field its output template reads;
-- `onError: { "action": "fallback" }`: a failed model call serves the same message instead of failing the turn.
+`onError` is not set, so a failed model call (a rejected API key, a provider outage after the retries) still fails
+the turn. Add `"onError": { "action": "fallback" }` for an agent that only talks to people and should apologise
+instead. Do not add it to an agent that runs on a schedule, continues [long jobs](long-jobs.md) or serves
+[A2A](a2a-protocol.md) peers: the turn then counts as completed, so the work is not retried and the peer receives the
+apology as the result.
 
-Edit or remove both in the LLM configuration like any other setting. A rejected API key or a wrong model name also
-reaches the user as that message: the cause is in the log ("serving the configured fallback") and under
-`llm:error:<taskId>`. An agent without these two features gets neither block, because a policy that can replace the
-answer would buffer it instead of streaming it. Agents created by an earlier version are not changed; if their
-deployment logs "convertToObject is on but there is no fallback path", add the two blocks by hand.
+An agent without quick replies and sentiment analysis gets no `responseValidation`, because a policy that can replace
+the answer would buffer it instead of streaming it. Agents created by an earlier version are not changed; if their
+deployment logs "convertToObject is on but there is no fallback path", add the block by hand.
 
 ### Per request
 

@@ -234,18 +234,15 @@ class LlmTaskFallbackTest {
         }
 
         @Test
-        @DisplayName("a failed model call serves the message where the output template reads it")
+        @DisplayName("a failed model call still fails the turn, so unattended work is retried")
         void failedCall() throws Exception {
-            liveModelReplies(Step.status(401));
-            var task = wizardTask();
+            liveModelReplies(Step.status(500));
 
-            run(task);
-
-            assertOutputTemplateReadsTheFallback(task);
+            assertThrows(LifecycleException.class, () -> run(wizardTask()));
         }
 
         @Test
-        @DisplayName("replies that are never JSON serve it too")
+        @DisplayName("replies that are never JSON serve the message where the output template reads it")
         void neverJson() throws Exception {
             liveModelReplies(Step.text("Just some prose."));
             var task = wizardTask();
