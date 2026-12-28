@@ -336,6 +336,11 @@ public class IngestionPipeline {
      */
     public static final String METADATA_SOURCE_KEY = "sourceKey";
     public static final String METADATA_INGESTED_AT = "ingestedAt";
+    /**
+     * {@link #METADATA_INGESTED_AT} as epoch milliseconds, the form a date filter
+     * compares. Chunks written before it existed lack it.
+     */
+    public static final String METADATA_INGESTED_AT_MILLIS = "ingestedAtMillis";
 
     /**
      * The citation fingerprint ({@code ContentHashes.citation} of the title and
@@ -6666,6 +6671,7 @@ public class IngestionPipeline {
          * id isolation reads.
          */
         private Metadata chunkMetadata(String documentId, String url, String title) {
+            Instant ingestedAt = Instant.now();
             Metadata metadata = Metadata.from(METADATA_DOCUMENT_ID, documentId)
                     .put(METADATA_URL, url)
                     // Capped: the title comes from a third-party page and is copied onto
@@ -6674,7 +6680,8 @@ public class IngestionPipeline {
                     .put(METADATA_SOURCE, String.valueOf(source.getName()))
                     .put(METADATA_SOURCE_KEY, sourceKey)
                     .put(METADATA_RUN_ID, runId)
-                    .put(METADATA_INGESTED_AT, Instant.now().toString())
+                    .put(METADATA_INGESTED_AT, ingestedAt.toString())
+                    .put(METADATA_INGESTED_AT_MILLIS, ingestedAt.toEpochMilli())
                     .put(METADATA_CITATION, ContentHashes.citation(cap(title, MAX_TITLE_LENGTH), url, currentFolderIds))
                     // What retrieval filters on in the per-id layout. Without it a
                     // crawled chunk would be invisible to its own knowledge base.
