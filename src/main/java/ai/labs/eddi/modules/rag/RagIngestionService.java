@@ -301,7 +301,8 @@ public class RagIngestionService {
             // supersedes.
             Document document = Document.from(documentContent, Metadata.from(METADATA_SOURCE, documentName)
                     .put(METADATA_KB_ID, kbId)
-                    .put(METADATA_INGESTION_ID, ingestionId));
+                    .put(METADATA_INGESTION_ID, ingestionId)
+                    .put(IngestionPipeline.METADATA_INGESTED_AT_MILLIS, Instant.now().toEpochMilli()));
 
             // 2. Chunk
             DocumentSplitter splitter = DocumentSplitters.recursive(ragConfig.chunkSizeOrDefault(), ragConfig.chunkOverlapOrDefault());
