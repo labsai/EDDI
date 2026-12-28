@@ -78,7 +78,7 @@ class RestRagStoreSourceIdentityTest {
             // What the cleanup is handed decides what is deleted: a stored source the
             // new body does not contain loses its vectors, its state and its files.
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any(), any());
             assertNotNull(updated.getValue().findSource(STORED_ID),
                     "the stored source must still be found in the new body, or its uploaded files are deleted");
         }
@@ -101,10 +101,10 @@ class RestRagStoreSourceIdentityTest {
             restRagStore.updateRag(KB_ID, 1, knowledgeBase(web(null, "blog")));
 
             var order = inOrder(sourceIngestionService, ragStore);
-            order.verify(sourceIngestionService).requireRemovalAuthorized(any(), any());
-            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), eq(1), any(), any());
+            order.verify(sourceIngestionService).requireRemovalAuthorized(any(), any(), any());
+            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), eq(1), any(), any(), any());
             order.verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
-            order.verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(), any(), any());
+            order.verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(), any(), any(), any());
         }
 
         @Test
@@ -129,7 +129,7 @@ class RestRagStoreSourceIdentityTest {
             assertNotNull(id);
             assertNotEquals(STORED_ID, id);
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any(), any());
             assertNull(updated.getValue().findSource(STORED_ID), "a source the body no longer has is still removed");
         }
     }

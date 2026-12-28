@@ -2344,12 +2344,7 @@ public class RagSourceIngestionService {
      * What one direct ingestion left ({@link PendingCleanup#ingestionId}) is
      * settled the same way, by its own id as well as the tag: its knowledge base
      * may still be in use.
-     */
-    private void settleWholeKnowledgeBase(PendingCleanup recorded) {
-        settleWholeKnowledgeBase(recorded, null);
-    }
-
-    /**
+     *
      * @param authorised
      *            the binding a caller was authorised for; {@code null} expands the
      *            store parameters now
@@ -2492,8 +2487,24 @@ public class RagSourceIngestionService {
      * cleanup could not run.
      */
     public void requireRemovalAuthorized(RagConfiguration previous, RagConfiguration updated) {
-        if (!sourcesToDiscard(previous, updated).isEmpty()) {
+        requireRemovalAuthorized(previous, updated, null);
+    }
+
+    /**
+     * @param authorised
+     *            the store parameters the caller was judged by, for this check,
+     *            {@link #announceRemovals} and {@link #discardRemovedSources}
+     *            alike; {@code null} expands them in each
+     */
+    public void requireRemovalAuthorized(RagConfiguration previous, RagConfiguration updated,
+                                         IngestionPipeline.PinnedDestination authorised) {
+        if (sourcesToDiscard(previous, updated).isEmpty()) {
+            return;
+        }
+        if (authorised == null) {
             pipeline.requireCanForget(previous);
+        } else {
+            pipeline.requireCanForget(previous, authorised);
         }
     }
 
@@ -2538,6 +2549,15 @@ public class RagSourceIngestionService {
      */
     public List<Announced> announceRemovals(String ragConfigId, Integer version, RagConfiguration previous,
                                             RagConfiguration updated) {
+        return announceRemovals(ragConfigId, version, previous, updated, null);
+    }
+
+    /**
+     * @param authorised
+     *            as for {@link #requireRemovalAuthorized}
+     */
+    public List<Announced> announceRemovals(String ragConfigId, Integer version, RagConfiguration previous,
+                                            RagConfiguration updated, IngestionPipeline.PinnedDestination authorised) {
         List<Announced> announced = new ArrayList<>();
         for (IngestionSource source : sourcesToDiscard(previous, updated)) {
             PendingCleanup recorded = null;
@@ -2545,7 +2565,7 @@ public class RagSourceIngestionService {
                 if (!isNewest(ragConfigId, version)) {
                     break;
                 }
-                recorded = announcement(ragConfigId, version, previous, source);
+                recorded = announcement(ragConfigId, version, previous, source, authorised);
                 stateStore.recordPendingCleanup(recorded);
                 // Before the version is confirmed: a run seen here is older than the update.
                 String activeRunId = holderOf(ragConfigId, source);
@@ -2608,9 +2628,10 @@ public class RagSourceIngestionService {
      * The record of a removal an update will owe, not confirmed yet
      * ({@code attempts} is 0). Under a key of its own.
      */
-    private PendingCleanup announcement(String ragConfigId, Integer version, RagConfiguration previous, IngestionSource source)
+    private PendingCleanup announcement(String ragConfigId, Integer version, RagConfiguration previous, IngestionSource source,
+                                        IngestionPipeline.PinnedDestination authorised)
             throws IOException {
-        String destination = pipeline.destinationOf(ragConfigId, previous);
+        String destination = authorised != null ? authorised.destination() : pipeline.destinationOf(ragConfigId, previous);
         String recordId = ANNOUNCED + version + ":" + UUID.randomUUID();
         return new PendingCleanup(pendingCleanupKey(ragConfigId, previous, source, destination) + "#" + recordId, ragConfigId,
                 jsonSerialization.serialize(deletionTarget(previous)), jsonSerialization.serialize(sourceIdentity(source)),
@@ -2820,6 +2841,15 @@ public class RagSourceIngestionService {
      */
     public void discardRemovedSources(String ragConfigId, RagConfiguration previous, RagConfiguration updated,
                                       List<Announced> announced) {
+        discardRemovedSources(ragConfigId, previous, updated, announced, null);
+    }
+
+    /**
+     * @param authorised
+     *            as for {@link #requireRemovalAuthorized}
+     */
+    public void discardRemovedSources(String ragConfigId, RagConfiguration previous, RagConfiguration updated,
+                                      List<Announced> announced, IngestionPipeline.PinnedDestination authorised) {
         // Before this update's own removals, so one refused just now is not retried in
         // the same breath.
         retryPendingCleanups(ragConfigId);
@@ -2834,9 +2864,9 @@ public class RagSourceIngestionService {
             Announced recorded = announced.stream()
                     .filter(removal -> IngestionPipeline.isCleanupOf(removal.cleanup().cleanupKey(), prefix)).findFirst().orElse(null);
             if (recorded != null) {
-                settleAnnounced(ragConfigId, recorded, source);
+                settleAnnounced(ragConfigId, recorded, source, authorised);
             } else {
-                discardSourceContent(ragConfigId, previous, source, null);
+                discardSourceContent(ragConfigId, previous, source, authorised);
             }
         }
     }
@@ -2846,7 +2876,8 @@ public class RagSourceIngestionService {
      * cannot be settled now stays on record for a retry: a removal by the source's
      * key without its claim could take what a source in its place writes meanwhile.
      */
-    private void settleAnnounced(String ragConfigId, Announced announced, IngestionSource source) {
+    private void settleAnnounced(String ragConfigId, Announced announced, IngestionSource source,
+                                 IngestionPipeline.PinnedDestination authorised) {
         PendingCleanup recorded = announced.cleanup();
         try {
             if (stillRecorded(recorded).isEmpty()) {
@@ -2854,7 +2885,7 @@ public class RagSourceIngestionService {
                 return;
             }
             stopRunOf(ragConfigId, announced, source);
-            settleOwed(recorded);
+            settleOwed(recorded, authorised);
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not settle the removal of source %s of knowledge base %s; it stays owed",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
@@ -2913,7 +2944,7 @@ public class RagSourceIngestionService {
         // files
         // say. A store that cannot delete at all is not this: its false is final.
         boolean removalFailed = false;
-        String failedAt = null;
+        String failedAt = pinned == null ? null : pinned.destination();
         // The files this removal is for, listed before the vectors come out: a source
         // re-added by another update while that runs can take an upload, and deleting
         // "every file under the key" afterwards would delete it too. Only these, each
@@ -2961,7 +2992,7 @@ public class RagSourceIngestionService {
             removalFailed = true;
             // Where the failed removal addressed, not a fresh expansion: a variable
             // repointed since would owe the removal at a store the chunks are not in.
-            failedAt = e instanceof IngestionPipeline.VectorRemovalFailedException failed ? failed.destination() : null;
+            failedAt = e instanceof IngestionPipeline.VectorRemovalFailedException failed ? failed.destination() : failedAt;
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
@@ -3232,18 +3263,22 @@ public class RagSourceIngestionService {
      */
     private void retryPendingCleanup(PendingCleanup recorded) {
         if (removalIsDue(recorded)) {
-            settleOwed(recorded);
+            settleOwed(recorded, null);
         }
     }
 
-    private void settleOwed(PendingCleanup recorded) {
+    /**
+     * @param authorised
+     *            as for {@link #settleWholeKnowledgeBase}
+     */
+    private void settleOwed(PendingCleanup recorded, IngestionPipeline.PinnedDestination authorised) {
         if (recorded.isByHand()) {
             // Looked at, not tried: moves it behind the others in the bounded sweep.
             noteAttempt(recorded);
             return;
         }
         if (isWholeKnowledgeBase(recorded) || recorded.ingestionId() != null) {
-            settleWholeKnowledgeBase(recorded);
+            settleWholeKnowledgeBase(recorded, authorised);
             return;
         }
         String ragConfigId = recorded.ragConfigId();
@@ -3272,7 +3307,7 @@ public class RagSourceIngestionService {
         }
         IngestionPipeline.PinnedDestination pinned;
         try {
-            pinned = pipeline.pinDestination(ragConfigId, target);
+            pinned = authorised != null ? authorised : pipeline.pinDestination(ragConfigId, target);
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not tell where the owed removal of source %s of knowledge base %s is to happen: %s. It "
                     + "stays owed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),

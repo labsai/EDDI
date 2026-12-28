@@ -1591,6 +1591,20 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("the grant of an update's removal is asked for the store parameters the caller was judged by")
+        void theGrantIsAskedForTheJudgedParameters() {
+            var judged = new IngestionPipeline.PinnedDestination("dest:judged", Map.of("password", "${vault:db-pass}"));
+            RagConfiguration before = knowledgeBase(crawlSource("src-web"));
+
+            service.requireRemovalAuthorized(before, before, judged);
+            verify(pipeline, never()).requireCanForget(any(), any());
+
+            service.requireRemovalAuthorized(before, knowledgeBase(), judged);
+            verify(pipeline).requireCanForget(before, judged);
+            verify(pipeline, never()).requireCanForget(any());
+        }
+
+        @Test
         @DisplayName("removing it takes its files AND what the knowledge base learned from them")
         void removingASourceTakesBoth() {
             var source = uploadSource("src-files");

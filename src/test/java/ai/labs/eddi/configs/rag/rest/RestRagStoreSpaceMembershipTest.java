@@ -50,13 +50,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -198,8 +201,48 @@ class RestRagStoreSpaceMembershipTest {
             var refused = assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, incoming));
 
             assertTrue(refused.getMessage().contains("administrator"), refused.getMessage());
-            verify(sources, never()).announceRemovals(any(), any(), any(), any());
-            verify(sources, never()).discardRemovedSources(any(), any(), any(), anyList());
+            verify(sources, never()).announceRemovals(any(), any(), any(), any(), any());
+            verify(sources, never()).discardRemovedSources(any(), any(), any(), anyList(), any());
+            verify(ragStore, never()).update(anyString(), anyInt(), any());
+        }
+
+        @Test
+        @DisplayName("removing a source is judged by the expanded store parameters, and the whole removal uses the ones judged")
+        void aRemovedSourceIsJudgedAndRemovedWithOneExpansion() throws Exception {
+            RagConfiguration stored = pgVector("${vars:db-pass}");
+            stored.setSources(new ArrayList<>(List.of(crawl())));
+            when(ragStore.read(KB, 1)).thenReturn(stored);
+            RagConfiguration incoming = pgVector("${vars:db-pass}");
+            when(sources.removesSourceContent(any(), any())).thenReturn(true);
+            names("default");
+            when(checker.referencedTenantsOf(PINNED.binding())).thenReturn(Set.of(FOREIGN_TENANT));
+
+            assertThrows(ForbiddenException.class, () -> rest.updateRag(KB, 1, incoming));
+            verify(ragStore, never()).update(anyString(), anyInt(), any());
+
+            when(checker.referencedTenantsOf(PINNED.binding())).thenReturn(Set.of("default"));
+            clearInvocations(sources);
+
+            assertEquals(200, rest.updateRag(KB, 1, incoming).getStatus());
+
+            verify(sources, times(1)).pinStore(KB, stored);
+            verify(sources).requireRemovalAuthorized(stored, incoming, PINNED);
+            verify(sources).announceRemovals(KB, 1, stored, incoming, PINNED);
+            verify(sources).discardRemovedSources(eq(KB), eq(stored), eq(incoming), anyList(), eq(PINNED));
+        }
+
+        @Test
+        @DisplayName("an update that removes a source is not stored while the store parameters cannot be expanded")
+        void aRemovedSourceNeedsAStoreThatCanBeDetermined() throws Exception {
+            RagConfiguration stored = pgVector("${vars:db-pass}");
+            stored.setSources(new ArrayList<>(List.of(crawl())));
+            when(ragStore.read(KB, 1)).thenReturn(stored);
+            when(sources.removesSourceContent(any(), any())).thenReturn(true);
+            names("default");
+            when(sources.pinStore(any(), any())).thenThrow(new IllegalStateException("db-pass is not defined"));
+
+            assertThrows(ServiceUnavailableException.class, () -> rest.updateRag(KB, 1, pgVector("${vars:db-pass}")));
+
             verify(ragStore, never()).update(anyString(), anyInt(), any());
         }
     }
@@ -295,7 +338,13 @@ class RestRagStoreSpaceMembershipTest {
                 return mayOpen.test(left) ? List.of() : List.of(new StillByHand(left, false, false));
             });
 
-            assertEquals(1, warnings(rest.deleteRag(KB, 1, true, false)).size(), "still no member");
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, true, false));
+            assertEquals(1, warnings.size(), "still no member");
+            String said = warnings.get(0);
+            assertTrue(said.contains("administrator") && said.contains("permanent=true"), said);
+            // The store is on a record this caller cannot read.
+            assertFalse(said.contains("pgvector") || said.contains("table") || said.contains("metadata"), said);
+            verify(adminActions).recordLeftBehind(eq("ragstore/rags"), argThat(path -> path.contains("pgvector")), anyString());
 
             when(accessGuard.isAdmin()).thenReturn(true);
             Response byAdministrator = rest.deleteRag(KB, 1, true, false);
