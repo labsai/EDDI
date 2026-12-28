@@ -253,8 +253,8 @@ six stores apply the filter inside the search.
 | `in-memory` | Java values | yes | — | unit tests |
 | `pgvector` | `json`/`jsonb` column; compared as `text` or `bigint` | yes, a `WHERE` with bound parameters | — | Testcontainers (`KnowledgeBaseFilterPgVectorIT`) |
 | `chroma` | string and number metadata | yes, `where` | — | Testcontainers (`KnowledgeBaseFilterChromaIT`) |
-| `mongodb-atlas` | nested `metadata` document | yes, the `$vectorSearch` pre-filter | every filtered field declared as `filter` in the vector index (`metadata.sourceName`, `metadata.ingestedAtMillis`, …), or the search fails and the trace says so | library source; filter translation in unit tests only |
-| `elasticsearch` | dynamic mapping: text with a `.keyword` sub-field, numbers as `long` | yes, the k-NN `filter` | the default dynamic mapping; a text value longer than 256 characters (a long `url` or `title`) is not indexed as keyword and never matches | library source; filter translation in unit tests only |
+| `mongodb-atlas` | nested `metadata` document | yes, the `$vectorSearch` pre-filter | every filtered field declared as `filter` in the vector index (`metadata.sourceName`, `metadata.ingestedAtMillis`, …), or Atlas rejects the search and the trace records the failure | translation: unit tests; index requirement: Atlas documentation, not tested here |
+| `elasticsearch` | dynamic mapping: text with a `.keyword` sub-field, numbers as `long` | yes, the k-NN `filter` | the default dynamic mapping (EDDI creates no explicit one); with Elasticsearch's default `ignore_above: 256`, a longer text value (a long `url` or `title`) never matches | library source and unit tests; server mapping behaviour not tested here |
 | `qdrant` | payload fields | yes, the query filter | — (a payload index only makes it faster) | library source; filter translation in unit tests only |
 
 #### Option 3: httpCall RAG
