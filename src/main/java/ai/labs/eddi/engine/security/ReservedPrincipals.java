@@ -61,6 +61,8 @@ public final class ReservedPrincipals {
             TeamsUserIdentity.PREFIX,
             // Signed inbound webhook channel events (PR #1059): webhook:<integrationId>
             "webhook:",
+            // Turns a source watch starts: watch:<integrationId>
+            "watch:",
             // Email channel senders: email:<integrationId>[:<address>]
             EmailUserIdentity.PREFIX,
             // Unauthenticated email senders, one-off and memory-less: email-anon:<random>

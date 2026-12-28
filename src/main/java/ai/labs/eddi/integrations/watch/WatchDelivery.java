@@ -1,0 +1,373 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.integrations.watch;
+
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
+import ai.labs.eddi.integrations.channels.EventDispatcher;
+import ai.labs.eddi.integrations.channels.EventDispatcher.AgentTurn;
+import ai.labs.eddi.integrations.channels.EventDispatcher.Category;
+import ai.labs.eddi.integrations.channels.EventDispatcher.Origin;
+import ai.labs.eddi.integrations.channels.EventDispatcher.Outcome;
+import ai.labs.eddi.integrations.channels.EventDispatcher.Refusal;
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory.WatchIntegration;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.Change;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.Delivery;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.DeliveryResult;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger.WatchItem;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.DailyUsage;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore.SourceState;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Turns waiting items into agent turns and group discussions. Delivery is at
+ * least once: a claim whose node died before the start was recorded expires and
+ * is delivered again, under the same delivery id.
+ * <p>
+ * Feed text is untrusted. It reaches a template only as data, never as template
+ * source.
+ */
+@ApplicationScoped
+public class WatchDelivery {
+
+    private static final Logger LOGGER = Logger.getLogger(WatchDelivery.class);
+
+    public static final String TYPE_ITEMS = "ai.labs.eddi.watch.items";
+    public static final String TYPE_ITEM_NEW = "ai.labs.eddi.watch.item.new";
+    public static final String TYPE_ITEM_CHANGED = "ai.labs.eddi.watch.item.changed";
+
+    /** Synthetic principal of the turns a watch starts. */
+    public static final String USER_PREFIX = "watch:";
+    /** Context key that names the integration on a turn. */
+    public static final String INTEGRATION_CONTEXT_KEY = "watchIntegrationId";
+
+    /** Attempts before a delivery is given up. */
+    static final int MAX_ATTEMPTS = 5;
+    /**
+     * How long a claim may stay without a recorded result before it is delivered
+     * again. A claim only spans the start of the work, not the work itself.
+     */
+    static final Duration CLAIM_LEASE = Duration.ofMinutes(10);
+    private static final Duration PAUSED_RETRY = Duration.ofSeconds(60);
+    private static final Duration MAX_RETRY = Duration.ofHours(24);
+
+    private final IWatchItemLedger ledger;
+    private final IWatchStateStore stateStore;
+    private final EventDispatcher dispatcher;
+    private final ChannelTargetRouter router;
+    private final WatchMetrics metrics;
+
+    Clock clock = Clock.systemUTC();
+
+    @Inject
+    public WatchDelivery(IWatchItemLedger ledger, IWatchStateStore stateStore, EventDispatcher dispatcher, ChannelTargetRouter router,
+            WatchMetrics metrics) {
+        this.ledger = ledger;
+        this.stateStore = stateStore;
+        this.dispatcher = dispatcher;
+        this.router = router;
+        this.metrics = metrics;
+    }
+
+    /**
+     * Delivers what is due, within the watch's limits, until {@code until}; the
+     * first delivery is attempted even when reading used up the time.
+     *
+     * @param sources
+     *            the source states, for the reservation shown with each item
+     */
+    void deliver(WatchIntegration integration, Map<String, SourceState> sources, Instant until) {
+        String id = integration.id();
+        WatchSettings settings = integration.settings();
+        Instant now = clock.instant();
+        int recovered = ledger.recoverExpired(id, now, now, MAX_ATTEMPTS);
+        if (recovered > 0) {
+            LOGGER.warnf("Watch %s: %d item(s) were claimed and never recorded; they are delivered again", sanitize(id), recovered);
+        }
+        int remaining = settings.maxItemsPerPoll();
+        boolean first = true;
+        while (remaining > 0 && !Thread.currentThread().isInterrupted() && (first || clock.instant().isBefore(until))) {
+            first = false;
+            now = clock.instant();
+            LocalDate day = day(now);
+            if (budgetExhausted(id, settings, day)) {
+                noticeOnce(id, "budget:" + day, now, "the daily cost budget is used up; items wait for the next UTC day");
+                return;
+            }
+            if (!stateStore.tryReserveDelivery(id, day, settings.maxDeliveriesPerDay())) {
+                noticeOnce(id, "deliveries:" + day, now, "the daily delivery limit is reached; items wait for the next UTC day");
+                return;
+            }
+            Optional<Delivery> claimed = ledger.claim(id, settings.perItem() ? 1 : Math.min(settings.maxItems(), remaining), now,
+                    now.plus(CLAIM_LEASE));
+            if (claimed.isEmpty()) {
+                stateStore.releaseDelivery(id, day);
+                return;
+            }
+            Delivery delivery = claimed.get();
+            boolean retry = delivery.items().stream().anyMatch(i -> i.attempts() > 0);
+            remaining -= delivery.items().size();
+            if (!deliverOne(integration, delivery, sources, day)) {
+                return;
+            }
+            // One digest per poll; groups that are retried do not count.
+            if (!settings.perItem() && !retry) {
+                return;
+            }
+        }
+    }
+
+    /** @return false when the target is paused and no further delivery is tried */
+    private boolean deliverOne(WatchIntegration integration, Delivery delivery, Map<String, SourceState> sources, LocalDate day) {
+        String id = integration.id();
+        WatchSettings settings = integration.settings();
+        List<WatchItem> items = delivery.items();
+        String type = !settings.perItem() || items.size() > 1
+                ? TYPE_ITEMS
+                : items.get(0).change() == Change.CHANGED ? TYPE_ITEM_CHANGED : TYPE_ITEM_NEW;
+        var resolved = router.resolveEventTarget(integration.configuration(), type);
+        ChannelTarget target = resolved == null ? null : resolved.target();
+        if (target == null || target.getTargetId() == null) {
+            stateStore.releaseDelivery(id, day);
+            ledger.fail(id, delivery.claimToken(), "no target accepts " + type, clock.instant());
+            metrics.delivery("none", "permanent");
+            return true;
+        }
+        Map<String, Object> event = event(id, delivery, type, settings, sources);
+        boolean group = target.getType() == ChannelTarget.TargetType.GROUP;
+        String kind = group ? "group" : "agent";
+        String userId = USER_PREFIX + id;
+        // Set when the turn was refused before it ran, possibly on this thread.
+        var notRun = new AtomicBoolean();
+        // Set once the items are marked delivered: a skip reported later queues them
+        // again.
+        var recorded = new AtomicBoolean();
+        Runnable requeue = () -> requeue(id, items);
+        Outcome outcome;
+        try {
+            String fallback = group ? question(integration, items, settings) : "event:" + type;
+            String input = dispatcher.renderInput(settings.inputTemplate(), event, fallback, e -> LOGGER
+                    .warnf("Watch %s: inputTemplate could not be rendered, using the default: %s", sanitize(id), sanitize(e.getMessage())));
+            outcome = group
+                    ? dispatcher.startGroupDiscussion(target.getTargetId(), input, userId)
+                    : dispatcher.startAgentTurn(new AgentTurn(target.getTargetId(), userId, input, event,
+                            new Origin("watch", INTEGRATION_CONTEXT_KEY, id), null, callback(id, notRun, recorded, requeue)));
+        } catch (RuntimeException e) {
+            outcome = new Outcome(null, null, Refusal.UNEXPECTED, e);
+        }
+        // A shutdown that interrupted the start must still be able to record it.
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (outcome.accepted() && !notRun.get()) {
+                ledger.complete(id, delivery.claimToken(),
+                        new DeliveryResult(outcome.conversationId(), outcome.groupConversationId(), null), clock.instant());
+                recorded.set(true);
+                if (notRun.get()) {
+                    requeue.run();
+                }
+                metrics.delivery(kind, "started");
+                LOGGER.infof("Watch %s: delivery %s of %d item(s) started %s %s", sanitize(id), sanitize(delivery.deliveryId()),
+                        items.size(), group ? "group discussion" : "conversation",
+                        sanitize(group ? outcome.groupConversationId() : outcome.conversationId()));
+                return true;
+            }
+            stateStore.releaseDelivery(id, day);
+            boolean temporary = !outcome.accepted() && (outcome.refusal().category() == Category.TEMPORARY
+                    || outcome.cause() instanceof ClusterUnavailableException || interrupted);
+            String reason = outcome.accepted() ? "turn_skipped" : outcome.refusal().name().toLowerCase(Locale.ROOT);
+            if (temporary) {
+                ledger.release(id, delivery.claimToken(), clock.instant().plus(PAUSED_RETRY), reason);
+                metrics.delivery(kind, "temporary");
+                LOGGER.infof("Watch %s: delivery waits: %s", sanitize(id), reason);
+                return false;
+            }
+            if (!outcome.accepted() && outcome.refusal().category() == Category.PERMANENT) {
+                ledger.fail(id, delivery.claimToken(), reason, clock.instant());
+                metrics.delivery(kind, "permanent");
+                LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(id), reason);
+                return true;
+            }
+            int attempts = items.stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
+            if (attempts >= MAX_ATTEMPTS) {
+                ledger.fail(id, delivery.claimToken(), reason, clock.instant());
+                metrics.delivery(kind, "failed");
+            } else {
+                Duration wait = Duration.ofSeconds((long) settings.effectivePollSeconds() << Math.min(attempts - 1, 20));
+                ledger.reschedule(id, delivery.claimToken(), clock.instant().plus(wait.compareTo(MAX_RETRY) > 0 ? MAX_RETRY : wait),
+                        reason);
+                metrics.delivery(kind, "retry");
+            }
+            LOGGER.warnf("Watch %s: delivery attempt %d failed: %s%s", sanitize(id), attempts, reason,
+                    outcome.cause() == null ? "" : " (" + sanitize(outcome.cause().getMessage()) + ")");
+            return true;
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Books the turn's cost when it completes, like the email channel does. Called
+     * on the thread that finishes the turn, possibly before the start returns.
+     */
+    private EventDispatcher.TurnCallback callback(String id, AtomicBoolean notRun, AtomicBoolean recorded, Runnable requeue) {
+        return new EventDispatcher.TurnCallback() {
+            @Override
+            public void onCompleted(String conversationId, SimpleConversationMemorySnapshot snapshot) {
+                bookCost(id, snapshot);
+            }
+
+            @Override
+            public void onNotStored(String conversationId, SimpleConversationMemorySnapshot snapshot) {
+                // The turn ran, so it is not run again.
+                bookCost(id, snapshot);
+                LOGGER.warnf("Watch %s: the turn of conversation %s ran but was not stored", sanitize(id), sanitize(conversationId));
+            }
+
+            @Override
+            public void onSkipped(String conversationId, SimpleConversationMemorySnapshot snapshot) {
+                notRun.set(true);
+                LOGGER.warnf("Watch %s: the turn of conversation %s was not run", sanitize(id), sanitize(conversationId));
+                if (recorded.get()) {
+                    requeue.run();
+                }
+            }
+        };
+    }
+
+    /** The items of a turn that never ran are made pending again. */
+    private void requeue(String integrationId, List<WatchItem> items) {
+        try {
+            for (WatchItem item : items) {
+                ledger.redeliver(integrationId, item.sourceId(), item.itemKey(), clock.instant());
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Watch %s: items of a turn that did not run could not be queued again: %s", sanitize(integrationId),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    private void bookCost(String integrationId, SimpleConversationMemorySnapshot snapshot) {
+        // A new conversation per delivery, so its whole cost is this turn's.
+        Double cost = snapshot == null ? null : snapshot.getConversationCost();
+        if (cost == null || !Double.isFinite(cost) || cost <= 0) {
+            return;
+        }
+        try {
+            stateStore.addSpend(integrationId, day(clock.instant()), cost);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Watch %s: the cost of a turn could not be recorded: %s", sanitize(integrationId), sanitize(e.getMessage()));
+        }
+    }
+
+    private boolean budgetExhausted(String integrationId, WatchSettings settings, LocalDate day) {
+        Double budget = settings.dailyCostBudgetUsd();
+        if (budget == null) {
+            return false;
+        }
+        try {
+            Optional<DailyUsage> usage = stateStore.readUsage(integrationId);
+            return usage.isPresent() && day.equals(usage.get().day()) && usage.get().spentUsd() >= budget;
+        } catch (RuntimeException e) {
+            // An unreadable budget counts as spent: items wait rather than run uncapped.
+            return true;
+        }
+    }
+
+    private void noticeOnce(String integrationId, String key, Instant now, String message) {
+        try {
+            if (stateStore.claimNotice(integrationId, key, now)) {
+                LOGGER.warnf("Watch %s: %s", sanitize(integrationId), message);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Watch notice not recorded: %s", sanitize(e.getMessage()));
+        }
+    }
+
+    private static Map<String, Object> event(String integrationId, Delivery delivery, String type, WatchSettings settings,
+                                             Map<String, SourceState> sources) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (WatchItem item : delivery.items()) {
+            WatchSettings.Source source = source(settings, item.sourceId());
+            SourceState state = sources.get(item.sourceId());
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("change", item.change().name());
+            map.put("sourceId", item.sourceId());
+            // A source removed from the configuration still has its waiting items.
+            map.put("sourceLabel", source == null ? item.sourceId() : source.effectiveLabel());
+            map.put("tags", source == null ? List.of() : source.effectiveTags());
+            map.put("itemId", item.itemKey());
+            map.put("title", item.payload().title());
+            map.put("url", item.payload().url());
+            map.put("summary", item.payload().summary());
+            map.put("publishedAt", text(item.payload().publishedAt()));
+            map.put("updatedAt", text(item.payload().updatedAt()));
+            map.put("categories", item.payload().categories());
+            map.put("language", item.payload().language());
+            map.put("tdmReservation", state == null ? null : state.tdmReservation());
+            items.add(map);
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", items);
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("id", delivery.deliveryId());
+        event.put("type", type);
+        event.put("source", USER_PREFIX + integrationId);
+        event.put("data", data);
+        return event;
+    }
+
+    /**
+     * A discussion takes a question and no context map, so without a template its
+     * members see this list. Titles and links only, to stay within input limits.
+     */
+    private static String question(WatchIntegration integration, List<WatchItem> items, WatchSettings settings) {
+        var text = new StringBuilder("New items from ").append(integration.configuration().getName()).append(':');
+        for (WatchItem item : items) {
+            WatchSettings.Source source = source(settings, item.sourceId());
+            text.append("\n- [").append(source == null ? item.sourceId() : source.effectiveLabel()).append("] ")
+                    .append(item.payload().title());
+            if (item.payload().url() != null) {
+                text.append(' ').append(item.payload().url());
+            }
+        }
+        return text.toString();
+    }
+
+    private static WatchSettings.Source source(WatchSettings settings, String sourceId) {
+        return settings.effectiveSources().stream().filter(s -> s.id().equals(sourceId)).findFirst().orElse(null);
+    }
+
+    private static String text(Instant instant) {
+        return instant == null ? null : instant.toString();
+    }
+
+    private static LocalDate day(Instant now) {
+        return now.atZone(ZoneOffset.UTC).toLocalDate();
+    }
+}

@@ -29,6 +29,7 @@ public class ChannelIntegrationConfiguration {
     private String channelType;
     private Map<String, String> platformConfig;
     private EmailControl emailControl;
+    private WatchSettings watch;
     private List<ChannelTarget> targets;
     private String defaultTargetName;
     private ChannelKeyProof keyProof;
@@ -52,7 +53,7 @@ public class ChannelIntegrationConfiguration {
     /**
      * Platform type. Validated server-side against the registered
      * {@code ChannelTypeDescriptor} beans. Built in: {@code "slack"},
-     * {@code "webhook"}, {@code "email"}.
+     * {@code "webhook"}, {@code "email"}, {@code "watch"}.
      * <p>
      * Deliberately a String (not an enum) so downstream forks can register custom
      * adapters by adding a descriptor bean.
@@ -130,6 +131,21 @@ public class ChannelIntegrationConfiguration {
 
     public void setEmailControl(EmailControl emailControl) {
         this.emailControl = emailControl;
+    }
+
+    /**
+     * The settings of a {@code watch} integration: the feeds it polls and how it
+     * delivers. Watch integrations only: any other channel type carrying it is
+     * refused.
+     *
+     * @since 6.8.0
+     */
+    public WatchSettings getWatch() {
+        return watch;
+    }
+
+    public void setWatch(WatchSettings watch) {
+        this.watch = watch;
     }
 
     /**

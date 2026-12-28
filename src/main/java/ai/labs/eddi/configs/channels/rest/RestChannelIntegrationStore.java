@@ -20,6 +20,7 @@ import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
+import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -52,6 +53,13 @@ import ai.labs.eddi.integrations.email.EmailHeldMailReview;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory;
 import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.engine.schedule.IRestScheduleStore;
+import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.integrations.watch.WatchIntegrationDirectory;
+import ai.labs.eddi.integrations.watch.WatchOperations;
+import ai.labs.eddi.integrations.watch.WatchPollScheduler;
+import ai.labs.eddi.integrations.watch.WatchViews;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -68,6 +76,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -202,6 +211,145 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         this.documentDescriptorStore = documentDescriptorStore;
         this.resourceAccessGuard = resourceAccessGuard;
         this.emailSupport = emailSupport;
+    }
+
+    // --- Source watch (field-injected, so the constructors stay as they are) ---
+
+    @Inject
+    Instance<WatchPollScheduler> watchScheduler;
+
+    @Inject
+    Instance<WatchIntegrationDirectory> watchDirectory;
+
+    @Inject
+    Instance<WatchOperations> watchOperations;
+
+    @Inject
+    Instance<IRestScheduleStore> scheduleRest;
+
+    /** Most watch integrations one deployment may hold. */
+    @Inject
+    @ConfigProperty(name = "eddi.watch.max-integrations", defaultValue = "200")
+    int maxWatches = 200;
+
+    /** A poll on demand is refused this soon after the last one. */
+    private static final Duration POLL_NOW_INTERVAL = Duration.ofMinutes(1);
+
+    private static boolean isWatch(ChannelIntegrationConfiguration configuration) {
+        return configuration != null && WatchSettings.CHANNEL_TYPE.equalsIgnoreCase(configuration.getChannelType());
+    }
+
+    /**
+     * Refuses one more watch than the deployment allows. Runs under
+     * {@link #uniquenessLock}, for a create and for a save that turns another type
+     * into a watch.
+     */
+    private void requireRoomForWatch(String excludedId) {
+        if (watchDirectory == null || !watchDirectory.isResolvable()) {
+            return;
+        }
+        long others = watchDirectory.get().scan().stream().filter(w -> !w.id().equals(excludedId)).count();
+        if (others >= maxWatches) {
+            throw new BadRequestException("This deployment allows " + maxWatches + " watch integrations (eddi.watch.max-integrations) "
+                    + "and they are all in use. Delete one, or add sources to an existing watch.");
+        }
+    }
+
+    /**
+     * Creates, changes or removes the poll schedule after a write. A failure is
+     * only logged: the sweep repairs a missing schedule, and a fire that finds no
+     * watch removes its own.
+     */
+    private Response withWatchFollowUp(String id, ChannelIntegrationConfiguration configuration, boolean wasWatch, Response response) {
+        if (id == null || response.getStatus() >= 300 || watchScheduler == null || !watchScheduler.isResolvable()) {
+            return response;
+        }
+        if (isWatch(configuration)) {
+            try {
+                watchScheduler.get().sync(id, configuration.getWatch());
+            } catch (Exception e) {
+                LOG.errorf("Watch %s was saved but its poll schedule could not be written; the sweep tries again: %s", sanitize(id),
+                        sanitize(e.getMessage()));
+            }
+        } else if (wasWatch) {
+            watchScheduler.get().remove(id);
+        }
+        return response;
+    }
+
+    private WatchOperations watchOperations() {
+        if (watchOperations == null || !watchOperations.isResolvable()) {
+            throw new ServiceUnavailableException("Source watches are not available on this node.");
+        }
+        return watchOperations.get();
+    }
+
+    private WatchSettings requireWatch(String id) {
+        ChannelIntegrationConfiguration current = restVersionInfo.read(id, currentVersion(id));
+        if (!isWatch(current) || current.getWatch() == null) {
+            throw new NotFoundException("Channel integration " + id + " is not a watch.");
+        }
+        return current.getWatch();
+    }
+
+    @Override
+    public WatchViews.Status readWatchStatus(String id) {
+        restVersionInfo.requireViewAccess(id);
+        WatchSettings settings = requireWatch(id);
+        try {
+            return watchOperations().status(id, settings);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new InternalServerErrorException("The watch status could not be read.", e);
+        }
+    }
+
+    @Override
+    public WatchViews.ItemPage readWatchItems(String id, String sourceId, String state, Integer limit, String after) {
+        restVersionInfo.requireViewAccess(id);
+        requireWatch(id);
+        try {
+            return watchOperations().items(id, sourceId, state, limit, after);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("Unknown state, or 'after' is not a nextCursor of this list.");
+        }
+    }
+
+    @Override
+    public Response pollWatch(String id) {
+        restVersionInfo.requireEditAccess(id);
+        requireWatch(id);
+        if (scheduleRest == null || !scheduleRest.isResolvable()) {
+            throw new ServiceUnavailableException("Source watches are not available on this node.");
+        }
+        try {
+            var schedule = watchOperations().schedule(id);
+            if (schedule.isEmpty()) {
+                throw new ServiceUnavailableException("The watch has no poll schedule yet; it is created within a few minutes.");
+            }
+            // Judged on the schedule row, so the limit holds across the cluster.
+            Instant last = schedule.map(ScheduleConfiguration::getLastFired).orElse(null);
+            if (last != null && last.isAfter(Instant.now().minus(POLL_NOW_INTERVAL))) {
+                return Response.status(429).type(MediaType.TEXT_PLAIN).entity("This watch was polled less than a minute ago.").build();
+            }
+            // Through the schedule claim: a poll must be the only writer of its state.
+            return scheduleRest.get().fireNow(schedule.get().getId());
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new InternalServerErrorException("The watch schedule could not be read.", e);
+        }
+    }
+
+    @Override
+    public Response redeliverWatchItem(String id, String itemKey, String sourceId) {
+        restVersionInfo.requireEditAccess(id);
+        requireWatch(id);
+        if (sourceId == null || sourceId.isBlank()) {
+            throw new BadRequestException("The sourceId query parameter is required.");
+        }
+        boolean redelivered = watchOperations().redeliver(id, sourceId, itemKey)
+                .orElseThrow(() -> new NotFoundException("No such item of source " + sourceId + "."));
+        return redelivered
+                ? Response.accepted().build()
+                : Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN).entity("The item is being delivered now.").build();
     }
 
     private static boolean isEmail(ChannelIntegrationConfiguration configuration) {
@@ -800,9 +948,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 roleChanges = EmailSenderRoles.diff(storedControl, channelConfiguration.getEmailControl());
                 sendOutChanges = EmailSendOut.diff(storedControl, channelConfiguration.getEmailControl());
             }
+            if (isWatch(channelConfiguration) && !isWatch(stored)) {
+                requireRoomForWatch(id);
+            }
             Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
-            Response answered = withEmailFollowUp(id, channelConfiguration, response);
+            Response answered = withWatchFollowUp(id, channelConfiguration, isWatch(stored),
+                    withEmailFollowUp(id, channelConfiguration, response));
             if (!roleChanges.isEmpty() && answered.getStatus() < 300) {
                 var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
                 emailSupport().auditSenderRolesChange(id, baseVersion, saved == null ? null : saved.getVersion(), roleChanges, reason);
@@ -886,9 +1038,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (isEmail(channelConfiguration)) {
                 emailSupport().validateAgainstDeployment(channelConfiguration, null);
             }
+            if (isWatch(channelConfiguration)) {
+                requireRoomForWatch(null);
+            }
             Response response = restVersionInfo.create(channelConfiguration);
             publishNewIntegration(response, channelConfiguration);
-            return withEmailFollowUp(createdId(response), channelConfiguration, response);
+            return withWatchFollowUp(createdId(response), channelConfiguration, false,
+                    withEmailFollowUp(createdId(response), channelConfiguration, response));
         }
     }
 
@@ -925,9 +1081,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 // Refused for an email integration: the copy would poll the same mailbox.
                 emailSupport().validateAgainstDeployment(config, null);
             }
+            if (isWatch(config)) {
+                requireRoomForWatch(null);
+            }
             Response response = restVersionInfo.create(config);
             publishNewIntegration(response, config);
-            return withEmailFollowUp(createdId(response), config, response);
+            return withWatchFollowUp(createdId(response), config, false, withEmailFollowUp(createdId(response), config, response));
         }
     }
 
@@ -1005,14 +1164,20 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     @Override
     public Response deleteChannel(String id, Integer version, Boolean permanent) {
         boolean email = false;
+        boolean watch = false;
         try {
-            email = isEmail(channelStore.read(id, version));
+            ChannelIntegrationConfiguration deleted = channelStore.read(id, version);
+            email = isEmail(deleted);
+            watch = isWatch(deleted);
         } catch (Exception e) {
             LOG.debugf("Channel %s could not be read before deletion: %s", sanitize(id), e.getMessage());
         }
         Response response = restVersionInfo.delete(id, version, permanent);
         if (email && response.getStatus() < 300 && emailSupport != null && emailSupport.isResolvable()) {
             emailSupport.get().afterDelete(id);
+        }
+        if (watch && response.getStatus() < 300 && watchScheduler != null && watchScheduler.isResolvable()) {
+            watchScheduler.get().remove(id);
         }
         return response;
     }
@@ -1797,6 +1962,20 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // policies); on another channel type it would read as if it did something.
             throw new BadRequestException("emailControl applies to email integrations only (channelType 'email'); remove it from this '"
                     + channelType + "' integration.");
+        }
+        boolean watch = WatchSettings.CHANNEL_TYPE.equals(descriptor.id());
+        if (!watch && config.getWatch() != null) {
+            throw new BadRequestException("watch applies to watch integrations only (channelType 'watch'); remove it from this '"
+                    + channelType + "' integration.");
+        }
+        if (watch) {
+            if (config.getWatch() == null) {
+                throw new BadRequestException("A watch integration requires the 'watch' block.");
+            }
+            List<String> watchErrors = config.getWatch().validate();
+            if (!watchErrors.isEmpty()) {
+                throw new BadRequestException(String.join(" ", watchErrors));
+            }
         }
         if (email) {
             // The descriptor checked platformConfig alone; this adds the rules that read
