@@ -34,7 +34,7 @@ import {
   type PendingAttachment,
 } from "../../hooks/use-attachment-staging";
 import { AttachByLink } from "./attach-by-link";
-import { composerRowClasses } from "../../lib/composer-row";
+import { WRAPPING_COMPOSER_ROW } from "../../lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
@@ -822,14 +822,14 @@ export function ChatPanel({
         {/* Top bar */}
         <div className={cn(
           "flex items-center border-b border-border",
-          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5"
+          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5 max-sm:flex-wrap"
         )}>
           {/* History toggle — hidden in embedded mode */}
           {!embedded && (
             <button
               onClick={() => setHistoryOpen((p) => !p)}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-lg transition-colors",
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                 historyOpen
                   ? "bg-primary/10 text-primary"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -842,7 +842,9 @@ export function ChatPanel({
           )}
 
           {/* Agent selector */}
-          <div ref={agentSelectorRef} className="relative flex-1">
+          {/* On a phone the selector takes the first line: between the buttons it
+              was left too narrow to show which agent this is. */}
+          <div ref={agentSelectorRef} className={cn("relative min-w-0 flex-1", !embedded && "max-sm:order-first max-sm:basis-full")}>
             <button
               ref={agentTriggerRef}
               onClick={() =>
@@ -861,7 +863,7 @@ export function ChatPanel({
               aria-controls={agentSelectorOpen ? agentListboxId : undefined}
             >
               <Bot
-                className={cn("h-4 w-4", !agentAccent && "text-muted-foreground")}
+                className={cn("h-4 w-4 shrink-0", !agentAccent && "text-muted-foreground")}
                 style={agentAccent ? { color: agentAccent } : undefined}
                 data-testid="agent-selector-icon"
               />
@@ -878,7 +880,7 @@ export function ChatPanel({
               </span>
               <ChevronDown
                 className={cn(
-                  "h-4 w-4 text-muted-foreground transition-transform",
+                  "h-4 w-4 shrink-0 text-muted-foreground transition-transform",
                   agentSelectorOpen && "rotate-180"
                 )}
               />
@@ -997,7 +999,7 @@ export function ChatPanel({
             <button
               onClick={toggleShowActivity}
               className={cn(
-                "flex h-9 w-9 items-center justify-center rounded-lg transition-colors",
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                 showActivity
                   ? "bg-primary/10 text-primary"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -1015,7 +1017,7 @@ export function ChatPanel({
               {ratings.profile?.conversationRating && (
                 <button
                   onClick={ratings.openCard}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   title={t("chat.rating.card", "Rate this conversation")}
                   aria-label={t("chat.rating.card", "Rate this conversation")}
                   data-testid="chat-rate-conversation"
@@ -1025,7 +1027,7 @@ export function ChatPanel({
               )}
               <button
                 onClick={handleNewConversation}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 title={t("chat.newConversation")}
                 data-testid="new-conversation"
               >
@@ -1045,7 +1047,7 @@ export function ChatPanel({
                       ),
                   })
                 }
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-destructive/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-destructive/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
                 title={t("chat.endConversation")}
                 data-testid="end-conversation"
               >
@@ -1506,7 +1508,9 @@ function ChatInputWithSecretToggle({
   mention?: ChatMentionConfig;
 }) {
   const { t } = useTranslation();
-  const rowClasses = composerRowClasses({ canAddByLink: allowAttachments && !!attachByLink?.canAddByLink });
+  // This panel's message field gets its own line on a narrow row with or without
+  // the link button: beside the other buttons alone it was squeezed just as hard.
+  const rowClasses = WRAPPING_COMPOSER_ROW;
   /** The text draft. It survives a trip into secret mode and back. */
   const [value, setValue] = useState("");
   /**
@@ -1914,7 +1918,8 @@ ${unsent}` : draft.text));
             rows={1}
             className={cn(
               "flex-1 min-w-0 resize-none rounded-xl border border-input bg-card px-4 py-3 text-sm",
-              "placeholder:text-muted-foreground",
+              // One line, ending in an ellipsis: a long hint was cut off mid-letter.
+              "placeholder:truncate placeholder:text-muted-foreground",
               "focus:outline-none focus:ring-2 focus:ring-ring",
               "disabled:cursor-not-allowed disabled:opacity-50",
               "max-h-40 min-h-[44px]",

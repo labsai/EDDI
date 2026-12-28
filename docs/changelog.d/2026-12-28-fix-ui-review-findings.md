@@ -25,3 +25,7 @@
   second line.
 - **Conversation view:** long unbroken text ran out of both bubbles; it wraps
   now.
+- **Chat panel at 375px:** the header buttons shrank to 16px and ran off the
+  edge, and the message field was squeezed between the composer buttons. The
+  agent selector and the field each take their own line on a phone, and a long
+  placeholder ends in an ellipsis.
