@@ -10,3 +10,8 @@
   ([`team-budget.ts`](../../ui/packages/app-kit/src/lib/api/team-budget.ts))
   now treats both alike; a cap of `0` is still shown. The mock's uncapped team
   is shaped like the server's answer.
+- **Code blocks in the light theme** showed plain identifiers near-white on the
+  light background, because the typography plugin colours `pre` for a dark
+  block. [`app.css`](../../ui/packages/app-kit/src/styles/app.css) now sets the
+  plugin's `--tw-prose-pre-*` variables from the theme tokens; highlight.js
+  colours are unchanged.
