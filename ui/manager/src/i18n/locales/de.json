@@ -2111,6 +2111,31 @@
       "summaryImages": "Abbildungen in der Zusammenfassung",
       "summaryImagesDefault": "Deployment-Standard (nur Bildunterschriften, sofern nicht gesetzt)",
       "summaryImagesCaptions": "Nur Bildunterschriften"
+    },
+    "kbFilter": {
+      "title": "Metadatenfilter",
+      "hint": "Alle Bedingungen müssen erfüllt sein. Ein Abschnitt ohne das gefilterte Feld wird nie zurückgegeben. ingestedAt ist der Zeitpunkt, zu dem der Abschnitt zuletzt eingebettet wurde, nicht das Veröffentlichungsdatum.",
+      "add": "Bedingung hinzufügen",
+      "remove": "Bedingung {{number}} entfernen",
+      "field": "Feld",
+      "operator": "Operator",
+      "value": "Wert",
+      "equals": "ist gleich",
+      "oneOf": "ist eines von",
+      "since": "am oder nach",
+      "after": "nach",
+      "before": "vor",
+      "maxAgeDays": "höchstens so viele Tage alt",
+      "onEmpty": "Wenn ein Vorlagenwert leer ist",
+      "noResults": "Diese Wissensbasis nicht durchsuchen (Standard)",
+      "skipCondition": "Diese Bedingung überspringen (weitet die Suche aus)",
+      "problemKey": "Wählen Sie ein Feld.",
+      "problemOperator": "Eine Bedingung braucht genau einen Operator.",
+      "problemKeyOperator": "Dieser Operator passt nicht zum Feld.",
+      "problemOneOf": "Geben Sie 1 bis 100 Werte ein, einen pro Zeile.",
+      "problemMaxAgeDays": "Geben Sie eine ganze Zahl von Tagen zwischen 1 und 36500 ein.",
+      "problemBlank": "Geben Sie einen Wert ein.",
+      "problemDate": "Ein Datum hat das Format JJJJ-MM-TT oder ist ein Zeitpunkt mit Zeitzonenversatz, etwa 2026-01-31T12:00:00Z."
     }
   },
   "outputEditor": {

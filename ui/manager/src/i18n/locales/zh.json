@@ -2111,6 +2111,31 @@
       "summaryImages": "摘要中的图片",
       "summaryImagesDefault": "部署默认值（未设置时仅图注）",
       "summaryImagesCaptions": "仅图注"
+    },
+    "kbFilter": {
+      "title": "元数据过滤",
+      "hint": "所有条件必须同时满足。缺少过滤字段的分块永远不会返回。ingestedAt 是分块最近一次嵌入的时间，而不是发布日期。",
+      "add": "添加条件",
+      "remove": "删除条件 {{number}}",
+      "field": "字段",
+      "operator": "运算符",
+      "value": "值",
+      "equals": "等于",
+      "oneOf": "属于以下之一",
+      "since": "不早于",
+      "after": "晚于",
+      "before": "早于",
+      "maxAgeDays": "最多为这么多天前",
+      "onEmpty": "当模板值渲染为空时",
+      "noResults": "不搜索此知识库（默认）",
+      "skipCondition": "跳过该条件（扩大搜索范围）",
+      "problemKey": "请选择字段。",
+      "problemOperator": "每个条件必须且只能有一个运算符。",
+      "problemKeyOperator": "该运算符不适用于此字段。",
+      "problemOneOf": "请输入 1 到 100 个值，每行一个。",
+      "problemMaxAgeDays": "请输入 1 到 36500 之间的整数天数。",
+      "problemBlank": "请输入值。",
+      "problemDate": "日期格式为 YYYY-MM-DD，或带时区偏移的时间点，例如 2026-01-31T12:00:00Z。"
     }
   },
   "outputEditor": {

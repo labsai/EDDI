@@ -2129,6 +2129,31 @@
       "summaryImages": "Figuras no resumo",
       "summaryImagesDefault": "Padrão da implantação (só legendas se não definido)",
       "summaryImagesCaptions": "Somente legendas"
+    },
+    "kbFilter": {
+      "title": "Filtros de metadados",
+      "hint": "Todas as condições têm de se verificar. Um fragmento sem o campo filtrado nunca é devolvido. ingestedAt é o momento em que o fragmento foi incorporado pela última vez, não a data de publicação.",
+      "add": "Adicionar condição",
+      "remove": "Remover a condição {{number}}",
+      "field": "Campo",
+      "operator": "Operador",
+      "value": "Valor",
+      "equals": "é igual a",
+      "oneOf": "é um de",
+      "since": "em ou depois de",
+      "after": "depois de",
+      "before": "antes de",
+      "maxAgeDays": "com no máximo estes dias",
+      "onEmpty": "Quando um valor de modelo fica vazio",
+      "noResults": "Não pesquisar nesta base de conhecimento (predefinição)",
+      "skipCondition": "Ignorar essa condição (alarga a pesquisa)",
+      "problemKey": "Escolha um campo.",
+      "problemOperator": "Uma condição precisa de exatamente um operador.",
+      "problemKeyOperator": "Este operador não se aplica ao campo.",
+      "problemOneOf": "Introduza de 1 a 100 valores, um por linha.",
+      "problemMaxAgeDays": "Introduza um número inteiro de dias entre 1 e 36500.",
+      "problemBlank": "Introduza um valor.",
+      "problemDate": "Uma data é AAAA-MM-DD ou um instante com desvio horário, como 2026-01-31T12:00:00Z."
     }
   },
   "outputEditor": {

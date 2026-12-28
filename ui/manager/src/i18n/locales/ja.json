@@ -2111,6 +2111,31 @@
       "summaryImages": "要約での図の扱い",
       "summaryImagesDefault": "デプロイのデフォルト（未設定ならキャプションのみ）",
       "summaryImagesCaptions": "キャプションのみ"
+    },
+    "kbFilter": {
+      "title": "メタデータフィルター",
+      "hint": "すべての条件を満たす必要があります。フィルター対象のフィールドがないチャンクは返されません。ingestedAt はチャンクが最後に埋め込まれた日時であり、公開日ではありません。",
+      "add": "条件を追加",
+      "remove": "条件 {{number}} を削除",
+      "field": "フィールド",
+      "operator": "演算子",
+      "value": "値",
+      "equals": "等しい",
+      "oneOf": "いずれかに一致",
+      "since": "以降",
+      "after": "より後",
+      "before": "より前",
+      "maxAgeDays": "この日数以内",
+      "onEmpty": "テンプレート値が空になった場合",
+      "noResults": "このナレッジベースは検索しない（既定）",
+      "skipCondition": "その条件を無視（検索範囲が広がります）",
+      "problemKey": "フィールドを選択してください。",
+      "problemOperator": "条件には演算子を 1 つだけ指定します。",
+      "problemKeyOperator": "この演算子はフィールドに使用できません。",
+      "problemOneOf": "1～100 個の値を 1 行に 1 つずつ入力してください。",
+      "problemMaxAgeDays": "1～36500 の整数の日数を入力してください。",
+      "problemBlank": "値を入力してください。",
+      "problemDate": "日付は YYYY-MM-DD、またはオフセット付きの日時（例: 2026-01-31T12:00:00Z）で指定します。"
     }
   },
   "outputEditor": {

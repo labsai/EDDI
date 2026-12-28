@@ -2153,6 +2153,31 @@
       "summaryImages": "Figures in the summary",
       "summaryImagesDefault": "Deployment default (captions only unless set)",
       "summaryImagesCaptions": "Captions only"
+    },
+    "kbFilter": {
+      "title": "Metadata filters",
+      "hint": "All conditions must hold. A chunk that lacks the filtered field is never returned. ingestedAt is when the chunk was last embedded, not the publication date.",
+      "add": "Add condition",
+      "remove": "Remove condition {{number}}",
+      "field": "Field",
+      "operator": "Operator",
+      "value": "Value",
+      "equals": "equals",
+      "oneOf": "is one of",
+      "since": "on or after",
+      "after": "after",
+      "before": "before",
+      "maxAgeDays": "at most this many days old",
+      "onEmpty": "When a templated value renders empty",
+      "noResults": "Search nothing in this knowledge base (default)",
+      "skipCondition": "Skip that condition (widens the search)",
+      "problemKey": "Choose a field.",
+      "problemOperator": "A condition needs exactly one operator.",
+      "problemKeyOperator": "This operator does not fit the field.",
+      "problemOneOf": "Enter 1 to 100 values, one per line.",
+      "problemMaxAgeDays": "Enter a whole number of days from 1 to 36500.",
+      "problemBlank": "Enter a value.",
+      "problemDate": "A date is YYYY-MM-DD or an instant with an offset, such as 2026-01-31T12:00:00Z."
     }
   },
   "outputEditor": {

@@ -2129,6 +2129,31 @@
       "summaryImages": "Figuras en el resumen",
       "summaryImagesDefault": "Predeterminado del despliegue (solo leyendas si no se define)",
       "summaryImagesCaptions": "Solo leyendas"
+    },
+    "kbFilter": {
+      "title": "Filtros de metadatos",
+      "hint": "Deben cumplirse todas las condiciones. Un fragmento sin el campo filtrado nunca se devuelve. ingestedAt es el momento en que el fragmento se incrustó por última vez, no la fecha de publicación.",
+      "add": "Añadir condición",
+      "remove": "Quitar la condición {{number}}",
+      "field": "Campo",
+      "operator": "Operador",
+      "value": "Valor",
+      "equals": "es igual a",
+      "oneOf": "es uno de",
+      "since": "a partir de",
+      "after": "después de",
+      "before": "antes de",
+      "maxAgeDays": "como máximo estos días de antigüedad",
+      "onEmpty": "Cuando un valor de plantilla queda vacío",
+      "noResults": "No buscar nada en esta base de conocimiento (predeterminado)",
+      "skipCondition": "Omitir esa condición (amplía la búsqueda)",
+      "problemKey": "Elija un campo.",
+      "problemOperator": "Una condición necesita exactamente un operador.",
+      "problemKeyOperator": "Este operador no corresponde al campo.",
+      "problemOneOf": "Introduzca de 1 a 100 valores, uno por línea.",
+      "problemMaxAgeDays": "Introduzca un número entero de días entre 1 y 36500.",
+      "problemBlank": "Introduzca un valor.",
+      "problemDate": "Una fecha es AAAA-MM-DD o un instante con desfase, como 2026-01-31T12:00:00Z."
     }
   },
   "outputEditor": {

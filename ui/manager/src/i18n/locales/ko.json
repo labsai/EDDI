@@ -2111,6 +2111,31 @@
       "summaryImages": "요약의 그림 처리",
       "summaryImagesDefault": "배포 기본값(설정하지 않으면 캡션만)",
       "summaryImagesCaptions": "캡션만"
+    },
+    "kbFilter": {
+      "title": "메타데이터 필터",
+      "hint": "모든 조건을 충족해야 합니다. 필터 대상 필드가 없는 청크는 반환되지 않습니다. ingestedAt은 청크가 마지막으로 임베딩된 시각이며 게시일이 아닙니다.",
+      "add": "조건 추가",
+      "remove": "조건 {{number}} 제거",
+      "field": "필드",
+      "operator": "연산자",
+      "value": "값",
+      "equals": "같음",
+      "oneOf": "다음 중 하나",
+      "since": "해당일 이후(포함)",
+      "after": "이후",
+      "before": "이전",
+      "maxAgeDays": "이 일수 이내",
+      "onEmpty": "템플릿 값이 비어 있을 때",
+      "noResults": "이 지식 베이스는 검색하지 않음(기본값)",
+      "skipCondition": "해당 조건 건너뛰기(검색 범위 확대)",
+      "problemKey": "필드를 선택하세요.",
+      "problemOperator": "조건에는 연산자가 정확히 하나 필요합니다.",
+      "problemKeyOperator": "이 연산자는 필드에 맞지 않습니다.",
+      "problemOneOf": "1~100개의 값을 한 줄에 하나씩 입력하세요.",
+      "problemMaxAgeDays": "1~36500 사이의 정수 일수를 입력하세요.",
+      "problemBlank": "값을 입력하세요.",
+      "problemDate": "날짜는 YYYY-MM-DD 또는 오프셋이 있는 시각(예: 2026-01-31T12:00:00Z)입니다."
     }
   },
   "outputEditor": {

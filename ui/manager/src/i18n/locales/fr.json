@@ -2129,6 +2129,31 @@
       "summaryImages": "Figures dans le résumé",
       "summaryImagesDefault": "Valeur du déploiement (légendes seulement sauf réglage)",
       "summaryImagesCaptions": "Légendes seulement"
+    },
+    "kbFilter": {
+      "title": "Filtres de métadonnées",
+      "hint": "Toutes les conditions doivent être remplies. Un fragment dépourvu du champ filtré n'est jamais renvoyé. ingestedAt est le moment de la dernière vectorisation du fragment, et non la date de publication.",
+      "add": "Ajouter une condition",
+      "remove": "Retirer la condition {{number}}",
+      "field": "Champ",
+      "operator": "Opérateur",
+      "value": "Valeur",
+      "equals": "est égal à",
+      "oneOf": "est l'une de",
+      "since": "à partir de",
+      "after": "après",
+      "before": "avant",
+      "maxAgeDays": "au plus ce nombre de jours",
+      "onEmpty": "Quand une valeur issue d'un modèle est vide",
+      "noResults": "Ne rien chercher dans cette base de connaissances (par défaut)",
+      "skipCondition": "Ignorer cette condition (élargit la recherche)",
+      "problemKey": "Choisissez un champ.",
+      "problemOperator": "Une condition exige exactement un opérateur.",
+      "problemKeyOperator": "Cet opérateur ne convient pas au champ.",
+      "problemOneOf": "Saisissez de 1 à 100 valeurs, une par ligne.",
+      "problemMaxAgeDays": "Saisissez un nombre entier de jours entre 1 et 36500.",
+      "problemBlank": "Saisissez une valeur.",
+      "problemDate": "Une date s'écrit AAAA-MM-JJ ou comme un instant avec décalage, par exemple 2026-01-31T12:00:00Z."
     }
   },
   "outputEditor": {
