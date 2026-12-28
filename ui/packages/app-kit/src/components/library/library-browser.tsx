@@ -204,7 +204,7 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
           <p className="text-foreground">{libraryErrorText(t, list.error, "list", teamId)}</p>
           {/* "Not available to you" is an answer, not a failure: asking again gets it again. */}
           {libraryErrorCode(list.error) !== "NOT_FOUND" && (
-            <Button variant="outline" size="sm" className="mt-3" onClick={() => void list.refetch()} disabled={list.isFetching}>
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => void list.refetch()} disabled={list.isFetching} data-testid="library-retry">
               <RefreshCw aria-hidden="true" />
               {t("documentLibrary.retry")}
             </Button>

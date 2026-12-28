@@ -38,10 +38,13 @@ describe("formatRelativeTime", () => {
   it("follows the app's language", async () => {
     const { language } = i18n;
     try {
-      await i18n.changeLanguage("de");
-      expect(formatRelativeTime(Date.now() - 2 * 60 * 60 * 1000)).toBe("vor 2 Std.");
-      await i18n.changeLanguage("ar");
-      expect(formatRelativeTime(Date.now() - 3 * 24 * 60 * 60 * 1000)).not.toContain("ago");
+      // Built with the locale named, so the assertion follows the runtime's own data.
+      const expected = (lang: string) => new Intl.RelativeTimeFormat(lang, { style: "short" }).format(-3, "day");
+      expect(expected("de")).not.toBe(expected("ar"));
+      for (const lang of ["de", "ar"]) {
+        await i18n.changeLanguage(lang);
+        expect(formatRelativeTime(Date.now() - 3 * 24 * 60 * 60 * 1000)).toBe(expected(lang));
+      }
     } finally {
       await i18n.changeLanguage(language ?? "en");
     }

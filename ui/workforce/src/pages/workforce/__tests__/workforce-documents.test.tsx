@@ -334,7 +334,7 @@ describe("Workforce: Documents", () => {
     expect(await screen.findByTestId("library-error")).toHaveTextContent("needs a signed-in account");
     expect(screen.queryByTestId("library-add")).not.toBeInTheDocument();
     // An answer, not a failure: asking again would get it again.
-    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("library-retry")).not.toBeInTheDocument();
   });
 
   it("adds a file of one of the person's chats to the team that is open", async () => {

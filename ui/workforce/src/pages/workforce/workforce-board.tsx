@@ -992,8 +992,9 @@ function WorkforceBoard() {
   return (
     <div className="flex flex-1 min-h-0 flex-col relative">
       {/* Action bar */}
-      {/* The title gives way first (truncated, full name on hover); where even that
-          is not enough, the actions take a second line rather than leave the screen. */}
+      {/* The title gives way first (it wraps, so the whole name is readable without
+          a pointer); where even that is not enough, the actions take a second line
+          rather than leave the screen. */}
       <div className="flex flex-wrap items-center justify-between gap-2 ps-4 pe-4 py-2 border-b border-border">
         <div className="flex min-w-40 flex-1 items-center gap-2">
           <AppLink
@@ -1003,7 +1004,7 @@ function WorkforceBoard() {
           >
             <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
           </AppLink>
-          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={groupConfig?.name}>
+          <h2 className="min-w-0 wrap-anywhere text-sm font-semibold text-foreground" data-testid="board-team-name">
             {groupConfig?.name ?? t("Workforce.board.title", "Task Force")}
           </h2>
 

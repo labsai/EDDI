@@ -132,6 +132,7 @@ export function ResourceCard({
         <span
           className="text-xs text-muted-foreground"
           title={new Date(item.lastModifiedOn).toLocaleString()}
+          data-testid="resource-card-updated"
         >
           {timeAgo}
         </span>

@@ -116,7 +116,7 @@ export function TeamBudgetsTable() {
                     <BudgetBar snapshot={s} />
                     <span className="text-xs text-muted-foreground">{formatUsd(s.spentUsd)}</span>
                   </td>
-                  <td className="py-2 text-end">{formatUsd(s.capUsd)}</td>
+                  <td className="py-2 text-end" data-testid={`team-budget-row-cap-${s.groupId}`}>{formatUsd(s.capUsd)}</td>
                   <td className="py-2 text-end">{formatUsd(s.remainingUsd ?? 0)}</td>
                   {isAdmin && (
                     <td className="py-2 text-end">

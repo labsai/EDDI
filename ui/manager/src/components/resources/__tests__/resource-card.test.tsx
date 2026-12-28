@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { ResourceCard } from "@/components/resources/resource-card";
+import { formatRelativeTime } from "@eddi/app-kit/lib/utils";
 
 const baseItem = {
   id: "res-456",
@@ -195,6 +196,7 @@ describe("ResourceCard", () => {
         onDelete={vi.fn()}
       />
     );
-    expect(screen.getByText("now")).toBeInTheDocument();
+    // The wording is formatRelativeTime's own test; here, that the card shows it.
+    expect(screen.getByTestId("resource-card-updated").textContent).toBe(formatRelativeTime(recentItem.lastModifiedOn, 30));
   });
 });

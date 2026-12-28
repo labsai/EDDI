@@ -428,8 +428,10 @@
   content: none;
 }
 
-/* A message takes its direction from its own text (`dir="auto"`); code and
-   formulas inside a right-to-left one still read left to right. */
+/* A message takes its direction from its own text (`dir="auto"`); code, inline
+   and in blocks, and formulas inside a right-to-left one still read left to
+   right. */
+.prose code,
 .prose pre,
 .prose .katex {
   direction: ltr;

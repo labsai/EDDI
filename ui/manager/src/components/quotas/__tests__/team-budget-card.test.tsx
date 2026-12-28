@@ -461,15 +461,20 @@ describe.each([
   });
 
   it("is listed in the table only when there is a cap", async () => {
+    // A capped neighbour: its row says the answer arrived. The empty state is
+    // also what the table shows before it, so it proves nothing on its own.
+    const capped = { ...snapshot, groupId: "anchor", groupName: "Anchor", capUsd: 10 };
     server.use(
-      http.get("*/administration/team-budgets", () => HttpResponse.json({ month: "2026-11", teams: [snapshot] })),
+      http.get("*/administration/team-budgets", () =>
+        HttpResponse.json({ month: "2026-11", teams: [snapshot, capped] }),
+      ),
     );
     renderPage("/manage/quotas", <TeamBudgetsTable />);
+    expect(await screen.findByTestId("team-budget-row-anchor")).toBeInTheDocument();
     if (shown === null) {
-      expect(await screen.findByTestId("team-budgets-empty")).toBeInTheDocument();
       expect(screen.queryByTestId("team-budget-row-studio")).toBeNull();
     } else {
-      expect(await screen.findByTestId("team-budget-row-studio")).toHaveTextContent(shown);
+      expect(screen.getByTestId("team-budget-row-cap-studio")).toHaveTextContent(shown);
     }
   });
 });

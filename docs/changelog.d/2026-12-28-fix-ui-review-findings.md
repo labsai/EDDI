@@ -21,8 +21,7 @@
 - **Rules and Output editors at 375px** clipped their controls inside the card.
   The rows wrap, and the move/remove controls of a header wrap together.
 - **Workforce board header:** a long team name pushed the actions off screen.
-  The name truncates (full text on hover), and on a phone the actions take a
-  second line.
+  The name wraps, and on a phone the actions take a second line.
 - **Conversation view:** long unbroken text ran out of both bubbles; it wraps
   now.
 - **Chat panel at 375px:** the header buttons shrank to 16px and ran off the
