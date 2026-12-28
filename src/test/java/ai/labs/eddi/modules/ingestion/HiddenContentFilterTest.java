@@ -925,8 +925,8 @@ class HiddenContentFilterTest {
                 "mask-image:linear-gradient(transparent,transparent),url(a.png)|true",
                 "mask-image:linear-gradient(transparent,transparent),none|true", "mask-image:url(a.png)|true",
                 "mask-image:linear-gradient(transparent,var(--a))|true", "mask-image:linear-gradient(transparent,)|true",
-                "mask:linear-gradient(transparent,transparent) luminance|true",
-                "mask-image:linear-gradient(transparent,transparent);mask-mode:luminance|true"})
+                "mask:linear-gradient(transparent,transparent) luminance|false",
+                "mask-image:linear-gradient(transparent,transparent);mask-mode:luminance|false"})
         @DisplayName("a mask that lets nothing through hides the element")
         void maskThatLetsNothingThrough(String css, boolean seen) {
             assertEquals(seen, mail("<div style='" + css + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));

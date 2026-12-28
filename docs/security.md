@@ -1214,7 +1214,7 @@ or that stands in a nested rule, `@container` or `@scope`, applies to nothing, s
 cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
 hiding one counts; an animation never shows hidden text again, as many mail programs run none; limits of the size check: a flex
 pane that starts at zero and grows (`flex:1;height:0;overflow:auto`) is left out, also in an uploaded page, a logical size of zero counts for both
-sides, and `overflow-clip-margin` is not read; over a
+sides, `overflow-clip-margin` is not read, nor is a mask that hides by its brightness (`luminance`) with opaque colours; over a
 background picture or gradient that surely lies behind all of the text a text colour hides nothing: its size is `auto`, `cover`, 100% or more, or it repeats (an image set to `contain` has to repeat, a gradient fills the box);
 its place is a keyword, 0 or a percentage from 0 to 100 on each axis on which it does not repeat; every colour of a gradient differs from the background and the text; and
 a colour set along with an image, other than a gradient, counts, as it is what shows until the image is loaded; a background of more than 64 layers is not read, and hides the text; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in

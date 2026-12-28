@@ -1227,7 +1227,7 @@ public final class HiddenContentFilter {
     /** Whether every layer of a mask is a gradient that lets nothing through. */
     private static boolean maskedToNothing(Map<String, String> style) {
         String mask = style.getOrDefault("mask-image", style.getOrDefault("mask", "none"));
-        return mask.contains("-gradient(") && !mask.contains("luminance") && !style.getOrDefault("mask-mode", "").contains("luminance")
+        return mask.contains("-gradient(")
                 && HiddenStylesheetRules.splitTopLevel(mask).stream().map(HiddenContentFilter::images)
                         .allMatch(images -> images.size() == 1 && images.get(0).contains("-gradient("))
                 && !holdsBrokenGradient(mask) && images(mask).stream().allMatch(HiddenContentFilter::isTransparentAllOver);
@@ -2825,10 +2825,10 @@ public final class HiddenContentFilter {
             List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position", "background-position-x",
                     "background-position-y"),
             "background-position", List.of("background-position-x", "background-position-y"), "all",
-            Stream.of(MINIMUMS, INTRINSIC_SIZES, List.of("contain-intrinsic-size", "mask", "mask-image", "mask-mode")).flatMap(Collection::stream)
+            Stream.of(MINIMUMS, INTRINSIC_SIZES, List.of("contain-intrinsic-size", "mask", "mask-image")).flatMap(Collection::stream)
                     .toList(),
             "overflow", OVERFLOWS,
-            "contain-intrinsic-size", INTRINSIC_SIZES, "mask", List.of("mask-image", "mask-mode"),
+            "contain-intrinsic-size", INTRINSIC_SIZES, "mask", List.of("mask-image"),
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The names of a size by the direction of the text, and what they can be. */
