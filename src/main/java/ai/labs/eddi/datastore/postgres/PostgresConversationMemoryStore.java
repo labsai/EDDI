@@ -2223,7 +2223,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         try {
             return jsonSerialization.deserialize(json, PendingContinuation.class);
         } catch (IOException | RuntimeException e) {
-            LOGGER.warnf("Unparseable pendingContinuation for conversation %s: %s", conversationId, e.getMessage());
+            LOGGER.warnf("Unparseable pendingContinuation for conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
             return null;
         }
     }
