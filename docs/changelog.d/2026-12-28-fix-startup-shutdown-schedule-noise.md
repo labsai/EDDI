@@ -9,6 +9,8 @@
   `eddi.org.context.fallback` and its observer are unchanged.
 - **Full turn queue.** A refused turn (full per-conversation queue, coordinator capacity, shutting down) is one WARN
   line without a stack trace; it was an ERROR. Other failures to submit stay ERROR.
+- **Schedules at startup.** The poller claims nothing until the startup agent deployment has finished
+  (`IAgentsReadiness`), for at most 10 minutes. A due schedule used to fail with `AgentNotReadyException`.
 - **Shutdown.** The poller stops claiming at the shutdown signal, and a fire that fails while the node is stopping is
   released without counting a failure (new `IScheduleStore.releaseClaim`). A log flush that meets the already closed
   MongoDB client is an INFO line, not an ERROR.

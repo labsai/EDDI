@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -162,6 +163,19 @@ public class SchedulePollerService {
     @Inject
     GracefulShutdownService gracefulShutdownService;
 
+    /** Field-injected like the above; absent means nothing to wait for. */
+    @Inject
+    IAgentsReadiness agentsReadiness;
+
+    /**
+     * The longest the poller waits for the startup deployment before it fires
+     * anyway, so that a deployment that never finishes (a hanging agent, a
+     * migration that failed) cannot stop every schedule.
+     */
+    Duration startupDeploymentWait = Duration.ofMinutes(10);
+    private Instant startupDeploymentDeadline = Instant.MIN;
+    private volatile boolean startupDeploymentSettled;
+
     private String instanceId;
     private Counter pollCounter;
     private Counter fireCounter;
@@ -236,6 +250,7 @@ public class SchedulePollerService {
                     leaseTimeout, fireTimeout, batchGrace, effectiveLeaseTimeout);
         }
 
+        startupDeploymentDeadline = Instant.now().plus(startupDeploymentWait);
         fireSlots = new Semaphore(Math.max(1, maxConcurrentFires));
         fireWorkers = Executors.newVirtualThreadPerTaskExecutor();
         ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1, runnable -> {
@@ -305,6 +320,12 @@ public class SchedulePollerService {
             return;
         }
 
+        // Before any claim: a fire for an agent that is not deployed yet fails and
+        // uses up a retry. Unclaimed, the schedule stays due for this node or another.
+        if (awaitingStartupDeployment()) {
+            return;
+        }
+
         pollCounter.increment();
 
         try {
@@ -357,6 +378,21 @@ public class SchedulePollerService {
         } catch (Exception e) {
             LOGGER.errorf(e, "[SCHEDULE] Poll cycle failed");
         }
+    }
+
+    private boolean awaitingStartupDeployment() {
+        if (startupDeploymentSettled || agentsReadiness == null) {
+            return false;
+        }
+        if (!agentsReadiness.isAgentsReady()) {
+            if (Instant.now().isBefore(startupDeploymentDeadline)) {
+                return true;
+            }
+            LOGGER.warnf("[SCHEDULE] The startup agent deployment has not finished after %s — firing due schedules anyway",
+                    startupDeploymentWait);
+        }
+        startupDeploymentSettled = true;
+        return false;
     }
 
     private boolean shutdownSignalled() {

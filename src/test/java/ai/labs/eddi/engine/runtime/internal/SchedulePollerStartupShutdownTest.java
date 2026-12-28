@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
@@ -32,11 +33,12 @@ import static org.mockito.Mockito.when;
  * before the startup deployment has finished or after the shutdown signal, and
  * a fire the shutdown cut off uses up no retry.
  */
-@DisplayName("SchedulePollerService — shutdown")
+@DisplayName("SchedulePollerService — startup and shutdown")
 class SchedulePollerStartupShutdownTest {
 
     private IScheduleStore store;
     private ScheduleFireExecutor executor;
+    private IAgentsReadiness readiness;
     private GracefulShutdownService shutdown;
     private SchedulePollerService poller;
 
@@ -44,14 +46,17 @@ class SchedulePollerStartupShutdownTest {
     void setUp() throws Exception {
         store = mock(IScheduleStore.class);
         executor = mock(ScheduleFireExecutor.class);
+        readiness = mock(IAgentsReadiness.class);
         shutdown = mock(GracefulShutdownService.class);
-        poller = newPoller();
+        poller = newPoller(Duration.ofMinutes(10));
     }
 
-    private SchedulePollerService newPoller() {
+    private SchedulePollerService newPoller(Duration startupWait) {
         var created = new SchedulePollerService(store, executor, new SimpleMeterRegistry(), true, Duration.ofMinutes(5), 5, 15, 4,
                 Optional.of("node"), "UTC", Duration.ofDays(90));
+        created.agentsReadiness = readiness;
         created.gracefulShutdownService = shutdown;
+        created.startupDeploymentWait = startupWait;
         created.init();
         return created;
     }
@@ -74,9 +79,35 @@ class SchedulePollerStartupShutdownTest {
     }
 
     @Test
+    @DisplayName("nothing is read or claimed until the startup deployment has finished")
+    void waitsForTheStartupDeployment() throws Exception {
+        due();
+
+        poller.pollAndAwait();
+        verify(store, never()).findDueSchedules(any(), any(), anyInt());
+
+        when(readiness.isAgentsReady()).thenReturn(true);
+        poller.pollAndAwait();
+        verify(store).findDueSchedules(any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("a deployment that never finishes does not stop schedules for ever")
+    void theWaitIsBounded() throws Exception {
+        poller.shutdownFires();
+        poller = newPoller(Duration.ZERO);
+        due();
+
+        poller.pollAndAwait();
+
+        verify(store).findDueSchedules(any(), any(), anyInt());
+    }
+
+    @Test
     @DisplayName("nothing is claimed once the shutdown signal has arrived")
     void claimsNothingAfterTheShutdownSignal() throws Exception {
         due();
+        when(readiness.isAgentsReady()).thenReturn(true);
         when(shutdown.isReadinessDown()).thenReturn(true);
 
         poller.pollAndAwait();
@@ -88,6 +119,7 @@ class SchedulePollerStartupShutdownTest {
     @DisplayName("a fire that fails while the node refuses turns is released, not counted")
     void shutdownFailureUsesNoRetry() throws Exception {
         var schedule = due();
+        when(readiness.isAgentsReady()).thenReturn(true);
         when(executor.fire(any(), anyString(), anyInt())).thenAnswer(inv -> {
             when(shutdown.isShuttingDown()).thenReturn(true);
             return null;
@@ -104,6 +136,7 @@ class SchedulePollerStartupShutdownTest {
     @DisplayName("a failure on a running node is still counted")
     void ordinaryFailureIsCounted() throws Exception {
         var schedule = due();
+        when(readiness.isAgentsReady()).thenReturn(true);
 
         poller.pollAndAwait();
 

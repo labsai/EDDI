@@ -664,6 +664,11 @@ target must be written:
   is retried after `eddi.schedule.backoff-base-seconds`, by this or another
   instance. A fire that never reports is recovered through its lease like any
   other.
+- **After a start, nothing is claimed until the startup agent deployment has
+  finished**, so that a due schedule does not fail against an agent that is not
+  deployed yet. An instance that is still deploying leaves its due schedules to
+  the others. The wait ends after 10 minutes even if the deployment has not, so
+  that a hanging deployment cannot stop all schedules.
 - Instances identify themselves by `eddi.schedule.instance-id`, which is
   auto-derived from the hostname when left empty. In an environment where
   hostnames are recycled or duplicated (some container schedulers), set it
