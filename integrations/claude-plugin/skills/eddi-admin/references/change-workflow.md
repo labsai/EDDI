@@ -75,8 +75,8 @@ cannot tell, explain both outcomes and let the user choose.
 ## 5. Promote — with the user's yes
 
 `deploy_agent` with the new `version` and `environment` `production`, after saying which
-version is going live and what changed. Check with `get_deployment_status`. Relay any `warnings` in
-the answer: the agent is deployed, but something in it will not work yet, such as a personal
+version is going live and what changed. Relay any `warnings` in the answer of
+`deploy_agent`, then check with `get_deployment_status`, which does not repeat them: the agent is deployed, but something in it will not work yet, such as a personal
 knowledge base whose owner has to approve the agent first.
 
 ## 6. Old versions
