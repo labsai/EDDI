@@ -110,6 +110,7 @@
   in an absolute unit, makes room for it and no rule takes that back. `block-size` and `inline-size` of zero are read as well.
 - **A box without a size hides its text with any `overflow` that cuts it off**, such as `auto`, `scroll` or `clip`, or with `contain` or a
   `clip-path`, also where the element is a box only by its parent or a style rule; size containment without a height counts as no size.
+  A mask of nothing but transparent gradients hides its element.
 - **Colours set by style rules count in mail**, for the text and behind it: a dark text in a white card inside a dark wrapper is
   kept. Where a block that may not apply sets colours, the text is hidden when it can be close to one it may stand on.
 - **Colours in mail are worked out in more notations**: `lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()`, the colours of the

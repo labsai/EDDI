@@ -81,7 +81,7 @@ final class HiddenStylesheetRules {
     /** What the rules can say about an element that they do not hide. */
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
             "background-color", "background-clip", "background-size", "background-repeat", "background-position-x",
-            "background-position-y", "display", "position", "min-height", "min-width");
+            "background-position-y", "display", "position", "float", "min-height", "min-width");
 
     /** Selectors of what every text of a document is in. */
     private static final Set<String> ROOTS = Set.of(":root", "html", "body", "*");
@@ -309,7 +309,9 @@ final class HiddenStylesheetRules {
             Set<String> hidden = always;
             Map<String, String> without = declarations;
             Set<String> minimums = HiddenContentFilter.MINIMUMS.stream()
-                    .filter(property -> HiddenContentFilter.holdsText(declarations.get(property))).collect(Collectors.toSet());
+                    .filter(property -> HiddenContentFilter.holdsText(declarations.get(property))
+                            || HiddenContentFilter.isPartOfWindow(declarations.get(property)))
+                    .collect(Collectors.toSet());
             if (!minimums.isEmpty()) {
                 without = new HashMap<>(declarations);
                 without.keySet().removeAll(minimums);
@@ -425,7 +427,7 @@ final class HiddenStylesheetRules {
                 values.put(property, winner.declarations().get(property));
                 // Every element it is given reads it again.
                 matching.tick(winners.size() + winner.declarations().get(property).cost());
-                if (winner.layer() != 0 && !property.equals("display") && !property.equals("position")) {
+                if (winner.layer() != 0 && !HiddenContentFilter.PLACING.contains(property)) {
                     // Which layer wins is not worked out, so each may.
                     winners.values().stream().filter(rule -> rule != winner && rule.layer() != 0
                             && rule.declarations().get(property).important() == winner.declarations().get(property).important())
@@ -932,7 +934,7 @@ final class HiddenStylesheetRules {
         text.forEach((property, declared) -> {
             String value = declared.value();
             switch (property) {
-                case "display", "position" -> {
+                case "display", "position", "float" -> {
                     hiding.put(DOUBTFUL + property, declared.hiding(value));
                     if (property.equals("display") && (value.equals("none") || value.startsWith("revert"))) {
                         hiding.put(property, declared.hiding("none"));

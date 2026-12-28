@@ -137,7 +137,7 @@ public final class HiddenContentFilter {
     /** The properties read here that browsers also take with {@code -webkit-}. */
     private static final Set<String> PREFIXED = Set.of("clip-path", "filter", "background-clip", "background-size", "transform", "animation",
             "animation-name", "animation-duration", "animation-fill-mode", "animation-delay", "animation-iteration-count", "animation-play-state",
-            "animation-direction");
+            "animation-direction", "mask", "mask-image");
 
     /** The colours CSS names, each followed by its hex value. */
     private static final Map<String, Rgb> NAMED_COLOURS = namedColours(
@@ -345,7 +345,7 @@ public final class HiddenContentFilter {
         if (align.equals("middle") || align.equals("center") || align.equals("right")) {
             style.putIfAbsent("text-align", align.equals("right") ? align : "center");
         }
-        boolean placed = Stream.of("display", "position").anyMatch(property -> Stream.of(property, HiddenStylesheetRules.DOUBTFUL + property)
+        boolean placed = PLACING.stream().anyMatch(property -> Stream.of(property, HiddenStylesheetRules.DOUBTFUL + property)
                 .anyMatch(name -> wins(rules.get(name), property, style, important)));
         style.putIfAbsent("display", defaultDisplay(element));
         if (placed && growsWithText(style)
@@ -392,15 +392,26 @@ public final class HiddenContentFilter {
     static boolean isKindDoubtful(Element element, Map<String, Declared> rules) {
         Set<String> important = new HashSet<>();
         Map<String, String> style = declarations(element.attr("style"), important);
-        return Stream.of("display", "position")
-                .anyMatch(property -> wins(rules.get(HiddenStylesheetRules.DOUBTFUL + property), property, style, important));
+        if (Stream.of("display", "position")
+                .anyMatch(property -> wins(rules.get(HiddenStylesheetRules.DOUBTFUL + property), property, style, important))) {
+            return true;
+        }
+        // A float makes a difference for a part of a table only.
+        Declared floating = rules.get(HiddenStylesheetRules.DOUBTFUL + "float");
+        return wins(floating, "float", style, important) && GROWING_KINDS.contains(displayKind(element, rules))
+                && Stream.concat(Stream.of(floating), floating.others().stream()).anyMatch(declared -> floats(Map.of("float", declared.value())));
     }
 
-    /** The {@code style} of an element with the rules' display and position. */
+    /** What decides on the kind of box an element is. */
+    static final List<String> PLACING = List.of("display", "position", "float");
+
+    /**
+     * The {@code style} of an element with the rules' display, position and float.
+     */
     private static Map<String, String> placement(Element element, Map<String, Declared> rules) {
         Set<String> important = new HashSet<>();
         Map<String, String> style = declarations(element.attr("style"), important);
-        for (String property : List.of("display", "position")) {
+        for (String property : PLACING) {
             if (wins(rules.get(property), property, style, important)) {
                 style.put(property, rules.get(property).value());
             }
@@ -473,7 +484,7 @@ public final class HiddenContentFilter {
     private static final Set<String> HIDING = Set.of("opacity", "overflow", "overflow-x", "overflow-y", "overflow-block", "overflow-inline",
             "contain", "clip", "transform", "translate", "scale",
             "margin-left", "margin-inline", "margin-inline-start", "margin-top", "margin-block", "margin-block-start", "text-indent", "clip-path",
-            "filter", "content-visibility", "position");
+            "filter", "content-visibility", "position", "mask", "mask-image");
 
     /**
      * Whether these declarations hide an element with everything in it, whatever
@@ -542,7 +553,7 @@ public final class HiddenContentFilter {
         if (startsOffScreen(style) || endsAboveThePage(style)) {
             return true;
         }
-        if (clippedToNothing(style.get("clip-path")) || filteredToNothing(style.get("filter"))
+        if (maskedToNothing(style) || clippedToNothing(style.get("clip-path")) || filteredToNothing(style.get("filter"))
                 || "hidden".equals(style.get("content-visibility")) && hasBox(style)) {
             return true;
         }
@@ -614,9 +625,15 @@ public final class HiddenContentFilter {
             return false;
         }
         return side.equals("height")
-                ? !holdsText(style.get(side))
+                ? !holdsText(style.get(side)) && !isPartOfWindow(style.get(side)) && !isPartOfWindow(style.get("min-height"))
                 : length(style.get(side)) == null
                         && (isPositioned(style) || floats(style) || style.getOrDefault("display", "block").startsWith("inline-"));
+    }
+
+    /** A share of the window that is more than a line of text on any. */
+    static boolean isPartOfWindow(String size) {
+        Length length = length(size);
+        return length != null && VIEWPORT_UNITS.contains(length.unit()) && !length.unit().startsWith("cq") && length.amount() >= 5;
     }
 
     private static final List<String> INTRINSIC_SIZES = List.of("contain-intrinsic-height", "contain-intrinsic-block-size",
@@ -1205,6 +1222,15 @@ public final class HiddenContentFilter {
     private static double percentage(String value) {
         Length length = length(value);
         return length != null && length.unit().equals("%") ? length.amount() : 0;
+    }
+
+    /** Whether every layer of a mask is a gradient that lets nothing through. */
+    private static boolean maskedToNothing(Map<String, String> style) {
+        String mask = style.getOrDefault("mask-image", style.getOrDefault("mask", "none"));
+        return mask.contains("-gradient(") && !mask.contains("luminance") && !style.getOrDefault("mask-mode", "").contains("luminance")
+                && HiddenStylesheetRules.splitTopLevel(mask).stream().map(HiddenContentFilter::images)
+                        .allMatch(images -> images.size() == 1 && images.get(0).contains("-gradient("))
+                && !holdsBrokenGradient(mask) && images(mask).stream().allMatch(HiddenContentFilter::isTransparentAllOver);
     }
 
     /** Whether a {@code filter} has an {@code opacity()} near 0. */
@@ -2307,6 +2333,14 @@ public final class HiddenContentFilter {
      * here, or as a variable in mail, is not.
      */
     private static boolean isSeenAllOver(String gradient, Set<Rgb> behind, boolean ownColour, boolean mail) {
+        return isAllOver(gradient, colour -> isSeen(colour, behind, ownColour, mail));
+    }
+
+    private static boolean isTransparentAllOver(String gradient) {
+        return isAllOver(gradient, HiddenContentFilter::isTransparent);
+    }
+
+    private static boolean isAllOver(String gradient, Predicate<String> such) {
         List<String> stops = arguments(gradient).stream().map(HiddenContentFilter::cssTrim).toList();
         boolean old = gradient.startsWith("-webkit-gradient(");
         if (old || isDirection(items(stops.get(0)))) {
@@ -2328,7 +2362,7 @@ public final class HiddenContentFilter {
                 // Where the colours on both sides of it meet.
                 continue;
             }
-            if (colours.size() != 1 || items.size() > 3 || !isSeen(colours.get(0), behind, ownColour, mail)) {
+            if (colours.size() != 1 || items.size() > 3 || !such.test(colours.get(0))) {
                 return false;
             }
             seen++;
@@ -2791,8 +2825,10 @@ public final class HiddenContentFilter {
             List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position", "background-position-x",
                     "background-position-y"),
             "background-position", List.of("background-position-x", "background-position-y"), "all",
-            Stream.of(MINIMUMS, INTRINSIC_SIZES, List.of("contain-intrinsic-size")).flatMap(Collection::stream).toList(), "overflow", OVERFLOWS,
-            "contain-intrinsic-size", INTRINSIC_SIZES,
+            Stream.of(MINIMUMS, INTRINSIC_SIZES, List.of("contain-intrinsic-size", "mask", "mask-image", "mask-mode")).flatMap(Collection::stream)
+                    .toList(),
+            "overflow", OVERFLOWS,
+            "contain-intrinsic-size", INTRINSIC_SIZES, "mask", List.of("mask-image", "mask-mode"),
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The names of a size by the direction of the text, and what they can be. */
@@ -3157,6 +3193,8 @@ public final class HiddenContentFilter {
             case "scale" -> value.equals("none") ? Boolean.TRUE : validScale(value);
             case "color", "background-color", "-webkit-text-fill-color" -> validColour(value);
             case "background-clip" -> value.indexOf(',') >= 0 ? null : validKeyword(value, CLIP_BOXES);
+            // Whether a gradient or an address is one a browser takes is not known.
+            case "mask-image" -> value.equals("none") ? Boolean.TRUE : value.indexOf('(') < 0 ? Boolean.FALSE : null;
             case "clip-path" -> value.equals("none") ? Boolean.TRUE : validClipPath(value);
             case "filter" -> value.equals("none") ? Boolean.TRUE : validFilter(value);
             case "content-visibility" -> validKeyword(value, Set.of("visible", "auto", "hidden"));

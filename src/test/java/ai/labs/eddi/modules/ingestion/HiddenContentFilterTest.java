@@ -846,7 +846,9 @@ class HiddenContentFilterTest {
                 "height:0;contain:var(--c),false", "contain:var(--c);overflow:hidden,false", "contain:var(--c);height:20px,true",
                 "contain:strict,false", "contain:size;overflow:hidden,false", "contain:size paint,false", "contain:size;overflow:auto,false",
                 "contain:size;overflow-x:clip,true", "contain:size,true", "contain:content,true", "contain:strict;height:50px,true",
-                "contain:strict;height:5px,false", "contain:strict;height:auto,false", "contain:strict;min-height:20px,true",
+                "contain:strict;height:5px,false", "contain:strict;height:100vh,true", "contain:strict;height:5dvh,true",
+                "contain:strict;height:1vh,false", "contain:strict;height:50cqh,false", "height:0;min-height:50vh;overflow:auto,false",
+                "contain:strict;height:auto,false", "contain:strict;min-height:20px,true",
                 "contain:strict;min-height:0,false", "contain:strict;min-block-size:20px,false", "contain:strict;contain:none,true",
                 "contain:strict;contain-intrinsic-size:100px 50px,true", "contain:strict;contain-intrinsic-size:auto 5em,true",
                 "contain:strict;contain-intrinsic-size:100px 0,false", "contain:strict;contain-intrinsic-size:none,false",
@@ -874,7 +876,8 @@ class HiddenContentFilterTest {
         @ParameterizedTest
         @ValueSource(strings = {"<table@><tr><td>TEXT</table>", "<table><tr><td@>TEXT</table>", "<table><tr@><td>TEXT</table>",
                 "<style>div{display:table}</style><div@>TEXT</div>", "<style>div{display:contents}</style><div@>TEXT</div>",
-                "<style>td{display:table-cell}</style><table><tr><td@>TEXT</table>"})
+                "<style>td{display:table-cell;float:none}</style><table><tr><td@>TEXT</table>",
+                "<style>@supports (gap:1px 2px){td{float:none}}</style><table><tr><td@>TEXT</table>"})
         @DisplayName("a table and its parts grow with their text")
         void growsWithItsText(String body) {
             for (String css : List.of("height:0;overflow:auto", "max-height:0;overflow:clip", "height:0;contain:paint",
@@ -896,7 +899,8 @@ class HiddenContentFilterTest {
                 "<button@>TEXT</button>", "<details open><summary@>TEXT</summary></details>", "<fieldset><legend@>TEXT</legend></fieldset>",
                 "<table><caption@>TEXT</caption><tr><td>x</table>", "<style>td{display:block}</style><table><tr><td@>TEXT</table>",
                 "<style>@supports (gap:1px 2px){td{display:block}}</style><table><tr><td@>TEXT</table>",
-                "<style>td{position:absolute}</style><table><tr><td@>TEXT</table>",
+                "<style>td{position:absolute}</style><table><tr><td@>TEXT</table>", "<style>td{float:left}</style><table><tr><td@>TEXT</table>",
+                "<style>@supports (gap:1px 2px){td{float:right}}</style><table><tr><td@>TEXT</table>",
                 "<style>table{display:block}</style><table@><tr><td>TEXT</table>"})
         @DisplayName("whatever is no table can be a box without a size")
         void canBeABox(String body) {
@@ -905,6 +909,37 @@ class HiddenContentFilterTest {
                 assertFalse(mail(body.replace("@>", " style='" + css + "'>") + "<p>KEPT</p>").contains("TEXT"), css);
                 assertFalse(mail("<style>.a{" + css + "}</style>" + body.replace("@>", " class=a>") + "<p>KEPT</p>").contains("TEXT"), css);
             }
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {"-webkit-mask-image:linear-gradient(transparent,transparent)|false",
+                "mask:linear-gradient(#0000,#0000)|false", "-webkit-mask:linear-gradient(#0000,#0000) no-repeat|false",
+                "mask-image:linear-gradient(to right,rgba(0,0,0,0) 0%,rgba(0,0,0,0) 100%)|false",
+                "mask-image:radial-gradient(circle,transparent,#fff0)|false",
+                "mask-image:linear-gradient(transparent,transparent),linear-gradient(#0000,#0000)|false",
+                "mask:linear-gradient(#000,#000);mask-image:linear-gradient(transparent,transparent)|false",
+                "mask-image:linear-gradient(transparent,transparent);mask-image:bogus|false",
+                "mask-image:linear-gradient(#000 80%,transparent)|true", "-webkit-mask-image:linear-gradient(#000 80%,transparent)|true",
+                "mask-image:linear-gradient(transparent,transparent);mask-image:none|true",
+                "mask-image:linear-gradient(transparent,transparent);mask:none|true",
+                "mask-image:linear-gradient(transparent,transparent),url(a.png)|true",
+                "mask-image:linear-gradient(transparent,transparent),none|true", "mask-image:url(a.png)|true",
+                "mask-image:linear-gradient(transparent,var(--a))|true", "mask-image:linear-gradient(transparent,)|true",
+                "mask:linear-gradient(transparent,transparent) luminance|true",
+                "mask-image:linear-gradient(transparent,transparent);mask-mode:luminance|true"})
+        @DisplayName("a mask that lets nothing through hides the element")
+        void maskThatLetsNothingThrough(String css, boolean seen) {
+            assertEquals(seen, mail("<div style='" + css + "'>TEXT</div><p>KEPT</p>").contains("TEXT"));
+            assertEquals(seen, mail("<style>.a{" + css + "}</style><span class=a>TEXT</span><p>KEPT</p>").contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("a rule that takes back a minimum by the window hides the text again")
+        void minimumByTheWindowTakenBack() {
+            assertTrue(mail("<div style='contain:strict;min-height:50vh'>TEXT</div>").contains("TEXT"));
+            assertFalse(mail("<style>.a{min-height:0!important}</style><div class=a style='contain:strict;min-height:50vh'>TEXT</div>KEPT")
+                    .contains("TEXT"));
+            assertFalse(mail("<style>.a{contain:strict;min-height:50vh}.a{min-height:0}</style><div class=a>TEXT</div>KEPT").contains("TEXT"));
         }
 
         @ParameterizedTest
