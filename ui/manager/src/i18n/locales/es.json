@@ -4858,7 +4858,7 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
-    "outstandingBody": "Estos datos siguen almacenados y se eliminarán más adelante. No comunique la supresión como cumplida hasta entonces. {{productName}} los elimina por sí solo en cuanto se haya hecho lo que indica cada entrada. Repita después la supresión para completarla.",
+    "outstandingBody": "Estos datos siguen almacenados. No comunique la supresión como cumplida mientras existan. Haga lo que indica cada entrada a continuación y repita después la supresión para completarla.",
     "reviewTitle": "Hay documentos pendientes de revisión",
     "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
     "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",
