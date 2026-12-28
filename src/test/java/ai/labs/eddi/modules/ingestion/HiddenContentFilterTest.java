@@ -968,7 +968,16 @@ class HiddenContentFilterTest {
                 "linear-gradient(to,red,blue)", "linear-gradient(left,red,blue)", "linear-gradient(red foo,blue)", "linear-gradient(red,#ggg)",
                 "linear-gradient(red,blue,foo)",
                 "linear-gradient(circle,red,blue)", "radial-gradient(to left,red,blue)", "radial-gradient(circle at,red,blue)",
-                "radial-gradient(circle circle,red,blue)", "conic-gradient(from left,red,blue)", "conic-gradient(at foo,red,blue)"})
+                "radial-gradient(circle circle,red,blue)", "conic-gradient(from left,red,blue)", "conic-gradient(at foo,red,blue)",
+                "linear-gradient(red,10%,20%,blue)", "linear-gradient(red,blue,10%)", "linear-gradient(10%,red,blue)",
+                "linear-gradient(to left,10%,red,blue)",
+                "linear-gradient(10% red,blue)", "linear-gradient(red 1px 2px 3px,blue)", "linear-gradient(red 10deg,blue)",
+                "linear-gradient(red,10deg,blue)", "linear-gradient(0px,red,blue)", "linear-gradient(to left)",
+                "radial-gradient(45deg,red,blue)", "radial-gradient(red 10deg,blue)", "radial-gradient(circle 10px 20px,red,blue)",
+                "radial-gradient(circle 50%,red,blue)", "radial-gradient(50%,red,blue)", "radial-gradient(ellipse 10px,red,blue)",
+                "radial-gradient(-10px,red,blue)", "radial-gradient(10px -5%,red,blue)", "radial-gradient(circle -10px at top,red,blue)",
+                "conic-gradient(45deg,red,blue)", "conic-gradient(red 10px,blue)", "conic-gradient(red,10px,blue)", "conic-gradient(red 0px,blue)",
+                "conic-gradient(from 10%,red,blue)", "conic-gradient(at 45deg,red,blue)"})
         @DisplayName("a gradient a browser drops leaves the background of the rule")
         void droppedGradient(String gradient) {
             for (String property : List.of("background", "background-image")) {
@@ -985,7 +994,14 @@ class HiddenContentFilterTest {
                 "radial-gradient(at top,red,blue)", "radial-gradient(10px 20px at center,red,blue)",
                 "conic-gradient(from 45deg at left top,red,blue)",
                 "conic-gradient(at 0 0,red,blue)", "-webkit-linear-gradient(left,red,blue)",
-                "linear-gradient(10vmax red,blue)"})
+                "linear-gradient(red 10vmax,blue)", "linear-gradient(red -10%,30px,blue 10px 50%,0,red)", "linear-gradient(-1rad,red,blue)",
+                "linear-gradient(100grad,rgb(200,0,0),hsl(10 90% 40%) 50%)", "LINEAR-GRADIENT(TO RIGHT BOTTOM,RED,BLUE)",
+                "radial-gradient(10px at top,red,blue)", "radial-gradient(0 at 0 0,red,blue)", "radial-gradient(10px circle at 50% 50%,red,blue)",
+                "radial-gradient(circle farthest-corner,red,blue)", "radial-gradient(ellipse 50% 20px,red,blue)",
+                "radial-gradient(50% 50% at center,red,10%,blue)", "radial-gradient(at -10px 120%,red,blue)",
+                "radial-gradient(circle at left 10px top 20%,red,blue)", "conic-gradient(red 10%,blue 20% 50%)", "conic-gradient(red,30%,blue)",
+                "conic-gradient(from 0 at 10px 20%,red 0,blue)", "conic-gradient(from .5turn,red,blue)",
+                "-webkit-radial-gradient(circle,red,blue)"})
         @DisplayName("a gradient a browser draws is one that lies behind the text")
         void drawnGradient(String gradient) {
             String html = "<style>.c{background:#fff}</style><div class=c style='color:#fff;background:" + gradient + "'>TEXT</div>";
@@ -1426,7 +1442,7 @@ class HiddenContentFilterTest {
                 "<h1 style=\"color:transparent;background:red!important;background-image:linear-gradient(red,blue)!important;"
                         + "background-clip:text!important\">KEPT</h1>",
                 "<h1 style=\"background:-webkit-gradient(linear,left top,right top,from(red),to(blue)) text;color:transparent\">KEPT</h1>",
-                "<h1 style=\"background-image:linear-gradient(lab(50% 20 30),0% red);background-clip:text;color:transparent\">KEPT</h1>",
+                "<h1 style=\"background-image:linear-gradient(lab(50% 20 30),red 0%);background-clip:text;color:transparent\">KEPT</h1>",
                 "<div style=\"font-size:0\"><font size=3>KEPT</font></div>",
                 "<div style=\"font-size:0\"><p style=\"font:italic 700 14px/1.5 Arial, sans-serif\">KEPT</p></div>",
                 "<div style=\"font-size:0;font:14px 'A B'\">KEPT</div>"})
@@ -1922,6 +1938,19 @@ class HiddenContentFilterTest {
             }
             long some = spent(stops + ",red".repeat(5_000) + ")'>x</p>", mode);
             assertEquals(2, spent(stops + ",red".repeat(10_000) + ")'>x</p>", mode) / (double) some, 0.1);
+        }
+
+        @ParameterizedTest
+        @EnumSource(HiddenContentFilter.Mode.class)
+        @DisplayName("many gradients with many stops are refused before they are read; those of a newsletter cost little")
+        void manyGradients(HiddenContentFilter.Mode mode) {
+            for (String name : List.of("linear-gradient", "LINEAR-GRADIENT", "linear-\\67 radient")) {
+                String many = ("<p style='background:" + name + "(red" + ",#222 1%".repeat(40) + ");color:#fff'>x</p>").repeat(5_300);
+                Document doc = Jsoup.parse(many);
+                assertThrows(HiddenContentUndecidedException.class, () -> HiddenContentFilter.removeHidden(doc, mode));
+            }
+            String some = "<p style='background:linear-gradient(to right,#123 0%,#234 50%,#345);color:#fff'>x</p>".repeat(300);
+            assertTrue(spent(some, mode) < HtmlWork.MAX_STEPS / 25, "" + spent(some, mode));
         }
 
         @ParameterizedTest

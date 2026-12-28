@@ -265,6 +265,7 @@ public final class HiddenContentFilter {
      *             when that is not enough
      */
     static int removeHidden(Document doc, Mode mode, HtmlWork work) {
+        work.spend(doc.select("[style]").stream().mapToLong(element -> gradientCost(element.attr("style"))).sum());
         int removed = removeComments(doc);
         Map<Element, Map<String, Declared>> rules = new IdentityHashMap<>();
         CssColours computed = null;
@@ -1483,6 +1484,17 @@ public final class HiddenContentFilter {
         return value.length() / 4 + PART_COST * parts;
     }
 
+    /**
+     * What reading the gradients in a {@code style} attribute costs, which every
+     * pass does; an escape may stand for a letter of the name.
+     */
+    private static long gradientCost(String style) {
+        return style.indexOf('\\') >= 0 || normalised(style).contains("gradient") ? STOP_COST * style.chars().filter(c -> c == ',').count() : 0;
+    }
+
+    /** What reading one colour stop costs in all passes. */
+    private static final long STOP_COST = 250;
+
     /** What reading one part of a background costs, compared with a character. */
     private static final int PART_COST = 40;
 
@@ -2137,11 +2149,14 @@ public final class HiddenContentFilter {
     /** What comes first in a gradient, as {@link #gradientPart} writes it. */
     private static final Map<String, Pattern> GRADIENT_STARTS = Map.of(
             "linear", Pattern.compile("[0a]|to (?:left|right)(?: (?:top|bottom))?|to (?:top|bottom)(?: (?:left|right))?"),
-            "radial", Pattern.compile("(?:(?:circle|ellipse)(?: (?:SIZE|[0l](?: [0l])?))?|(?:SIZE|[0l](?: [0l])?)(?: (?:circle|ellipse))?)?AT"
-                    .replace("SIZE", "(?:closest|farthest)-(?:side|corner)").replace("AT", "(?:(?:^| )at (?<place>.+))?")),
+            "radial", Pattern.compile("(?:circle(?: ONE)?|ONE(?: circle)?|ellipse(?: TWO)?|TWO(?: ellipse)?)?AT"
+                    .replace("ONE", "(?:EXTENT|[0l])").replace("TWO", "(?:EXTENT|[0lp] [0lp])")
+                    .replace("EXTENT", "(?:closest|farthest)-(?:side|corner)").replace("AT", "(?:(?:^| )at (?<place>.+))?")),
             "conic", Pattern.compile("(?:from [0a])?(?:(?:^| )at (?<place>.+))?"));
-    private static final Pattern COLOUR_STOP = Pattern.compile("c(?: [0la]){0,2}|[0la](?: [0la])? c|[0la]");
     private static final Pattern GRADIENT = Pattern.compile("(?:repeating-)?(linear|radial|conic)-gradient\\(.*");
+    /** Where a stop or a hint lies on a line, and where in a conic gradient. */
+    private static final Pattern ON_LINE = Pattern.compile("0|-?[lp]");
+    private static final Pattern AROUND = Pattern.compile("0|a|-?p");
 
     /** Whether a browser drops a gradient for one of its arguments. */
     private static boolean hasInvalidArgument(String gradient) {
@@ -2149,28 +2164,41 @@ public final class HiddenContentFilter {
         if (!name.matches()) {
             return false;
         }
-        List<String> parts = arguments(gradient).stream()
-                .map(argument -> items(cssTrim(argument)).stream().map(HiddenContentFilter::gradientPart).collect(Collectors.joining(" "))).toList();
+        List<List<String>> parts = arguments(gradient).stream()
+                .map(argument -> items(cssTrim(argument)).stream().map(HiddenContentFilter::gradientPart).toList()).toList();
         if (parts.stream().anyMatch(part -> part.contains("?"))) {
             return false;
         }
-        Matcher start = GRADIENT_STARTS.get(name.group(1)).matcher(parts.getFirst());
-        boolean directed = start.matches() && (name.group(1).equals("linear") || start.group("place") == null
-                || PLACE.matcher(start.group("place").replaceAll("\\bl\\b", "0")).matches());
-        return parts.stream().skip(directed ? 1 : 0).anyMatch(part -> !COLOUR_STOP.matcher(part).matches());
+        String kind = name.group(1);
+        Matcher start = GRADIENT_STARTS.get(kind).matcher(String.join(" ", parts.getFirst()));
+        boolean directed = start.matches() && (kind.equals("linear") || start.group("place") == null
+                || PLACE.matcher(start.group("place").replaceAll("-?\\b[lp]\\b", "0")).matches());
+        Predicate<String> placed = (kind.equals("conic") ? AROUND : ON_LINE).asMatchPredicate();
+        boolean afterStop = false;
+        for (List<String> part : parts.subList(directed ? 1 : 0, parts.size())) {
+            // Without a colour it is a hint, which stands between two stops.
+            boolean stop = part.getFirst().equals("c");
+            if (part.size() > (stop ? 3 : 1) || !stop && !afterStop || !part.stream().skip(stop ? 1 : 0).allMatch(placed)) {
+                return true;
+            }
+            afterStop = stop;
+        }
+        return !afterStop;
     }
 
     /**
-     * A colour as {@code c}, an angle as {@code a}, a length as {@code l}, zero as
-     * {@code 0} and a word as it is; {@code ?} for what is not judged, such as a
-     * computed one or the colour space after {@code in}.
+     * A colour as {@code c}, an angle as {@code a}, a length as {@code l}, a
+     * percentage as {@code p}, both with a minus below zero, {@code 0} and a word
+     * as they are; {@code ?} for what is not judged, such as a computed one or the
+     * colour space after {@code in}.
      */
     private static String gradientPart(String item) {
         if (Boolean.TRUE.equals(validColour(item))) {
             return "c";
         }
-        if (length(item) != null) {
-            return isZero(item) ? "0" : "l";
+        Length length = length(item);
+        if (length != null) {
+            return length.unit().isEmpty() ? "0" : (length.amount() < 0 ? "-" : "") + (length.unit().equals("%") ? "p" : "l");
         }
         return hasAngleUnit(item) ? "a" : GRADIENT_WORD.matcher(item).matches() ? item : "?";
     }
