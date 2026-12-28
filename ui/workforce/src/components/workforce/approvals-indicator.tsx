@@ -1,15 +1,15 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bell, BellOff, Hand } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { AppLink } from "@eddi/app-kit/components/shared/app-link";
 import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
-import { useDeployedAgents } from "@eddi/app-kit/hooks/use-chat";
-import { useAgentDisplayNames } from "@/hooks/use-agent-display-names";
-import { useWorkforceSessions } from "@/hooks/use-workforce-sessions";
 import { useBrowserNotices } from "@/hooks/use-browser-notices";
 import { MANAGER_APPROVALS_HREF, type ApprovalItem } from "@/lib/workforce-approvals";
+
+// Loaded with the panel, not with the topbar (bundle budget).
+const ApprovalSubject = lazy(() => import("./approval-subject").then((m) => ({ default: m.ApprovalSubject })));
 
 /**
  * The topbar's "waiting on a human" control (T2.3), on every viewport: a count
@@ -145,15 +145,6 @@ function ApprovalSection({
   testId: string;
 }) {
   const { t } = useTranslation();
-  // The same list the sidebar shows, so no request of its own.
-  const { sessions } = useWorkforceSessions();
-  const agentNames = useAgentDisplayNames();
-  const { data: deployed } = useDeployedAgents();
-  // The conversation's title or its agent's or team's name, as far as known here.
-  const subjectOf = (item: ApprovalItem): string | undefined => {
-    const session = sessions.find((s) => s.id === item.conversationId);
-    return session?.title || session?.ownerName || (item.agentId ? (agentNames.get(item.agentId) ?? deployed?.find((a) => a.id === item.agentId)?.name) : undefined);
-  };
   return (
     <section className="pb-1" data-testid={testId}>
       <h2 className="ps-2 pe-2 pb-1 pt-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">{title}</h2>
@@ -172,7 +163,9 @@ function ApprovalSection({
               <span className="text-foreground">{itemTitle(item, t)}</span>
               {/* Which one: rows of the same kind read identically without it. */}
               <span className="truncate text-xs text-foreground/80" data-testid="workforce-approval-subject">
-                {[subjectOf(item), formatRelativeTime(item.pausedAt)].filter((part) => part && part !== "—").join(" · ")}
+                <Suspense fallback={formatRelativeTime(item.pausedAt)}>
+                  <ApprovalSubject item={item} />
+                </Suspense>
               </span>
               <span className="text-xs text-muted-foreground">{deadlineText(item, locale, t)}</span>
             </AppLink>
