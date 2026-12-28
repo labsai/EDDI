@@ -74,4 +74,15 @@ class WatchPollSchedulerTest {
         verify(scheduleStore).deleteSchedulesByName("watch-poll:w1");
         assertTrue(stateStore.listSources("w1").isEmpty());
     }
+
+    @Test
+    void recreatesADeadLetteredSchedule() throws Exception {
+        var dead = WatchPollScheduler.build("w1", settings(600));
+        dead.setFireStatus(ScheduleConfiguration.FireStatus.DEAD_LETTERED);
+        when(scheduleStore.readScheduleByName("watch-poll:w1")).thenReturn(Optional.of(dead));
+
+        assertTrue(scheduler.sync("w1", settings(600)));
+
+        verify(scheduleStore).createSchedule(any());
+    }
 }

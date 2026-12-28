@@ -57,7 +57,9 @@ public class WatchPollScheduler {
         String name = WatchPollSchedules.scheduleName(integrationId);
         Optional<ScheduleConfiguration> existing = scheduleStore.readScheduleByName(name);
         long interval = settings.effectivePollSeconds();
-        if (existing.isPresent() && Long.valueOf(interval).equals(existing.get().getHeartbeatIntervalSeconds())) {
+        // A dead-lettered schedule never fires again, so it is made anew.
+        if (existing.isPresent() && Long.valueOf(interval).equals(existing.get().getHeartbeatIntervalSeconds())
+                && existing.get().getFireStatus() != ScheduleConfiguration.FireStatus.DEAD_LETTERED) {
             return false;
         }
         scheduleStore.deleteSchedulesByName(name);
