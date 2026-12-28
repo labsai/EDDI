@@ -87,8 +87,9 @@ input template as `{event...}`:
 }
 ```
 
-With `PER_ITEM` the type is `ai.labs.eddi.watch.item.new` or `…item.changed`. Targets
-can restrict the types they accept with `eventTypes`, as for webhooks.
+With `PER_ITEM` the type is `ai.labs.eddi.watch.item.new` or `…item.changed`. The target is
+chosen as for webhooks: a target whose `triggers` match the type (`ai.labs.eddi.watch.item.*`
+matches by prefix) receives it, otherwise the default target.
 
 A **TDM reservation** (a publisher's statement that the content is reserved from text and
 data mining) is shown with each item and in the status. It does **not** stop polling or
