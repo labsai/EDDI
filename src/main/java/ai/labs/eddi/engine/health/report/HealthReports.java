@@ -49,7 +49,13 @@ public final class HealthReports {
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Measure(String id, String label, String kind, boolean critical, String unit, Double value, long n, Interval interval,
             Double baseline, Double delta, boolean significant, boolean tested, String band, Thresholds thresholds, List<BreakdownEntry> breakdown,
-            String hint) {
+            String hint, List<HealthMessage> hintMessages) {
+
+        /** Without {@code hintMessages} (none). */
+        public Measure(String id, String label, String kind, boolean critical, String unit, Double value, long n, Interval interval, Double baseline,
+                Double delta, boolean significant, boolean tested, String band, Thresholds thresholds, List<BreakdownEntry> breakdown, String hint) {
+            this(id, label, kind, critical, unit, value, n, interval, baseline, delta, significant, tested, band, thresholds, breakdown, hint, null);
+        }
 
         /** Without {@code tested} (false) — for tests and hand-built measures. */
         public Measure(String id, String label, String kind, boolean critical, String unit, Double value, long n, Interval interval, Double baseline,
@@ -90,12 +96,22 @@ public final class HealthReports {
      *            no effect on the status — "mostly assumed from silence", "not
      *            enough data")
      * @param text
-     *            English, short, with the value and its change; shown as is
+     *            English, short, with the value and its change; what a client shows
+     *            when it does not know {@code code}
      * @param markerId
      *            the change marker that likely explains it, or {@code null}
+     * @param code
+     *            a {@link HealthMessageCode} name to translate the reason by
+     * @param params
+     *            the data the sentence is made of
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    public record Reason(String measureId, String severity, String text, String markerId) {
+    public record Reason(String measureId, String severity, String text, String markerId, String code, Map<String, Object> params) {
+
+        /** Without a code — for tests and hand-built reasons. */
+        public Reason(String measureId, String severity, String text, String markerId) {
+            this(measureId, severity, text, markerId, null, null);
+        }
     }
 
     /** {@code GET /agents/{agentId}/health}. */
@@ -169,7 +185,13 @@ public final class HealthReports {
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record PortfolioItem(String agentId, String agentName, String status, String preset, Reason topReason, Long sessions,
-            Double sessionsDelta, List<Measure> keyMeasures, boolean platformIncident, String hint) {
+            Double sessionsDelta, List<Measure> keyMeasures, boolean platformIncident, String hint, List<HealthMessage> hintMessages) {
+
+        /** Without {@code hintMessages} (none). */
+        public PortfolioItem(String agentId, String agentName, String status, String preset, Reason topReason, Long sessions, Double sessionsDelta,
+                List<Measure> keyMeasures, boolean platformIncident, String hint) {
+            this(agentId, agentName, status, preset, topReason, sessions, sessionsDelta, keyMeasures, platformIncident, hint, null);
+        }
     }
 
     /** Days on which platform failures of one class hit several agents at once. */

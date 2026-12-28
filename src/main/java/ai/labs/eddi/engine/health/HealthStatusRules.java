@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.health;
 
 import ai.labs.eddi.engine.health.model.HealthMarker;
+import ai.labs.eddi.engine.health.report.HealthMessage;
+import ai.labs.eddi.engine.health.report.HealthMessageCode;
 import ai.labs.eddi.engine.health.report.HealthReports.BreakdownEntry;
 import ai.labs.eddi.engine.health.report.HealthReports.EffectivenessSection;
 import ai.labs.eddi.engine.health.report.HealthReports.Marker;
@@ -22,9 +24,11 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The status of an agent and the reasons for it (plan §4.1) — pure functions
@@ -225,21 +229,30 @@ public final class HealthStatusRules {
         }
         long share = Math.round(100.0 * silence / total);
         return new Reason("resolutionRate", INFO,
-                "Resolution rests mostly on silence: " + share + " % of resolved sessions are assumed because people went quiet", null);
+                "Resolution rests mostly on silence: " + share + " % of resolved sessions are assumed because people went quiet", null,
+                HealthMessageCode.RESOLUTION_MOSTLY_SILENCE.name(), Map.of("share", share / 100.0));
     }
 
     private static Reason notEnoughData(List<Measure> counted) {
         for (Measure m : counted) {
             if (m.critical() && m.hint() != null) {
-                return new Reason(m.id(), INFO, "Not enough data: " + lowerFirst(m.hint()), null);
+                return notEnoughData(m);
             }
         }
         for (Measure m : counted) {
             if (m.hint() != null) {
-                return new Reason(m.id(), INFO, "Not enough data: " + lowerFirst(m.hint()), null);
+                return notEnoughData(m);
             }
         }
-        return new Reason(null, INFO, "Not enough data in this period", null);
+        return new Reason(null, INFO, "Not enough data in this period", null, HealthMessageCode.NOT_ENOUGH_DATA.name(), Map.of());
+    }
+
+    /** "Not enough data" because of what one measure's hint says. */
+    private static Reason notEnoughData(Measure m) {
+        List<HealthMessage> hints = m.hintMessages();
+        // A hint without codes cannot be translated: no code, so the text is shown.
+        return new Reason(m.id(), INFO, "Not enough data: " + lowerFirst(m.hint()), null,
+                hints == null ? null : HealthMessageCode.NOT_ENOUGH_DATA.name(), hints == null ? null : Map.of("hints", hints));
     }
 
     private static String lowerFirst(String s) {
@@ -268,33 +281,59 @@ public final class HealthStatusRules {
      */
     static Reason reason(Measure m, String severity, boolean trend, Marker explanation) {
         StringBuilder text = new StringBuilder(m.label());
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("label", m.label());
+        params.put("unit", m.unit());
+        HealthMessageCode code = HealthMessageCode.MEASURE_BAND;
         if (m.value() != null) {
+            params.put("value", m.value());
             text.append(' ').append(format(m.unit(), m.value()));
         }
         String markerId = null;
         if (trend && m.delta() != null) {
             text.append(" (").append(formatDelta(m.unit(), m.delta())).append(' ');
+            params.put("delta", m.delta());
             if (explanation != null) {
+                code = HealthMessageCode.MEASURE_CHANGE_SINCE;
                 text.append("since ").append(describe(explanation));
                 markerId = explanation.id();
+                if (explanation.version() != null) {
+                    params.put("sinceVersion", explanation.version());
+                } else {
+                    params.put("sinceLabel", explanation.label());
+                }
+                LocalDate day = day(explanation);
+                if (day != null) {
+                    params.put("sinceDay", day.toString());
+                }
             } else {
+                code = HealthMessageCode.MEASURE_CHANGE_PREVIOUS;
                 text.append("vs. the previous period");
             }
             text.append(')');
         } else if (m.thresholds() != null && !"GREEN".equals(m.band())) {
             Thresholds t = m.thresholds();
+            code = HealthMessageCode.MEASURE_TARGET;
+            params.put("target", t.green());
+            params.put("higherIsBetter", t.higherIsBetter());
             text.append(" (target ").append(t.higherIsBetter() ? "≥ " : "≤ ").append(format(m.unit(), t.green())).append(')');
         }
-        return new Reason(m.id(), severity, text.toString(), markerId);
+        params.values().removeIf(Objects::isNull);
+        return new Reason(m.id(), severity, text.toString(), markerId, code.name(), Map.copyOf(params));
     }
 
     private static String describe(Marker marker) {
         String what = marker.version() != null ? "v" + marker.version() : marker.label();
+        LocalDate day = day(marker);
+        return day == null ? what : what + " on " + DAY.format(day);
+    }
+
+    /** The UTC day of a marker, or {@code null} when its instant cannot be read. */
+    private static LocalDate day(Marker marker) {
         try {
-            LocalDate day = LocalDate.ofInstant(Instant.parse(marker.at()), ZoneOffset.UTC);
-            return what + " on " + DAY.format(day);
+            return LocalDate.ofInstant(Instant.parse(marker.at()), ZoneOffset.UTC);
         } catch (DateTimeParseException e) {
-            return what;
+            return null;
         }
     }
 
