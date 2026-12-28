@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@eddi/ui";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -1875,5 +1875,45 @@ describe("ChannelDetailPage — Slack workspace ID", () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]!.platformConfig).toEqual({ channelId: "C2", teamId: "T0123XYZ", botToken: "${vault:bot}" });
     expect(screen.queryByTestId("channel-workspace-id-needed")).toBeNull();
+  });
+
+  it("asks for it too when the stored one is only spaces", async () => {
+    stored({ channelId: "C1", teamId: "   ", botToken: "${vault:bot}" });
+    server.use(
+      http.put("*/channelstore/channels/:id", () => HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "needed" }, { status: 400 })),
+    );
+    const user = userEvent.setup();
+    renderChannelDetail();
+    fireEvent.change(await screen.findByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    expect(await screen.findByTestId("channel-workspace-id-needed")).toBeInTheDocument();
+  });
+
+  it("says it in a toast when the type was changed while saving and the field is gone", async () => {
+    stored({ channelId: "C1", botToken: "${vault:bot}" });
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    let asked = false;
+    server.use(
+      http.put("*/channelstore/channels/:id", async () => {
+        asked = true;
+        await answered;
+        return HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "Please enter it as platformConfig.teamId." }, { status: 400 });
+      }),
+    );
+    const error = vi.spyOn(toast, "error");
+    const user = userEvent.setup();
+    renderChannelDetail();
+    fireEvent.change(await screen.findByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(asked).toBe(true));
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    answer();
+
+    await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    expect(error.mock.calls[0]![0]).toContain("workspace ID");
+    expect(error.mock.calls[0]![0]).not.toContain("platformConfig");
+    error.mockRestore();
   });
 });

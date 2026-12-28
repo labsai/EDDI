@@ -259,6 +259,12 @@ export function isSlackWorkspaceNeeded(err: unknown): boolean {
 
 /** What to say about a refused channel save: a translated sentence where the code has one, else the server's. */
 export function channelErrorMessage(err: unknown, t: TFunction): string {
+  if (isSlackWorkspaceNeeded(err)) {
+    return t(
+      "channels.workspaceIdNeeded",
+      "Please enter the workspace ID. It is needed because there are other Slack integrations that you may not edit, and this one must not serve the same workspace. Nothing was saved yet.",
+    );
+  }
   if (isApiError(err) && (err as { code?: string }).code === "SLACK_IDENTITY_NOT_YOURS") {
     return t(
       "channels.slackIdentityNotYours",

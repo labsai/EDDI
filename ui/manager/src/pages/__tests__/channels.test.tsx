@@ -503,7 +503,7 @@ describe("ChannelsPage", () => {
     const error = vi.spyOn(toast, "error");
     renderWithProviders(<ChannelsPage />, { initialRoute: "/manage/channels" });
     const user = userEvent.setup();
-    await user.click((await screen.findAllByTitle("Duplicate"))[0]!);
+    await user.click((await screen.findAllByTestId(/^duplicate-channel-/))[0]!);
 
     await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
     const [message, options] = error.mock.calls[0]!;
