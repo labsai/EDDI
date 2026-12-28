@@ -27,7 +27,6 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -121,22 +120,16 @@ class RestGroupConversationStreamTransportTest {
         assertEquals(0, rest.sseStreams.totalActive());
     }
 
-    private static List<String> comments(FakeSse.Sink sink) {
-        return sink.events.stream().map(FakeSse.Event::comment).filter(Objects::nonNull).toList();
-    }
-
     @Test
     @DisplayName("a silent discussion stream gets keep-alive comments")
     void keepAlive() throws Exception {
         var sink = new FakeSse.Sink(false);
         start(sink);
 
-        assertEquals(List.of(SseChannel.OPENING_COMMENT), comments(sink));
-
         now.addAndGet(rest.keepAliveIntervalSeconds * 1000L);
         ticks.forEach(Runnable::run);
 
-        assertEquals(List.of(SseChannel.OPENING_COMMENT, RestAgentEngineStreaming.KEEPALIVE_COMMENT), comments(sink));
+        assertEquals(1, sink.comments());
     }
 
     @Test

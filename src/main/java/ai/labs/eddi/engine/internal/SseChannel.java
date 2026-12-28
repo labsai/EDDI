@@ -68,12 +68,12 @@ import java.util.concurrent.locks.ReentrantLock;
  * writes it with the first frame, or when the resource method returns. Both are
  * check-then-act, so a first frame written by the turn's thread while the
  * request thread returns can fail with "Response head already sent" and lose
- * the whole stream. So the request thread writes an SSE comment first
- * ({@link #openResponse()}), after the endpoint's last refusal. Where the last
- * refusal is only known after the hand-off (a resume), the stream is held
- * meanwhile ({@link #holdUntilOpened()}): frames wait in memory, within the
- * per-stream limits, and a close is deferred, until the request thread opens
- * the response.
+ * the whole stream. So the request thread writes the head first
+ * ({@link #openResponse()}, {@link SseResponseHead}), after the endpoint's last
+ * refusal. Where the last refusal is only known after the hand-off (a resume),
+ * the stream is held meanwhile ({@link #holdUntilOpened()}): frames wait in
+ * memory, within the per-stream limits, and a close is deferred, until the
+ * request thread opens the response.
  * <p>
  * <strong>Certain cleanup.</strong> {@link #close(CloseReason)} runs its
  * release — the scheduled tick, the registry slot, the sink — exactly once,
@@ -88,9 +88,7 @@ final class SseChannel {
     /** The SSE comment text of a keep-alive frame ({@code : keep-alive}). */
     static final String KEEPALIVE_COMMENT = "keep-alive";
 
-    /**
-     * The SSE comment text of the frame that opens a response ({@code : open}).
-     */
+    /** The comment text of the fallback frame, see {@link #writeOpeningFrame}. */
     static final String OPENING_COMMENT = "open";
 
     /**
@@ -181,10 +179,8 @@ final class SseChannel {
     }
 
     /**
-     * Writes the comment frame that puts the response head on the wire. The one way
-     * a resource method may do it: on the request thread, before it returns and
-     * before another thread can write to {@code sink}. A sink that already failed
-     * is left to the stream's own disconnect handling.
+     * The fallback of {@link SseResponseHead#open}: a comment frame, which puts the
+     * response head on the wire with it.
      */
     static void writeOpeningFrame(SseEventSink sink, Sse sse) {
         try {
@@ -219,15 +215,14 @@ final class SseChannel {
      * held stream collected. Call once the endpoint's last refusal is behind it
      * and, unless the stream is held, before another thread gets hold of it.
      * <p>
-     * The opening comment is not an event of the stream (it proves nothing about
-     * the turn) and is never refused for a buffer limit: without it the race this
-     * closes would return under load.
+     * The head is not a frame: it counts against no buffer limit and is never
+     * refused, or the race this closes would return under load.
      */
     void openResponse() {
         writeLock.lock();
         try {
             responseOpened = true;
-            writeOpeningFrame(sink, sse);
+            streams.responseHead.open(sink, sse);
             lastWriteMillis = clock.millis();
             List<HeldFrame> frames = held;
             if (frames == null) {

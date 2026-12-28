@@ -281,6 +281,10 @@ public class SseStreams {
     /** Monotonic clock; replaceable in tests. */
     Clock clock = () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
 
+    /** Writes a stream's response head; see {@link SseChannel#openResponse()}. */
+    @Inject
+    SseResponseHead responseHead = SseResponseHead.NONE;
+
     @Inject
     public SseStreams(@ConfigProperty(name = "eddi.streaming.max-concurrent-streams", defaultValue = "" + DEFAULT_MAX_CONCURRENT) int maxConcurrent,
             @ConfigProperty(name = "eddi.streaming.max-pending-events", defaultValue = "" + DEFAULT_MAX_PENDING_EVENTS) int maxPendingEvents,

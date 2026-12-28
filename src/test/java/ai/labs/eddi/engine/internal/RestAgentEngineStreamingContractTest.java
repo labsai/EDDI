@@ -402,7 +402,7 @@ class RestAgentEngineStreamingContractTest {
         handler.onError(new IllegalStateException("late"));
 
         var names = sink.events.stream().map(FakeSse.Event::name).toList();
-        assertEquals(1, names.stream().filter(n -> "error".equals(n) || "done".equals(n)).count(), names.toString());
+        assertEquals(1, names.stream().filter(n -> n.equals("error") || n.equals("done")).count(), names.toString());
         assertEquals(SseStreams.SERVER_SHUTDOWN_CODE, lastData("error").get("code").asText());
         assertFalse(lastData("error").get("retryable").asBoolean(), "the turn may still be stored");
         assertEquals(0, streaming.sseStreams.totalActive());

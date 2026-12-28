@@ -89,6 +89,10 @@ public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
     @Inject
     SecurityIdentity identity;
 
+    /** Writes a stream's response head on the request thread. */
+    @Inject
+    SseResponseHead responseHead = SseResponseHead.NONE;
+
     @Override
     public CoordinatorStatus getStatus(String scope) {
         CoordinatorStatus status = coordinator.getStatus();
@@ -177,7 +181,7 @@ public class RestCoordinatorAdmin implements IRestCoordinatorAdmin {
     public void streamEvents(SseEventSink eventSink, Sse sse) {
         // This request thread writes the response head, before the poller can reach
         // the sink.
-        SseChannel.writeOpeningFrame(eventSink, sse);
+        responseHead.open(eventSink, sse);
         sseClients.add(eventSink);
         ensurePollerStarted(sse);
 

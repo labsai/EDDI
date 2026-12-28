@@ -382,10 +382,6 @@ Rules for clients:
   `streamingClientDisconnect` (`cancel` or `finish`). A client that leaves after
   the turn finished generating never cancels it. A cancelled turn is discarded
   whole — the user's input included.
-- **An accepted stream opens with a comment line, `: open`,** before any event.
-  EDDI writes it on the request's own thread, so that no other thread can be the
-  first to write the response. It is sent whatever the keep-alive setting.
-  `/resume/stream` and the group discussion streams start the same way.
 - **A stream that ends without `done` or `error` was cut off** (a restart, a
   proxy, a dropped connection). Do not show it as a finished reply: read the
   conversation before sending again.

@@ -28,9 +28,17 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.Future;
+import io.vertx.core.http.HttpServerResponse;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.sse.OutboundSseEvent;
+import jakarta.ws.rs.sse.Sse;
+import jakarta.ws.rs.sse.SseEventSink;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -57,49 +65,65 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The request thread writes the response head, with a comment frame, before any
- * other thread can write to the stream. Without it that thread and the request
- * thread could both write the head, and the loser's "Response head already
- * sent" lost the whole reply.
+ * The request thread writes the response head before any other thread can write
+ * to the stream. Without it that thread and the request thread could both write
+ * the head, and the loser's "Response head already sent" lost the whole reply.
  * <p>
- * What these tests cannot show: that a written comment really makes RESTEasy
- * Reactive skip the head when the resource method returns. That is a property
- * of the server ({@code SseEventSinkImpl.sendInitialResponse} checks
- * {@code headWritten()}), which no test double has.
+ * What these tests cannot show: that a head written here really makes RESTEasy
+ * Reactive skip its own. That is a property of the server
+ * ({@code SseEventSinkImpl.sendInitialResponse} and {@code SseUtil.setHeaders}
+ * check {@code headWritten()}), which no test double has.
  */
 @DisplayName("SSE response head is written by the request thread")
 class SseResponseHeadTest {
 
-    /** Records which thread wrote each frame. */
+    /** Records, in order, the head and each frame, and who wrote the head. */
     static final class ThreadSink extends FakeSse.Sink {
-        final List<Thread> writers = new ArrayList<>();
+        private final List<String> log = new ArrayList<>();
+        private Thread headWriter;
 
         ThreadSink() {
             super(false);
         }
 
+        synchronized void head() {
+            log.add("head");
+            headWriter = Thread.currentThread();
+        }
+
         @Override
         public synchronized CompletionStage<?> send(OutboundSseEvent event) {
-            writers.add(Thread.currentThread());
+            var frame = (FakeSse.Event) event;
+            log.add(frame.comment() != null ? ":" + frame.comment() : frame.name());
             return super.send(event);
         }
 
         synchronized List<String> frames() {
-            return events.stream().map(e -> e.comment() != null ? ":" + e.comment() : e.name()).toList();
+            return List.copyOf(log);
         }
 
-        void assertOpenedByThisThread() {
-            assertTrue(!events.isEmpty(), "nothing was written");
-            assertEquals(":open", frames().get(0));
-            assertEquals(Thread.currentThread(), writers.get(0));
+        synchronized void assertOpenedByThisThread() {
+            assertTrue(!log.isEmpty(), "nothing was written");
+            assertEquals("head", log.get(0));
+            assertEquals(Thread.currentThread(), headWriter);
         }
     }
+
+    /** Stands in for the request: notes on the sink when the head is written. */
+    private static final SseResponseHead HEAD = new SseResponseHead() {
+        @Override
+        void open(SseEventSink sink, Sse sse) {
+            ((ThreadSink) sink).head();
+        }
+    };
 
     private static final FakeSse SSE = new FakeSse();
 
@@ -110,6 +134,7 @@ class SseResponseHeadTest {
                 any());
         streams.scheduler = scheduler;
         streams.clientGoneExecutor = Runnable::run;
+        streams.responseHead = HEAD;
         return streams;
     }
 
@@ -155,19 +180,19 @@ class SseResponseHeadTest {
                 channel.send("task_start", "{}");
                 channel.send("token", "hi");
             });
-            assertEquals(0, sink.written(), "nothing reaches the sink before the request thread opens it");
+            assertEquals(List.of(), sink.frames(), "nothing reaches the sink before the request thread opens it");
             assertEquals(2, channel.pendingEvents(), "held events count against the stream's limit");
 
             channel.openResponse();
 
             sink.assertOpenedByThisThread();
-            assertEquals(List.of(":open", "task_start", "token"), sink.frames());
+            assertEquals(List.of("head", "task_start", "token"), sink.frames());
             assertEquals(0, channel.pendingEvents());
             assertEquals(0, channel.pendingBytes());
             assertEquals(0, streams.pendingBytesTotal());
 
             channel.send("done", "{}");
-            assertEquals(List.of(":open", "task_start", "token", "done"), sink.frames());
+            assertEquals(List.of("head", "task_start", "token", "done"), sink.frames());
         }
 
         @Test
@@ -191,7 +216,7 @@ class SseResponseHeadTest {
                 writer.join(10_000);
 
                 var expected = new ArrayList<String>();
-                expected.add(":open");
+                expected.add("head");
                 IntStream.range(0, 40).forEach(i -> expected.add("e" + i));
                 assertEquals(expected, roundSink.frames());
                 assertEquals(0, channel.pendingBytes());
@@ -212,7 +237,7 @@ class SseResponseHeadTest {
 
             channel.openResponse();
 
-            assertEquals(List.of(":open", "done"), sink.frames());
+            assertEquals(List.of("head", "done"), sink.frames());
             assertTrue(sink.closed);
             assertEquals(0, streams.pendingBytesTotal());
         }
@@ -225,7 +250,7 @@ class SseResponseHeadTest {
 
             channel.releaseUnused();
 
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
             assertTrue(!sink.closed);
             assertEquals(0, streams.totalActive());
             assertEquals(0, streams.pendingBytesTotal());
@@ -242,7 +267,7 @@ class SseResponseHeadTest {
 
             channel.releaseUnused();
 
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
             assertTrue(!sink.closed);
             assertEquals(0, streams.totalActive());
             assertEquals(0, streams.pendingBytesTotal());
@@ -259,7 +284,7 @@ class SseResponseHeadTest {
 
             channel.openResponse();
 
-            assertEquals(List.of(":open"), sink.frames());
+            assertEquals(List.of("head"), sink.frames());
             assertTrue(sink.closed);
         }
 
@@ -310,9 +335,9 @@ class SseResponseHeadTest {
 
             say();
 
-            assertEquals(List.of(":open"), seenAtHandOff);
+            assertEquals(List.of("head"), seenAtHandOff);
             sink.assertOpenedByThisThread();
-            assertEquals(List.of(":open", "token"), sink.frames());
+            assertEquals(List.of("head", "token"), sink.frames());
         }
 
         @Test
@@ -322,7 +347,7 @@ class SseResponseHeadTest {
 
             assertThrows(ForbiddenException.class, this::say);
 
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
             assertTrue(!sink.closed);
         }
 
@@ -334,7 +359,7 @@ class SseResponseHeadTest {
 
             say();
 
-            assertEquals(List.of(":open", "error"), sink.frames());
+            assertEquals(List.of("head", "error"), sink.frames());
             assertTrue(sink.closed);
         }
 
@@ -349,7 +374,7 @@ class SseResponseHeadTest {
             doAnswer(invocation -> {
                 StreamingResponseHandler handler = invocation.getArgument(2);
                 onTurnThread(() -> turn.accept(handler));
-                assertEquals(0, sink.written(), "the turn's thread must not write the response head");
+                assertEquals(List.of(), sink.frames(), "the turn's thread must not write the response head");
                 return refusal;
             }).when(restAgentEngine).resumeStreaming(eq("conv-1"), any(), any(), any(), any(), any());
         }
@@ -362,7 +387,7 @@ class SseResponseHeadTest {
             resume();
 
             sink.assertOpenedByThisThread();
-            assertEquals(List.of(":open", "token"), sink.frames());
+            assertEquals(List.of("head", "token"), sink.frames());
         }
 
         @Test
@@ -372,7 +397,7 @@ class SseResponseHeadTest {
 
             resume();
 
-            assertEquals(List.of(":open", "error"), sink.frames());
+            assertEquals(List.of("head", "error"), sink.frames());
             assertTrue(sink.closed);
         }
 
@@ -385,7 +410,7 @@ class SseResponseHeadTest {
             var refused = assertThrows(WebApplicationException.class, this::resume);
 
             assertEquals(500, refused.getResponse().getStatus());
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
             assertTrue(!sink.closed);
             assertEquals(0, rest.sseStreams.totalActive());
         }
@@ -401,7 +426,7 @@ class SseResponseHeadTest {
 
             assertThrows(ForbiddenException.class, this::resume);
 
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
             assertTrue(!sink.closed);
             assertEquals(0, rest.sseStreams.totalActive());
         }
@@ -447,7 +472,7 @@ class SseResponseHeadTest {
 
             rest.discussStreaming("group-1", new DiscussRequest("Hello", "user-1"), sink, SSE);
 
-            assertEquals(List.of(":open"), seenAtHandOff);
+            assertEquals(List.of("head"), seenAtHandOff);
             sink.assertOpenedByThisThread();
         }
 
@@ -465,7 +490,7 @@ class SseResponseHeadTest {
             verify(groupService, timeout(5000)).continueDiscussion(eq("gc-1"), anyString(), any());
             sink.assertOpenedByThisThread();
             rest.shutdown();
-            assertEquals(List.of(":open"), seenAtHandOff);
+            assertEquals(List.of("head"), seenAtHandOff);
         }
 
         @Test
@@ -483,7 +508,7 @@ class SseResponseHeadTest {
 
             rest.approveGroupPhaseStreaming("group-1", "gc-1", request, sink, SSE);
 
-            assertEquals(List.of(":open"), seenAtHandOff);
+            assertEquals(List.of("head"), seenAtHandOff);
             sink.assertOpenedByThisThread();
         }
 
@@ -495,7 +520,7 @@ class SseResponseHeadTest {
             assertThrows(ForbiddenException.class,
                     () -> rest.discussStreaming("group-1", new DiscussRequest("Hello", "user-1"), sink, SSE));
 
-            assertEquals(0, sink.written());
+            assertEquals(List.of(), sink.frames());
         }
     }
 
@@ -517,10 +542,11 @@ class SseResponseHeadTest {
                 return "listener-1";
             });
             var admin = new RestLogAdmin(store, mock(IDatabaseLogs.class), mock(InstanceIdProducer.class));
+            admin.responseHead = HEAD;
 
             admin.streamLogs(null, null, null, sink, SSE);
 
-            assertEquals(List.of(":open"), seenAtRegistration);
+            assertEquals(List.of("head"), seenAtRegistration);
             sink.assertOpenedByThisThread();
             sink.close();
         }
@@ -531,7 +557,10 @@ class SseResponseHeadTest {
             var coordinator = mock(IConversationCoordinator.class);
             when(coordinator.getStatus()).thenThrow(new IllegalStateException("down"));
 
-            new RestCoordinatorAdmin(coordinator).streamEvents(sink, SSE);
+            var admin = new RestCoordinatorAdmin(coordinator);
+            admin.responseHead = HEAD;
+
+            admin.streamEvents(sink, SSE);
 
             sink.assertOpenedByThisThread();
             sink.close();
@@ -548,13 +577,77 @@ class SseResponseHeadTest {
                 return true;
             });
             var admin = new RestClusterAdmin(mock(ClusterAdminService.class), activity, mock(SecurityIdentity.class, RETURNS_DEEP_STUBS));
+            admin.responseHead = HEAD;
 
             admin.streamActivity(sink, SSE);
 
-            assertEquals(List.of(":open"), seenAtRegistration);
-            assertEquals(List.of(":open", "ping"), sink.frames());
+            assertEquals(List.of("head"), seenAtRegistration);
+            assertEquals(List.of("head", "ping"), sink.frames());
             sink.assertOpenedByThisThread();
             admin.close();
+        }
+    }
+
+    @Nested
+    @DisplayName("writing the head through the request")
+    class Head {
+
+        private final HttpServerResponse response = mock(HttpServerResponse.class);
+        private final CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        private final FakeSse.Sink sink = new FakeSse.Sink(false);
+
+        private void request() {
+            var context = mock(RoutingContext.class);
+            when(context.response()).thenReturn(response);
+            when(current.getCurrent()).thenReturn(context);
+        }
+
+        @Test
+        @DisplayName("writes the head RESTEasy Reactive would have written, and no frame")
+        void writesHeadOnly() {
+            request();
+            when(response.headWritten()).thenReturn(false, true);
+            when(response.writeHead()).thenReturn(Future.succeededFuture());
+
+            new SseResponseHead(current).open(sink, SSE);
+
+            var order = inOrder(response);
+            order.verify(response).setStatusCode(200);
+            order.verify(response).putHeader(HttpHeaders.CONTENT_TYPE, MediaType.SERVER_SENT_EVENTS);
+            order.verify(response).setChunked(true);
+            order.verify(response).writeHead();
+            assertEquals(0, sink.written(), "a frame would reach the client as an event");
+        }
+
+        @Test
+        @DisplayName("leaves a head that is already written alone")
+        void headAlreadyWritten() {
+            request();
+            when(response.headWritten()).thenReturn(true);
+
+            new SseResponseHead(current).open(sink, SSE);
+
+            verify(response, never()).writeHead();
+            assertEquals(0, sink.written());
+        }
+
+        @Test
+        @DisplayName("falls back to a comment frame when there is no current request")
+        void noRequest() {
+            new SseResponseHead(current).open(sink, SSE);
+
+            assertEquals(1, sink.comments());
+        }
+
+        @Test
+        @DisplayName("falls back to a comment frame when the head cannot be written")
+        void writeFails() {
+            request();
+            when(response.writeHead()).thenThrow(new IllegalStateException("closed"));
+
+            new SseResponseHead(current).open(sink, SSE);
+
+            assertEquals(1, sink.comments());
         }
     }
 }

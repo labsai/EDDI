@@ -59,6 +59,10 @@ public class RestLogAdmin implements IRestLogAdmin {
     @Inject
     SecurityIdentity identity;
 
+    /** Writes a stream's response head on the request thread. */
+    @Inject
+    SseResponseHead responseHead = SseResponseHead.NONE;
+
     @Inject
     public RestLogAdmin(BoundedLogStore boundedLogStore, IDatabaseLogs databaseLogs, InstanceIdProducer instanceIdProducer) {
         this(boundedLogStore, databaseLogs, instanceIdProducer, System::currentTimeMillis);
@@ -103,7 +107,7 @@ public class RestLogAdmin implements IRestLogAdmin {
 
         // This request thread writes the response head, before a log record can
         // reach the listener below from another thread.
-        SseChannel.writeOpeningFrame(eventSink, sse);
+        responseHead.open(eventSink, sse);
 
         // Send initial batch from ring buffer
         List<LogEntry> initial = boundedLogStore.getEntries(agentId, conversationId, level, 50);
