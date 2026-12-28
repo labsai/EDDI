@@ -71,6 +71,12 @@ and the collator moves them into the right table:
 ```
 ````
 
+Rows do not stay in the live file for ever. When the nightly job rotates it,
+each register keeps its newest rows up to an eighth of the rotation target
+(25 KB), and older ones move to `docs/changelog/<YYYY-MM>.md` for the month each
+row is dated, under a `## Decision Log` or `## Regression Notes` heading at the
+bottom of that file. Only a single-line row that leads with a date is moved.
+
 ## What happens next
 
 `.github/workflows/changelog-collate.yml` runs nightly, merges everything here

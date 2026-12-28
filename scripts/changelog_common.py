@@ -39,6 +39,13 @@ FRAGMENT_DIR = os.path.join("docs", "changelog.d")
 CAP_BYTES = 250 * 1024
 # Rotation trims back to this, leaving headroom below the cap.
 TARGET_BYTES = 200 * 1024
+# What ONE running register may occupy of the live file after a rotation, its
+# heading and table header included. The registers only ever grow, so without a
+# bound they eventually fill the whole target and leave no room for entries at
+# all. An eighth each caps the two together at a quarter of the target: roughly
+# the last 70 decisions and every regression note of the last months, while at
+# least two thirds of the file stays available for entries.
+REGISTER_SHARE_BYTES = TARGET_BYTES // 8
 
 # The two running registers at the bottom of the live file. Anchored to the end
 # of the line rather than tested as a prefix: "## Decision Log (2026-09-22)" is
@@ -73,6 +80,13 @@ DATE_SHAPED = re.compile(r"\(\d{4}-\d{2}-\d{2}")
 
 # The leading Date cell of a row bound for one of the running registers.
 ROW_DATE = re.compile(r"^\|\s*(\d{4}-" + MONTH + "-" + DAY + r")\s*\|")
+
+TABLE_ROW = re.compile(r"^\|.*\|\s*$")
+# A table's separator row: pipes, dashes, colons and spaces, nothing else.
+SEPARATOR_ROW = re.compile(r"^\|[\s\-:|]+\|\s*$")
+# A row whose every cell is blank — the placeholder that keeps an empty table's
+# shape.
+BLANK_ROW = re.compile(r"^\|[\s|]*\|\s*$")
 
 # A fragment filename. The date prefix is a sort hint and a hint only — the
 # heading inside is authoritative, and ChangelogFragmentTest requires the two
@@ -318,6 +332,32 @@ def register_separator(entry_bodies):
     """
     last = entry_bodies[-1].rstrip() if entry_bodies else ""
     return "\n" if last.endswith("---") else "\n---\n\n"
+
+
+def merge_register(body, heading, rows, where):
+    """Insert rows at the top of a register's table, below its separator."""
+    lines = body.split("\n")
+    sep = next((i for i, l in enumerate(lines) if SEPARATOR_ROW.match(l)), None)
+    if sep is None:
+        sys.exit("The '%s' table in %s has no |---|---| separator row, so there "
+                 "is nowhere to insert below and nothing renders as a table. Add one under its "
+                 "header row." % (heading, where))
+
+    # The table runs to the last contiguous row; a trailing `---` rule and the
+    # blank lines around it belong to the section, not the table, and have to
+    # survive untouched.
+    end = sep
+    while end + 1 < len(lines) and TABLE_ROW.match(lines[end + 1]):
+        end += 1
+
+    # A trailing all-blank row is the placeholder that keeps an empty table's
+    # shape. Drop it once there is real data to hold the shape.
+    while end > sep and BLANK_ROW.match(lines[end]):
+        lines.pop(end)
+        end -= 1
+
+    lines[sep + 1:sep + 1] = rows
+    return "\n".join(lines)
 
 
 def month_of(heading, fallback):

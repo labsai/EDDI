@@ -57,11 +57,14 @@ from changelog_common import (
     FRAGMENT_NAME,
     LIVE,
     ROW_DATE,
+    SEPARATOR_ROW,
+    TABLE_ROW,
     closes,
     date_of,
     fence_mask,
     heading_indices,
     is_real_date,
+    merge_register,
     normalised_size,
     read,
     register_separator,
@@ -80,13 +83,6 @@ REGISTER_OF = {"decision-log": "## Decision Log", "regression-note": "## Regress
 # Near-misses: the right intent with the wrong spelling. Left alone these render
 # as an ordinary code block and the rows are never filed, which nothing notices.
 REGISTER_TYPO = re.compile(r"^(?:decision[-_ ]?logs?|regression[-_ ]?notes?)$", re.IGNORECASE)
-
-TABLE_ROW = re.compile(r"^\|.*\|\s*$")
-# A table's separator row: pipes, dashes, colons and spaces, nothing else.
-SEPARATOR_ROW = re.compile(r"^\|[\s\-:|]+\|\s*$")
-# A row whose every cell is blank — the placeholder that keeps an empty table's
-# shape.
-BLANK_ROW = re.compile(r"^\|[\s|]*\|\s*$")
 
 
 def fragments():
@@ -219,33 +215,10 @@ def entries_of(path):
         if not body.rstrip().endswith("---"):
             body = body + "\n---\n"
         found.append((date, os.path.basename(path), n, undepth(body, path)))
+    # Rows are written at fragment depth like everything else in the file, and
+    # move up with the entries, so they lose the same '../'.
+    registers = {heading: [undepth(row, path) for row in rows] for heading, rows in registers.items()}
     return found, registers
-
-
-def merge_register(body, heading, rows):
-    """Insert rows at the top of a register's table, below its separator."""
-    lines = body.split("\n")
-    sep = next((i for i, l in enumerate(lines) if SEPARATOR_ROW.match(l)), None)
-    if sep is None:
-        sys.exit("The '%s' table in docs/changelog.md has no |---|---| separator row, so there "
-                 "is nowhere to insert below and nothing renders as a table. Add one under its "
-                 "header row." % heading)
-
-    # The table runs to the last contiguous row; a trailing `---` rule and the
-    # blank lines around it belong to the section, not the table, and have to
-    # survive untouched.
-    end = sep
-    while end + 1 < len(lines) and TABLE_ROW.match(lines[end + 1]):
-        end += 1
-
-    # A trailing all-blank row is the placeholder that keeps an empty table's
-    # shape. Drop it once there is real data to hold the shape.
-    while end > sep and BLANK_ROW.match(lines[end]):
-        lines.pop(end)
-        end -= 1
-
-    lines[sep + 1:sep + 1] = rows
-    return "\n".join(lines)
 
 
 def merge_entries(collected, existing):
@@ -337,7 +310,7 @@ def main():
     for rows in register_rows.values():
         rows.sort(key=lambda row: ROW_DATE.match(row).group(1), reverse=True)
 
-    registers = [(h, merge_register(b, h, register_rows[h]) if h in register_rows else b)
+    registers = [(h, merge_register(b, h, register_rows[h], "docs/changelog.md") if h in register_rows else b)
                  for h, b in registers]
 
     bodies = merge_entries(collected, existing)
