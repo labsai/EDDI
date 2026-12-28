@@ -54,7 +54,8 @@
 - **One mail that cannot be processed does not hold up the others.** An unexpected error concerns that mail only: it is
   tried again with growing pauses, and after five tries the owners are told, once a day. It is refused as
   `failed:<exception>` then if other mail got through meanwhile, else after three days. An outage counts against no mail: the poll
-  backs off as before.
+  backs off as before. When it keeps the turn of a mail from starting, the mail is tried again with the same growing pauses, up to
+  an hour, is never refused, and the owners are told.
 - **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
   `alice@example.com`, and a stop, list entry or waiting mail stored in quotes keeps working. A stop stored
   for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again; it is

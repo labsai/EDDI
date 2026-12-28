@@ -1260,20 +1260,20 @@ public class EmailInboundProcessor {
         } catch (Exception e) {
             LOGGER.warnf(e, "Email integration %s: mail %s could not start its turn (attempt %d)", sanitize(id), row.id(), attempt);
             String reason = "failed:" + e.getClass().getSimpleName();
-            Instant next = now.plus(RETRY_SHORT);
-            if (!ConnectionFailure.isOne(e)) {
-                String key = "start\n" + row.id();
-                Failures failed = Failures.next(failures.getIfPresent(key), now);
-                failures.put(key, failed);
-                if (givenUp(ctx, failed, now)) {
-                    failures.invalidate(key);
-                    finish(row, State.REFUSED, reason, now);
-                    count(ctx, EmailMetrics.FAILED);
-                    return Disposition.SETTLED;
-                }
-                next = failed.nextAttempt();
+            // An outage is nothing about this mail and never ends in a refusal.
+            boolean outage = ConnectionFailure.isOne(e);
+            String key = (outage ? "connect\n" : "start\n") + row.id();
+            Failures failed = Failures.next(failures.getIfPresent(key), now);
+            failures.put(key, failed);
+            if (outage && failed.attempts() >= MAX_ATTEMPTS) {
+                ownerNotifier.notifyOnce(id, ctx.integration().getName(), settings, Reason.FAILED, now);
+            } else if (!outage && givenUp(ctx, failed, now)) {
+                failures.invalidate(key);
+                finish(row, State.REFUSED, reason, now);
+                count(ctx, EmailMetrics.FAILED);
+                return Disposition.SETTLED;
             }
-            release(row, next, reason, now);
+            release(row, failed.nextAttempt(), reason, now);
             count(ctx, EmailMetrics.FAILED);
             return Disposition.DEFERRED;
         }

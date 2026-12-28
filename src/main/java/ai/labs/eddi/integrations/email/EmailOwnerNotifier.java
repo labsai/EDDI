@@ -100,7 +100,8 @@ public class EmailOwnerNotifier {
                 + "reason OUTCOME_UNKNOWN, and ask the recipient or look in the mail server's log"),
         /** Processing a mail keeps ending in an unexpected error. */
         FAILED("failed", "processing a mail failed several times with an unexpected error; it is refused if other mail gets through "
-                + "meanwhile, and otherwise after three days, in case a setting is broken. Check the server log and the email ledger rows in state REFUSED whose reason "
+                + "meanwhile, and otherwise after three days, in case a setting is broken. Mail whose turn cannot start because a service does "
+                + "not answer is kept and tried again every hour. Check the server log and the email ledger rows in state REFUSED whose reason "
                 + "starts with failed:"),
         /** {@code maxTurnsPerDay} is reached. */
         DAILY_TURNS("daily_limit", "it started as many turns as its maxTurnsPerDay allows for all senders together; new mail waits in the "

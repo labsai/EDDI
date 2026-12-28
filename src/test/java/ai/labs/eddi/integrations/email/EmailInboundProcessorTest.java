@@ -91,6 +91,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -302,10 +303,16 @@ class EmailInboundProcessorTest {
             Instant now = Instant.now();
             when(conversations.startConversation(any(), anyString(), anyString(), any()))
                     .thenThrow(new IllegalStateException("store", new SQLTransientConnectionException("away")));
-            for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
-                assertEquals(Disposition.DEFERRED, process(bad, 1, now));
-                now = now.plus(EmailInboundProcessor.MAX_RETRY);
+            for (int attempt = 1; attempt <= 100; attempt++) {
+                assertEquals(Disposition.DEFERRED, process(bad, 1, now), "never refused");
+                assertEquals(State.RECEIVED, row(bad).state());
+                Duration pause = Duration.ofMinutes(Math.min(60, 5 * attempt));
+                assertEquals(now.plus(pause), row(bad).nextAttemptAt());
+                now = now.plus(pause);
+                verify(ownerNotifier, times(Math.max(0, attempt - EmailInboundProcessor.MAX_ATTEMPTS + 1))).notifyOnce(eq(INTEGRATION), any(), any(),
+                        eq(EmailOwnerNotifier.Reason.FAILED), any());
             }
+            clearInvocations(ownerNotifier);
             reset(conversations);
             when(conversations.startConversation(any(), anyString(), anyString(), any())).thenThrow(new IllegalStateException("x"));
             for (int attempt = 1; attempt <= 2 * EmailInboundProcessor.MAX_ATTEMPTS; attempt++) {
