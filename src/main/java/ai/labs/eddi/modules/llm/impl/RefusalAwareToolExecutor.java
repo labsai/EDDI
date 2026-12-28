@@ -27,15 +27,22 @@ interface RefusalAwareToolExecutor {
      *            the text the model receives
      * @param refused
      *            true when the call was refused before anything ran
+     * @param incomplete
+     *            true when the call ran but part of it failed: an answer for this
+     *            call, not one to keep for later ones
      */
-    record Outcome(String result, boolean refused) {
+    record Outcome(String result, boolean refused, boolean incomplete) {
 
         static Outcome ran(String result) {
-            return new Outcome(result, false);
+            return new Outcome(result, false, false);
         }
 
         static Outcome refused(String result) {
-            return new Outcome(result, true);
+            return new Outcome(result, true, false);
+        }
+
+        static Outcome ranIncompletely(String result) {
+            return new Outcome(result, false, true);
         }
     }
 

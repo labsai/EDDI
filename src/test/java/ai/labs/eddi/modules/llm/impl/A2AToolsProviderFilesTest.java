@@ -23,6 +23,7 @@ import ai.labs.eddi.modules.llm.impl.A2AToolProviderManager.RemoteEndpoint;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -287,6 +289,22 @@ class A2AToolsProviderFilesTest {
             assertEquals("report.pdf", files.getValue().get(0).displayName());
             verify(manager).countOutboundFiles(1);
             verify(plainExecutor, never()).execute(any(), any());
+        }
+
+        @Test
+        @DisplayName("a call that failed after the files left says so; one that sent nothing is a plain failure")
+        void failureAfterSending() {
+            String text = "Error calling A2A agent: the request could not be completed.";
+            ToolExecutionRequest request = call("{\"message\":\"please review\",\"attachments\":[\"report.pdf\"]}");
+            ToolExecutor executor = executor(new A2AToolsProvider(manager, gate));
+
+            when(manager.executeWithFiles(any(), anyString(), anyList())).thenReturn(new A2AToolProviderManager.FileCallResult(text, true));
+            var sent = assertThrows(ToolExecutionService.RanIncompletely.class, () -> approved(() -> executor.execute(request, CONV)));
+            assertEquals(text, sent.getMessage());
+            verify(manager).countOutboundFiles(1);
+
+            when(manager.executeWithFiles(any(), anyString(), anyList())).thenReturn(new A2AToolProviderManager.FileCallResult(text, false));
+            assertEquals(text, approved(() -> executor.execute(request, CONV)));
         }
 
         @Test

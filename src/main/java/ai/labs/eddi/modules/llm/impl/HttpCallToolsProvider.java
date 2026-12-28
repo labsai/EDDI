@@ -380,7 +380,13 @@ public class HttpCallToolsProvider implements ToolSourceProvider {
 
             String serialized = jsonSerialization.serialize(result);
             LOGGER.debugf("Httpcall tool '%s' result: keys=%s size=%d", apiCall.getName(), result.keySet(), serialized.length());
-            return RefusalAwareToolExecutor.Outcome.ran(serialized);
+            // The code is the engine's own only for a repeated call; a server may answer
+            // a single one with it.
+            boolean itemsFailed = apiCall.getForEach() != null
+                    && Integer.valueOf(IApiCallExecutor.FOR_EACH_PARTIAL_HTTP_CODE).equals(result.get("httpCode"));
+            return itemsFailed
+                    ? RefusalAwareToolExecutor.Outcome.ranIncompletely(serialized)
+                    : RefusalAwareToolExecutor.Outcome.ran(serialized);
         } catch (ToolArgumentBodyEscaper.ArgumentRefusedException refused) {
             // Names the argument and the expectation, never the value.
             ToolArgumentBodyEscaper.countRefusal(refused);

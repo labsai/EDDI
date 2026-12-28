@@ -23,10 +23,12 @@ import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import ai.labs.eddi.modules.llm.governance.RemoteTextGovernor;
 import ai.labs.eddi.modules.llm.governance.ToolSchemaGovernor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AAgentConfig;
+import ai.labs.eddi.modules.llm.tools.ToolExecutionService;
 import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.A2AFilesConfig;
 import ai.labs.eddi.modules.llm.tools.UrlValidationUtils;
@@ -1443,9 +1445,11 @@ public class A2AToolProviderManager {
          */
         @Override
         public String executeChecked(ToolExecutionRequest request, Object memoryId, String checkedBinding) {
+            boolean[] sent = new boolean[1];
             try {
-                return executeA2ATask(endpoint, config, request, access, checkedBinding);
-            } catch (A2ACredentialRefusedException e) {
+                String text = executeA2ATask(endpoint, config, request, sent, access, checkedBinding);
+                return sent[0] ? ToolExecutionService.answerOfRemote(text) : text;
+            } catch (A2ACredentialRefusedException | ToolExecutionService.RanIncompletely e) {
                 throw e;
             } catch (Exception e) {
                 LOGGER.errorf("A2A tool execution failed for %s: %s", endpoint.url(), e.getMessage());
@@ -1453,7 +1457,8 @@ public class A2AToolProviderManager {
                 // bounded sentence: an exception from an outbound call can quote a URL
                 // with a token in its query, or a provider body echoing the request,
                 // and whatever it quotes lands in the transcript.
-                return "Error calling A2A agent: the request could not be completed. See the server log for details.";
+                String text = "Error calling A2A agent: the request could not be completed. See the server log for details.";
+                return sent[0] ? ToolExecutionService.answerOfRemote(text) : text;
             }
         }
 
@@ -1588,20 +1593,22 @@ public class A2AToolProviderManager {
     }
 
     @SuppressWarnings("unchecked")
-    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, SecretAccess access,
-                                  String checkedBinding)
+    private String executeA2ATask(RemoteEndpoint endpoint, A2AAgentConfig config, ToolExecutionRequest request, boolean[] sent,
+                                  SecretAccess access, String checkedBinding)
             throws Exception {
 
         // A sender role's tool ceiling does not cross the protocol: the peer starts its
         // conversation with none. Naming the A2A tool in a role does not lift that.
         var ceilingRefusal = TurnToolCeiling.refuseDelegation();
         if (ceilingRefusal.isPresent()) {
-            return ceilingRefusal.get();
+            // "Error: " here and below is what marks a text as no answer
+            // (ToolOutcomeClassifier): it is not cached, and not reported as a success.
+            return "Error: " + ceilingRefusal.get();
         }
 
         Map<String, Object> args = MAPPER.readValue(request.arguments(), Map.class);
         String message = (String) args.getOrDefault("message", "");
-        return send(endpoint, config, message, List.of(), new boolean[1], access, checkedBinding);
+        return send(endpoint, config, message, List.of(), sent, access, checkedBinding);
     }
 
     /**
@@ -1663,7 +1670,7 @@ public class A2AToolProviderManager {
         // The same ceiling as the plain call: files do not let a delegation past it
         var ceilingRefusal = TurnToolCeiling.refuseDelegation();
         if (ceilingRefusal.isPresent()) {
-            return new FileCallResult(ceilingRefusal.get(), false);
+            return new FileCallResult("Error: " + ceilingRefusal.get(), false);
         }
         if (peer.endpoint().dialect() == RemoteDialect.LEGACY) {
             return new FileCallResult("Error calling A2A agent: this agent speaks the pre-0.2 A2A protocol, to which this deployment "
@@ -1677,6 +1684,9 @@ public class A2AToolProviderManager {
         try {
             return new FileCallResult(send(peer.endpoint(), peer.config(), message == null ? "" : message, files, sent, peer.access(), null),
                     sent[0]);
+        } catch (ToolExecutionService.RanIncompletely unfinished) {
+            // A call that can send files is never cached; the text and the mark matter.
+            return new FileCallResult(unfinished.getMessage(), sent[0]);
         } catch (Exception e) {
             LOGGER.errorf("A2A tool execution with files failed for %s: %s", peer.endpoint().url(), e.getClass().getSimpleName());
             return new FileCallResult("Error calling A2A agent: the request could not be completed. See the server log for details.",
@@ -1687,7 +1697,9 @@ public class A2AToolProviderManager {
     /**
      * One JSON-RPC send. {@code sent[0]} becomes true only once the facade has
      * dispatched the request. A target the facade refuses (SSRF or redirect policy)
-     * sends nothing and leaves it false.
+     * and a connection that was never made send nothing and leave it false. It
+     * decides whether a failed call keeps its {@code toolQuotas} count, so it is
+     * false only where nothing can have reached the peer.
      */
     @SuppressWarnings("unchecked")
     private String send(RemoteEndpoint endpoint, A2AAgentConfig config, String message, List<EgressGate.ClearedFile> files, boolean[] sent,
@@ -1744,30 +1756,30 @@ public class A2AToolProviderManager {
             sent[0] = false;
             throw e;
         } catch (Exception e) {
-            sent[0] = true;
+            sent[0] = RequestDelivery.mayHaveBeenAccepted(e);
             throw e;
         }
         sent[0] = true;
 
         if (response.status() != 200) {
-            return "A2A agent returned HTTP " + response.status();
+            return "Error: A2A agent returned HTTP " + response.status();
         }
         if (response.truncated()) {
-            return "A2A agent response exceeds size limit (" + MAX_RESPONSE_SIZE_BYTES + " bytes)";
+            return "Error: A2A agent response exceeds size limit (" + MAX_RESPONSE_SIZE_BYTES + " bytes)";
         }
 
         // Validate JSON-RPC response schema
         Map<String, Object> rpcResponse = MAPPER.readValue(new String(response.body(), StandardCharsets.UTF_8), Map.class);
         if (!rpcResponse.containsKey("jsonrpc") || !"2.0".equals(rpcResponse.get("jsonrpc"))) {
-            return "Invalid A2A response: not a valid JSON-RPC 2.0 response";
+            return "Error: Invalid A2A response: not a valid JSON-RPC 2.0 response";
         }
 
         if (!(rpcResponse.get("result") instanceof Map<?, ?> rawResult)) {
             Map<String, Object> error = (Map<String, Object>) rpcResponse.get("error");
             if (error != null) {
-                return "A2A error: " + error.getOrDefault("message", "unknown");
+                return "Error: A2A error: " + error.getOrDefault("message", "unknown");
             }
-            return "No result from A2A agent";
+            return "Error: No result from A2A agent";
         }
         return readResult((Map<String, Object>) rawResult);
     }
@@ -1780,6 +1792,10 @@ public class A2AToolProviderManager {
      * A task that did not complete is reported as such: a failed or rejected task's
      * status message is an explanation, not an answer, and handing it to the model
      * as one is how a failure turned into a confident wrong reply.
+     *
+     * @throws ToolExecutionService.RanIncompletely
+     *             the task has no final answer yet: the message is for the model,
+     *             and the next call asks the peer again instead of the result cache
      */
     @SuppressWarnings("unchecked")
     static String readResult(Map<String, Object> result) throws JsonProcessingException {
@@ -1813,14 +1829,15 @@ public class A2AToolProviderManager {
 
         switch (normalized) {
             case "failed", "rejected", "canceled" -> {
-                return "A2A agent task " + normalized + (statusText == null ? "" : ": " + statusText);
+                return "Error: A2A agent task " + normalized + (statusText == null ? "" : ": " + statusText);
             }
             case "input_required", "auth_required" -> {
-                return "A2A agent task needs " + (normalized.equals("auth_required") ? "authentication" : "more input")
-                        + (statusText == null ? "" : ": " + statusText);
+                throw new ToolExecutionService.RanIncompletely("A2A agent task needs "
+                        + (normalized.equals("auth_required") ? "authentication" : "more input") + (statusText == null ? "" : ": " + statusText));
             }
             case "submitted", "working" -> {
-                return "A2A agent task is still " + normalized + " (task id " + payload.get("id") + "); no result yet";
+                throw new ToolExecutionService.RanIncompletely(
+                        "A2A agent task is still " + normalized + " (task id " + payload.get("id") + "); no result yet");
             }
             default -> {
                 // completed, or a shape without a state
