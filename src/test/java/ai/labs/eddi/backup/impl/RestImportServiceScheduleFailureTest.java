@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
 import java.util.Optional;
 import ai.labs.eddi.backup.IZipArchive;
 import ai.labs.eddi.configs.agents.IAgentStore;
@@ -41,6 +44,8 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -357,6 +362,47 @@ class RestImportServiceScheduleFailureTest {
     }
 
     // ==================== Helpers ====================
+
+    /**
+     * Left enabled, the schedule fired at an agent nobody had deployed yet, failed
+     * every time and dead-lettered.
+     */
+    @Test
+    @DisplayName("an imported schedule is off until its agent is deployed, as after an undeploy")
+    void importedScheduleWaitsForTheDeployment() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSchedule(dir, "sched1", "{\"id\":\"sched1\",\"name\":\"nightly\",\"agentId\":\"other\"}");
+            writeSchedule(dir, "sched2", "{\"id\":\"sched2\",\"name\":\"off\",\"agentId\":\"other\",\"enabled\":false}");
+        });
+        importService.useDeploymentStore(mock(IDeploymentStore.class));
+
+        assertEquals(201, runImport("create", null).getStatus());
+
+        // only the enabled one: a schedule imported disabled is nobody's to re-enable
+        verify(scheduleStore).setScheduleEnabled(anyString(), eq(false), isNull(), eq(ScheduleConfiguration.DISABLED_BY_UNDEPLOY));
+    }
+
+    @Test
+    @DisplayName("a merge onto a deployed agent leaves the new schedule enabled")
+    void mergeOntoADeployedAgentStaysEnabled() throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSchedule(dir, "sched1", "{\"id\":\"sched1\",\"name\":\"nightly\",\"agentId\":\"other\"}");
+        });
+        stubExistingAgentForMerge();
+        var deploymentStore = mock(IDeploymentStore.class);
+        var deployed = new DeploymentInfo();
+        deployed.setAgentId(NEW_AGENT_ID);
+        deployed.setEnvironment(Deployment.Environment.production);
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(deployed));
+        importService.useDeploymentStore(deploymentStore);
+
+        assertEquals(201, runImport("merge", null).getStatus());
+
+        verify(restScheduleStore).createSchedule(any());
+        verify(scheduleStore, never()).setScheduleEnabled(anyString(), anyBoolean(), any(), any());
+    }
 
     private Response runImport(String strategy, String selectedResources) throws Exception {
         var agentStore = mock(IAgentStore.class);

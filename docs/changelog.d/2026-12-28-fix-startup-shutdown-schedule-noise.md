@@ -11,6 +11,20 @@
   line without a stack trace; it was an ERROR. Other failures to submit stay ERROR.
 - **Schedules at startup.** The poller claims nothing until the startup agent deployment has finished
   (`IAgentsReadiness`), for at most 10 minutes. A due schedule used to fail with `AgentNotReadyException`.
+- **Imported schedules.** An import creates the schedules of an agent that is not deployed disabled with
+  `disabledReason=agent-undeployed`, so the deploy switches them on. They used to fail until dead-lettered.
 - **Shutdown.** The poller stops claiming at the shutdown signal, and a fire that fails while the node is stopping is
   released without counting a failure (new `IScheduleStore.releaseClaim`). A log flush that meets the already closed
   MongoDB client is an INFO line, not an ERROR.
+
+### Design decisions
+
+- Release keeps the row as a failed attempt leaves it (same run id and idempotency key, `nextRetryAt` after the backoff
+  base), only without the count. Re-arming it as a skip would have dropped the occurrence record a retry needs.
+- A merge import onto a deployed agent leaves new schedules enabled.
+
+**Files:** [`SchedulePollerService.java`](../../src/main/java/ai/labs/eddi/engine/runtime/internal/SchedulePollerService.java),
+[`RestImportService.java`](../../src/main/java/ai/labs/eddi/backup/impl/RestImportService.java),
+[`ConversationService.java`](../../src/main/java/ai/labs/eddi/engine/internal/ConversationService.java),
+[`OrgContext.java`](../../src/main/java/ai/labs/eddi/engine/org/OrgContext.java),
+[`DatabaseLogs.java`](../../src/main/java/ai/labs/eddi/engine/runtime/DatabaseLogs.java)

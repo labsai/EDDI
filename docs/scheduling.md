@@ -83,6 +83,10 @@ discussions. Schedules with no recorded creator or no access snapshot (rows crea
 check existed, including cadences created before it), ingestion and HITL timeouts are not re-checked
 this way.
 
+A ZIP import treats a schedule of an agent that is not deployed the same way: it is created
+disabled with `disabledReason: "agent-undeployed"`, and the first successful deploy enables it (see
+[import-export-an-agent.md](import-export-an-agent.md#what-happens-to-schedules-on-import)).
+
 **Upgrading:** a schedule that a release before this one disabled on undeploy carries no
 `disabledReason`, so it is indistinguishable from one you switched off yourself and is **not**
 re-enabled by the next deploy — enable it once by hand (`POST .../schedules/{id}/enable`); schedules
