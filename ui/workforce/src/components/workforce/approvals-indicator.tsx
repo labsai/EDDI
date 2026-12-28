@@ -170,9 +170,9 @@ function ApprovalSection({
 type Translate = ReturnType<typeof useTranslation>["t"];
 
 function itemTitle(item: ApprovalItem, t: Translate): string {
-  if (item.humanTurn) return t("Workforce.approvals.humanTurn", "Team session waiting for a human member");
+  if (item.humanTurn) return t("Workforce.approvals.humanTurn", "Team discussion waiting for a human member");
   return item.surface === "group"
-    ? t("Workforce.approvals.team", "Team session waiting for approval")
+    ? t("Workforce.approvals.team", "Team discussion waiting for approval")
     : t("Workforce.approvals.chat", "Chat waiting for approval");
 }
 
@@ -209,10 +209,10 @@ function BrowserNoticesToggle() {
       {state === "on" ? <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <BellOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
       <span className="flex-1">
         {state === "on"
-          ? t("Workforce.notices.browserOn", "Browser notifications are on for finished jobs and teams.")
+          ? t("Workforce.notices.browserOn", "Browser notifications are on for finished jobs and team discussions.")
           : state === "blocked"
             ? t("Workforce.notices.browserBlocked", "Your browser blocks notifications from this site.")
-            : t("Workforce.notices.browserOff", "Get a browser notification when a job or team finishes.")}
+            : t("Workforce.notices.browserOff", "Get a browser notification when a job or team discussion finishes.")}
       </span>
       {state === "on" && (
         <Button variant="ghost" size="sm" onClick={disable} data-testid="workforce-browser-notices-off">

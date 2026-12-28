@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { openTab } from "./open-tab";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -151,6 +152,7 @@ describe("AgentDetailPage — section saves", () => {
       ),
     );
     renderAgentDetail("agent1");
+    await openTab("Publishing");
     const user = userEvent.setup();
     const section = await screen.findByTestId("a2a-section");
     await user.click(within(section).getByRole("button", { name: /Agent-to-Agent/ }));
@@ -171,6 +173,7 @@ describe("AgentDetailPage — section saves", () => {
 describe("AgentDetailPage — collapsible sections", () => {
   it("exposes the expanded state, with the heading wrapping the button", async () => {
     renderAgentDetail("agent1");
+    await openTab("Publishing");
     const section = await screen.findByTestId("a2a-section");
     const button = within(section).getByRole("button", { name: /Agent-to-Agent/ });
     expect(button).toHaveAttribute("aria-expanded", "false");
@@ -185,6 +188,7 @@ describe("AgentDetailPage — collapsible sections", () => {
 
   it("gives the A2A controls names", async () => {
     renderAgentDetail("agent1");
+    await openTab("Publishing");
     const user = userEvent.setup();
     const section = await screen.findByTestId("a2a-section");
     await user.click(within(section).getByRole("button", { name: /Agent-to-Agent/ }));

@@ -53,12 +53,26 @@ describe("command palette — pages", () => {
       "Schedules",
       "Channels",
       "Capabilities",
-      "Triggers",
+      "Intent routing",
       "Workspaces",
       "Linked accounts",
     ]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
+  });
+
+  it.each([
+    ["Triggers", "Intent routing"],
+    ["GDPR", "Privacy"],
+    ["Orphans", "Unused resources"],
+    ["Coordinator", "Cluster"],
+  ])("finds a page by its old name %s", async (query, label) => {
+    useCommandPalette.setState({ isOpen: true });
+    renderWithProviders(<CommandPalette />);
+
+    await userEvent.type(screen.getByRole("combobox"), query);
+
+    expect(screen.getByText(label)).toBeInTheDocument();
   });
 
   it("Create New Agent opens the wizard — the old ?action=create target was read by nothing", () => {

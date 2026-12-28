@@ -708,7 +708,7 @@ describe("the operator's persona follows the brand", () => {
 
   it("sends a rebrand request to the Branding page instead of a tool", () => {
     const body = defaultOperatorPromptBody("read_write");
-    expect(body).toContain("Admin → Branding page (/manage/branding)");
+    expect(body).toContain("System → Branding page (/manage/branding)");
     expect(body).toMatch(/You have no tool for it, on purpose/);
     expect(body).toMatch(/upgraded on the Operator page/);
   });

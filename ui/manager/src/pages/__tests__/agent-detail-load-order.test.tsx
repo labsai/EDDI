@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { AgentDetailPage } from "@/pages/agent-detail";
+import { openTab } from "./open-tab";
 
 /**
  * The agent detail page only shows, edits or deploys a version once it knows
@@ -181,6 +182,7 @@ describe("AgentDetailPage — switching versions", () => {
     }));
 
     renderDetail();
+    await openTab("Safety & approvals");
     const picker = await screen.findByTestId("version-picker");
     await waitFor(() => expect(screen.getByTestId("max-cost-per-conversation")).toHaveValue(LATEST));
     await userEvent.selectOptions(picker, "2");
@@ -234,11 +236,14 @@ describe("AgentDetailPage — viewers", () => {
     await screen.findByTestId("version-picker");
     const sections = screen.getByTestId("agent-config-sections");
 
-    // Open every collapsed section, and every collapsed block inside one.
-    for (let round = 0; round < 5; round++) {
-      const closed = within(sections).queryAllByRole("button", { expanded: false });
-      if (closed.length === 0) break;
-      for (const toggle of closed) await userEvent.click(toggle);
+    // Open every collapsed section, and every collapsed block inside one, tab by tab.
+    for (const tab of ["Behavior", "Memory", "Safety & approvals", "Quality", "Publishing"] as const) {
+      await openTab(tab);
+      for (let round = 0; round < 5; round++) {
+        const closed = within(sections).queryAllByRole("button", { expanded: false });
+        if (closed.length === 0) break;
+        for (const toggle of closed) await userEvent.click(toggle);
+      }
     }
 
     const fields = [...sections.querySelectorAll<HTMLInputElement>("input, select, textarea")];
@@ -260,8 +265,10 @@ describe("AgentDetailPage — viewers", () => {
 
     // The sections are read-only one by one, not through a disabled fieldset,
     // which would also disable the headers that expand them.
+    await openTab("Publishing");
     expect(screen.getByRole("button", { name: /Capabilities/i })).toBeEnabled();
 
+    await openTab("Behavior");
     await userEvent.type(screen.getByTestId("max-cost-per-conversation"), "9");
     await userEvent.keyboard("{Control>}s{/Control}");
     await new Promise((r) => setTimeout(r, 50));

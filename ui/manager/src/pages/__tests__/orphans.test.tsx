@@ -28,7 +28,7 @@ describe("OrphansPage", () => {
 
   it("renders the title and description", () => {
     renderOrphans();
-    expect(screen.getByText("Orphan Detection")).toBeInTheDocument();
+    expect(screen.getByText("Unused resources")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Find and clean up resources not referenced by any agent or package."
@@ -66,7 +66,7 @@ describe("OrphansPage", () => {
     await user.click(screen.getByTestId("scan-button"));
 
     await waitFor(() => {
-      expect(screen.getByText("5 orphans found")).toBeInTheDocument();
+      expect(screen.getByText("5 unused resources found")).toBeInTheDocument();
     });
 
     // Should show orphan names from mock data
@@ -123,7 +123,7 @@ describe("OrphansPage", () => {
 
     // Confirmation should state the true (all-orphans) scope, not just "Are you sure?"
     expect(
-      screen.getByText(/Permanently delete all 5 orphaned resources/),
+      screen.getByText(/Permanently delete all 5 unused resources/),
     ).toBeInTheDocument();
     expect(screen.getByTestId("alert-dialog-confirm")).toBeInTheDocument();
     expect(screen.getByText("Cancel")).toBeInTheDocument();
@@ -267,12 +267,12 @@ describe("OrphansPage", () => {
 
     await user.click(screen.getByTestId("purge-button"));
     expect(
-      screen.getByText(/Permanently delete all 5 orphaned resources/),
+      screen.getByText(/Permanently delete all 5 unused resources/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByText("Cancel"));
     expect(
-      screen.queryByText(/Permanently delete all 5 orphaned resources/),
+      screen.queryByText(/Permanently delete all 5 unused resources/),
     ).not.toBeInTheDocument();
   });
 
@@ -283,7 +283,7 @@ describe("OrphansPage", () => {
     await user.click(screen.getByTestId("pre-scan-button"));
 
     await waitFor(() => {
-      expect(screen.getByText("5 orphans found")).toBeInTheDocument();
+      expect(screen.getByText("5 unused resources found")).toBeInTheDocument();
     });
   });
 
@@ -304,7 +304,7 @@ describe("OrphansPage", () => {
     await user.click(screen.getByTestId("scan-button"));
 
     await waitFor(() => {
-      expect(screen.getByText("No orphans found")).toBeInTheDocument();
+      expect(screen.getByText("No unused resources found")).toBeInTheDocument();
     });
 
     // No select all or purge button when 0 orphans

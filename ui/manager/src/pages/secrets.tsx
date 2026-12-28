@@ -466,7 +466,7 @@ export function SecretsPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground">
-            {t("secrets.title", "Secrets Vault")}
+            {t("secrets.title", "Secrets")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
@@ -486,7 +486,7 @@ export function SecretsPage() {
               vaultDown
                 ? t(
                     "secrets.vaultNotConfigured",
-                    "Secrets vault is not configured",
+                    "The secrets vault is not configured",
                   )
                 : undefined
             }
@@ -511,7 +511,7 @@ export function SecretsPage() {
               {vaultHealth?.error ||
                 t(
                   "secrets.vaultNotConfigured",
-                  "Secrets Vault is not configured",
+                  "The secrets vault is not configured",
                 )}
             </span>
           </div>

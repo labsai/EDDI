@@ -80,7 +80,7 @@ describe("CommandPalette", () => {
     useCommandPalette.setState({ isOpen: true });
     renderWithProviders(<CommandPalette />);
     expect(screen.getByText("Create New Agent")).toBeInTheDocument();
-    expect(screen.getByText("Open Chat")).toBeInTheDocument();
+    expect(screen.getByText("Open test chat")).toBeInTheDocument();
   });
 
   it("shows keyboard shortcuts in footer", () => {

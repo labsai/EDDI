@@ -66,14 +66,15 @@ describe("Sidebar", () => {
 
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(screen.getByText("Agents")).toBeInTheDocument();
-    expect(screen.getByText("Workflows")).toBeInTheDocument();
+    expect(screen.getByText("Building blocks")).toBeInTheDocument();
     expect(screen.getByText("Conversations")).toBeInTheDocument();
-    expect(screen.getByText("Resources")).toBeInTheDocument();
+    expect(screen.getByText("Agent teams")).toBeInTheDocument();
   });
 
   it("reaches the Updates page from the menu", () => {
     // It used to be a section at the bottom of the dashboard, findable only by
     // scrolling past everything else.
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify({ v: 2, collapsed: [] }));
     renderWithProviders(<Sidebar collapsed={false} onToggle={() => {}} />);
 
     expect(screen.getByText("Updates").closest("a")).toHaveAttribute("href", "/manage/updates");
@@ -147,11 +148,9 @@ describe("Sidebar", () => {
       <Sidebar collapsed={false} onToggle={() => {}} />
     );
 
-    // Section labels from navSections (translated)
-    expect(screen.getByText("Core")).toBeInTheDocument();
-    expect(screen.getByText(/Build/)).toBeInTheDocument();
-    expect(screen.getByText("Monitor")).toBeInTheDocument();
-    expect(screen.getByText("Admin")).toBeInTheDocument();
+    for (const name of ["Home", "Build", "Connect", "Monitor", "Access & data", "System"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
   });
 
   it("hides section headings when collapsed", () => {
@@ -159,7 +158,7 @@ describe("Sidebar", () => {
       <Sidebar collapsed={true} onToggle={() => {}} />
     );
 
-    expect(screen.queryByText("Core")).not.toBeInTheDocument();
+    expect(screen.queryByText("Home")).not.toBeInTheDocument();
     expect(screen.queryByText(/Build/)).not.toBeInTheDocument();
   });
 
@@ -169,12 +168,12 @@ describe("Sidebar", () => {
       <Sidebar collapsed={false} onToggle={() => {}} />
     );
 
-    // Click the Admin section header to collapse it
-    const adminBtn = screen.getByText("Admin");
+    // Click the header to collapse it
+    const adminBtn = screen.getByText("Access & data");
     const user = userEvent.setup();
     await user.click(adminBtn);
 
-    // Items in the Admin section should be hidden
+    // Its items should be hidden
     expect(screen.queryByText("Secrets")).not.toBeInTheDocument();
   });
 
@@ -183,7 +182,7 @@ describe("Sidebar", () => {
       <Sidebar collapsed={false} onToggle={() => {}} />
     );
 
-    const adminBtn = screen.getByText("Admin");
+    const adminBtn = screen.getByText("Access & data");
     const user = userEvent.setup();
 
     // Collapse
@@ -201,42 +200,12 @@ describe("Sidebar", () => {
     );
 
     const user = userEvent.setup();
-    await user.click(screen.getByText("Admin"));
+    await user.click(screen.getByText("Access & data"));
 
     const stored = localStorage.getItem("eddi-sidebar-sections");
     expect(stored).toBeTruthy();
-    const parsed = JSON.parse(stored!);
     // Keyed by the section's stable id, not its position.
-    expect(parsed).toContain("admin");
-  });
-
-  // ── External links ─────────────────────────────────────────────────
-  it("renders external links when expanded", () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />
-    );
-
-    expect(screen.getByText("OpenAPI")).toBeInTheDocument();
-    expect(screen.getByText("Documentation")).toBeInTheDocument();
-  });
-
-  it("hides External section label when collapsed", () => {
-    renderWithProviders(
-      <Sidebar collapsed={true} onToggle={() => {}} />
-    );
-
-    expect(screen.queryByText("External")).not.toBeInTheDocument();
-  });
-
-  it("external links open in new tab", () => {
-    renderWithProviders(
-      <Sidebar collapsed={false} onToggle={() => {}} />
-    );
-
-    // Find the docs link
-    const docsLink = screen.getByText("Documentation").closest("a");
-    expect(docsLink).toHaveAttribute("target", "_blank");
-    expect(docsLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(JSON.parse(stored!).collapsed).toContain("access");
   });
 
   // ── User profile section ───────────────────────────────────────────
@@ -461,8 +430,8 @@ describe("Sidebar", () => {
 
     // Collapsed sidebar shows border-t dividers between sections
     const dividers = container.querySelectorAll(".border-t.border-sidebar-border.mx-3.mb-2");
-    // There should be dividers for sections 1, 2, 3 (not section 0)
-    expect(dividers.length).toBe(3);
+    // One above every section but the first.
+    expect(dividers.length).toBe(5);
   });
 
   // ── Nav item aria labels when collapsed ────────────────────────────
@@ -471,7 +440,7 @@ describe("Sidebar", () => {
       <Sidebar collapsed={true} onToggle={() => {}} />
     );
 
-    // NavLink items should have aria-label when collapsed
+    // Nav links should have aria-label when collapsed
     const links = screen.getAllByRole("link");
     const dashboardLink = links.find((l) => l.getAttribute("aria-label") === "Dashboard");
     expect(dashboardLink).toBeTruthy();
@@ -500,7 +469,7 @@ describe("Sidebar", () => {
     expect(version).toHaveAttribute("href", "/manage/updates");
     // The visible text is a version string, so the accessible name has to say
     // where the link goes.
-    expect(version.getAttribute("aria-label")).toMatch(/EDDI Updates/);
+    expect(version.getAttribute("aria-label")).toMatch(/Updates/);
   });
 
   it("hides version text when collapsed", () => {

@@ -55,7 +55,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    expect(screen.getByText("Security & Identity")).toBeInTheDocument();
+    expect(screen.getByText("Identity & signing")).toBeInTheDocument();
   });
 
   it("shows identity section when expanded", async () => {
@@ -63,7 +63,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Security & Identity"));
+    await user.click(screen.getByText("Identity & signing"));
     expect(screen.getByTestId("identity-section")).toBeInTheDocument();
     expect(screen.getByText("Cryptographic Identity")).toBeInTheDocument();
     expect(screen.getByText("Agent DID")).toBeInTheDocument();
@@ -75,9 +75,9 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Security & Identity"));
+    await user.click(screen.getByText("Identity & signing"));
     expect(screen.getByTestId("security-toggles")).toBeInTheDocument();
-    expect(screen.getByText("Sign group-conversation messages")).toBeInTheDocument();
+    expect(screen.getByText("Sign team discussion messages")).toBeInTheDocument();
     expect(screen.getByText("Require peer verification")).toBeInTheDocument();
     // The backend removed signMcpInvocations; a toggle for it saved nothing.
     expect(screen.queryByTestId("security-flag-signMcpInvocations")).not.toBeInTheDocument();
@@ -335,7 +335,7 @@ describe("SecurityIdentitySection", () => {
     renderWithProviders(
       <SecurityIdentitySection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Security & Identity"));
+    await user.click(screen.getByText("Identity & signing"));
     await user.click(screen.getByTestId("security-flag-signInterAgentMessages"));
     expect(mockOnChange).toHaveBeenCalledWith(expect.objectContaining({
           security: expect.objectContaining({ signInterAgentMessages: true }),
@@ -756,7 +756,7 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    expect(screen.getByText("Session Management")).toBeInTheDocument();
+    expect(screen.getByText("Checkpoints")).toBeInTheDocument();
   });
 
   it("shows auto-snapshot checkbox when expanded", async () => {
@@ -764,20 +764,24 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Session Management"));
+    await user.click(screen.getByText("Checkpoints"));
     expect(screen.getByTestId("session-management-section")).toBeInTheDocument();
     expect(screen.getByTestId("auto-snapshot-enabled")).toBeInTheDocument();
   });
 
-  it("shows forking disabled section", async () => {
+  it("offers no forking control and keeps a stored value on change", async () => {
     const user = userEvent.setup();
-    renderWithProviders(
-      <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
+    const agent: Agent = { ...baseAgent, sessionManagement: { forkingEnabled: true, maxForksPerConversation: 3 } };
+    renderWithProviders(<SessionManagementSection agent={agent} onChange={mockOnChange} />);
+    await user.click(screen.getByText("Checkpoints"));
+    expect(screen.queryByTestId("forking-enabled")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Session Forking/)).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("auto-snapshot-enabled"));
+    expect(mockOnChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionManagement: expect.objectContaining({ forkingEnabled: true, maxForksPerConversation: 3 }),
+      }),
     );
-    await user.click(screen.getByText("Session Management"));
-    expect(screen.getByTestId("forking-enabled")).toBeDisabled();
-    expect(screen.getByText("Session Forking")).toBeInTheDocument();
-    expect(screen.getByText(/coming soon/)).toBeInTheDocument();
   });
 
   it("toggles auto-snapshot on", async () => {
@@ -785,7 +789,7 @@ describe("SessionManagementSection", () => {
     renderWithProviders(
       <SessionManagementSection agent={baseAgent} onChange={mockOnChange} />
     );
-    await user.click(screen.getByText("Session Management"));
+    await user.click(screen.getByText("Checkpoints"));
     await user.click(screen.getByTestId("auto-snapshot-enabled"));
     expect(mockOnChange).toHaveBeenCalledWith(expect.objectContaining({
           sessionManagement: expect.objectContaining({
@@ -819,109 +823,43 @@ describe("ChannelsSection", () => {
     vi.clearAllMocks();
   });
 
-  it("renders section label", () => {
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    expect(screen.getByText("Channel Connectors")).toBeInTheDocument();
+  const legacy: Agent = {
+    ...baseAgent,
+    channels: [
+      { type: "slack", config: { channelId: "C0123ABCDEF", botToken: "${vault:slack-bot-token}", signingSecret: "literal-secret" } },
+      { type: "teams", config: { channelId: "T1" } },
+    ],
+  };
+
+  it("says where channels are managed and offers no way to add one", () => {
+    renderWithProviders(<ChannelsSection agent={baseAgent} onChange={mockOnChange} />);
+    expect(screen.getByRole("link", { name: /manage channels/i })).toHaveAttribute("href", "/manage/channels");
+    expect(screen.queryByTestId("legacy-channels")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("add-slack-channel-btn")).not.toBeInTheDocument();
   });
 
-  it("shows empty state when no channels configured", async () => {
+  it("shows legacy entries read-only and never prints a literal credential", () => {
+    renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} />);
+    const first = screen.getByTestId("legacy-channel-0");
+    expect(first).toHaveTextContent("C0123ABCDEF");
+    expect(first).toHaveTextContent("${vault:slack-bot-token}");
+    expect(first).not.toHaveTextContent("literal-secret");
+    expect(screen.getByTestId("legacy-channel-1")).toHaveTextContent("teams");
+    expect(screen.getByTestId("legacy-channels").querySelectorAll("input, select, textarea")).toHaveLength(0);
+  });
+
+  it("removes the chosen legacy entry after confirmation", async () => {
     const user = userEvent.setup();
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    await user.click(screen.getByText("Channel Connectors"));
-    expect(screen.getByText("No channels configured")).toBeInTheDocument();
+    renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} />);
+    await user.click(screen.getByTestId("remove-channel-0"));
+    expect(mockOnChange).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    expect(mockOnChange).toHaveBeenCalledWith({ ...legacy, channels: [legacy.channels![1]] });
   });
 
-  it("shows add slack channel button when expanded", async () => {
-    const user = userEvent.setup();
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    await user.click(screen.getByText("Channel Connectors"));
-    expect(screen.getByTestId("add-slack-channel-btn")).toBeInTheDocument();
-  });
-
-  it("adds a slack channel when button is clicked", async () => {
-    const user = userEvent.setup();
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    await user.click(screen.getByText("Channel Connectors"));
-    await user.click(screen.getByTestId("add-slack-channel-btn"));
-    expect(mockOnChange).toHaveBeenCalledWith(expect.objectContaining({
-          channels: [
-            expect.objectContaining({
-              type: "slack",
-              config: expect.objectContaining({ channelId: "" }),
-            }),
-          ],
-        }));
-  });
-
-  it("shows slack channel card when channels configured", () => {
-    const agentWithChannels: Agent = {
-      ...baseAgent,
-      channels: [
-        {
-          type: "slack",
-          config: {
-            channelId: "C0123ABCDEF",
-            botToken: "${vault:slack-bot-token}",
-            signingSecret: "${vault:slack-signing-secret}",
-          },
-        },
-      ],
-    };
-    renderWithProviders(
-      <ChannelsSection agent={agentWithChannels} onChange={mockOnChange} />
-    );
-    // Section auto-opens since hasChannels = true
-    expect(screen.getByTestId("slack-channel-0")).toBeInTheDocument();
-    expect(screen.getByText("Slack Channel")).toBeInTheDocument();
-    expect(screen.getByTestId("channel-id-0")).toHaveValue("C0123ABCDEF");
-  });
-
-  it("shows setup guide button", async () => {
-    const user = userEvent.setup();
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    await user.click(screen.getByText("Channel Connectors"));
-    expect(screen.getByText("Slack Setup Guide")).toBeInTheDocument();
-  });
-
-  it("opens setup guide when clicked", async () => {
-    const user = userEvent.setup();
-    renderWithProviders(
-      <ChannelsSection agent={baseAgent} onChange={mockOnChange} />
-    );
-    await user.click(screen.getByText("Channel Connectors"));
-    await user.click(screen.getByText("Slack Setup Guide"));
-    expect(screen.getByText("Webhook URL")).toBeInTheDocument();
-    expect(screen.getByText("Required Bot Token Scopes")).toBeInTheDocument();
-  });
-
-  it("shows channel remove button for each channel", () => {
-    const agentWithChannels: Agent = {
-      ...baseAgent,
-      channels: [
-        {
-          type: "slack",
-          config: {
-            channelId: "C0123ABCDEF",
-            botToken: "",
-            signingSecret: "",
-          },
-        },
-      ],
-    };
-    renderWithProviders(
-      <ChannelsSection agent={agentWithChannels} onChange={mockOnChange} />
-    );
-    expect(screen.getByTestId("remove-channel-0")).toBeInTheDocument();
+  it("disables Remove for a read-only viewer", () => {
+    renderWithProviders(<ChannelsSection agent={legacy} onChange={mockOnChange} disabled />);
+    expect(screen.getByTestId("remove-channel-0")).toBeDisabled();
   });
 });
 

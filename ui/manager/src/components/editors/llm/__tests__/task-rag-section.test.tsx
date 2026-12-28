@@ -42,7 +42,7 @@ describe("TaskRagSection", () => {
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
     expect(
-      screen.getByText("RAG (Knowledge Retrieval)")
+      screen.getByText("Knowledge lookup (RAG)")
     ).toBeInTheDocument();
   });
 
@@ -51,7 +51,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByTestId("rag-section")).toBeInTheDocument();
     expect(screen.getByText("Knowledge Bases")).toBeInTheDocument();
     expect(
@@ -67,7 +67,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(
       screen.getByText("No knowledge bases referenced")
     ).toBeInTheDocument();
@@ -78,7 +78,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByTestId("add-kb-ref")).toBeInTheDocument();
   });
 
@@ -87,7 +87,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} readOnly />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.queryByTestId("add-kb-ref")).not.toBeInTheDocument();
   });
 
@@ -96,7 +96,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     await user.click(screen.getByTestId("add-kb-ref"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -116,7 +116,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={taskWithKB} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByTestId("kb-name-0")).toHaveValue("product-docs");
   });
 
@@ -125,7 +125,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByTestId("enable-workflow-rag")).toBeInTheDocument();
   });
 
@@ -134,7 +134,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={emptyTask} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByTestId("httpcall-rag")).toBeInTheDocument();
   });
 
@@ -143,7 +143,7 @@ describe("TaskRagSection", () => {
     renderWithProviders(
       <TaskRagSection task={taskWithLegacyRag} onChange={onChange} />
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByText("Legacy RAG (deprecated)")).toBeInTheDocument();
     expect(
       screen.getByText("Remove Legacy Config")
@@ -159,7 +159,7 @@ describe("TaskRagSection removed fields", () => {
     renderWithProviders(
       <TaskRagSection task={{ ...taskWithKB, enableWorkflowRag: true }} onChange={vi.fn()} />,
     );
-    await user.click(screen.getByText("RAG (Knowledge Retrieval)"));
+    await user.click(screen.getByText("Knowledge lookup (RAG)"));
     expect(screen.getByDisplayValue("product-docs")).toBeInTheDocument();
     expect(screen.queryByText("Injection")).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "User Message" })).not.toBeInTheDocument();

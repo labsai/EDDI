@@ -44,20 +44,20 @@ export function describeGroupDeleteError(err: unknown, t: TFunction): string {
         err.groupDeleted
           ? t(
               "groups.deleteMembersFailedAfterGroup",
-              "The group was deleted, but these member agents could not be: {{ids}}. Delete them from the Agents page.",
+              "The team was deleted, but these member agents could not be: {{ids}}. Delete them from the Agents page.",
               { ids },
             )
           : t(
               "groups.deleteMembersFailedGroupKept",
-              "The group was kept: these member agents could not be deleted: {{ids}}. Try again to finish.",
+              "The team was kept: these member agents could not be deleted: {{ids}}. Try again to finish.",
               { ids },
             ),
       );
     } else {
       parts.push(
         err.groupDeleted
-          ? t("groups.deleteGroupDeletedState", "The group was deleted.")
-          : t("groups.deleteGroupKeptState", "The group was kept."),
+          ? t("groups.deleteGroupDeletedState", "The team was deleted.")
+          : t("groups.deleteGroupKeptState", "The team was kept."),
       );
     }
     if (open.size > 0) {

@@ -64,12 +64,27 @@ describe("SessionList", () => {
     // conv2 has no title: the agent's name and the date stand in.
     expect(screen.getByTestId("session-chat-conv2-label").textContent).toMatch(/·/);
     // Older than yesterday lands in a later group.
+    fireEvent.click(screen.getByTestId("workforce-sessions-show-all"));
     expect(within(screen.getByTestId("session-group-previous7")).getByTestId("session-chat-conv7")).toBeInTheDocument();
     // Opens the conversation by both ids.
     expect(screen.getByTestId("session-chat-conv1")).toHaveAttribute(
       "href",
       "/workforce/chat?agentId=agent1&conversationId=conv1",
     );
+  });
+
+  it("lists the latest conversations first and the rest on request", async () => {
+    renderWithProviders(<SessionList />);
+    await screen.findByTestId("session-group-pinned");
+    const rows = () => screen.getAllByTestId(/^session-(chat|team)-.*-label$/).length;
+    const toggle = screen.getByTestId("workforce-sessions-show-all");
+    const short = rows();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(rows()).toBeGreaterThan(short);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(rows()).toBe(short);
   });
 
   it("renames a chat inline and sends the title to the owner endpoint", async () => {

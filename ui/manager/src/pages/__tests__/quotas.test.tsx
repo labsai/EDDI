@@ -48,7 +48,7 @@ describe("QuotasPage", () => {
 
   it("renders the page header and description", async () => {
     renderQuotas();
-    expect(screen.getByText("Tenant Quotas")).toBeInTheDocument();
+    expect(screen.getByText("Quotas")).toBeInTheDocument();
     expect(
       screen.getByText(
         "Configure rate limits, usage caps, and cost budgets per tenant.",

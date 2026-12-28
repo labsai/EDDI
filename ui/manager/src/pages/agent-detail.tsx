@@ -8,7 +8,6 @@ import { HealthConfigSection } from "@/components/editors/health-config-section"
 import { HitlOversightSection } from "@/components/editors/hitl-oversight-section";
 import { TurnBehaviourSection } from "@/components/editors/turn-behaviour-section";
 import { AgentFeedbackStrip } from "@/components/feedback/agent-feedback-strip";
-import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
 import { AgentTestsSection } from "@/components/agent-tests/agent-tests-section";
@@ -17,10 +16,9 @@ import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
 import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { AgentHealthPanel } from "@/components/health/agent-health-panel";
-import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useId, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { useBrand } from "@eddi/app-kit/hooks/use-brand";
-import { deployedEnvironments, isLiveAtRequestedVersion, preferredChatEnvironment } from "@eddi/app-kit/lib/deployment-environments";
+import { deployedEnvironments, preferredChatEnvironment } from "@eddi/app-kit/lib/deployment-environments";
 import type { Environment } from "@eddi/app-kit/lib/constants";
 import { useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
@@ -29,27 +27,17 @@ import {
   Bot,
   Workflow,
   Rocket,
-  Clock,
-  AlertTriangle,
   Plus,
   Trash2,
   RefreshCw,
   AlertCircle,
   ExternalLink,
-  Settings,
   Download,
   Copy,
-  Server,
   MessageSquare,
-  Handshake,
-  Link2,
-  X,
-  ChevronDown,
-  ChevronRight,
   ArrowUpCircle,
   Sparkles,
   Info,
-  CircleDashed,
   Save,
   Undo2,
   GitCompareArrows,
@@ -99,9 +87,8 @@ import { UnsavedChangesDialog } from "@eddi/app-kit/components/ui/unsaved-change
 import { ResourceDiffViewer } from "@/components/agents/resource-diff-viewer";
 import { ExportAgentDialog } from "@/components/agents/export-agent-dialog";
 import { CompatibilityGenerationBadge } from "@/components/agents/compatibility-generation-badge";
-import { DeploymentImpactPanel } from "@/components/agents/deployment-impact-panel";
 import { useWorkflowDescriptors } from "@/hooks/use-workflows";
-import { openConversationsRefusal, parseResourceUri, type EnvironmentStatus, type Agent, type SignatureAlgorithm } from "@eddi/app-kit/lib/api/agents";
+import { openConversationsRefusal, parseResourceUri, type Agent, type SignatureAlgorithm } from "@eddi/app-kit/lib/api/agents";
 import { useDeployWithGrants, isGrantFailure } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { deployFailureMessage, fixGrantAndRedeploy, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { useLatestVersions } from "@/hooks/use-latest-versions";
@@ -118,23 +105,29 @@ import {
   HitlConfigSection,
   ChannelsSection,
 } from "@/components/editors/agent-config-sections";
+import { A2ASection } from "@/components/agents/a2a-section";
+import { AddWorkflowPanel } from "@/components/agents/add-workflow-panel";
+import { AgentTabStrip } from "@/components/agents/agent-tabs";
+import { AGENT_PANEL_ID, useAgentTab, useVisitedTabs, type AgentTab } from "@/components/agents/use-agent-tabs";
+import { envLabels, statusIcons } from "@/components/agents/deployment-status";
+import { EnvironmentBadges } from "@/components/agents/environment-badges";
+import { ModifiedPill } from "@/components/agents/modified-pill";
+import { PromptModelCard } from "@/components/agents/prompt-model-card";
+import { RawConfigSection } from "@/components/agents/raw-config-section";
 import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
-
-/* ─── Status icons (labels resolved via i18n in component) ─── */
-const statusIcons = {
-  READY: { icon: Rocket, color: "text-emerald-500", bg: "bg-emerald-500/10" },
-  IN_PROGRESS: { icon: Clock, color: "text-warn-500", bg: "bg-warn-500/10" },
-  ERROR: { icon: AlertTriangle, color: "text-destructive", bg: "bg-destructive/10" },
-  NOT_FOUND: { icon: CircleDashed, color: "text-muted-foreground", bg: "bg-muted" },
-};
-
-const envLabels: Record<string, string> = {
-  production: "agentDetail.envProduction",
-  test: "agentDetail.envTest",
-};
 
 /** A keyboard save typed in a dialog belongs to the dialog, not to the agent behind it. */
 const PAGE_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+
+/** Which top-level fields each tab edits: drives the "unsaved" marker on the tab. */
+const TAB_FIELDS: [AgentTab, string[]][] = [
+  ["overview", ["workflows"]],
+  ["behavior", ["turnDeadlineMs", "turnDeadlineReserveMs", "streamingClientDisconnect", "maxContinuations", "continuationInput", "maxCostPerConversationUsd"]],
+  ["memory", ["enableMemoryTools", "userMemoryConfig", "memoryPolicy", "sessionManagement"]],
+  ["safety", ["hitlConfig", "security", "identity"]],
+  ["publishing", ["listed", "appearance", "conversationControls", "titleGeneration", "a2aEnabled", "description", "a2aSkills", "capabilities", "channels"]],
+  ["quality", ["ratingConfig", "healthConfig", "conversationReview"]],
+];
 
 /* ─── Main page ─── */
 export function AgentDetailPage() {
@@ -414,6 +407,9 @@ export function AgentDetailPage() {
   /** Whether the User Memory section holds a value the backend would refuse (see `UserMemorySection`). */
   const [memoryInvalid, setMemoryInvalid] = useState(false);
 
+  const { tab, setTab } = useAgentTab();
+  const visitedTabs = useVisitedTabs(id, tab);
+
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
     if (!isDirty) return true;
@@ -426,10 +422,12 @@ export function AgentDetailPage() {
       return false;
     }
     if (ceilingInvalid) {
+      setTab("behavior");
       toast.error(t("agentDetail.maxCostInvalid", "Enter an amount of 0 or more, or leave empty for unlimited."));
       return false;
     }
     if (continuationInvalid) {
+      setTab("behavior");
       toast.error(
         t("agentDetail.maxContinuationsInvalid", "Enter a whole number from 0 to {{max}}, or leave empty for off.", {
           max: MAX_CONTINUATIONS,
@@ -438,15 +436,17 @@ export function AgentDetailPage() {
       return false;
     }
     if (hitlNotifyInvalid) {
+      setTab("safety");
       toast.error(
         t(
           "agentDetail.hitlNotifyFixBeforeSave",
-          "Fix the highlighted Human-in-the-Loop settings (approval email recipients, Slack integration name, approval context), or switch them off, before saving.",
+          "Fix the highlighted Approvals settings (approval email recipients, Slack integration name, approval context), or switch them off, before saving.",
         ),
       );
       return false;
     }
     if (hitlTimeoutInvalid) {
+      setTab("safety");
       toast.error(
         t(
           "agentDetail.hitlTimeoutFixBeforeSave",
@@ -456,6 +456,7 @@ export function AgentDetailPage() {
       return false;
     }
     if (hitlToolApprovalsInvalid) {
+      setTab("safety");
       toast.error(
         t(
           "agentDetail.toolApprovalsFixBeforeSave",
@@ -465,18 +466,22 @@ export function AgentDetailPage() {
       return false;
     }
     if (ratingInvalid) {
-      toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Ratings before saving."));
+      setTab("quality");
+      toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Feedback ratings before saving."));
       return false;
     }
     if (healthInvalid) {
-      toast.error(t("agentDetail.outcomes.invalid", "Fix the highlighted fields in Conversation outcomes before saving."));
+      setTab("quality");
+      toast.error(t("agentDetail.outcomes.invalid", "Fix the highlighted fields in Health: conversation outcomes before saving."));
       return false;
     }
     if (oversightInvalid) {
-      toast.error(t("agentDetail.oversight.invalid", "Fix the highlighted fields in Review and oversight before saving."));
+      setTab("safety");
+      toast.error(t("agentDetail.oversight.invalid", "Fix the highlighted fields in Approval oversight before saving."));
       return false;
     }
     if (memoryInvalid) {
+      setTab("memory");
       toast.error(t("agentDetail.memory.invalid", "Fix the highlighted fields in User Memory before saving."));
       return false;
     }
@@ -554,6 +559,7 @@ export function AgentDetailPage() {
     oversightInvalid,
     memoryInvalid,
     conflicts,
+    setTab,
   ]);
 
   useEffect(() => {
@@ -931,6 +937,15 @@ export function AgentDetailPage() {
     touched("hitlConfig"),
     touched("channels"),
   ].filter(Boolean).length;
+  const modifiedTabs = new Set<AgentTab>(TAB_FIELDS.filter(([, fields]) => touched(...fields)).map(([name]) => name));
+  // Values the sections hold outside the draft are unsaved edits all the same.
+  if (hitlNotifyInvalid) modifiedTabs.add("safety");
+  if (healthPending) modifiedTabs.add("quality");
+  const invalidTabs = new Set<AgentTab>();
+  if (ceilingInvalid || continuationInvalid) invalidTabs.add("behavior");
+  if (memoryInvalid) invalidTabs.add("memory");
+  if (hitlNotifyInvalid || hitlTimeoutInvalid || hitlToolApprovalsInvalid || oversightInvalid) invalidTabs.add("safety");
+  if (ratingInvalid || healthInvalid) invalidTabs.add("quality");
   // Deploying acts on the SAVED version; with edits pending that is rarely
   // what was meant, so it waits until they are saved or discarded.
   const deployBlockedTitle = isDirty
@@ -1260,324 +1275,354 @@ export function AgentDetailPage() {
         </div>
       )}
 
-      {/* Feedback over the last 30 days, when the agent asks for ratings or has some */}
-      <AgentFeedbackStrip agentId={id!} ratingsEnabled={agent.ratingConfig?.enabled === true} />
-
-      {/* Environment Status Badges */}
-      {envStatuses && envStatuses.length > 0 && (
-        <EnvironmentBadges
-          agentId={id!}
-          version={resolvedVersion}
-          statuses={envStatuses}
-          onDeploy={(env) => handleDeploy(env)}
-          onUndeploy={(env) => openUndeployDialog(env)}
-          isBusy={isBusy}
-          blockedTitle={deployBlockedTitle}
-          readOnly={readOnly}
-        />
-      )}
-
-      {/* ══════ Config sections — ordered by importance ══════ */}
-
-      {/* Workflows — promoted to top */}
-      <section className="rounded-xl border bg-card shadow-sm">
-        <div className="flex items-center justify-between border-b border-border p-5">
-          <div className="flex items-center gap-2">
-            <Workflow className="h-5 w-5 text-primary" />
-            <h2 className="text-lg font-semibold text-foreground">
-              {t("agentDetail.packages", "Workflows")}
-            </h2>
-            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-              {doc.workflows?.length ?? 0}
-            </span>
-            {touched("workflows") && <ModifiedPill />}
-          </div>
-          {!readOnly && (
-            <button
-              onClick={() => setShowAddWorkflow(!showAddWorkflow)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary hover:bg-primary/20 transition-colors"
-              data-testid="add-workflow-btn"
-            >
-              <Plus className="h-4 w-4" />
-              {t("agentDetail.addWorkflow", "Add Workflow")}
-            </button>
-          )}
-        </div>
-
-        {/* Workflow list — clickable cards */}
-        <div className="divide-y divide-border">
-          {(!doc.workflows || doc.workflows.length === 0) && (
-            <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-              <Workflow className="h-10 w-10 opacity-50" />
-              <p className="mt-3 text-sm">{t("agentDetail.noWorkflows", "No workflows added yet")}</p>
-            </div>
-          )}
-
-          {doc.workflows?.map((wfUri) => {
-            const { id: wfId, version: wfVersion } = parseResourceUri(wfUri);
-            const latestVer = latestVersions?.[wfId];
-            const isStale = latestVer !== undefined && latestVer > wfVersion;
-            // The version THIS agent references, not whatever is newest: opened at
-            // the latest, a save could not change an agent pinned to an older one.
-            const workflowLink = `/manage/workflowview/${wfId}?version=${wfVersion}&agentId=${id}&agentVer=${resolvedVersion}`;
-            const workflowName = workflowNames.get(wfId);
-            return (
-              <div
-                key={wfUri}
-                className={cn(
-                  "group flex items-center gap-3 px-5 py-4 transition-colors",
-                  isStale
-                    ? "bg-warn-50/50 dark:bg-warn-900/10 hover:bg-warn-50 dark:hover:bg-warn-900/20"
-                    : "hover:bg-secondary/50"
-                )}
-              >
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 shrink-0">
-                  <Workflow className="h-4 w-4 text-primary" />
-                </div>
-                <Link
-                  to={workflowLink}
-                  className="flex-1 min-w-0"
-                >
-                  <p className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors truncate">
-                    {workflowName ?? wfId}
-                  </p>
-                  {workflowName && (
-                    <p className="font-mono text-[10px] text-muted-foreground truncate">{wfId}</p>
-                  )}
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      v{wfVersion}
-                    </span>
-                    {isStale && (
-                      <span className="text-[10px] text-warn-600 dark:text-warn-400 font-medium">
-                        {t("agentDetail.outdated", "outdated")}
-                      </span>
-                    )}
-                  </div>
-                </Link>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isStale && !readOnly && (
-                    <button
-                      onClick={(e) => { e.preventDefault(); handleUpdateWorkflowVersion(wfUri, latestVer!); }}
-                      disabled={isSaving}
-                      className="inline-flex items-center gap-1 rounded-md bg-warn-100 px-2 py-1 text-[10px] font-semibold text-warn-800 hover:bg-warn-200 dark:bg-warn-900/30 dark:text-warn-400 dark:hover:bg-warn-900/50 transition-colors disabled:opacity-50"
-                      title={t("agentDetail.updateToLatest", "Update to latest version")}
-                      data-testid={`update-workflow-${wfId}`}
-                    >
-                      <ArrowUpCircle className="h-3 w-3" />
-                      v{latestVer}
-                    </button>
-                  )}
-                  <Link
-                    to={workflowLink}
-                    className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
-                  >
-                    {t("agentDetail.openWorkflow", "Open")}
-                    <ExternalLink className="h-3 w-3" />
-                  </Link>
-                  {!readOnly && (
-                    <button
-                      onClick={() => handleRemoveWorkflow(wfUri)}
-                      disabled={isSaving}
-                      className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-50"
-                      title={t("agentDetail.removeWorkflow", "Remove workflow from agent")}
-                      aria-label={t("agentDetail.removeWorkflow", "Remove workflow from agent")}
-                      data-testid={`remove-workflow-${wfId}`}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Add package panel */}
-      {showAddWorkflow && (
-        <AddWorkflowPanel
-          currentWorkflows={doc.workflows ?? []}
-          onAdd={handleAddWorkflow}
-          onClose={() => setShowAddWorkflow(false)}
-        />
-      )}
-
       {conflicts.length > 0 && <MergeConflicts conflicts={conflicts} onResolve={resolveConflict} disabled={isSaving} />}
 
-      {/* The editable sections. Disabled while the previous version's document
-          is standing in for the one being loaded (see `configPending`); a
-          viewer's are disabled section by section (see `sectionsDisabled`). */}
-      <fieldset
-        disabled={configPending || isSaving || keyChangePending}
-        aria-busy={configPending || isSaving || keyChangePending}
-        className="contents"
-        data-testid="agent-config-sections"
-      >
-      {/* End-user catalog listing (opt-in, IRestCatalog) */}
-      <CatalogListingToggle
-        kind="agent"
-        listed={doc.listed}
-        onChange={(listed) => editAgent({ ...doc, listed })}
-        disabled={sectionsDisabled}
-      />
+      <AgentTabStrip tab={tab} onSelect={setTab} modified={modifiedTabs} invalid={invalidTabs} />
 
-      {/* A2A Protocol (collapsible, hidden by default) */}
-      <A2ASection
-        agent={doc}
-        agentId={id!}
-        agentName={versions?.find((v) => v.version === resolvedVersion)?.name}
-        version={resolvedVersion}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("a2aEnabled", "description", "a2aSkills")}
-      />
+      {/* Every configuration panel stays mounted and is only hidden: sections hold
+          typed text and validity of their own, which unmounting would lose. */}
+      <div id={AGENT_PANEL_ID} role="tabpanel" aria-labelledby={`agent-tab-${tab}`} className="space-y-4">
+        <div hidden={tab !== "overview"} className="space-y-4">
+          <PromptModelCard
+            key={`prompt-${id}`}
+            agentId={id!}
+            agentVersion={resolvedVersion}
+            workflowUris={agent.workflows ?? []}
+            workflowsEdited={touched("workflows")}
+            readOnly={readOnly}
+          />
 
-      {/* Security & Identity */}
-      {/* Keyed by agent: a revoke dialog left open must not carry over to another agent. */}
-      <SecurityIdentitySection
-        key={`security-${id}`}
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("security", "identity")}
-        signingKeyAction={
-          mayGenerateSigningKey
-            ? {
-                onGenerate: (algorithm) => void handleGenerateSigningKey(algorithm),
-                onRevoke: (keyVersion) => void handleRevokeSigningKey(keyVersion),
-                onSupersede: (keyVersion) => void handleSupersedeSigningKey(keyVersion),
-                onSetMinimumAlgorithm: (algorithm) => void handleSetMinimumAlgorithm(algorithm),
-                pending: keyChangePending,
-                // The key lands as a new version of the CURRENT one: unsaved edits
-                // would then conflict with it, and an older version is refused.
-                disabledReason: isDirty
-                  ? t("agentDetail.generateSigningKeySaveFirst", "Save or discard your changes first: the key is saved as a new agent version.")
-                  : isNotLatest
-                    ? t("agentDetail.generateSigningKeyLatestOnly", "Open the latest version to generate a key.")
-                    : undefined,
-              }
-            : undefined
-        }
-      />
+          {/* Environment Status Badges */}
+          {envStatuses && envStatuses.length > 0 && (
+            <EnvironmentBadges
+              agentId={id!}
+              version={resolvedVersion}
+              statuses={envStatuses}
+              onDeploy={(env) => handleDeploy(env)}
+              onUndeploy={(env) => openUndeployDialog(env)}
+              isBusy={isBusy}
+              blockedTitle={deployBlockedTitle}
+              readOnly={readOnly}
+            />
+          )}
 
-      {/* Capabilities */}
-      <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
+          {/* Workflows — promoted to top */}
+          <section className="rounded-xl border bg-card shadow-sm">
+            <div className="flex items-center justify-between border-b border-border p-5">
+              <div className="flex items-center gap-2">
+                <Workflow className="h-5 w-5 text-primary" />
+                <h2 className="text-lg font-semibold text-foreground">
+                  {t("agentDetail.packages", "Workflows")}
+                </h2>
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                  {doc.workflows?.length ?? 0}
+                </span>
+                {touched("workflows") && <ModifiedPill />}
+              </div>
+              {!readOnly && (
+                <button
+                  onClick={() => setShowAddWorkflow(!showAddWorkflow)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary hover:bg-primary/20 transition-colors"
+                  data-testid="add-workflow-btn"
+                >
+                  <Plus className="h-4 w-4" />
+                  {t("agentDetail.addWorkflow", "Add Workflow")}
+                </button>
+              )}
+            </div>
 
-      {/* User Memory */}
-      <OwningAgentContext.Provider value={id}>
-        <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
-      </OwningAgentContext.Provider>
+            {/* Workflow list — clickable cards */}
+            <div className="divide-y divide-border">
+              {(!doc.workflows || doc.workflows.length === 0) && (
+                <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+                  <Workflow className="h-10 w-10 opacity-50" />
+                  <p className="mt-3 text-sm">{t("agentDetail.noWorkflows", "No workflows added yet")}</p>
+                </div>
+              )}
 
-      {/* Memory Policy */}
-      <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />
+              {doc.workflows?.map((wfUri) => {
+                const { id: wfId, version: wfVersion } = parseResourceUri(wfUri);
+                const latestVer = latestVersions?.[wfId];
+                const isStale = latestVer !== undefined && latestVer > wfVersion;
+                // The version THIS agent references, not whatever is newest: opened at
+                // the latest, a save could not change an agent pinned to an older one.
+                const workflowLink = `/manage/workflowview/${wfId}?version=${wfVersion}&agentId=${id}&agentVer=${resolvedVersion}`;
+                const workflowName = workflowNames.get(wfId);
+                return (
+                  <div
+                    key={wfUri}
+                    className={cn(
+                      "group flex items-center gap-3 px-5 py-4 transition-colors",
+                      isStale
+                        ? "bg-warn-50/50 dark:bg-warn-900/10 hover:bg-warn-50 dark:hover:bg-warn-900/20"
+                        : "hover:bg-secondary/50"
+                    )}
+                  >
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 shrink-0">
+                      <Workflow className="h-4 w-4 text-primary" />
+                    </div>
+                    <Link
+                      to={workflowLink}
+                      className="flex-1 min-w-0"
+                    >
+                      <p className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors truncate">
+                        {workflowName ?? wfId}
+                      </p>
+                      {workflowName && (
+                        <p className="font-mono text-[10px] text-muted-foreground truncate">{wfId}</p>
+                      )}
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          v{wfVersion}
+                        </span>
+                        {isStale && (
+                          <span className="text-[10px] text-warn-600 dark:text-warn-400 font-medium">
+                            {t("agentDetail.outdated", "outdated")}
+                          </span>
+                        )}
+                      </div>
+                    </Link>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isStale && !readOnly && (
+                        <button
+                          onClick={(e) => { e.preventDefault(); handleUpdateWorkflowVersion(wfUri, latestVer!); }}
+                          disabled={isSaving}
+                          className="inline-flex items-center gap-1 rounded-md bg-warn-100 px-2 py-1 text-[10px] font-semibold text-warn-800 hover:bg-warn-200 dark:bg-warn-900/30 dark:text-warn-400 dark:hover:bg-warn-900/50 transition-colors disabled:opacity-50"
+                          title={t("agentDetail.updateToLatest", "Update to latest version")}
+                          data-testid={`update-workflow-${wfId}`}
+                        >
+                          <ArrowUpCircle className="h-3 w-3" />
+                          v{latestVer}
+                        </button>
+                      )}
+                      <Link
+                        to={workflowLink}
+                        className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
+                      >
+                        {t("agentDetail.openWorkflow", "Open")}
+                        <ExternalLink className="h-3 w-3" />
+                      </Link>
+                      {!readOnly && (
+                        <button
+                          onClick={() => handleRemoveWorkflow(wfUri)}
+                          disabled={isSaving}
+                          className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-50"
+                          title={t("agentDetail.removeWorkflow", "Remove workflow from agent")}
+                          aria-label={t("agentDetail.removeWorkflow", "Remove workflow from agent")}
+                          data-testid={`remove-workflow-${wfId}`}
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
 
-      {/* Session Management */}
-      <SessionManagementSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("sessionManagement")} />
+          {/* Add package panel */}
+          {showAddWorkflow && (
+            <AddWorkflowPanel
+              currentWorkflows={doc.workflows ?? []}
+              onAdd={handleAddWorkflow}
+              onClose={() => setShowAddWorkflow(false)}
+            />
+          )}
 
-      {/* Usage, and opt-in review of conversations by the agent's maintainers */}
-      <ConversationReviewSection
-        agent={doc}
-        agentId={id!}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("conversationReview")}
-      />
+          {/* Feedback over the last 30 days, when the agent asks for ratings or has some */}
+          <AgentFeedbackStrip agentId={id!} ratingsEnabled={agent.ratingConfig?.enabled === true} />
+        </div>
+        {visitedTabs.has("quality") && (
+          <div hidden={tab !== "quality"} className="space-y-4">
+          <AgentHealthPanel key={`health-${id}`} agentId={id!} latestVersion={latestVersion} canEdit={access.canEdit} defaultOpen />
 
-      {/* Conversation ratings */}
-      <RatingConfigSection
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("ratingConfig")}
-        onValidityChange={setRatingInvalid}
-      />
+          {/* Golden conversations: runs the SAVED version, so it sits outside the
+              draft fieldset — nothing here edits the agent document. */}
+          <AgentTestsSection key={id} agentId={id!} agentVersion={resolvedVersion} />
+          </div>
+        )}
+        {visitedTabs.has("advanced") && (
+          <div hidden={tab !== "advanced"} className="space-y-4">
+          <RawConfigSection agent={doc} />
 
-      {/* How Agent Health judges the conversations */}
-      <HealthConfigSection
-        key={`outcomes-${id}-${discardCount}`}
-        agent={doc}
-        agentId={id!}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("healthConfig")}
-        onValidityChange={setHealthInvalid}
-        onPendingChange={setHealthPending}
-      />
+          <ChangeHistoryPanel
+            key={`history-${id}`}
+            collection={{ store: "agentstore", plural: "agents" }}
+            resourceId={id!}
+            currentVersion={resolvedVersion}
+            latestVersion={latestVersion}
+            onOpenVersion={handleVersionChange}
+            openDisabled={isDirty || isSaving}
+          />
+          </div>
+        )}
 
-      {/* Appearance, chat controls and conversation titles */}
-      <AgentPresentationSection
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("appearance", "conversationControls", "titleGeneration")}
-      />
+        {/* The editable sections. Disabled while the previous version's document
+            is standing in for the one being loaded (see `configPending`); a
+            viewer's are disabled section by section (see `sectionsDisabled`). */}
+        <fieldset
+          disabled={configPending || isSaving || keyChangePending}
+          aria-busy={configPending || isSaving || keyChangePending}
+          className="min-w-0"
+          data-testid="agent-config-sections"
+        >
+        <div hidden={tab !== "behavior"} className="space-y-4">
+          {/* Turn deadline and what a disconnect does */}
+          <TurnBehaviourSection
+            openByDefault
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("turnDeadlineMs", "turnDeadlineReserveMs", "streamingClientDisconnect")}
+          />
 
-      {/* Spend limits */}
-      <LimitsSection key={`limits-${id}-${resolvedVersion}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("maxCostPerConversationUsd")} onValidityChange={setCeilingInvalid} />
+          {/* Self-continuation */}
+          <ContinuationSection
+            key={`continuation-${id}-${resolvedVersion}`}
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("maxContinuations", "continuationInput")}
+            onValidityChange={setContinuationInvalid}
+          />
 
-      {/* Turn deadline and what a disconnect does */}
-      <TurnBehaviourSection
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("turnDeadlineMs", "turnDeadlineReserveMs", "streamingClientDisconnect")}
-      />
+          {/* Spend limits */}
+          <LimitsSection key={`limits-${id}-${resolvedVersion}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("maxCostPerConversationUsd")} onValidityChange={setCeilingInvalid} />
+        </div>
+        <div hidden={tab !== "memory"} className="space-y-4">
+          {/* User Memory */}
+          <OwningAgentContext.Provider value={id}>
+            <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} openByDefault />
+          </OwningAgentContext.Provider>
 
-      {/* Self-continuation */}
-      <ContinuationSection
-        key={`continuation-${id}-${resolvedVersion}`}
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("maxContinuations", "continuationInput")}
-        onValidityChange={setContinuationInvalid}
-      />
+          {/* Memory Policy */}
+          <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />
 
-      {/* Human-in-the-Loop */}
-      <HitlConfigSection
-        key={`hitl-${id}-${resolvedVersion}-${discardCount}-${resolveCount}`}
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("hitlConfig")}
-        onValidityChange={setHitlNotifyInvalid}
-        onTimeoutValidityChange={setHitlTimeoutInvalid}
-        onToolApprovalsValidityChange={setHitlToolApprovalsInvalid}
-      />
+          {/* Session Management */}
+          <SessionManagementSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("sessionManagement")} />
+        </div>
+        <div hidden={tab !== "safety"} className="space-y-4">
+          {/* Human-in-the-Loop */}
+          <HitlConfigSection
+            openByDefault
+            key={`hitl-${id}-${resolvedVersion}-${discardCount}-${resolveCount}`}
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("hitlConfig")}
+            onValidityChange={setHitlNotifyInvalid}
+            onTimeoutValidityChange={setHitlTimeoutInvalid}
+            onToolApprovalsValidityChange={setHitlToolApprovalsInvalid}
+          />
 
-      {/* What reviewers can change, spot checks and earned autonomy */}
-      <HitlOversightSection
-        key={`oversight-${id}-${discardCount}-${resolveCount}`}
-        agent={doc}
-        onChange={editAgent}
-        disabled={sectionsDisabled}
-        modified={touched("hitlConfig")}
-        onValidityChange={setOversightInvalid}
-      />
+          {/* What reviewers can change, spot checks and earned autonomy */}
+          <HitlOversightSection
+            agentId={id!}
+            key={`oversight-${id}-${discardCount}-${resolveCount}`}
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("hitlConfig")}
+            onValidityChange={setOversightInvalid}
+          />
 
-      {/* Channel Connectors */}
-      <ChannelsSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("channels")} />
+          {/* Security & Identity */}
+          {/* Keyed by agent: a revoke dialog left open must not carry over to another agent. */}
+          <SecurityIdentitySection
+            key={`security-${id}`}
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("security", "identity")}
+            signingKeyAction={
+              mayGenerateSigningKey
+                ? {
+                    onGenerate: (algorithm) => void handleGenerateSigningKey(algorithm),
+                    onRevoke: (keyVersion) => void handleRevokeSigningKey(keyVersion),
+                    onSupersede: (keyVersion) => void handleSupersedeSigningKey(keyVersion),
+                    onSetMinimumAlgorithm: (algorithm) => void handleSetMinimumAlgorithm(algorithm),
+                    pending: keyChangePending,
+                    // The key lands as a new version of the CURRENT one: unsaved edits
+                    // would then conflict with it, and an older version is refused.
+                    disabledReason: isDirty
+                      ? t("agentDetail.generateSigningKeySaveFirst", "Save or discard your changes first: the key is saved as a new agent version.")
+                      : isNotLatest
+                        ? t("agentDetail.generateSigningKeyLatestOnly", "Open the latest version to generate a key.")
+                        : undefined,
+                  }
+                : undefined
+            }
+          />
+        </div>
+        <div hidden={tab !== "publishing"} className="space-y-4">
+          {/* End-user catalog listing (opt-in, IRestCatalog) */}
+          <CatalogListingToggle
+            kind="agent"
+            listed={doc.listed}
+            onChange={(listed) => editAgent({ ...doc, listed })}
+            disabled={sectionsDisabled}
+          />
 
-      {/* Raw config (collapsible) */}
-      <RawConfigSection agent={doc} />
-      </fieldset>
+          {/* Appearance, chat controls and conversation titles */}
+          <AgentPresentationSection
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("appearance", "conversationControls", "titleGeneration")}
+          />
 
-      <ChangeHistoryPanel
-        key={`history-${id}`}
-        collection={{ store: "agentstore", plural: "agents" }}
-        resourceId={id!}
-        currentVersion={resolvedVersion}
-        latestVersion={latestVersion}
-        onOpenVersion={handleVersionChange}
-        openDisabled={isDirty || isSaving}
-      />
+          {/* A2A Protocol (collapsible, hidden by default) */}
+          <A2ASection
+            agent={doc}
+            agentId={id!}
+            agentName={versions?.find((v) => v.version === resolvedVersion)?.name}
+            version={resolvedVersion}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("a2aEnabled", "description", "a2aSkills")}
+          />
 
-      <AgentHealthPanel key={`health-${id}`} agentId={id!} latestVersion={latestVersion} canEdit={access.canEdit} />
+          {/* Capabilities */}
+          <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
 
-      {/* Golden conversations: runs the SAVED version, so it sits outside the
-          draft fieldset — nothing here edits the agent document. */}
-      <AgentTestsSection key={id} agentId={id!} agentVersion={resolvedVersion} />
+          {/* Channel Connectors */}
+          <ChannelsSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("channels")} />
+        </div>
+        <div hidden={tab !== "quality"} className="space-y-4">
+          {/* Conversation ratings */}
+          <RatingConfigSection
+            agentId={id!}
+            agent={doc}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("ratingConfig")}
+            onValidityChange={setRatingInvalid}
+          />
+
+          {/* How Agent Health judges the conversations */}
+          <HealthConfigSection
+            key={`outcomes-${id}-${discardCount}`}
+            agent={doc}
+            agentId={id!}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("healthConfig")}
+            onValidityChange={setHealthInvalid}
+            onPendingChange={setHealthPending}
+          />
+
+          {/* Usage, and opt-in review of conversations by the agent's maintainers */}
+          <ConversationReviewSection
+            agent={doc}
+            agentId={id!}
+            onChange={editAgent}
+            disabled={sectionsDisabled}
+            modified={touched("conversationReview")}
+          />
+        </div>
+        </fieldset>
+      </div>
 
       {/* Floating save bar — the header's controls scroll away on a page this
           long, and the edit is usually made far below them. */}
@@ -1644,7 +1689,7 @@ export function AgentDetailPage() {
             <p className="rounded-md border border-warn-300 bg-warn-50 px-3 py-2 text-xs text-warn-800" data-testid="review-pending-hitl-note">
               {t(
                 "agentDetail.reviewPendingHitl",
-                "A Human-in-the-Loop value that cannot be saved is pending (see the highlighted field). It is not part of the document below.",
+                "An Approvals value that cannot be saved is pending (see the highlighted field). It is not part of the document below.",
               )}
             </p>
           )}
@@ -1833,7 +1878,7 @@ function MergeConflicts({
       <p className="text-xs text-muted-foreground">
         {t(
           "agentDetail.mergeConflict.hint",
-          "Someone else changed the same Human-in-the-Loop settings while you were editing. The form shows your values; choose for each before saving.",
+          "Someone else changed the same approval settings while you were editing. The form shows your values; choose for each before saving.",
         )}
       </p>
       {conflicts.map((conflict) => (
@@ -1865,20 +1910,6 @@ function MergeConflicts({
         </div>
       ))}
     </div>
-  );
-}
-
-/** The "Modified" marker the config sections show — see `EditorSection`. */
-function ModifiedPill() {
-  const { t } = useTranslation();
-  return (
-    <span
-      className="inline-flex items-center gap-1 rounded-full bg-warn-100 px-2 py-0.5 text-[10px] font-medium text-warn-800 dark:bg-warn-900/30 dark:text-warn-400"
-      data-testid="section-modified"
-    >
-      <span className="h-1.5 w-1.5 rounded-full bg-warn-500" aria-hidden="true" />
-      {t("editor.modified", "Modified")}
-    </span>
   );
 }
 
@@ -1942,573 +1973,3 @@ function VersionSelect({
 }
 
 // formatRelativeTime imported from @/lib/utils
-
-/* ─── Environment Status Badges ─── */
-function EnvironmentBadges({
-  agentId,
-  version,
-  statuses,
-  onDeploy,
-  onUndeploy,
-  isBusy,
-  blockedTitle,
-  readOnly = false,
-}: {
-  agentId: string;
-  version: number;
-  statuses: EnvironmentStatus[];
-  onDeploy: (env: string) => void;
-  onUndeploy: (env: string) => void;
-  isBusy: boolean;
-  /** Set while deploying is held back (unsaved edits); the reason, as a tooltip. */
-  blockedTitle?: string;
-  /** The caller may not deploy (below EDIT): statuses only, no deploy/undeploy buttons. */
-  readOnly?: boolean;
-}) {
-  const { t } = useTranslation();
-  const envStatusLabels: Record<string, string> = {
-    READY: t("status.deployed", "Deployed"),
-    IN_PROGRESS: t("status.deploying", "Deploying..."),
-    ERROR: t("status.error", "Error"),
-    NOT_FOUND: t("status.notDeployed", "Not deployed"),
-  };
-
-  return (
-    <section className="overflow-hidden rounded-xl border bg-card shadow-sm" data-testid="env-badges">
-      <div className="flex items-center gap-2 border-b border-border px-5 py-3">
-        <Server className="h-5 w-5 text-primary" />
-        <h2 className="text-sm font-semibold text-foreground">
-          {t("agentDetail.environments", "Environments")}
-        </h2>
-      </div>
-      <div className="grid grid-cols-1 gap-0 divide-y divide-border sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-        {statuses.map((entry) => {
-          const { environment, status, deployedVersion } = entry;
-          const conf = statusIcons[status];
-          const Icon = conf.icon;
-          // The button acts on the version this page shows. An environment
-          // live at an OLDER version is shown as deployed (with its version),
-          // but its action is Deploy: undeploying the page's version would hit
-          // a version that is not running — the backend still answers 202 and
-          // disables every schedule of the agent, while the old version keeps
-          // serving.
-          const isUp = isLiveAtRequestedVersion(entry);
-          return (
-            <div key={environment} className="flex items-center justify-between gap-3 px-5 py-3">
-              <div className="flex items-center gap-2">
-                <div className={cn("rounded-full p-1.5", conf.bg)}>
-                  <Icon className={cn("h-3.5 w-3.5", conf.color)} />
-                </div>
-                <div>
-                  <p className="text-sm font-medium text-foreground">
-                    {t(envLabels[environment] ?? environment)}
-                  </p>
-                  <p className={cn("text-xs", conf.color)}>
-                    {envStatusLabels[status] ?? status}
-                    {deployedVersion !== undefined && (
-                      <span
-                        className="ms-1 tabular-nums opacity-75"
-                        data-testid={`env-badge-version-${environment}`}
-                        title={t("agents.liveInVersion", "Live in {{environment}} at version {{version}}", {
-                          environment: t(envLabels[environment] ?? environment),
-                          version: deployedVersion,
-                        })}
-                      >
-                        v{deployedVersion}
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
-              {!readOnly && (
-                <button
-                  onClick={() => (isUp ? onUndeploy(environment) : onDeploy(environment))}
-                  disabled={isBusy || !!blockedTitle}
-                  title={blockedTitle}
-                  data-testid={`env-toggle-${environment}`}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                    isUp
-                      ? "bg-destructive/10 text-destructive hover:bg-destructive/20"
-                      : "bg-primary/10 text-primary hover:bg-primary/20",
-                    (isBusy || blockedTitle) && "cursor-not-allowed opacity-50"
-                  )}
-                >
-                  {isUp ? t("agents.undeploy") : t("agents.deploy")}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {/* What deploying this version does to conversations on the agent's
-          other deployed versions. Each panel hides itself when there are none. */}
-      <div className="divide-y divide-border border-t border-border empty:hidden">
-        {statuses.map(({ environment }) => (
-          <DeploymentImpactPanel
-            key={environment}
-            agentId={agentId}
-            version={version}
-            environment={environment}
-            environmentLabel={t(envLabels[environment] ?? environment)}
-          />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-/* ─── Add Workflow Panel ─── */
-function AddWorkflowPanel({
-  currentWorkflows,
-  onAdd,
-  onClose,
-}: {
-  currentWorkflows: string[];
-  onAdd: (uri: string) => void;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation();
-  const [filter, setFilter] = useState("");
-  const { data: packages, isLoading } = useWorkflowDescriptors(100, 0, filter);
-
-  const available = (packages ?? []).filter(
-    (wf) => !currentWorkflows.includes(wf.resource)
-  );
-
-  return (
-    <section className="rounded-xl border bg-card shadow-sm">
-      <div className="flex items-center justify-between border-b border-border p-5">
-        <h3 className="text-lg font-semibold text-foreground">
-          {t("agentDetail.selectWorkflow", "Select Workflow to Add")}
-        </h3>
-        <button
-          onClick={onClose}
-          className="text-sm text-muted-foreground hover:text-foreground"
-        >
-          {t("common.cancel")}
-        </button>
-      </div>
-      <div className="p-5">
-        <input
-          type="text"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder={t("common.search")}
-          className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-        />
-      </div>
-      <div className="max-h-64 divide-y divide-border overflow-y-auto">
-        {isLoading && (
-          <div className="flex items-center justify-center py-8">
-            <RefreshCw className="h-5 w-5 animate-spin text-primary" />
-          </div>
-        )}
-        {!isLoading && available.length === 0 && (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            {t("common.noResults")}
-          </p>
-        )}
-        {available.map((wf) => (
-          <button
-            key={wf.resource}
-            onClick={() => onAdd(wf.resource)}
-            className="flex w-full items-center justify-between px-5 py-3 text-start hover:bg-secondary/50 transition-colors"
-          >
-            <div>
-              <p className="text-sm font-medium text-foreground">
-                {wf.name || parseResourceUri(wf.resource).id}
-              </p>
-              <p className="text-xs text-muted-foreground line-clamp-1">
-                {wf.description || t("agents.noDescription", "No description")}
-              </p>
-            </div>
-            <Plus className="h-4 w-4 text-primary" />
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-/* ─── JSON syntax highlighting helper ─── */
-function syntaxHighlightJson(json: string): React.ReactNode {
-  // Tokenize JSON string into colored spans
-  const regex = /("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\btrue\b|\bfalse\b|\bnull\b/g;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let matchIndex = 0;
-
-  while ((match = regex.exec(json)) !== null) {
-    // Push text before match
-    if (match.index > lastIndex) {
-      parts.push(json.slice(lastIndex, match.index));
-    }
-
-    const text = match[0];
-    matchIndex++;
-
-    if (text.endsWith(":")) {
-      // JSON key
-      const key = text.slice(0, -1);
-      parts.push(
-        <span key={`k${matchIndex}`} className="text-primary">{key}</span>,
-        ":"
-      );
-    } else if (text.startsWith('"')) {
-      // String value
-      parts.push(
-        <span key={`s${matchIndex}`} className="text-emerald-600 dark:text-emerald-400">{text}</span>
-      );
-    } else if (text === "true" || text === "false") {
-      parts.push(
-        <span key={`b${matchIndex}`} className="text-purple-600 dark:text-purple-400">{text}</span>
-      );
-    } else if (text === "null") {
-      parts.push(
-        <span key={`n${matchIndex}`} className="text-muted-foreground italic">{text}</span>
-      );
-    } else {
-      // Number
-      parts.push(
-        <span key={`d${matchIndex}`} className="text-sky-600 dark:text-sky-400">{text}</span>
-      );
-    }
-
-    lastIndex = match.index + text.length;
-  }
-
-  // Push remaining text
-  if (lastIndex < json.length) {
-    parts.push(json.slice(lastIndex));
-  }
-
-  return parts;
-}
-
-/* ─── Raw Config Section ─── */
-function RawConfigSection({ agent }: { agent: Agent }) {
-  const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
-
-  return (
-    <section className="rounded-xl border bg-card shadow-sm">
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="flex w-full items-center justify-between p-5 text-start"
-        aria-expanded={expanded}
-        aria-controls="raw-config-content"
-      >
-        <div className="flex items-center gap-2">
-          <Settings className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
-          <h2 className="text-lg font-semibold text-foreground">
-            {t("agentDetail.rawConfig", "Raw Configuration")}
-          </h2>
-        </div>
-        {expanded ? (
-          <ChevronDown className="h-4 w-4 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="h-4 w-4 text-muted-foreground rtl:rotate-180" />
-        )}
-      </button>
-      {expanded && (
-        <div className="border-t border-border p-5" id="raw-config-content">
-          <pre className="overflow-x-auto rounded-lg bg-secondary p-4 text-sm font-mono leading-relaxed">
-            {syntaxHighlightJson(JSON.stringify(agent, null, 2))}
-          </pre>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/* ─── A2A Protocol Section ─── */
-function A2ASection({
-  agent,
-  agentId,
-  agentName,
-  version,
-  onChange,
-  disabled,
-  modified,
-}: {
-  /** The page's draft of the agent document. */
-  agent: Agent;
-  agentId: string;
-  /** The agent's name from its descriptor — the document does not carry it. */
-  agentName?: string;
-  /** The agent version being edited. */
-  version: number;
-  /** Records an edit in the draft — nothing is saved until the page's Save. */
-  onChange: AgentEdit;
-  disabled: boolean;
-  modified: boolean;
-}) {
-  const { t } = useTranslation();
-  const [skillInput, setSkillInput] = useState("");
-  const [showCard, setShowCard] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
-  // The card's defaults name the deployment's product, as AgentCardService does.
-  const { productName } = useBrand();
-
-  const isEnabled = agent.a2aEnabled ?? false;
-
-  function handleToggleA2A() {
-    onChange({ ...agent, a2aEnabled: !isEnabled });
-  }
-
-  function handleAddSkill() {
-    const trimmed = skillInput.trim();
-    if (!trimmed) return;
-    const current = agent.a2aSkills ?? [];
-    if (current.includes(trimmed)) return;
-    onChange({ ...agent, a2aSkills: [...current, trimmed] });
-    setSkillInput("");
-  }
-
-  function handleRemoveSkill(idx: number) {
-    const updated = (agent.a2aSkills ?? []).filter((_, i) => i !== idx);
-    onChange({ ...agent, a2aSkills: updated });
-  }
-
-  function copyToClipboard(text: string, label: string) {
-    // `navigator.clipboard` is absent outside a secure context (plain-http
-    // deployments), and a denied write rejects — both used to fail silently.
-    // Wrapped so the synchronous TypeError lands in the same catch.
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(text))
-      .then(() => {
-        setCopied(label);
-        setTimeout(() => setCopied(null), 2000);
-      })
-      .catch(() => {
-        toast.error(t("common.copyFailed", "Failed to copy to clipboard"));
-      });
-  }
-
-  const baseUrl = window.location.origin;
-  const cardUrl = `${baseUrl}/a2a/agents/${agentId}/agent.json`;
-  const rpcUrl = `${baseUrl}/a2a/agents/${agentId}`;
-
-  // Build a preview of the Agent Card (mirrors AgentCardService.java)
-  const agentCard = {
-    name: agentName || `${productName} Agent ${agentId}`,
-    description: agent.description || `${productName} conversational AI agent`,
-    url: rpcUrl,
-    provider: productName,
-    // The agent version being edited — the card the server serves carries the
-    // platform's own version, which this page does not know.
-    version: String(version),
-    capabilities: { streaming: false, pushNotifications: false, stateTransitionHistory: true },
-    skills: (agent.a2aSkills && agent.a2aSkills.length > 0)
-      ? agent.a2aSkills.map((s) => ({
-          id: s.toLowerCase().replace(/ /g, "-"),
-          name: s,
-          description: `Skill: ${s}`,
-        }))
-      : [{ id: "chat", name: "Conversational AI", description: `General conversational AI agent powered by ${productName}` }],
-  };
-
-  const [isOpen, setIsOpen] = useState(false);
-  const panelId = useId();
-  const descriptionId = useId();
-  const skillsId = useId();
-  const skillInputId = useId();
-
-  return (
-    <section className="rounded-xl border bg-card shadow-sm" data-testid="a2a-section">
-      <h2 className="text-lg font-semibold text-foreground">
-        <button
-          type="button"
-          onClick={() => setIsOpen(!isOpen)}
-          aria-expanded={isOpen}
-          aria-controls={panelId}
-          className={cn(
-            "flex w-full items-center gap-2 p-5 text-start",
-            isOpen && "border-b border-border"
-          )}
-        >
-          {isOpen ? (
-            <ChevronDown className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-4 w-4 text-muted-foreground rtl:rotate-180" aria-hidden="true" />
-          )}
-          <Handshake className="h-5 w-5 text-primary" aria-hidden="true" />
-          {t("agentDetail.a2aSection", "Agent-to-Agent (A2A)")}
-          {modified && <ModifiedPill />}
-          {isEnabled && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              <Link2 className="h-3 w-3" aria-hidden="true" />
-              {t("agentDetail.a2aEnabled", "Enabled")}
-            </span>
-          )}
-        </button>
-      </h2>
-
-      {isOpen && <div id={panelId} className="p-5">
-        {!isEnabled ? (
-          /* ── Disabled state: CTA ── */
-          <div className="flex flex-col items-center justify-center py-8 text-center">
-            <Handshake className="h-10 w-10 text-muted-foreground/50" />
-            <p className="mt-3 text-sm text-muted-foreground max-w-md">
-              {t(
-                "agentDetail.a2aEnabledDesc",
-                "Make this agent discoverable by other agents via the A2A protocol. Other {{productName}} instances can find and call this agent as a tool."
-              )}
-            </p>
-            <button
-              onClick={handleToggleA2A}
-              disabled={disabled}
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-md disabled:opacity-50"
-              data-testid="enable-a2a-btn"
-            >
-              <Link2 className="h-4 w-4" />
-              {t("agentDetail.a2aEnable", "Enable A2A")}
-            </button>
-          </div>
-        ) : (
-          /* ── Enabled state: full editor ── */
-          <div className="space-y-5">
-            {/* Description */}
-            <div>
-              <label htmlFor={descriptionId} className="mb-1.5 block text-sm font-medium text-foreground">
-                {t("agentDetail.a2aDescription", "Agent Description")}
-              </label>
-              <input
-                id={descriptionId}
-                type="text"
-                value={agent.description ?? ""}
-                onChange={(e) => onChange({ ...agent, description: e.target.value })}
-                disabled={disabled}
-                placeholder={t("agentDetail.a2aDescPlaceholder", "What does this agent do?")}
-                className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow"
-                data-testid="a2a-description"
-              />
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t("agentDetail.a2aDescHint", "Shown in the Agent Card — helps other agents understand what this agent does")}
-              </p>
-            </div>
-
-            {/* Skills */}
-            <div>
-              <label htmlFor={skillInputId} id={skillsId} className="mb-1.5 block text-sm font-medium text-foreground">
-                {t("agentDetail.a2aSkills", "A2A Skills")}
-              </label>
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {(agent.a2aSkills ?? []).map((skill, i) => (
-                  <span
-                    key={i}
-                    className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
-                  >
-                    {skill}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSkill(i)}
-                      disabled={disabled}
-                      className="rounded p-0.5 hover:bg-primary/20 transition-colors disabled:opacity-50"
-                      aria-label={t("common.removeItem", { item: skill, defaultValue: "Remove {{item}}" })}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
-                {(agent.a2aSkills ?? []).length === 0 && (
-                  <span className="text-xs text-muted-foreground italic">
-                    {t("agentDetail.a2aNoSkills", "No skills — a default 'chat' skill will be used")}
-                  </span>
-                )}
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  id={skillInputId}
-                  type="text"
-                  value={skillInput}
-                  onChange={(e) => setSkillInput(e.target.value)}
-                  disabled={disabled}
-                  onKeyDown={(e) => {
-                    if (isImeComposing(e)) return;
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddSkill();
-                    }
-                  }}
-                  placeholder={t("agentDetail.a2aSkillPlaceholder", "e.g. translation, code-review")}
-                  className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  data-testid="a2a-skill-input"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddSkill}
-                  disabled={disabled}
-                  className="inline-flex h-8 items-center gap-1 rounded-md border border-input px-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
-                  aria-label={t("agentDetail.a2aAddSkill", "Add skill")}
-                  data-testid="a2a-add-skill"
-                >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            {/* Endpoints */}
-            <div>
-              <p id={`${panelId}-endpoints`} className="mb-1.5 block text-sm font-medium text-foreground">
-                {t("agentDetail.a2aEndpoints", "Endpoints")}
-              </p>
-              <div className="space-y-1.5" role="group" aria-labelledby={`${panelId}-endpoints`}>
-                {[
-                  { method: "GET", url: cardUrl, label: "card" },
-                  { method: "POST", url: rpcUrl, label: "rpc" },
-                ].map(({ method, url, label }) => (
-                  <div key={label} className="flex items-center gap-2 rounded-lg bg-secondary/50 px-3 py-2">
-                    <span className={cn(
-                      "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider",
-                      method === "GET" ? "bg-sky-500/10 text-sky-600 dark:text-sky-400" : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                    )}>
-                      {method}
-                    </span>
-                    <code className="flex-1 truncate font-mono text-xs text-foreground" dir="ltr">
-                      {url}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(url, label)}
-                      className="rounded p-1 text-muted-foreground hover:text-foreground transition-colors"
-                      aria-label={t("agentDetail.copyUrl", "Copy URL")}
-                      data-testid={`copy-url-${label}`}
-                    >
-                      {copied === label ? (
-                        <span className="text-[10px] font-medium text-emerald-500">✓</span>
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Agent Card Preview (collapsible) */}
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowCard(!showCard)}
-                aria-expanded={showCard}
-                className="flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
-                data-testid="a2a-card-toggle"
-              >
-                {showCard ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3 rtl:rotate-180" />}
-                {t("agentDetail.agentCardPreview", "Agent Card Preview")}
-              </button>
-              {showCard && (
-                <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-secondary p-3 text-xs text-foreground font-mono">
-                  {JSON.stringify(agentCard, null, 2)}
-                </pre>
-              )}
-            </div>
-          </div>
-        )}
-      </div>}
-    </section>
-  );
-}

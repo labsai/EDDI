@@ -31,7 +31,7 @@ describe("ModeSwitcher", () => {
     renderWithProviders(<ModeSwitcher collapsed={false} />, { initialRoute: "/manage/agents" });
 
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: /switch workspace/i })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: /switch app/i })).toBeInTheDocument();
 
     screen.getByTestId("mode-option-manager").focus();
     await user.keyboard("{ArrowRight}");
@@ -41,7 +41,7 @@ describe("ModeSwitcher", () => {
 
   it("renders an icon-only link to the other mode when collapsed", () => {
     renderWithProviders(<ModeSwitcher collapsed={true} />, { initialRoute: "/manage/agents" });
-    const trigger = screen.getByRole("link", { name: /switch workspace/i });
+    const trigger = screen.getByRole("link", { name: /switch app/i });
     expect(trigger).toHaveAttribute("href", "/workforce");
     // No text labels in collapsed mode
     expect(screen.queryByText("Manager")).not.toBeInTheDocument();
@@ -50,7 +50,7 @@ describe("ModeSwitcher", () => {
 
   it("collapsed link points at the Manager when already in Workforce", () => {
     renderWithProviders(<ModeSwitcher collapsed={true} />, { initialRoute: "/workforce/board-1" });
-    expect(screen.getByRole("link", { name: /switch workspace/i })).toHaveAttribute("href", "/manage");
+    expect(screen.getByRole("link", { name: /switch app/i })).toHaveAttribute("href", "/manage");
   });
 
   it("does NOT rewrite the saved landing preference when switching mode", async () => {

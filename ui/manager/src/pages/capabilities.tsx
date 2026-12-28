@@ -70,7 +70,7 @@ export function CapabilitiesPage() {
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-violet-500/10">
             <Blocks className="h-5 w-5 text-violet-500" />
           </div>
-          {t("capabilities.title", "Capability Registry")}
+          {t("capabilities.title", "Capabilities")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           {t("capabilities.subtitle", "Discover agents by their declared skills and capabilities")}

@@ -87,7 +87,7 @@ export function TeamBudgetsTable() {
 
       {teams.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="team-budgets-empty">
-          {t("teamBudget.noBudgets", "No team has a monthly budget yet. Set teamBudget on a group to give it one.")}
+          {t("teamBudget.noBudgets", "No team has a monthly budget yet. Set teamBudget on an agent team to give it one.")}
         </p>
       ) : (
         <div className="overflow-x-auto">

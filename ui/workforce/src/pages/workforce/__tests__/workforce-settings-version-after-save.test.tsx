@@ -109,7 +109,7 @@ function renderSettings() {
 }
 
 async function rename(user: ReturnType<typeof userEvent.setup>, name: string) {
-  const input = await screen.findByLabelText(/Task Force Name/i);
+  const input = await screen.findByLabelText(/Team name/i);
   await user.clear(input);
   await user.type(input, name);
   await user.click(screen.getByRole("button", { name: /Save Changes/i }));
@@ -145,7 +145,7 @@ describe("WorkforceSettings — after a save", () => {
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
 
-    await user.click(screen.getByRole("button", { name: "Dissolve Task Force" }));
+    await user.click(screen.getByRole("button", { name: "Delete team only" }));
     await user.click(await screen.findByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(deletes).toEqual([2]));
@@ -161,7 +161,7 @@ describe("WorkforceSettings — after a save", () => {
     heldVersion = 2;
     await rename(user, "Board Two");
     await waitFor(() => expect(current).toBe(2));
-    const input = screen.getByLabelText(/Task Force Name/i);
+    const input = screen.getByLabelText(/Team name/i);
     await user.clear(input);
     await user.type(input, "Draft");
 
@@ -207,7 +207,7 @@ describe("WorkforceSettings — unsaved edits", () => {
   it("registers with the in-app navigation guard while the form is dirty", async () => {
     renderSettings();
     const user = userEvent.setup();
-    const input = await screen.findByLabelText(/Task Force Name/i);
+    const input = await screen.findByLabelText(/Team name/i);
     expect(anyGuardDirty()).toBe(false);
     await user.type(input, " edited");
     await waitFor(() => expect(anyGuardDirty()).toBe(true));

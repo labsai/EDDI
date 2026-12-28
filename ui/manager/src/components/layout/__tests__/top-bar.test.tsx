@@ -503,8 +503,8 @@ describe("TopBar", () => {
       <TopBar onMenuClick={() => {}} sidebarVisible={false} />,
       { initialRoute: "/manage/groups/wizard" },
     );
-    expect(screen.getByText("Group Setup Wizard")).toBeInTheDocument();
-    expect(screen.queryByText("Agent Wizard")).not.toBeInTheDocument();
+    expect(screen.getByText("New agent team")).toBeInTheDocument();
+    expect(screen.queryByText("New agent")).not.toBeInTheDocument();
   });
 
   it("user menu trigger has aria-expanded attribute", async () => {
@@ -586,10 +586,10 @@ describe("TopBar", () => {
   // ── Breadcrumb label map coverage ──────────────────────────────────
   it("maps known route segments to labels", () => {
     const routes = [
-      { route: "/manage/chat", label: "Chat" },
+      { route: "/manage/chat", label: "Test chat" },
       { route: "/manage/logs", label: "Logs" },
       { route: "/manage/secrets", label: "Secrets" },
-      { route: "/manage/groups", label: "Groups" },
+      { route: "/manage/groups", label: "Agent teams" },
       { route: "/manage/gdpr", label: "Privacy" },
     ];
 

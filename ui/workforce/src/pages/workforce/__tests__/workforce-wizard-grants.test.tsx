@@ -40,14 +40,14 @@ const next = () => screen.getByRole("button", { name: /^next$/i });
 async function gotoTeamStep(user: User) {
   await waitFor(() => expect(next()).toBeEnabled());
   await user.click(next());
-  return await screen.findByLabelText(/workforce name/i);
+  return await screen.findByLabelText(/team name/i);
 }
 
 /** Custom template: board name + both advisor names, nothing else. */
 async function fillNamesOnly(user: User) {
   const boardName = await gotoTeamStep(user);
   await user.type(boardName, "Product Strategy Board");
-  const nameFields = screen.getAllByLabelText(/advisor name/i);
+  const nameFields = screen.getAllByLabelText(/member name/i);
   await user.type(nameFields[0]!, "Ana");
   await user.type(nameFields[1]!, "Bo");
 }
@@ -70,7 +70,7 @@ async function completeCustomTeam(user: User) {
   await fillPrompts(user);
   await setDefaultKey(user);
   await user.click(next());
-  return await screen.findByRole("button", { name: /create workforce/i });
+  return await screen.findByRole("button", { name: /create team/i });
 }
 
 

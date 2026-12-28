@@ -80,7 +80,7 @@ describe("ApprovalsIndicator (T2.3)", () => {
     const review = screen.getByTestId("workforce-approvals-review");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveAttribute("href", "/manage/approvals");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveTextContent("Rejected automatically at");
-    expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team session waiting for approval");
+    expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team discussion waiting for approval");
   });
 
   it("jumps to the paused turn in Workforce and closes the panel", async () => {
@@ -165,7 +165,7 @@ describe("WorkforceNotices (T2.8)", () => {
       pushMockUserEvent({ kind: "team.waiting_for_human", surface: "group", groupId: "g1", groupConversationId: "gc1", yourTurn: false });
       pushMockUserEvent({ kind: "team.waiting_for_human", surface: "group", groupId: "g1", groupConversationId: "gc2", yourTurn: true });
     });
-    expect(await screen.findAllByText("A team is waiting for your turn.")).toHaveLength(1);
+    expect(await screen.findAllByText("An agent team is waiting for your turn.")).toHaveLength(1);
   });
 
   it("sends a browser notification only when opted in and the tab is in the background", async () => {

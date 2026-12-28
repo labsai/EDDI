@@ -12,10 +12,6 @@ import {
   Sparkles,
   ShieldBan,
   Cable,
-  Hash,
-  Copy,
-  Check,
-  Lightbulb,
   Trash2,
   AlertTriangle,
   Search,
@@ -25,6 +21,8 @@ import {
   Repeat,
 } from "lucide-react";
 import type { AgentEdit } from "@/lib/agent-draft";
+import { ScreenLink } from "@/components/agents/screen-link";
+import { isSecretReference } from "@eddi/app-kit/lib/secret-reference";
 import { useSkills } from "@eddi/app-kit/hooks/use-capabilities";
 import {
   DEFAULT_SIGNATURE_ALGORITHM,
@@ -58,7 +56,6 @@ import { ApprovalContextEditor } from "@eddi/app-kit/components/editors/approval
 import { approvalContextHasErrors } from "@eddi/app-kit/lib/hitl-approval-context";
 import { DreamDetailFields, DreamScheduleNote, MemoryWriteAccessFields, OwnMemoryRules } from "./user-memory-fields";
 import { dreamMinEntriesInvalid, dreamTargetInvalid } from "@/lib/user-memory-config";
-import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { Button } from "@eddi/ui";
 import { toast } from "sonner";
@@ -305,7 +302,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
 
   return (
     <EditorSection
-      label={t("agentDetail.securityIdentity", "Security & Identity")}
+      label={t("agentDetail.securityIdentity", "Identity & signing")}
       icon={ShieldCheck}
       accent="text-rose-500"
       variant="card"
@@ -481,7 +478,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
           title={t("agentDetail.supersedeSigningKeyConfirm", "Supersede signing key v{{version}}?", { version: supersedeVersion ?? 0 })}
           description={t(
             "agentDetail.supersedeSigningKeyDesc",
-            "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In group conversations its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
+            "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In team discussions its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
           )}
           confirmLabel={t("agentDetail.supersedeSigningKey", "Supersede")}
           cancelLabel={t("common.cancel", "Cancel")}
@@ -537,8 +534,8 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
         )}
 
         {([
-          ["signInterAgentMessages", t("agentDetail.signA2A", "Sign group-conversation messages"), t("agentDetail.signA2ADesc", "Sign this agent's group-conversation messages with its newest signing key")],
-          ["requirePeerVerification", t("agentDetail.requirePeer", "Require peer verification"), t("agentDetail.requirePeerDesc", "Check the signatures of earlier speakers' messages before this agent replies in a group conversation. Other agents' messages that do not verify are withheld from it. In a group, once any member, the moderator or the facilitator requires verification, votes, negotiation tables and lessons count only signed entries for everyone, so every agent that writes there should sign. A verifying agent gets no artifact tools. In every conversation, 1:1 chats included, it is shown no group- or global-visible memory about the user that another agent wrote")],
+          ["signInterAgentMessages", t("agentDetail.signA2A", "Sign team discussion messages"), t("agentDetail.signA2ADesc", "Sign this agent's team discussion messages with its newest signing key")],
+          ["requirePeerVerification", t("agentDetail.requirePeer", "Require peer verification"), t("agentDetail.requirePeerDesc", "Check the signatures of earlier speakers' messages before this agent replies in a team discussion. Other agents' messages that do not verify are withheld from it. In a team, once any member, the moderator or the facilitator requires verification, votes, negotiation tables and lessons count only signed entries for everyone, so every agent that writes there should sign. A verifying agent gets no artifact tools. In every conversation, 1:1 chats included, it is shown no team- or global-visible memory about the user that another agent wrote")],
         ] as const).map(([field, label, desc]) => (
           <label key={field} className="flex items-start gap-2.5 py-1">
             <input
@@ -582,7 +579,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
             <p className="text-[10px] text-muted-foreground">
               {t(
                 "agentDetail.minimumAlgorithmDesc",
-                "Signatures of this agent made with a weaker key are refused in group conversations and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
+                "Signatures of this agent made with a weaker key are refused in team discussions and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
               )}
             </p>
           </div>
@@ -981,9 +978,12 @@ export const UserMemorySection = memo(function UserMemorySection({
   disabled = false,
   modified = false,
   onValidityChange,
+  openByDefault = false,
 }: AgentSectionProps & {
   /** Told whether the section holds a value the backend would refuse. */
   onValidityChange?: (invalid: boolean) => void;
+  /** Opens the section on first show, whatever it holds. */
+  openByDefault?: boolean;
 }) {
   const { t } = useTranslation();
 
@@ -1034,7 +1034,7 @@ export const UserMemorySection = memo(function UserMemorySection({
       accent="text-teal-500"
       variant="card"
       modified={modified}
-      defaultOpen={enabled || declared}
+      defaultOpen={openByDefault || enabled || declared}
     >
       <div className="space-y-4" data-testid="user-memory-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
@@ -1072,7 +1072,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                 >
                   {/* The backend's Property.Visibility: self, group, global. */}
                   <option value="self">{t("agentDetail.visibilitySelf", "self")}</option>
-                  <option value="group">{t("agentDetail.visibilityGroup", "group")}</option>
+                  <option value="group">{t("agentDetail.visibilityGroup", "agent team")}</option>
                   <option value="global">{t("agentDetail.visibilityGlobal", "global")}</option>
                   {/* A stored value that is none of them is shown as what it is:
                       a select with no matching option displays its FIRST one. */}
@@ -1599,6 +1599,7 @@ export const HitlConfigSection = memo(function HitlConfigSection({
   onValidityChange,
   onTimeoutValidityChange,
   onToolApprovalsValidityChange,
+  openByDefault = false,
 }: AgentSectionProps & {
   /**
    * Told whether the recipients box holds a list that cannot be saved. An
@@ -1619,6 +1620,8 @@ export const HitlConfigSection = memo(function HitlConfigSection({
    * (its timeout has the same shape: an invalid one never reaches the draft).
    */
   onToolApprovalsValidityChange?: (invalid: boolean) => void;
+  /** Opens the section on first show, whatever it holds. */
+  openByDefault?: boolean;
 }) {
   const { t } = useTranslation();
   const recipientsId = useId();
@@ -1750,21 +1753,22 @@ export const HitlConfigSection = memo(function HitlConfigSection({
 
   return (
     <EditorSection
-      label={t("agentDetail.hitlConfig", "Human-in-the-Loop")}
+      label={t("agentDetail.hitlConfig", "Approvals")}
       icon={Hand}
       accent="text-warn-500"
       variant="card"
       modified={modified}
-      defaultOpen={enabled}
+      defaultOpen={openByDefault || enabled}
       toggleTestId="hitl-config-toggle"
     >
       <div className="space-y-4" data-testid="hitl-config-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
           {t(
             "agentDetail.hitlConfigDesc",
-            "When this agent pauses a conversation for human approval, these settings control how long to wait and what happens if no decision is made in time.",
+            "Human-in-the-loop: when this agent pauses a conversation for human approval, these settings control how long to wait and what happens if no decision is made in time.",
           )}
         </p>
+        <ScreenLink to="/manage/approvals" label={t("agentDetail.links.approvals", "Open Approvals")} testId="approvals-link" />
 
         <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
           <input
@@ -2055,7 +2059,7 @@ export const SessionManagementSection = memo(function SessionManagementSection({
 
   return (
     <EditorSection
-      label={t("agentDetail.sessionManagement", "Session Management")}
+      label={t("agentDetail.sessionManagement", "Checkpoints")}
       icon={Fingerprint}
       accent="text-teal-500"
       variant="card"
@@ -2142,303 +2146,18 @@ export const SessionManagementSection = memo(function SessionManagementSection({
           )}
         </div>
 
-        {/* Forking (not yet wired) */}
-        <div className="border-t border-border pt-3 space-y-2">
-          <label
-            className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground cursor-not-allowed"
-            title={t("agentDetail.forkingDisabledTooltip", "Available in a future release")}
-          >
-            <input
-              type="checkbox"
-              checked={sm.forkingEnabled ?? false}
-              disabled
-              className="h-3.5 w-3.5 rounded border-input accent-primary opacity-50"
-              data-testid="forking-enabled"
-            />
-            {t("agentDetail.forkingEnabled", "Session Forking")}
-            <span className="text-[9px] font-normal text-muted-foreground/70">
-              ({t("agentDetail.comingSoon", "coming soon")})
-            </span>
-          </label>
-          <p className="text-[10px] text-muted-foreground ps-5">
-            {t(
-              "agentDetail.forkingNote",
-              "Session forking endpoint (POST /v6/conversations/:id/fork) is not yet available."
-            )}
-          </p>
-        </div>
       </div>
     </EditorSection>
   );
 });
 
-// ─── Channel Connectors ────────────────────────────────────────────────────
+// ─── Channels ──────────────────────────────────────────────────────────────
 
-/** Webhook URL for Slack Events API — same endpoint for all agents. */
-function useWebhookUrl() {
-  return typeof window !== "undefined"
-    ? `${window.location.origin}/integrations/slack/events`
-    : "";
-}
-
-/** Collapsible setup guide shown at the top of the channels section. */
-function SlackSetupGuide() {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const webhookUrl = useWebhookUrl();
-  const [copied, setCopied] = useState(false);
-
-  function copyUrl() {
-    navigator.clipboard.writeText(webhookUrl).then(() => {
-      setCopied(true);
-      toast.success(t("agentDetail.slackWebhookCopied", "Webhook URL copied"));
-      setTimeout(() => setCopied(false), 2000);
-    }).catch(() => {
-      toast.error(t("common.copyFailed", "Failed to copy to clipboard"));
-    });
-  }
-
-  return (
-    <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-4 py-2.5 text-start"
-      >
-        <Lightbulb className="h-4 w-4 text-indigo-500 shrink-0" />
-        <span className="flex-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-          {t("agentDetail.slackSetupGuide", "Slack Setup Guide")}
-        </span>
-        <Cable className={`h-3.5 w-3.5 text-indigo-500/50 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-
-      {open && (
-        <div className="space-y-4 border-t border-indigo-500/20 px-4 py-3">
-          {/* Webhook URL */}
-          <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t("agentDetail.slackWebhookUrl", "Webhook URL")}
-            </label>
-            <div className="flex items-center gap-1.5">
-              <code className="flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 font-mono text-xs text-foreground break-all">
-                {webhookUrl}
-              </code>
-              <button
-                type="button"
-                onClick={copyUrl}
-                className="shrink-0 rounded-md border border-input p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-                title={t("common.copy", "Copy")}
-              >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Steps */}
-          <ol className="space-y-1.5 text-xs text-muted-foreground">
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">1</span>
-              {t("agentDetail.slackStep1", "Create a Slack App at api.slack.com/apps and install it to your workspace.")}
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">2</span>
-              {t("agentDetail.slackStep2", "Copy the Bot Token (xoxb-…) and Signing Secret into the {{productName}} vault and configure channels below.")}
-            </li>
-            <li className="flex items-start gap-2">
-              <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/10 text-[10px] font-bold text-indigo-500">3</span>
-              <span>
-                {t("agentDetail.slackStep3", "Then enable Event Subscriptions in your Slack App, paste the Webhook URL above, and subscribe to:")}
-                <code className="ms-1 rounded bg-muted px-1 py-0.5 font-mono text-[10px]">app_mention</code>,{" "}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">message.im</code>
-              </span>
-            </li>
-          </ol>
-
-          <p className="text-[10px] text-muted-foreground/70 leading-relaxed">
-            {t("agentDetail.slackSetupNote", "Important: Configure the channel below before enabling Event Subscriptions — Slack sends a URL verification challenge that requires the signing secret to be configured in {{productName}}.")}
-          </p>
-
-          {/* Required scopes */}
-          <div>
-            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {t("agentDetail.slackRequiredScopes", "Required Bot Token Scopes")}
-            </label>
-            <div className="flex flex-wrap gap-1">
-              {["app_mentions:read", "chat:write", "channels:history", "groups:history", "im:history", "mpim:history"].map((scope) => (
-                <code key={scope} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  {scope}
-                </code>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Single Slack channel connector card. */
-function SlackChannelCard({
-  channel,
-  index,
-  onUpdate,
-  onRemove,
-  disabled,
-}: {
-  channel: ChannelConnector;
-  index: number;
-  onUpdate: (idx: number, config: Record<string, string>) => void;
-  onRemove: (idx: number) => void;
-  disabled: boolean;
-}) {
-  const { t } = useTranslation();
-  const cfg = useMemo(() => channel.config ?? {}, [channel.config]);
-
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const channelId = cfg.channelId ?? "";
-
-  function setGroupId(v: string) {
-    if (!v) {
-      // Remove an empty groupId to keep the config clean
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { groupId: _discarded, ...rest } = cfg;
-      onUpdate(index, rest);
-    } else {
-      onUpdate(index, { ...cfg, groupId: v });
-    }
-  }
-
-  function handleSecretChange(key: "botToken" | "signingSecret", value: string) {
-    onUpdate(index, { ...cfg, [key]: value });
-  }
-
-  const channelIdValid = !channelId || /^C[A-Z0-9]+$/.test(channelId);
-
-  return (
-    <div className="rounded-lg border border-border bg-background" data-testid={`slack-channel-${index}`}>
-      {/* Card header */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <Hash className="h-4 w-4 text-indigo-500" />
-          <span className="text-xs font-semibold text-foreground">
-            {t("agentDetail.slackChannel", "Slack Channel")}
-          </span>
-          {channelId && (
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              {channelId}
-            </code>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowDeleteDialog(true)}
-          disabled={disabled}
-          className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-50"
-          title={t("agentDetail.removeChannel", "Remove channel")}
-          data-testid={`remove-channel-${index}`}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {/* Card body */}
-      <div className="space-y-3 p-4">
-        {/* Channel ID */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.channelId", "Channel ID")} <span className="text-destructive">*</span>
-          </label>
-          <input
-            type="text"
-            value={channelId}
-            onChange={(e) => onUpdate(index, { ...cfg, channelId: e.target.value })}
-            disabled={disabled}
-            placeholder="C0123ABCDEF"
-            className={`h-8 w-full rounded-md border bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60 ${
-              channelIdValid ? "border-input" : "border-warn-500"
-            }`}
-            data-testid={`channel-id-${index}`}
-          />
-          {!channelIdValid && (
-            <p className="mt-0.5 text-[10px] text-warn-600 dark:text-warn-400">
-              {t("agentDetail.channelIdHint", "Channel IDs start with C followed by uppercase alphanumeric characters")}
-            </p>
-          )}
-        </div>
-
-        {/* Bot Token */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.botToken", "Bot Token")} <span className="text-destructive">*</span>
-          </label>
-          <SecretKeyPicker
-            value={cfg.botToken ?? ""}
-            onChange={(v) => handleSecretChange("botToken", v)}
-            readOnly={disabled}
-            placeholder={t("agentDetail.botTokenPlaceholder", "xoxb-… or ${vault:slack-bot-token}")}
-            usage="channel"
-            testId={`bot-token-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.botTokenHint", "Slack Bot User OAuth Token. Use a vault reference for security.")}
-          </p>
-        </div>
-
-        {/* Signing Secret */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.signingSecret", "Signing Secret")} <span className="text-destructive">*</span>
-          </label>
-          <SecretKeyPicker
-            value={cfg.signingSecret ?? ""}
-            onChange={(v) => handleSecretChange("signingSecret", v)}
-            readOnly={disabled}
-            placeholder={t("agentDetail.signingSecretPlaceholder", "Hex string or ${vault:slack-signing-secret}")}
-            usage="signing"
-            testId={`signing-secret-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.signingSecretHint", "From your Slack App's Basic Information page. Use a vault reference for security.")}
-          </p>
-        </div>
-
-        {/* Group ID (optional) */}
-        <div>
-          <label className="mb-1 block text-[10px] font-medium text-muted-foreground">
-            {t("agentDetail.groupIdOptional", "Group ID (optional)")}
-          </label>
-          <input
-            type="text"
-            value={cfg.groupId ?? ""}
-            onChange={(e) => setGroupId(e.target.value)}
-            disabled={disabled}
-            placeholder={t("agentDetail.groupIdPlaceholder", "Multi-agent group config ID")}
-            className="h-8 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
-            data-testid={`group-id-${index}`}
-          />
-          <p className="mt-0.5 text-[10px] text-muted-foreground/70">
-            {t("agentDetail.groupIdHint", "Set this to enable \"group: question\" multi-agent discussions from this Slack channel.")}
-          </p>
-        </div>
-      </div>
-
-      <AlertDialog
-        open={showDeleteDialog}
-        onOpenChange={setShowDeleteDialog}
-        title={t("agentDetail.removeChannelConfirm", "Remove this Slack channel connector?")}
-        description={t("agentDetail.removeChannelDesc", "This action will permanently disconnect this channel.")}
-        confirmLabel={t("common.delete", "Delete")}
-        cancelLabel={t("common.cancel", "Cancel")}
-        onConfirm={() => {
-          onRemove(index);
-          setShowDeleteDialog(false);
-        }}
-        isPending={disabled}
-      />
-    </div>
-  );
-}
-
+/**
+ * Channels are standalone integrations now (Channels page). `channels` on the
+ * agent is deprecated and migrated at startup, so the section only points there,
+ * and offers Remove for entries an agent document still carries.
+ */
 export const ChannelsSection = memo(function ChannelsSection({
   agent,
   onChange,
@@ -2446,105 +2165,80 @@ export const ChannelsSection = memo(function ChannelsSection({
   modified = false,
 }: AgentSectionProps) {
   const { t } = useTranslation();
-
+  const [removing, setRemoving] = useState<number | null>(null);
   const channels: ChannelConnector[] = agent.channels ?? [];
-  const slackChannels = channels.filter((c) => c.type === "slack");
-  const hasChannels = slackChannels.length > 0;
 
-  function addSlackChannel() {
-    const newChannel: ChannelConnector = {
-      type: "slack",
-      config: { channelId: "", botToken: "", signingSecret: "" },
-    };
-    onChange({ ...agent, channels: [...channels, newChannel] });
-  }
-
-  function updateChannel(idx: number, config: Record<string, string>) {
-    // idx is relative to slackChannels — map back to the full channels array
-    let slackIdx = 0;
-    const updated = channels.map((c) => {
-      if (c.type === "slack") {
-        if (slackIdx === idx) {
-          slackIdx++;
-          return { ...c, config };
-        }
-        slackIdx++;
-      }
-      return c;
-    });
-    onChange({ ...agent, channels: updated });
-  }
-
-  function removeChannel(idx: number) {
-    let slackIdx = 0;
-    const updated = channels.filter((c) => {
-      if (c.type === "slack") {
-        if (slackIdx === idx) {
-          slackIdx++;
-          return false;
-        }
-        slackIdx++;
-      }
-      return true;
-    });
-    onChange({ ...agent, channels: updated });
+  /** A credential is never printed: only a reference to one is. */
+  function secret(value: string | undefined): string {
+    if (!value) return t("agentDetail.channelsCard.notSet", "Not set");
+    return isSecretReference(value) ? value : t("agentDetail.channelsCard.hidden", "Stored value (hidden)");
   }
 
   return (
     <EditorSection
-      label={t("agentDetail.channels", "Channel Connectors")}
+      label={t("agentDetail.channelsCard.title", "Channels")}
       icon={Cable}
       accent="text-indigo-500"
       variant="card"
       modified={modified}
-      defaultOpen={hasChannels}
+      defaultOpen
     >
-      <div className="space-y-4" data-testid="channels-section">
-        {/* Setup guide */}
-        <SlackSetupGuide />
-
-        {/* Channel description */}
-        <p className="text-[10px] text-muted-foreground leading-relaxed">
-          {t("agentDetail.channelsDesc", "Connect this agent to Slack channels. Each channel connector is independently configured with its own credentials, supporting multi-workspace setups.")}
+      <div className="space-y-3" data-testid="channels-section">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t("agentDetail.channelsCard.description", "Slack, email and other channels are set up on the Channels page, where each channel points to the agent that answers.")}
         </p>
+        <ScreenLink to="/manage/channels" label={t("agentDetail.channelsCard.open", "Manage channels")} testId="channels-link" />
 
-        {/* Empty state */}
-        {!hasChannels && (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border py-8 text-center">
-            <Cable className="h-8 w-8 text-muted-foreground/30" />
-            <p className="mt-2 text-sm font-medium text-muted-foreground">
-              {t("agentDetail.noChannels", "No channels configured")}
+        {channels.length > 0 && (
+          <div className="space-y-2 rounded-lg border border-warn-500/30 p-3" data-testid="legacy-channels">
+            <p className="text-xs text-foreground">
+              {t("agentDetail.channelsCard.legacy", "This agent document still holds channel entries from an older version. They are deprecated: the server converts them into channels on the Channels page at startup. You can only remove them here.")}
             </p>
-            <p className="mt-0.5 max-w-xs text-xs text-muted-foreground/70">
-              {t("agentDetail.noChannelsDesc", "Add a Slack channel to let users interact with this agent from Slack.")}
-            </p>
+            {channels.map((channel, index) => (
+              <div key={index} className="flex items-start justify-between gap-3 rounded-md border border-border p-3" data-testid={`legacy-channel-${index}`}>
+                <dl className="min-w-0 space-y-0.5 text-xs">
+                  {[
+                    [t("agentDetail.channelsCard.type", "Type"), channel.type],
+                    [t("agentDetail.channelsCard.channelId", "Channel ID"), channel.config?.channelId],
+                    [t("agentDetail.channelsCard.teamId", "Agent team ID"), channel.config?.groupId],
+                    [t("agentDetail.channelsCard.botToken", "Bot token"), channel.config && "botToken" in channel.config ? secret(channel.config.botToken) : undefined],
+                    [t("agentDetail.channelsCard.signingSecret", "Signing secret"), channel.config && "signingSecret" in channel.config ? secret(channel.config.signingSecret) : undefined],
+                  ]
+                    .filter(([, value]) => value)
+                    .map(([label, value]) => (
+                      <div key={label} className="flex flex-wrap gap-2">
+                        <dt className="text-muted-foreground">{label}</dt>
+                        <dd className="break-all font-mono text-foreground">
+                          <bdi dir="ltr">{value}</bdi>
+                        </dd>
+                      </div>
+                    ))}
+                </dl>
+                <Button size="sm" variant="outline" onClick={() => setRemoving(index)} disabled={disabled} data-testid={`remove-channel-${index}`}>
+                  <Trash2 aria-hidden="true" />
+                  {t("agentDetail.channelsCard.remove", "Remove")}
+                </Button>
+              </div>
+            ))}
           </div>
         )}
-
-        {/* Channel cards */}
-        {slackChannels.map((channel, idx) => (
-          <SlackChannelCard
-            key={`slack-chan-${idx}`}
-            channel={channel}
-            index={idx}
-            onUpdate={updateChannel}
-            onRemove={removeChannel}
-            disabled={disabled}
-          />
-        ))}
-
-        {/* Add channel button */}
-        <button
-          type="button"
-          onClick={addSlackChannel}
-          disabled={disabled}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-indigo-500/30 bg-indigo-500/5 px-4 py-2.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/10 hover:border-indigo-500/50 disabled:opacity-50 dark:text-indigo-400"
-          data-testid="add-slack-channel-btn"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {t("agentDetail.addSlackChannel", "Add Slack Channel")}
-        </button>
       </div>
+
+      <AlertDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title={t("agentDetail.channelsCard.removeTitle", "Remove this legacy channel entry?")}
+        description={t("agentDetail.channelsCard.removeDesc", "It is removed from the agent document when you save.")}
+        confirmLabel={t("agentDetail.channelsCard.remove", "Remove")}
+        cancelLabel={t("common.cancel", "Cancel")}
+        onConfirm={() => {
+          onChange({ ...agent, channels: channels.filter((_, i) => i !== removing) });
+          setRemoving(null);
+        }}
+        isPending={disabled}
+      />
     </EditorSection>
   );
 });

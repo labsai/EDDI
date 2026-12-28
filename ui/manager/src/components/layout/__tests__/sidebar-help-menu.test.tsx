@@ -48,4 +48,17 @@ describe("Sidebar — Help & Tour menu", () => {
     // starts once it has — never from a fixed delay.
     await vi.waitFor(() => expect(useOnboarding.getState().activeChapter).toBe("agents"));
   });
+
+  it.each([false, true])("offers the documentation and the API reference in a new tab (collapsed: %s)", async (collapsed) => {
+    const user = userEvent.setup();
+    renderWithProviders(<Sidebar collapsed={collapsed} onToggle={() => {}} />);
+
+    await user.click(screen.getByTestId("sidebar-help"));
+    for (const [id, href] of [["help-docs", "https://docs.labs.ai"], ["help-openapi", "/q/swagger-ui"]] as const) {
+      const link = await screen.findByTestId(id);
+      expect(link).toHaveAttribute("href", href);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    }
+  });
 });

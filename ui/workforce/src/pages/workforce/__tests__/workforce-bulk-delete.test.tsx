@@ -152,7 +152,7 @@ describe("WorkforceDashboard bulk delete", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("heading")).toHaveTextContent(
-      "Dissolve this task force?",
+      "Delete this agent team?",
     );
     // A soft delete by default; the hard delete is offered, unticked.
     expect(within(dialog).getByTestId("permanent-delete-checkbox")).not.toBeChecked();
@@ -218,7 +218,7 @@ describe("WorkforceDashboard bulk delete", () => {
 
   /**
    * The title was pluralised and the toast one line below it was not, so the same
-   * run that asked "Dissolve this task force?" reported "Deleted 1 task forces".
+   * run that asked "Delete this agent team?" reported "Deleted 1 task forces".
    */
   it("reports a single deletion in the singular", async () => {
     watchDeletes();
@@ -231,7 +231,7 @@ describe("WorkforceDashboard bulk delete", () => {
     await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
-    expect(toast.success).toHaveBeenCalledWith("Deleted 1 task force");
+    expect(toast.success).toHaveBeenCalledWith("Deleted 1 agent team");
   });
 
   describe("with more than one selected", () => {
@@ -247,14 +247,14 @@ describe("WorkforceDashboard bulk delete", () => {
 
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByRole("heading")).toHaveTextContent(
-        "Dissolve 3 task forces?",
+        "Delete 3 agent teams?",
       );
 
       await user.click(within(dialog).getByRole("button", { name: "Delete" }));
 
       await waitFor(() => expect(deleted).toHaveLength(3));
       expect([...deleted].sort()).toEqual(["alpha", "beta", "gamma"]);
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Deleted 3 task forces"));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Deleted 3 agent teams"));
     });
 
     it("reports how many failed rather than claiming success", async () => {

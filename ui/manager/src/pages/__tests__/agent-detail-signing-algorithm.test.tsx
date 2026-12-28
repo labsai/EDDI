@@ -9,6 +9,7 @@ import type { Agent, AgentPublicKey } from "@eddi/app-kit/lib/api/agents";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { AgentDetailPage } from "@/pages/agent-detail";
+import { openTab } from "./open-tab";
 
 /**
  * The key panel across signature algorithms: choosing one for a new key, what
@@ -50,7 +51,7 @@ describe("SecurityIdentitySection — signature algorithm of a new key", () => {
     const action = actions();
     renderSection({ identity: {} }, action);
     // No key yet, so the section starts closed.
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
 
     await user.click(await screen.findByTestId("generate-signing-key"));
     expect(action.onGenerate).toHaveBeenLastCalledWith("ML-DSA-65");
@@ -183,7 +184,7 @@ describe("SecurityIdentitySection — minimum signature algorithm", () => {
   it("shows the agent's minimum, and none when it has none", async () => {
     const user = userEvent.setup();
     const { unmount } = renderSection({}, actions());
-    await user.click(screen.getByText(/Security & Identity/i));
+    await user.click(screen.getByText(/Identity & signing/i));
     expect(await screen.findByTestId("minimum-algorithm-select")).toHaveValue("none");
     unmount();
 
@@ -271,6 +272,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("Safety & approvals");
 
     const button = await screen.findByTestId("generate-signing-key");
     await waitFor(() => expect(button).toBeEnabled());
@@ -291,6 +293,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("Safety & approvals");
 
     // The mock agent has the legacy key and key v1: only the legacy key has a newer one.
     const supersede = await screen.findByTestId("supersede-signing-key-0");
@@ -307,6 +310,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
+    await openTab("Safety & approvals");
 
     const select = await screen.findByTestId("minimum-algorithm-select");
     await waitFor(() => expect(select).toBeEnabled());

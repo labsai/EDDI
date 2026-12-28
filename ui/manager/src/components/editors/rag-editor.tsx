@@ -1209,7 +1209,7 @@ export function RagEditor({
               <p className="mt-1 text-xs text-foreground/80" data-testid="rag-owner-only">
                 {t(
                   "ragEditor.ownerOnly",
-                  "Personal: only its owner gets answers from it, and never in a group conversation.",
+                  "Personal: only its owner gets answers from it, and never in a team discussion.",
                 )}
               </p>
             )}

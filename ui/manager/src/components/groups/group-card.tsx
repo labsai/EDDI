@@ -60,7 +60,7 @@ export function GroupCard({
         ) : (
           <div className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground ring-1 ring-border">
             <Users className="h-3.5 w-3.5" />
-            {t("groups.defaultLabel", "Group")}
+            {t("groups.defaultLabel", "Agent team")}
           </div>
         )}
 
@@ -118,7 +118,7 @@ export function GroupCard({
           to={`/manage/groups/${group.id}?version=${group.version}`}
           className="text-lg font-semibold text-foreground hover:text-primary transition-colors"
         >
-          {group.name || t("groups.unnamed", "Unnamed Group")}
+          {group.name || t("groups.unnamed", "Unnamed team")}
           <ExternalLink className="ms-1 inline h-3.5 w-3.5 opacity-0 group-hover:opacity-50" />
         </Link>
         <p className="mt-0.5 font-mono text-xs text-muted-foreground/70 truncate" title={group.id}>

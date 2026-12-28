@@ -469,6 +469,8 @@ describe("LlmEditor — documents and byte-identical saves", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     // Open everything the author could look at: nothing is written by looking.
+    await user.click(screen.getByTestId("llm-group-context-toggle"));
+    await open(user);
     for (const toggle of screen.queryAllByTestId("documents-advanced-toggle")) {
       if (toggle.getAttribute("aria-expanded") !== "true") await user.click(toggle);
     }

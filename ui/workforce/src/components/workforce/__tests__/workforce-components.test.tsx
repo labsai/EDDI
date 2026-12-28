@@ -8,7 +8,6 @@ import { WorkforceTopbar } from "@/components/workforce/workforce-topbar";
 import { AgentWorkforceCard } from "@/components/workforce/agent-workforce-card";
 import { WorkforceCard } from "@/components/workforce/workforce-card";
 import { ContextCard } from "@/components/workforce/context-card";
-import { QuickActions } from "@/components/workforce/quick-actions";
 import { WorkforceBottomTabs } from "@/components/workforce/workforce-bottom-tabs";
 import { WorkforceShortcuts } from "@/components/workforce/workforce-shortcuts";
 import { OnboardingHero } from "@/components/workforce/onboarding-hero";
@@ -153,16 +152,6 @@ describe("Workforce Components", () => {
         <ContextCard boardName="Sales" question="" response="" />
       );
       expect(container.firstChild).toBeNull();
-    });
-  });
-
-  // ── QuickActions ─────────────────────────────────────────────────
-  describe("QuickActions", () => {
-    it("renders action links", () => {
-      renderWithProviders(<QuickActions />);
-      const links = screen.getAllByRole("link");
-      const hrefs = links.map((l) => l.getAttribute("href"));
-      expect(hrefs.some((h) => h?.includes("/workforce"))).toBe(true);
     });
   });
 

@@ -26,7 +26,7 @@ describe("VariablesPage", () => {
 
   it("renders the page title and description", () => {
     renderVariables();
-    expect(screen.getByText("Global Variables")).toBeInTheDocument();
+    expect(screen.getByText("Variables")).toBeInTheDocument();
     expect(
       screen.getByText(
         /Deployment-wide configuration values/,

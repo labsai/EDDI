@@ -19,10 +19,10 @@ describe("WorkforceBottomTabs", () => {
     expect(screen.getByRole("navigation", { name: /bottom/i })).toBeInTheDocument();
   });
 
-  it("renders four tab buttons", () => {
+  it("renders Home, Documents and Insights on Home", () => {
     renderWithProviders(<WorkforceBottomTabs />);
     const buttons = screen.getAllByRole("button");
-    expect(buttons).toHaveLength(4);
+    expect(buttons).toHaveLength(3);
   });
 
   it("marks Home as current when on /workforce", () => {

@@ -158,7 +158,7 @@ export function LessonsPanel({ groupId, readOnly }: { groupId: string; readOnly:
           loadError("consolidation-error-state", state)
         ) : !cs ? null : !cs.configured ? (
           <p className="text-xs text-muted-foreground" data-testid="consolidation-off">
-            {t("groupLessons.consolidationOff", "Not configured. Add lessonConfig.consolidation to the group configuration (a model and a cost cap).")}
+            {t("groupLessons.consolidationOff", "Not configured. Add lessonConfig.consolidation to the team configuration (a model and a cost cap).")}
           </p>
         ) : (
           <>

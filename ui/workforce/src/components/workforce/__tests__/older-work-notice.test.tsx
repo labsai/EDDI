@@ -48,7 +48,7 @@ describe("older saved work", () => {
     put("workforce-templates:alice", [template("own", "Mine")]);
     const { unmount } = show();
     expect(screen.getByTestId("older-work-notice")).toHaveTextContent(
-      "2 templates and 1 pinned team were saved in this browser before saved items were kept per person. Are they yours?",
+      "2 templates and 1 pinned agent team were saved in this browser before saved items were kept per person. Are they yours?",
     );
     expect(document.body).not.toHaveTextContent("Payroll cuts");
     expect(screen.getByTestId("pins")).toBeEmptyDOMElement();
@@ -80,7 +80,7 @@ describe("older saved work", () => {
     put("workforce-pinned-groups", ["g1"]);
     put("workforce-pinned-groups:alice", ["g3"]);
     renderWithProviders(<OlderWorkNotice />);
-    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned team was saved");
+    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned agent team was saved");
     await userEvent.click(screen.getByTestId("older-work-remove"));
     const dialog = await screen.findByRole("dialog");
     expect(get("workforce-pinned-groups")).toEqual(["g1"]);
@@ -97,7 +97,7 @@ describe("older saved work", () => {
       put("workforce-pinned-groups", raw.startsWith("[null") ? "[null, 3]" : raw);
       show();
       expect(screen.queryByTestId("older-work-notice")).toBeNull();
-      expect(screen.getByText(/Save a task force as a template/)).toBeInTheDocument();
+      expect(screen.getByText(/Save an agent team as a template/)).toBeInTheDocument();
     },
   );
 
@@ -168,7 +168,7 @@ describe("older saved work", () => {
     });
     await userEvent.click(screen.getByTestId(action === "add" ? "older-work-add" : "alert-dialog-confirm"));
     expect(get("workforce-pinned-groups")).toEqual(["g2"]);
-    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned team");
+    expect(screen.getByTestId("older-work-notice")).toHaveTextContent("1 pinned agent team");
   });
 
   it.each(["add", "remove"])("%s leaves what it did not count", async (action) => {

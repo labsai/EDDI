@@ -200,7 +200,7 @@ export function GroupConfigPanel({
       { id: groupId, version: groupVersion, permanent: deletePermanently },
       {
         onSuccess: () => {
-          toast.success(t("groups.deleteGroupOnlySuccess", "Group deleted (agents kept)"));
+          toast.success(t("groups.deleteGroupOnlySuccess", "Team deleted (agents kept)"));
           // The group is gone; a dirty page must not hold back leaving it.
           allowNextNavigation();
           navigate("/manage/groups");
@@ -213,7 +213,7 @@ export function GroupConfigPanel({
   function handleDeleteWithMembers() {
     if (!groupId || groupVersion == null) return;
     const onDeleted = () => {
-      toast.success(t("groups.deleteWithMembersSuccess", "Group and all member agents deleted"));
+      toast.success(t("groups.deleteWithMembersSuccess", "Team and all member agents deleted"));
       // The group is gone; a dirty page must not hold back leaving it.
       allowNextNavigation();
       navigate("/manage/groups");
@@ -301,12 +301,13 @@ export function GroupConfigPanel({
                   hashColor(member.agentId || String(idx))
                 )}
               >
-                {getInitials(member.displayName || "?")}
+                {getInitials(member.displayName?.trim() || "?")}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1">
-                  <p className="text-xs font-medium text-foreground truncate" title={member.displayName}>
-                    {member.displayName}
+                  <p className="text-xs font-medium text-foreground truncate" title={member.agentId || undefined}>
+                    {/* A short id only for a member nobody named; the full one is the tooltip. */}
+                    {member.displayName?.trim() || (member.agentId ? `${member.agentId.slice(0, 12)}…` : "")}
                   </p>
                   {member.speakingOrder != null && (
                     <span
@@ -317,11 +318,6 @@ export function GroupConfigPanel({
                     </span>
                   )}
                 </div>
-                {member.agentId && (
-                  <p className="text-[10px] text-muted-foreground font-mono truncate" title={member.agentId}>
-                    {member.agentId.slice(0, 12)}…
-                  </p>
-                )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {member.role && (
@@ -332,7 +328,7 @@ export function GroupConfigPanel({
                 {member.memberType === "GROUP" && (
                   <Badge variant="secondary" className="text-[10px] px-1 py-0">
                     <Users className="h-2 w-2 me-0.5" />
-                    {t("groups.memberTypeGroup", "Group")}
+                    {t("groups.memberTypeGroup", "Agent team")}
                   </Badge>
                 )}
                 {member.memberType === "HUMAN" && (
@@ -481,7 +477,7 @@ export function GroupConfigPanel({
           <p className="text-[10px] leading-relaxed text-muted-foreground">
             {t(
               "groups.moderatorlessWarning",
-              "Restricted to a moderator this group does not have: {{phases}}. The first member by speaking order will stand in.",
+              "Restricted to a moderator this team does not have: {{phases}}. The first member by speaking order will stand in.",
               { phases: moderatorlessPhases.join(", ") },
             )}
           </p>
@@ -844,7 +840,11 @@ export function GroupConfigPanel({
               <>
                 <InfoRow
                   label={t("groups.facilitatorLabel", "Facilitator")}
-                  value={config.facilitator.agentId || t("groups.notSet", "not set")}
+                  value={
+                    config.members?.find((m) => m.agentId === config.facilitator?.agentId)?.displayName?.trim() ||
+                    config.facilitator.agentId ||
+                    t("groups.notSet", "not set")
+                  }
                 />
                 <InfoRow
                   label={t("groups.facilitatorMoves", "Allowed moves")}
@@ -907,7 +907,7 @@ export function GroupConfigPanel({
                 disabled={deleteGroupMutation.isPending || deleteWithMembersMutation.isPending}
               >
                 <Trash2 className="h-3.5 w-3.5 me-1.5" />
-                {t("groups.deleteGroupOnly", "Delete Group Only")}
+                {t("groups.deleteGroupOnly", "Delete team only")}
               </Button>
               <Button
                 variant="outline"
@@ -921,7 +921,7 @@ export function GroupConfigPanel({
                 disabled={deleteGroupMutation.isPending || deleteWithMembersMutation.isPending}
               >
                 <Trash2 className="h-3.5 w-3.5 me-1.5" />
-                {t("groups.deleteGroupAndAgents", "Delete Group + All Agents")}
+                {t("groups.deleteGroupAndAgents", "Delete team and all its agents")}
               </Button>
             </>
           ) : (
@@ -930,8 +930,8 @@ export function GroupConfigPanel({
                 <AlertTriangle className="h-3.5 w-3.5 text-warning shrink-0 mt-0.5" />
                 <p className="text-[10px] text-muted-foreground leading-relaxed" data-testid="group-delete-warning">
                   {showDeleteConfirm === "all"
-                    ? t("groups.deleteWithMembersWarning", "This will delete the group and all {{count}} member agents.", { count: config.members.length })
-                    : t("groups.deleteGroupOnlyWarning", "This will delete the group. All member agents will be kept.")}
+                    ? t("groups.deleteWithMembersWarning", "This will delete the team and all {{count}} member agents.", { count: config.members.length })
+                    : t("groups.deleteGroupOnlyWarning", "This will delete the team. All member agents will be kept.")}
                 </p>
               </div>
               <PermanentDeleteOption
@@ -939,8 +939,8 @@ export function GroupConfigPanel({
                 onChange={setDeletePermanently}
                 consequence={
                   showDeleteConfirm === "all"
-                    ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the group, its workspace and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
-                    : t("groups.deletePermanentlyHint", "Cannot be undone: the group and its standing workspace (backlog, cadences and their schedules) are removed for good. Without this the group is only marked deleted and stays recoverable until purged.")
+                    ? t("groups.deletePermanentlyWithMembersHint", "Cannot be undone: the team, its backlog and schedules and every member agent are removed for good. Without this they are only marked deleted and stay recoverable until purged.")
+                    : t("groups.deletePermanentlyHint", "Cannot be undone: the team, its backlog, cadences and their schedules are removed for good. Without this the team is only marked deleted and stays recoverable until purged.")
                 }
               />
               <div className="flex gap-2">

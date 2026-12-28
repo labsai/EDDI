@@ -2,7 +2,8 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Hand, MessageSquare, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { ChevronDown, Hand, MessageSquare, Pencil, Pin, PinOff, Trash2, Users } from "lucide-react";
+import { Button } from "@eddi/ui";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -23,6 +24,11 @@ import {
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { ConversationSearch } from "@/components/workforce/conversation-search";
 import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
+import { SidebarSectionHeading } from "@/components/workforce/sidebar-section-heading";
+import { useStoredFlag } from "@/hooks/use-stored-flag";
+
+/** Unpinned conversations listed before "Show all", so agents and teams stay in reach. */
+const SIDEBAR_SESSION_LIMIT = 8;
 
 /**
  * The sidebar's list of the signed-in person's chats and team sessions
@@ -34,7 +40,6 @@ import { useWorkforceApprovals } from "@/hooks/use-workforce-approvals";
 export function SessionList() {
   const { t, i18n } = useTranslation();
   const { sessions, isLoading, isError, refetch } = useWorkforceSessions();
-  const groups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<WorkforceSession | null>(null);
   const patchChat = usePatchChat();
@@ -46,6 +51,23 @@ export function SessionList() {
   const location = useLocation();
   const navigate = useNavigate();
   const activeHref = location.pathname + location.search;
+  const [showAll, setShowAll] = useState(false);
+  const allGroups = useMemo(() => groupSessions(sessions, Date.now()), [sessions]);
+  // Pinned, waiting and open conversations are listed however old they are.
+  let recent = 0;
+  const groups = showAll
+    ? allGroups
+    : allGroups
+        .map((group) => ({
+          ...group,
+          sessions: group.sessions.filter(
+            (s) => s.pinned || recent++ < SIDEBAR_SESSION_LIMIT || pausedIds.has(s.id) || s.href === activeHref,
+          ),
+        }))
+        .filter((group) => group.sessions.length > 0);
+  const hasMore = sessions.filter((s) => !s.pinned).length > SIDEBAR_SESSION_LIMIT;
+  // A long history can be folded away so agents and teams stay close.
+  const [open, toggleOpen] = useStoredFlag("workforce-sidebar-open-conversations", true);
 
   const formatDate = (ms: number) =>
     new Intl.DateTimeFormat(i18n.language, { month: "short", day: "numeric" }).format(new Date(ms));
@@ -118,9 +140,14 @@ export function SessionList() {
 
   return (
     <section aria-label={t("Workforce.sessions.title", "Your conversations")} data-testid="workforce-sessions">
-      <p className="ps-2 pe-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-        {t("Workforce.sessions.title", "Your conversations")}
-      </p>
+      <SidebarSectionHeading
+        label={t("Workforce.sessions.title", "Your conversations")}
+        open={open}
+        onToggle={toggleOpen}
+        testId="workforce-sessions-toggle"
+      />
+      {open && (
+      <>
       {/* T1.3: while the box holds text, its results replace the list. */}
       <ConversationSearch>
       {isLoading ? (
@@ -164,7 +191,22 @@ export function SessionList() {
           </div>
         ))
       )}
+      {hasMore && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-0.5 w-full justify-start text-muted-foreground"
+          aria-expanded={showAll}
+          data-testid="workforce-sessions-show-all"
+          onClick={() => setShowAll((v) => !v)}
+        >
+          <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
+          {showAll ? t("workforce.showLess", "Show fewer") : t("workforce.showAll", "Show all {{total}}", { total: sessions.length })}
+        </Button>
+      )}
       </ConversationSearch>
+      </>
+      )}
 
       <AlertDialog
         open={deleting !== null}

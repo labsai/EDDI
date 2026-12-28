@@ -12,7 +12,7 @@ export function TaskRagSection({ task, onChange, readOnly }: TaskSectionProps) {
 
   return (
     <EditorSection
-      label={t("llmEditor.ragConfig", "RAG (Knowledge Retrieval)")}
+      label={t("llmEditor.ragConfig", "Knowledge lookup (RAG)")}
       icon={Database}
       accent="text-emerald-500"
       defaultOpen={false}

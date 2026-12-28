@@ -49,15 +49,15 @@ describe("GroupCard", () => {
     expect(screen.getByText("Peer Review")).toBeInTheDocument();
   });
 
-  it("renders 'Group' fallback when no style is provided", () => {
+  it("renders 'Agent team' fallback when no style is provided", () => {
     renderWithProviders(<GroupCard group={baseGroup} />);
-    expect(screen.getByText("Group")).toBeInTheDocument();
+    expect(screen.getByText("Agent team")).toBeInTheDocument();
   });
 
-  it("renders 'Unnamed Group' when name is empty", () => {
+  it("renders 'Unnamed team' when name is empty", () => {
     const group = { ...baseGroup, name: "" };
     renderWithProviders(<GroupCard group={group} />);
-    expect(screen.getByText("Unnamed Group")).toBeInTheDocument();
+    expect(screen.getByText("Unnamed team")).toBeInTheDocument();
   });
 
   it("renders 'No description' when description is empty", () => {

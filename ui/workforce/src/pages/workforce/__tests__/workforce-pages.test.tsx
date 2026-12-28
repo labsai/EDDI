@@ -124,7 +124,7 @@ describe("Workforce Pages", () => {
       const panel = await screen.findByTestId("sessions-panel");
       // Still a labelled dialog to assistive tech, not merely a div with an id.
       expect(panel).toHaveAttribute("role", "dialog");
-      expect(panel).toHaveAccessibleName(/sessions panel/i);
+      expect(panel).toHaveAccessibleName(/discussions panel/i);
 
       const newButton = screen.getByTestId("new-discussion-btn");
       // The action bar is outside whatever the panel occupies, so nothing the
@@ -166,7 +166,7 @@ describe("Workforce Pages", () => {
         screen.queryByRole("link", { name: /view history/i }),
       ).not.toBeInTheDocument();
       // The Sessions slide-over toggle is the single remaining entry point.
-      expect(screen.getByRole("button", { name: "Sessions" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Discussions" })).toBeInTheDocument();
     });
 
     // Reloading mid-discussion used to land on an empty board with no sign the
@@ -219,7 +219,7 @@ describe("Workforce Pages", () => {
       // query has resolved — a bare absence check could pass before the data
       // that would contradict it ever arrives.
       expect(
-        await screen.findByRole("button", { name: /view past sessions/i }),
+        await screen.findByRole("button", { name: /view past discussions/i }),
       ).toBeInTheDocument();
       expect(screen.queryByTestId("board-live-badge")).not.toBeInTheDocument();
     });
@@ -248,7 +248,7 @@ describe("Workforce Pages", () => {
       await user.click(nextBtn);
 
       // Step 2: Team builder
-      expect(await screen.findByText(/Task force name|Workforce name/i)).toBeInTheDocument();
+      expect(await screen.findByText(/Team name/i)).toBeInTheDocument();
 
       // Back button should work
       const backBtn = screen.getByRole("button", { name: /back/i });

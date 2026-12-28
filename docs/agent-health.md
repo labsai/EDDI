@@ -1220,7 +1220,7 @@ alerts** — it never rolls back, pauses or changes an agent (plan decision 7).
 A business owner without a Manager account gets a read-only, branded link to an
 agent's health.
 
-> **Make links on the agent's Health panel** (Manager → agent → Health →
+> **Make links on the agent's Health panel** (Manager → agent → **Quality** tab → Health →
 > **Report links**) or with the endpoints below. The owner opens the link in the
 > Manager's owner report page, which needs no sign-in.
 

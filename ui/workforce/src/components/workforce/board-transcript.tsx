@@ -501,7 +501,7 @@ function LiveRow() {
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-bounce" style={{ animationDelay: "160ms" }} />
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-bounce" style={{ animationDelay: "320ms" }} />
       </span>
-      {t("Workforce.board.stillDiscussing", "The task force is still discussing…")}
+      {t("Workforce.board.stillDiscussing", "The team is still discussing…")}
     </div>
   );
 }

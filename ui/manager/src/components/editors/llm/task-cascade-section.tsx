@@ -104,7 +104,7 @@ export function TaskCascadeSection({ task, onChange, readOnly }: TaskSectionProp
 
   return (
     <EditorSection
-      label={t("llmEditor.cascade", "Model Cascade")}
+      label={t("llmEditor.cascade", "Cheap model first (cascade)")}
       icon={Layers}
       accent="text-purple-500"
       defaultOpen={enabled}

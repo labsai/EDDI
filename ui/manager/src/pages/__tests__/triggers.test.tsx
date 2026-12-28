@@ -17,7 +17,7 @@ describe("TriggersPage", () => {
 
   it("renders the page title", () => {
     renderPage();
-    expect(screen.getByText("Agent Triggers")).toBeInTheDocument();
+    expect(screen.getByText("Intent routing")).toBeInTheDocument();
   });
 
   it("renders the create button", () => {

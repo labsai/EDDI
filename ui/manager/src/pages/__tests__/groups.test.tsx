@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, within, waitFor } from "@testing-library/react";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { GroupsPage } from "@/pages/groups";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -16,13 +16,13 @@ describe("GroupsPage", () => {
 
   it("renders heading with icon", () => {
     renderPage();
-    expect(screen.getByText("Groups")).toBeInTheDocument();
+    expect(screen.getByText("Agent teams")).toBeInTheDocument();
   });
 
   it("renders subtitle description", () => {
     renderPage();
     expect(
-      screen.getByText(/Multi-agent discussion groups/)
+      screen.getByText(/Agent teams that discuss and collaborate/)
     ).toBeInTheDocument();
   });
 
@@ -82,7 +82,7 @@ describe("GroupsPage", () => {
 
     await waitFor(
       () => {
-        expect(screen.getByText(/groups$/i)).toBeInTheDocument();
+        expect(screen.getByText(/teams$/i)).toBeInTheDocument();
       },
       { timeout: 10000 }
     );
@@ -234,7 +234,7 @@ describe("GroupsPage", () => {
 
     // Confirm dialog should appear
     await waitFor(() => {
-      expect(screen.getByText("Delete this group?")).toBeInTheDocument();
+      expect(screen.getByText("Delete this team?")).toBeInTheDocument();
       // Soft delete is the default; hard delete is an unticked opt-in.
       expect(screen.getByTestId("permanent-delete-checkbox")).not.toBeChecked();
     });
@@ -246,7 +246,7 @@ describe("GroupsPage", () => {
     // Dialog should close
     await waitFor(() => {
       expect(
-        screen.queryByText("Delete this group?")
+        screen.queryByText("Delete this team?")
       ).not.toBeInTheDocument();
     });
   });
@@ -263,7 +263,7 @@ describe("GroupsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("No groups yet")).toBeInTheDocument();
+      expect(screen.getByText("No agent teams yet")).toBeInTheDocument();
     });
   });
 
@@ -277,7 +277,7 @@ describe("GroupsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Create Group")).toBeInTheDocument();
+      expect(screen.getByText("New agent team")).toBeInTheDocument();
     });
   });
 
@@ -294,8 +294,9 @@ describe("GroupsPage", () => {
     await user.type(screen.getByTestId("group-search"), "nonexistent");
 
     await waitFor(() => {
-      // "No results found" (from common.noResults i18n key)
-      expect(screen.queryByText("Create Group")).not.toBeInTheDocument();
+      // A search with no matches offers no create action in the empty state.
+      const empty = screen.getByTestId("empty-state");
+      expect(within(empty).queryByRole("button", { name: "New agent team" })).not.toBeInTheDocument();
     });
   });
 
@@ -364,7 +365,7 @@ describe("GroupsPage", () => {
     await user.click(deleteButtons[0]!);
 
     await waitFor(() => {
-      expect(screen.getByText("Delete this group?")).toBeInTheDocument();
+      expect(screen.getByText("Delete this team?")).toBeInTheDocument();
     });
 
     // Click delete to confirm
@@ -374,7 +375,7 @@ describe("GroupsPage", () => {
     // Dialog should close after successful deletion
     await waitFor(() => {
       expect(
-        screen.queryByText("Delete this group?")
+        screen.queryByText("Delete this team?")
       ).not.toBeInTheDocument();
     });
     // A soft delete: the list's trash icon used to send permanent=true.
@@ -449,11 +450,11 @@ describe("GroupsPage", () => {
     const user = userEvent.setup();
 
     await waitFor(() => {
-      expect(screen.getByText("Create Group")).toBeInTheDocument();
+      expect(screen.getByText("New agent team")).toBeInTheDocument();
     });
 
     // Click the create button in the empty state
-    const createButtons = screen.getAllByText("Create Group");
+    const createButtons = screen.getAllByText("New agent team");
     // Find the one that's NOT in the header (the empty state one)
     const emptyStateBtn = createButtons.find(
       (btn) => !btn.closest("[data-testid='create-group-btn']")

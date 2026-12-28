@@ -99,7 +99,7 @@ function LlmFields({
           leadingOptions={
             inherit ? (
               <option value="">
-                {t("Workforce.wizard.useDefault", "Workforce default ({{value}})", {
+                {t("Workforce.wizard.useDefault", "Team default ({{value}})", {
                   value: providerLabel(inherit.provider),
                 })}
               </option>
@@ -119,7 +119,7 @@ function LlmFields({
           onChange={(e) => onChange({ model: e.target.value })}
           placeholder={
             inherit?.model
-              ? t("Workforce.wizard.useDefault", "Workforce default ({{value}})", {
+              ? t("Workforce.wizard.useDefault", "Team default ({{value}})", {
                   value: inherit.model,
                 })
               : t("Workforce.wizard.modelPlaceholder", "e.g. claude-sonnet-5-5")
@@ -147,7 +147,7 @@ function LlmFields({
             }
             placeholder={
               inherit?.apiKey
-                ? t("Workforce.wizard.useDefaultKey", "Workforce default key")
+                ? t("Workforce.wizard.useDefaultKey", "Team default key")
                 : undefined
             }
           />
@@ -220,14 +220,14 @@ function MemberCard({
 
   const errorText =
     issue === "name"
-      ? t("Workforce.wizard.nameRequired", "Give this advisor a name.")
+      ? t("Workforce.wizard.nameRequired", "Give this member a name.")
       : issue === "admin"
         ? t(
             "Workforce.wizard.createNeedsAdmin",
-            "Creating a new advisor needs an administrator. Use an existing agent instead.",
+            "Creating a new agent needs an administrator. Use an existing agent instead.",
           )
       : issue === "agent"
-        ? t("Workforce.wizard.agentRequired", "Pick the existing agent this advisor should use.")
+        ? t("Workforce.wizard.agentRequired", "Pick the existing agent this member should use.")
         : issue === "apiKey"
           ? t(
               "Workforce.wizard.apiKeyRequired",
@@ -236,7 +236,7 @@ function MemberCard({
             )
           : t(
               "Workforce.wizard.promptRequired",
-              "A system prompt is required. Describe this advisor's expertise and how it should answer.",
+              "A system prompt is required. Describe this member's expertise and how it should answer.",
             );
 
   return (
@@ -261,8 +261,8 @@ function MemberCard({
             type="text"
             value={member.displayName}
             onChange={(e) => update({ displayName: e.target.value })}
-            placeholder={t("Workforce.wizard.advisorName", "Advisor name")}
-            aria-label={t("Workforce.wizard.advisorName", "Advisor name")}
+            placeholder={t("Workforce.wizard.advisorName", "Member name")}
+            aria-label={t("Workforce.wizard.advisorName", "Member name")}
             aria-invalid={showErrors && issue === "name"}
             aria-describedby={showErrors && issue === "name" ? `member-error-${member.id}` : undefined}
             className={cn(
@@ -312,7 +312,7 @@ function MemberCard({
               type="button"
               onClick={onRemove}
               className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-              aria-label={t("Workforce.wizard.removeAdvisor", "Remove advisor")}
+              aria-label={t("Workforce.wizard.removeAdvisor", "Remove member")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -371,7 +371,7 @@ function MemberCard({
               title={
                 mayCreateAgents
                   ? undefined
-                  : t("Workforce.wizard.createNeedsAdmin", "Creating a new advisor needs an administrator. Use an existing agent instead.")
+                  : t("Workforce.wizard.createNeedsAdmin", "Creating a new agent needs an administrator. Use an existing agent instead.")
               }
               className={cn(
                 "rounded-lg ps-3 pe-3 py-1.5 text-xs font-medium transition-colors",
@@ -381,7 +381,7 @@ function MemberCard({
                   : "bg-muted text-muted-foreground hover:bg-muted/80",
               )}
             >
-              {t("Workforce.wizard.createNew", "Create new advisor")}
+              {t("Workforce.wizard.createNew", "Create new agent")}
             </button>
           </div>
 
@@ -426,7 +426,7 @@ function MemberCard({
                     .join(" ")}
                   placeholder={t(
                     "Workforce.wizard.personalityPlaceholder",
-                    "Describe this advisor's expertise, perspective, and communication style…",
+                    "Describe this member's expertise, perspective, and communication style…",
                   )}
                   className={cn(
                     "w-full rounded-lg border bg-background p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring",
@@ -562,7 +562,7 @@ function TeamBuilder({
       {/* Board name */}
       <div>
         <label htmlFor="board-name" className="mb-1.5 block text-sm font-medium text-foreground">
-          {t("Workforce.wizard.boardName", "Workforce name")}
+          {t("Workforce.wizard.boardName", "Team name")}
         </label>
         <input
           id="board-name"
@@ -573,7 +573,7 @@ function TeamBuilder({
           aria-describedby={boardNameMissing ? "board-name-error" : undefined}
           placeholder={t(
             "Workforce.wizard.boardNamePlaceholder",
-            "e.g. Product Strategy Board",
+            "e.g. Product Strategy Team",
           )}
           className={cn(
             "h-11 w-full rounded-lg border bg-background ps-4 pe-4 text-lg text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring",
@@ -587,7 +587,7 @@ function TeamBuilder({
             data-testid="board-name-error"
             className="mt-1.5 text-xs text-destructive"
           >
-            {t("Workforce.wizard.boardNameRequired", "Give this workforce a name.")}
+            {t("Workforce.wizard.boardNameRequired", "Give this team a name.")}
           </p>
         )}
       </div>
@@ -604,7 +604,7 @@ function TeamBuilder({
           rows={2}
           placeholder={t(
             "Workforce.wizard.boardDescPlaceholder",
-            "Briefly describe the purpose of this advisory board…",
+            "Briefly describe the purpose of this agent team…",
           )}
           className="w-full rounded-lg border border-input bg-background p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         />
@@ -616,12 +616,12 @@ function TeamBuilder({
       {hasNewMembers && (
         <div className="rounded-xl border border-border p-4" data-testid="llm-defaults">
           <h3 className="text-sm font-semibold text-foreground">
-            {t("Workforce.wizard.llmDefaults", "LLM for new advisors")}
+            {t("Workforce.wizard.llmDefaults", "LLM for new members")}
           </h3>
           <p className="mt-1 mb-4 text-xs text-muted-foreground">
             {t(
               "Workforce.wizard.llmDefaultsDesc",
-              "Used by every advisor created here unless the advisor sets its own below.",
+              "Used by every member created here unless the member sets its own below.",
             )}
           </p>
           <LlmFields
@@ -631,7 +631,7 @@ function TeamBuilder({
             keyInvalid={defaultsKeyMissing}
             keyError={t(
               "Workforce.wizard.llmDefaultsKeyRequired",
-              "Add a key here to cover every advisor that does not set its own.",
+              "Add a key here to cover every member that does not set its own.",
             )}
           />
         </div>
@@ -640,7 +640,7 @@ function TeamBuilder({
       {/* Section divider */}
       <div className="flex items-center gap-3">
         <h3 className="text-sm font-semibold text-foreground">
-          {t("Workforce.wizard.yourAdvisors", "Your Advisors")}
+          {t("Workforce.wizard.yourAdvisors", "Members")}
         </h3>
         <Badge variant="secondary">{members.length}</Badge>
       </div>
@@ -670,7 +670,7 @@ function TeamBuilder({
         data-testid="add-advisor-btn"
       >
         <Plus className="h-4 w-4" />
-        {t("Workforce.wizard.addAdvisor", "Add Advisor")}
+        {t("Workforce.wizard.addAdvisor", "Add member")}
       </Button>
     </div>
   );

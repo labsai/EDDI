@@ -980,7 +980,7 @@ function WorkforceBoard() {
                   setShowHistory(true);
                 }}
               >
-                {t("Workforce.board.viewSessions", "View past sessions")}
+                {t("Workforce.board.viewSessions", "View past discussions")}
               </Button>
             )}
           </div>
@@ -1002,7 +1002,7 @@ function WorkforceBoard() {
             <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
           </AppLink>
           <h2 className="text-sm font-semibold text-foreground truncate">
-            {groupConfig?.name ?? t("Workforce.board.title", "Task Force")}
+            {groupConfig?.name ?? t("Workforce.board.title", "Agent team")}
           </h2>
 
           {/* Announcement channel for the badge below. Mounted unconditionally:
@@ -1108,7 +1108,7 @@ function WorkforceBoard() {
               setShowArtifacts(false);
             }}
             className={cn("h-8 w-8", showMembers && "bg-primary/10")}
-            aria-label={t("Workforce.board.members", "Team")}
+            aria-label={t("Workforce.board.members", "Members")}
             aria-expanded={showMembers}
             data-testid="members-toggle"
           >
@@ -1124,7 +1124,7 @@ function WorkforceBoard() {
               setShowArtifacts(false);
             }}
             className={cn("h-8 w-8", showHistory && "bg-primary/10")}
-            aria-label={t("Workforce.board.sessions", "Sessions")}
+            aria-label={t("Workforce.board.sessions", "Discussions")}
             aria-expanded={showHistory}
             data-testid="sessions-toggle"
           >
@@ -1358,7 +1358,7 @@ function WorkforceBoard() {
                     <p className="text-sm text-muted-foreground">
                       {t(
                         "Workforce.board.startingDescription",
-                        "Your task force is working on it — answers appear here as they come in.",
+                        "Your agent team is working on it — answers appear here as they come in.",
                       )}
                     </p>
                   </>
@@ -1370,7 +1370,7 @@ function WorkforceBoard() {
                 <p className="text-sm text-muted-foreground">
                   {t(
                     "Workforce.board.emptyDescription",
-                    "Ask a question and your task force will discuss it.",
+                    "Ask a question and your agent team will discuss it.",
                   )}
                 </p>
                   </>
@@ -1384,7 +1384,7 @@ function WorkforceBoard() {
                   >
                     {/* Opens the Sessions panel — label it as such now that the
                         separate history page is no longer linked from here. */}
-                    {t("Workforce.board.viewSessions", "View past sessions")}
+                    {t("Workforce.board.viewSessions", "View past discussions")}
                   </Button>
                 )}
               </div>
@@ -1545,7 +1545,7 @@ function WorkforceBoard() {
           <div
             ref={membersRef}
             role="dialog"
-            aria-label={t("Workforce.board.membersPanel", "Team panel")}
+            aria-label={t("Workforce.board.membersPanel", "Members panel")}
             data-testid="members-panel"
             className={cn(
               "absolute inset-y-0 end-0 z-40 w-80",
@@ -1582,7 +1582,7 @@ function WorkforceBoard() {
           <div
             ref={historyRef}
             role="dialog"
-            aria-label={t("Workforce.board.sessionsPanel", "Sessions panel")}
+            aria-label={t("Workforce.board.sessionsPanel", "Discussions panel")}
             data-testid="sessions-panel"
             className={cn(
               "absolute inset-y-0 end-0 z-40 w-80",

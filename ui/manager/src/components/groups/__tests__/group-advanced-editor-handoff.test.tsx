@@ -55,7 +55,7 @@ describe("GroupAdvancedEditor — cross-team handoff", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-target"));
     const row = screen.getByTestId("adv-handoff-target-0");
     fireEvent.change(row.querySelector('input[aria-label="alias"]')!, { target: { value: "desk" } });
-    fireEvent.change(row.querySelector('input[aria-label="target group id"]')!, { target: { value: "g-desk" } });
+    fireEvent.change(row.querySelector('input[aria-label="target team id"]')!, { target: { value: "g-desk" } });
     fireEvent.click(screen.getByTestId("adv-save"));
     expect(saved().handoffConfig?.targets).toEqual([{ alias: "desk", groupId: "g-desk", description: "" }]);
   });

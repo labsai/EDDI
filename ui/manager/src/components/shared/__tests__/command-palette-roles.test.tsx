@@ -65,14 +65,14 @@ describe("CommandPalette quick actions are role-aware", () => {
   it("does not offer Create Agent or Open Chat to a viewer, which cannot open either", () => {
     renderPalette(as(["eddi-viewer", "eddi-user"]));
     expect(screen.queryByText("Create New Agent")).not.toBeInTheDocument();
-    expect(screen.queryByText("Open Chat")).not.toBeInTheDocument();
+    expect(screen.queryByText("Open test chat")).not.toBeInTheDocument();
     expect(screen.queryByText("Quick Actions")).not.toBeInTheDocument();
   });
 
   it("offers both to an editor", () => {
     renderPalette(as(["eddi-editor"]));
     expect(screen.getByText("Create New Agent")).toBeInTheDocument();
-    expect(screen.getByText("Open Chat")).toBeInTheDocument();
+    expect(screen.getByText("Open test chat")).toBeInTheDocument();
   });
 
   it("asks the agent store for descriptors only for a role that can open the Agents page", async () => {

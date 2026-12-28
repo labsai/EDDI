@@ -45,7 +45,7 @@ export function TemplatesPanel({ onUseTemplate }: TemplatesPanelProps) {
         <p className="text-sm text-muted-foreground">
           {t(
             "Workforce.templatesEmpty",
-            "Save a task force as a template to quickly recreate it later."
+            "Save an agent team as a template to quickly recreate it later."
           )}
         </p>
       )}

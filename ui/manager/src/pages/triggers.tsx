@@ -78,7 +78,7 @@ export function TriggersPage() {
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ochre-500/10">
               <Zap className="h-5 w-5 text-ochre-500" />
             </div>
-            {t("triggers.title", "Agent Triggers")}
+            {t("triggers.title", "Intent routing")}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {t("triggers.subtitle", "Map intents to agent deployments for automatic routing")}

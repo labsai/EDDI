@@ -3,6 +3,8 @@ import { screen, fireEvent, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
+import { Route, Routes } from "react-router-dom";
+import { WorkforceDashboard } from "@/pages/workforce/workforce-dashboard";
 import { WorkforceLayout } from "@/components/workforce/workforce-layout";
 
 /**
@@ -45,7 +47,7 @@ describe("WorkforceLayout", () => {
     setViewport(1280);
     render();
 
-    expect(await screen.findByText(/dashboard/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-home-link")).toBeInTheDocument();
     // No drawer, so no modal dialog wrapper.
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -57,8 +59,8 @@ describe("WorkforceLayout", () => {
     await waitFor(() =>
       expect(screen.getByRole("navigation", { name: /bottom navigation/i })).toBeInTheDocument(),
     );
-    // The sidebar's Assemble button is absent; navigation is the tab bar.
-    expect(screen.queryByText(/assemble task force/i)).toBeNull();
+    // The sidebar's New chat is absent; navigation is the tab bar.
+    expect(screen.queryByTestId("workforce-new-chat")).toBeNull();
   });
 
   it("keeps the sidebar behind a drawer on tablet until the menu is opened", async () => {
@@ -70,13 +72,50 @@ describe("WorkforceLayout", () => {
     );
     // This is the case that stranded users: the sidebar exists but is not on
     // screen, so a page without its own back link leaves no way out.
-    expect(screen.queryByText(/assemble task force/i)).toBeNull();
+    expect(screen.queryByTestId("workforce-new-chat")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /menu/i }));
 
     const drawer = await screen.findByRole("dialog");
     expect(drawer).toHaveAttribute("aria-modal", "true");
-    expect(await screen.findByText(/assemble task force/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-new-chat")).toBeInTheDocument();
+  });
+
+  it("closes the drawer on New chat and leaves focus for the composer", async () => {
+    setViewport(800);
+    render();
+    const menu = await screen.findByRole("button", { name: /menu/i });
+    menu.focus();
+    fireEvent.click(menu);
+    const newChat = await screen.findByTestId("workforce-new-chat");
+    // The drawer takes focus once open; only then does closing it prove anything.
+    await waitFor(() => expect(menu).not.toHaveFocus());
+    fireEvent.click(newChat);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    expect(menu).not.toHaveFocus();
+  });
+
+  it("New chat from the drawer lands on Home with the composer focused", async () => {
+    setViewport(800);
+    renderPage(
+      "/workforce/analytics",
+      <Routes>
+        <Route element={<WorkforceLayout />}>
+          <Route index element={<WorkforceDashboard />} />
+          <Route path="analytics" element={<p>insights</p>} />
+        </Route>
+      </Routes>,
+      "/workforce/*",
+    );
+    const menu = await screen.findByRole("button", { name: /menu/i });
+    menu.focus();
+    fireEvent.click(menu);
+    const newChat = await screen.findByTestId("workforce-new-chat");
+    await waitFor(() => expect(menu).not.toHaveFocus());
+    fireEvent.click(newChat);
+    const composer = await screen.findByTestId("home-composer", {}, { timeout: 5000 });
+    await waitFor(() => expect(composer.querySelector("textarea")).toHaveFocus(), { timeout: 5000 });
   });
 
   it("closes the tablet drawer on Escape", async () => {
@@ -110,7 +149,7 @@ describe("WorkforceLayout", () => {
   it("switches chrome when the window is resized across a breakpoint", async () => {
     setViewport(1280);
     render();
-    expect(await screen.findByText(/dashboard/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("workforce-home-link")).toBeInTheDocument();
 
     setViewport(400);
     fireEvent(window, new Event("resize"));
@@ -144,6 +183,7 @@ describe("WorkforceLayout", () => {
     await waitFor(() =>
       expect(document.querySelector('a[href="/workforce/new"]')).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/assemble task force/i)).toBeNull();
+    expect(screen.queryByText("New chat")).toBeNull();
+    expect(screen.getByRole("link", { name: "New chat" })).toBeInTheDocument();
   });
 });

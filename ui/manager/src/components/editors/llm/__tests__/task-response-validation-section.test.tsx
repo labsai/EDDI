@@ -36,7 +36,7 @@ describe("TaskResponseValidationSection", () => {
       <TaskResponseValidationSection task={emptyTask} onChange={onChange} />
     );
     expect(
-      screen.getByText("Response Validation & Recovery")
+      screen.getByText("Check the answer and recover")
     ).toBeInTheDocument();
   });
 
@@ -103,7 +103,7 @@ describe("TaskResponseValidationSection", () => {
       <TaskResponseValidationSection task={emptyTask} onChange={onChange} />
     );
     // Section is collapsed by default (disabled + no timeout) — expand it first
-    await user.click(screen.getByText("Response Validation & Recovery"));
+    await user.click(screen.getByText("Check the answer and recover"));
     await user.click(screen.getByTestId("rv-enabled"));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({

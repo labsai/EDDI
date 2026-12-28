@@ -40,7 +40,7 @@ function useProblemText() {
       case "aliasTwice":
         return t("teamHandoff.config.problemAliasTwice", "Team {{n}}: the alias '{{alias}}' is used twice.", { n, alias: p.alias ?? "" });
       case "groupId":
-        return t("teamHandoff.config.problemGroupId", "Team {{n}}: enter the id of the group it hands off to.", { n });
+        return t("teamHandoff.config.problemGroupId", "Team {{n}}: enter the id of the team it hands off to.", { n });
       case "tooManyTargets":
         return t("teamHandoff.config.problemTooManyTargets", "At most {{max}} teams can be listed.", { max: HANDOFF_MAX_TARGETS });
       case "role":
@@ -116,7 +116,7 @@ export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffCo
         <div className="space-y-3 ps-5">
           {/* ---- sending ---- */}
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.targets", "Teams this group can hand off to")}</p>
+            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.targets", "Teams this team can hand off to")}</p>
             {targets.map((target, i) => (
               // Stacked: the panel is 250 px wide beside a discussion, too narrow for a
               // readable team name next to the alias.
@@ -324,7 +324,7 @@ export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffCo
 
           {/* ---- receiving ---- */}
           <div className="space-y-1.5">
-            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.accept", "Sources this group accepts work from")}</p>
+            <p className="text-xs font-medium text-foreground">{t("teamHandoff.config.accept", "Sources this team accepts work from")}</p>
             {(accept?.from ?? []).map((rule, i) => (
               <div key={i} className="flex items-center gap-1.5" data-testid={`adv-handoff-accept-${i}`}>
                 <input

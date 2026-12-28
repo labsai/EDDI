@@ -190,7 +190,7 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
 
           <div className="space-y-1" data-testid="documents-library-teams">
             <label htmlFor={`${uid}-teams-mode`} className="mb-0.5 block text-xs font-medium text-foreground">
-              {t("llmEditor.documents.libraryTeams", "Team libraries it may use")}
+              {t("llmEditor.documents.libraryTeams", "Teams whose shared documents it may use")}
             </label>
             <select
               id={`${uid}-teams-mode`}
@@ -208,7 +208,7 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
               onChange={(values) => set("library.teams", values)}
               pending={pendingTeam}
               onPendingChange={setPendingTeam}
-              inputLabel={t("llmEditor.documents.libraryTeams", "Team libraries it may use")}
+              inputLabel={t("llmEditor.documents.libraryTeams", "Teams whose shared documents it may use")}
               placeholder="team:engineering"
               readOnly={readOnly}
               testId="documents-library-team"
@@ -238,7 +238,7 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
             )}
             {scopes.includes("team") && teams.length === 0 && (
               <p className="text-[10px] text-warning" role="note" data-testid="documents-library-no-team">
-                {t("llmEditor.documents.libraryNoTeam", "Name at least one team, or the agent cannot add to any team library.")}
+                {t("llmEditor.documents.libraryNoTeam", "Name at least one team, or the agent cannot add to any shared documents.")}
               </p>
             )}
             {fieldError("library.teams")}

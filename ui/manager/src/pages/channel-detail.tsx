@@ -180,7 +180,7 @@ function TargetCard({
                 }}
               >
                 <option value="AGENT">{t("channelDetail.typeAgent", "Agent")}</option>
-                <option value="GROUP">{t("channelDetail.typeGroup", "Group")}</option>
+                <option value="GROUP">{t("channelDetail.typeGroup", "Agent team")}</option>
               </select>
             </div>
           </div>
@@ -191,7 +191,7 @@ function TargetCard({
               htmlFor={`target-id-${index}`}
             >
               {target.type === "GROUP"
-                ? t("channelDetail.groupId", "Group ID")
+                ? t("channelDetail.groupId", "Agent team ID")
                 : t("channelDetail.agentId", "Agent ID")}
             </label>
             {/* Both id spaces are UUIDs the user has no way to know by heart,
@@ -299,7 +299,7 @@ function GroupTargetPicker({
       <option value="">
         {isLoading
           ? t("common.loading", "Loading…")
-          : t("channelDetail.selectGroup", "Select a group…")}
+          : t("channelDetail.selectGroup", "Select an agent team…")}
       </option>
       {value && !known && (
         // The group this channel already points at, which the list does not

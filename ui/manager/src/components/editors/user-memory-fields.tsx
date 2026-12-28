@@ -38,7 +38,7 @@ export function MemoryWriteAccessFields({
   const selected = allowed.length > 0 ? allowed : ["self"];
   const visibilityLabel: Record<string, string> = {
     self: t("agentDetail.memory.scopeSelf", "Only this agent"),
-    group: t("agentDetail.memory.scopeGroup", "Agents of the same group"),
+    group: t("agentDetail.memory.scopeGroup", "Agents of the same agent team"),
     global: t("agentDetail.memory.scopeGlobal", "Every agent"),
   };
   const categoryLabel: Record<string, string> = {

@@ -90,7 +90,7 @@ export function GroupHitlReviewFields({
           <p className="text-[10px] text-muted-foreground">
             {t(
               "groups.hitlPhaseCategoriesHelp",
-              "The name decisions are recorded under in the audit trail, so that several groups can share one. Empty records them under this group and phase.",
+              "The name decisions are recorded under in the audit trail, so that several teams can share one. Empty records them under this team and phase.",
             )}
           </p>
           {shown.map((phase, index) => {

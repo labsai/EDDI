@@ -123,7 +123,7 @@ describe("GroupDetailPage — after an inline save", () => {
     await waitFor(() => expect(current).toBe(2));
     await waitFor(() => expect(screen.getAllByText("Approval at").length).toBeGreaterThan(0));
 
-    const [deleteOnly] = await screen.findAllByRole("button", { name: /Delete Group Only/ });
+    const [deleteOnly] = await screen.findAllByRole("button", { name: /Delete team only/ });
     await user.click(deleteOnly!);
     await user.click(screen.getAllByRole("button", { name: /Confirm/ })[0]!);
 
@@ -154,7 +154,7 @@ describe("GroupDetailPage — a link without ?version (review 2026-10-02)", () =
     expect((await screen.findAllByText("Renamed Group", {}, { timeout: 3000 })).length).toBeGreaterThan(0);
     expect(reads).not.toContain(1);
 
-    const [deleteOnly] = await screen.findAllByRole("button", { name: /Delete Group Only/ });
+    const [deleteOnly] = await screen.findAllByRole("button", { name: /Delete team only/ });
     await user.click(deleteOnly!);
     await user.click(screen.getAllByRole("button", { name: /Confirm/ })[0]!);
     await waitFor(() => expect(deletes).toEqual(["group@3"]));

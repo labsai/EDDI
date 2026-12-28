@@ -242,7 +242,7 @@ export function DiscussionInput({ onSubmit, isLoading, disabled, mode = "new", d
                 ? disabledMessage
                 : mode === "continue"
                   ? t("groups.continuePlaceholder", "Continue this discussion with a follow-up…")
-                  : t("groups.askQuestion", "Ask a question for the group to discuss…")
+                  : t("groups.askQuestion", "Ask a question for the team to discuss…")
             }
             className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 pe-8 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow"
             style={{ minHeight: MIN_HEIGHT, maxHeight: MAX_HEIGHT }}
@@ -314,7 +314,7 @@ export function DiscussionInput({ onSubmit, isLoading, disabled, mode = "new", d
             placeholder={
               mode === "continue"
                 ? t("groups.continuePlaceholder", "Continue this discussion with a follow-up…")
-                : t("groups.askQuestion", "Ask a question for the group to discuss…")
+                : t("groups.askQuestion", "Ask a question for the team to discuss…")
             }
             className="w-full resize-y rounded-lg border border-input bg-background px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-shadow min-h-[200px]"
             rows={8}

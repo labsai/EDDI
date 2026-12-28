@@ -15,8 +15,8 @@ import type { ResolvedRequestPreview } from "@eddi/app-kit/lib/api/hitl";
 /** Approver-facing text per escalating setting — see `escalation-flags.ts`. */
 const ESCALATION_TEXT: Record<string, string> = {
   dynamicAgentCreation:
-    "This group may create new agents while it runs. Those agents are not themselves approval-gated.",
-  dynamicAgentRecruitment: "This group may pull other existing agents into its discussions.",
+    "This team may create new agents while it runs. Those agents are not themselves approval-gated.",
+  dynamicAgentRecruitment: "This team may pull other existing agents into its discussions.",
   autoApproveOnTimeout:
     "Approvals for this resource are granted automatically when they time out, with nobody watching.",
   agentCreatedWithoutGate:

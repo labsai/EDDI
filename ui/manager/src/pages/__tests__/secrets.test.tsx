@@ -16,7 +16,7 @@ describe("SecretsPage", () => {
 
   it("renders the page title and description", () => {
     renderSecrets();
-    expect(screen.getByText("Secrets Vault")).toBeInTheDocument();
+    expect(screen.getByText("Secrets")).toBeInTheDocument();
     expect(
       screen.getByText(
         /Manage the encrypted secrets of a tenant/

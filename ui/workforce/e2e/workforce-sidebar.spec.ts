@@ -39,6 +39,9 @@ test.describe("Workforce sidebar — your conversations", () => {
       await expect(sessions.getByTestId("session-group-today").getByTestId("session-chat-conv3-label")).toHaveText(
         "Refund for a damaged parcel",
       );
+      // Only the latest are listed until the rest is asked for.
+      await expect(sessions.getByTestId("session-group-previous7")).toHaveCount(0);
+      await sessions.getByTestId("workforce-sessions-show-all").click();
       await expect(sessions.getByTestId("session-group-previous7")).toBeVisible();
       // The group order: pinned first, then today.
       const keys = await sessions.locator('[data-testid^="session-group-"]').evaluateAll((els) =>

@@ -151,7 +151,7 @@ describe("WorkforceMemory — listing", () => {
     expect(priv).toHaveAttribute("data-visibility", "self");
     expect(within(priv!).getByTestId("memory-visibility")).toHaveTextContent("Private");
     expect(within(priv!).getByTestId("memory-scope")).toHaveTextContent("Only the agent that saved it uses it");
-    expect(within(team!).getByTestId("memory-visibility")).toHaveTextContent("Team");
+    expect(within(team!).getByTestId("memory-visibility")).toHaveTextContent("Agent team");
     expect(within(team!).getByTestId("memory-scope")).toHaveTextContent("Used by the agents of Launch Team");
     expect(within(global!).getByTestId("memory-visibility")).toHaveTextContent("All agents");
     expect(within(global!).getByTestId("memory-scope")).toHaveTextContent("Used by all your agents");
@@ -285,7 +285,7 @@ describe("WorkforceMemory — forgetting", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("Forget everything about you?");
     expect(dialog).toHaveTextContent(
-      "All 3 entries are deleted, for every agent and team. Your agents will no longer know any of this in new conversations, and it cannot be undone. Your conversations themselves are kept.",
+      "All 3 entries are deleted, for every agent and agent team. Your agents will no longer know any of this in new conversations, and it cannot be undone. Your conversations themselves are kept.",
     );
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Forget everything" }));

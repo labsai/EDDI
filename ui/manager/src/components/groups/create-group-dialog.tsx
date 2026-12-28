@@ -185,7 +185,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
     setServerError(null);
     createMutation.mutate(config, {
       onSuccess: () => {
-        toast.success(t("groups.createSuccess", "Group created successfully"));
+        toast.success(t("groups.createSuccess", "Agent team created"));
         resetAndClose();
       },
       // The backend's 400 names what it rejected (a repeated member names both
@@ -224,7 +224,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
       <div className="relative w-full max-w-2xl max-h-[85dvh] overflow-hidden rounded-xl border border-border bg-card shadow-2xl flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-lg font-bold">{t("groups.createGroup", "Create Group")}</h2>
+          <h2 className="text-lg font-bold">{t("groups.createGroup", "New agent team")}</h2>
           <button onClick={resetAndClose} className="rounded-md p-1 hover:bg-secondary transition-colors" aria-label={t("common.close", "Close")}>
             <X className="h-5 w-5" />
           </button>
@@ -397,7 +397,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                   <div className="flex items-start gap-2 rounded-lg border border-warn-500/30 bg-warn-500/5 p-2 mt-2">
                     <Info className="h-3.5 w-3.5 text-warn-500 shrink-0 mt-0.5" />
                     <p className="text-[11px] text-muted-foreground">
-                      {t("groupWizard.hintDevilAdvocate", "Assign the role DEVIL_ADVOCATE to at least one member. They will challenge the group's consensus.")}
+                      {t("groupWizard.hintDevilAdvocate", "Assign the role DEVIL_ADVOCATE to at least one member. They will challenge the team's consensus.")}
                     </p>
                   </div>
                 )}
@@ -598,7 +598,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                               : "text-muted-foreground hover:text-foreground"
                           )}
                         >
-                          Agent
+                          {t("common.agent", "Agent")}
                         </button>
                         <button
                           onClick={() => selectMemberType(idx, "GROUP")}
@@ -612,7 +612,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
                           )}
                         >
                           <Users className="inline h-2.5 w-2.5 me-0.5" />
-                          Group
+                          {t("common.group", "Agent team")}
                         </button>
                       </div>
 
@@ -720,7 +720,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
               <div>
                 <p className="font-semibold text-destructive">
-                  {t("groups.serverRefused", "The server refused this group:")}
+                  {t("groups.serverRefused", "The server refused this team:")}
                 </p>
                 <p className="mt-0.5 break-words text-foreground">{serverError}</p>
               </div>
@@ -752,7 +752,7 @@ export function CreateGroupDialog({ open, onClose, template: initialTemplate }: 
               disabled={createMutation.isPending || saveProblems.length > 0}
               data-testid="create-group-submit"
             >
-              {createMutation.isPending ? t("common.saving", "Saving…") : t("groups.createGroup", "Create Group")}
+              {createMutation.isPending ? t("common.saving", "Saving…") : t("groups.createGroup", "New agent team")}
             </Button>
           ) : (
             <Button onClick={() => setStep(steps[stepIdx + 1]!)} disabled={!canNext}>
@@ -925,7 +925,7 @@ function ReviewStep({
                   {m.memberType === "GROUP" && (
                     <Badge variant="secondary" className="text-[9px] px-1.5 py-0 shrink-0">
                       <Users className="h-2 w-2 me-0.5" />
-                      {t("groups.memberTypeGroup", "Group")}
+                      {t("groups.memberTypeGroup", "Agent team")}
                     </Badge>
                   )}
                 </div>
@@ -1020,10 +1020,10 @@ function GroupPickerSelect({
     return (
       <div className="rounded-md border border-dashed border-warn-400/50 bg-warn-400/5 px-2 py-2 text-center">
         <p className="text-[10px] font-medium text-warn-600 dark:text-warn-400">
-          {t("groupWizard.noGroupsYet", "No groups available")}
+          {t("groupWizard.noGroupsYet", "No agent teams available")}
         </p>
         <p className="text-[9px] text-muted-foreground mt-0.5">
-          {t("groupWizard.noGroupsHint", "Create a group first, then add it as a nested sub-group member.")}
+          {t("groupWizard.noGroupsHint", "Create an agent team first, then add it as a nested sub-team member.")}
         </p>
       </div>
     );
@@ -1038,7 +1038,7 @@ function GroupPickerSelect({
         !value ? "border-warn-400/50" : "border-input"
       )}
     >
-      <option value="">{t("groupWizard.selectGroup", "Select existing group…")}</option>
+      <option value="">{t("groupWizard.selectGroup", "Select an existing team…")}</option>
       {groups
         .filter((group) => group.id === value || !exclude?.has(group.id))
         .map((group) => (

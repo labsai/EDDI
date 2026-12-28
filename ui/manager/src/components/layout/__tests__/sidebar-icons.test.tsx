@@ -12,12 +12,13 @@ function glyphOf(link: Element): string {
 describe("Sidebar — icons", () => {
   beforeEach(() => {
     localStorage.clear();
+    // All sections open: System starts collapsed otherwise.
+    localStorage.setItem("eddi-sidebar-sections", JSON.stringify({ v: 2, collapsed: [] }));
   });
 
   it("gives every destination its own icon", () => {
-    // Active Conversations and Coordinator once shared the Activity pulse, and
-    // Groups and User Data would have shared Users. Collapsed, the icon is all
-    // the sidebar shows, so two entries with one icon cannot be told apart.
+    // Collapsed, the icon is all the sidebar shows, so two entries with one
+    // icon cannot be told apart.
     const { getByTestId } = renderWithProviders(
       <Sidebar collapsed={false} onToggle={() => {}} />,
     );

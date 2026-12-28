@@ -51,14 +51,14 @@ const back = () => screen.getByRole("button", { name: /^back$/i });
 async function gotoTeamStep(user: User) {
   await waitFor(() => expect(next()).toBeEnabled());
   await user.click(next());
-  return await screen.findByLabelText(/workforce name/i);
+  return await screen.findByLabelText(/team name/i);
 }
 
 /** Custom template: board name + both advisor names, nothing else. */
 async function fillNamesOnly(user: User) {
   const boardName = await gotoTeamStep(user);
   await user.type(boardName, "Product Strategy Board");
-  const nameFields = screen.getAllByLabelText(/advisor name/i);
+  const nameFields = screen.getAllByLabelText(/member name/i);
   await user.type(nameFields[0]!, "Ana");
   await user.type(nameFields[1]!, "Bo");
 }
@@ -81,7 +81,7 @@ async function completeCustomTeam(user: User) {
   await fillPrompts(user);
   await setDefaultKey(user);
   await user.click(next());
-  return await screen.findByRole("button", { name: /create workforce/i });
+  return await screen.findByRole("button", { name: /create team/i });
 }
 
 beforeEach(() => {
@@ -97,7 +97,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await user.click(next());
 
     // Still on the team step — the board name field is the anchor.
-    expect(screen.getByLabelText(/workforce name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
     const errors = await screen.findAllByRole("alert");
     expect(errors).toHaveLength(2);
     for (const error of errors) expect(error).toHaveTextContent(/system prompt is required/i);
@@ -140,11 +140,11 @@ describe("Workforce wizard — the team step says what the backend will refuse",
 
     // And Next still refuses to advance.
     await user.click(next());
-    expect(screen.getByLabelText(/workforce name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
     // Both advisors inherit the shared provider, so the shared key block is
     // flagged too — it is the one field that fixes both — and gets focus.
     const errors = screen.getAllByRole("alert");
-    expect(errors[0]).toHaveTextContent(/add a key here to cover every advisor/i);
+    expect(errors[0]).toHaveTextContent(/add a key here to cover every member/i);
     expect(errors[1]).toHaveTextContent(/anthropic needs an api key.*llm defaults above/i);
     expect(document.activeElement).toBe(screen.getByTestId("apikey-defaults-picker-input"));
   });
@@ -172,7 +172,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     expect(screen.queryByTestId("apikey-defaults")).toBeNull();
 
     await user.click(next());
-    expect(await screen.findByRole("button", { name: /create workforce/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
     expect(screen.getAllByText(/ollama \(local\) · llama3\.3:70b/i)).toHaveLength(2);
   });
 
@@ -223,7 +223,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await waitFor(() => expect(screen.getByLabelText(/clear selection/i)).toBeInTheDocument());
 
     // …then change your mind.
-    await user.click(screen.getAllByRole("button", { name: /create new advisor/i })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /create new agent/i })[0]!);
 
     // It is a new advisor again: no "Created" badge or note…
     expect(screen.queryByText(/^created$/i)).toBeNull();
@@ -236,7 +236,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     const flagged = await screen.findAllByTestId(/^member-error-/);
     expect(flagged).toHaveLength(2);
     for (const f of flagged) expect(f).toHaveTextContent(/system prompt is required/i);
-    expect(screen.getByLabelText(/workforce name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/team name/i)).toBeInTheDocument();
   });
 
   it("still requires a key for gemini-vertex, which LLM_PROVIDERS calls keyless", () => {
@@ -274,7 +274,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     const describedBy = input.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy!)).toHaveTextContent(
-      /add a key here to cover every advisor/i,
+      /add a key here to cover every member/i,
     );
   });
 
@@ -308,8 +308,8 @@ describe("Workforce wizard — the team step says what the backend will refuse",
 
     await user.click(next());
 
-    expect(await screen.findByTestId("board-name-error")).toHaveTextContent(/give this workforce a name/i);
-    expect(document.activeElement).toBe(screen.getByLabelText(/workforce name/i));
+    expect(await screen.findByTestId("board-name-error")).toHaveTextContent(/give this team a name/i);
+    expect(document.activeElement).toBe(screen.getByLabelText(/team name/i));
   });
 
   it("does not carry a failed attempt's flags back onto a freshly picked template", async () => {
@@ -323,7 +323,7 @@ describe("Workforce wizard — the team step says what the backend will refuse",
     await user.click(await screen.findByText(/advisory board/i));
     await user.click(next());
 
-    await screen.findByLabelText(/workforce name/i);
+    await screen.findByLabelText(/team name/i);
     expect(screen.queryAllByRole("alert")).toHaveLength(0);
   });
 });
@@ -344,7 +344,7 @@ describe("Workforce wizard — templates and starter prompts", () => {
 
     await setDefaultKey(user);
     await user.click(next());
-    expect(await screen.findByRole("button", { name: /create workforce/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
     // The seeded prompt is what will be sent, and the review shows it.
     expect(screen.getAllByText(/you are marketing expert, the marketing voice/i)).toHaveLength(1);
   });
@@ -418,7 +418,7 @@ describe("Workforce wizard — creation failures", () => {
     expect(screen.queryByTestId("apikey-defaults")).toBeNull();
 
     await user.click(next());
-    await user.click(await screen.findByRole("button", { name: /create workforce/i }));
+    await user.click(await screen.findByRole("button", { name: /create team/i }));
 
     await waitFor(() => expect(bodies).toHaveLength(2));
     for (const body of bodies) {
@@ -467,7 +467,7 @@ describe("Workforce wizard — creation failures", () => {
 
     await waitFor(() => expect(groupPosts).toBe(1));
     expect(setupNames).toEqual(["Ana", "Bo"]);
-    expect(screen.queryByRole("button", { name: /create workforce/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /create team/i })).toBeNull();
   });
 
   it("shows the backend's message instead of [object Object]", async () => {
@@ -561,7 +561,7 @@ describe("Workforce wizard — creation failures", () => {
 
     // Ana was provisioned before the failure: her card says so and no longer
     // offers a prompt to edit — an edit there would silently not apply.
-    await screen.findByLabelText(/workforce name/i);
+    await screen.findByLabelText(/team name/i);
     expect(screen.getByText(/^created$/i)).toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: /expand/i })[0]!);
     expect(screen.getByTestId(/member-created-note-/)).toHaveTextContent(/reused as is/i);
@@ -572,7 +572,7 @@ describe("Workforce wizard — creation failures", () => {
 
     await user.click(next()); // → review, summary view again
 
-    expect(await screen.findByRole("button", { name: /create workforce/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /create team/i })).toBeInTheDocument();
     expect(screen.getByText(/^created$/i)).toBeInTheDocument(); // Ana
     expect(screen.getByText(/^new$/i)).toBeInTheDocument(); // Bo
   });
