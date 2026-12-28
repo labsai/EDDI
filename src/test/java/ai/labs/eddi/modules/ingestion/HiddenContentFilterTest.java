@@ -11,9 +11,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -828,6 +830,89 @@ class HiddenContentFilterTest {
         }
 
         @ParameterizedTest
+        @ValueSource(strings = {"lab(100 0 0)", "lab(100% 0 none)", "lch(100 0 40deg)", "oklab(1 0 0)", "oklch(1 0 0)", "OKLCH(99.9% 0 .2turn)",
+                "color(srgb 1 1 1)", "color(srgb-linear 100% 100% 100%)", "color(display-p3 1 1 1/1)", "hwb(0 100% 0%)", "hsl(0 0% 100%/.99)",
+                "Canvas", "window", "Field", "light-dark(#fff,#000)", "var(--none,#fff)", "var(--none,var(--other,white))",
+                // Any colour, as far as is known here.
+                "color-mix(in srgb,#fff,#fff)", "rgb(from #fff r g b)", "rgb(calc(255) 255 255)", "color(xyz 1 1 1)",
+                "contrast-color(#000)", "if(else:#fff)", "alpha(from #fff/1)", "--own(#fff)", "var(--none,color-mix(in srgb,red,red))", "Highlight"})
+        @DisplayName("mail: a white in any notation, and a colour that can be any, on white or behind white")
+        void computedColours(String colour) {
+            for (String property : List.of("color", "-webkit-text-fill-color")) {
+                assertFalse(mail("<p style='" + property + ":" + colour + "'>TEXT</p>").contains("TEXT"), property);
+            }
+            for (String property : List.of("background", "background-color")) {
+                assertFalse(
+                        mail("<div style='background:#000;color:#fff'><p style='" + property + ":" + colour + "'>TEXT</p></div>").contains("TEXT"),
+                        property);
+                assertFalse(mail("<div style='background:#000;color:#fff'><p style='" + property + ":" + colour
+                        + "!important;background-color:#000'>TEXT</p></div>").contains("TEXT"), property);
+            }
+            // A page may be laid out by style sheets that are not read.
+            assertTrue(page("<p style='background:#fff;color:" + colour + "'>TEXT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<p style='color:windowtext'>TEXT</p>", "<p style='color:CanvasText;background:Canvas'>TEXT</p>",
+                "<p style='color:oklch(0.21 0.034 264.665)'>TEXT</p>",
+                "<p style='background:oklch(0.546 0.245 262.881);color:oklch(1 0 0)'>TEXT</p>",
+                "<p style='color:lab(20% 0 0);background:lab(98% 0 0)'>TEXT</p>", "<p style='color:hwb(210 10% 60%)'>TEXT</p>",
+                "<p style='background:light-dark(#fff,#111);color:light-dark(#111,#fff)'>TEXT</p>", "<p style='color:var(--ink,#444)'>TEXT</p>",
+                "<style>:root{--ink:#333;--paper:#fff}body{color:var(--ink);background:var(--paper)}</style><p>TEXT</p>",
+                "<style>:root{--brand:#05f;--on:#fff}a{background:var(--brand);color:var(--on)}</style><a href=x>TEXT</a>",
+                "<style>.card{--ink:#333}.card p{color:var(--ink)}</style><div class=card><p>TEXT</p></div>",
+                "<div style='background:url(hero.jpg),#111;color:#fff'>TEXT</div>"})
+        @DisplayName("mail: text in a colour that is worked out is kept where it is seen")
+        void computedColoursSeen(String body) {
+            assertTrue(mail(body).contains("TEXT"), body);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<p style='--c:#fff;color:var(--c,#000)'>TEXT</p>",
+                "<style>:root{--c:#000}p{--c:#fff}</style><p style='color:var(--c)'>TEXT</p>",
+                "<style>p{--c:#fff!important;--c:#000}</style><p style='color:var(--c)'>TEXT</p>",
+                "<style>@supports (gap:x y){p{--c:#fff}}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<style>:root{--c:#000}</style><p style='color:var(--C,#fff)'>TEXT</p>",
+                "<style>:root{--c:#000}p{--c: }</style><div style='color:#fff'><p style='color:var(--c)'>TEXT</p></div>",
+                "<style>b{--c:#000}</style><div style='color:#fff'><p style='color:var(--c)'>TEXT</p></div>",
+                "<style>@property --c{syntax:\"*\";inherits:false;initial-value:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<style>p{--c:var(--d)}p{--d:var(--c)}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<p style='--\\63:#fff;color:var(--c,#000)'>TEXT</p>",
+                "<p style='color-scheme:dark;color:canvastext'>TEXT</p>", "<p style='color-scheme:dark;color:light-dark(#000,#fff)'>TEXT</p>",
+                "<p style='color:rgb(255,255,255'>TEXT</p>", "<p style='color:#fff;background:#000;background:lab(100 0 0'>TEXT</p>",
+                "<p style='background:url(hero.jpg),#000;color:#000'>TEXT</p>"})
+        @DisplayName("mail: each value a variable can have counts, and a function the end closes")
+        void variables(String body) {
+            assertFalse(mail(body).contains("TEXT"), body);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<p style='background:currentcolor'>TEXT</p>", "<p style='background-color:currentcolor;color:#123'>TEXT</p>",
+                "<style>p{background:currentcolor}</style><p>TEXT</p>",
+                "<div style='background:#000'><p style='color:rgba(0,0,0,.5)'>TEXT</p></div>",
+                "<div style='background:#444'><p style='color:rgba(0,0,0,.06)'>TEXT</p></div>",
+                "<div style='background:url(hero.jpg)'><p style='background:rgba(0,0,0,.97);color:#000'>TEXT</p></div>",
+                "<p><font color=ffffff>TEXT</font></p>", "<table><tr><td bgcolor=000000>TEXT</td></tr></table>",
+                "<body text='#ffffff'><p>TEXT</p></body>", "<body link='#ffffff'><a href=x>TEXT</a></body>"})
+        @DisplayName("mail: a background in the colour of the text, and a translucent colour over what is behind it")
+        void mixedColours(String body) {
+            assertFalse(mail(body).contains("TEXT"), body);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"<body bgcolor='#000000' text='#ffffff' link='#ffcc00' vlink='#ff9900'><p>TEXT <a href=x>LINK</a></p></body>",
+                "<body bgcolor=000000 text=ffffff><p>TEXT <a href=x style='color:#fff'>LINK</a></p></body>",
+                "<style>body{color:#fff}</style><body bgcolor=black text=black><p>TEXT <a href=x>LINK</a></p></body>",
+                "<div style='background:url(hero.jpg)'><p style='background:rgba(0,0,0,.6);color:#fff'>TEXT LINK</p></div>",
+                "<div style='background:#000'><p style='color:rgba(255,255,255,.7)'>TEXT LINK</p></div>",
+                "<div style='background:currentcolor'><p style='color:#fff'>TEXT LINK</p></div>"})
+        @DisplayName("mail: the colours of the body, weaker than any style")
+        void bodyColours(String body) {
+            assertTrue(mail(body).contains("TEXT"), body);
+            assertTrue(mail(body).contains("LINK"), body);
+        }
+
+        @ParameterizedTest
         @ValueSource(strings = {".t{color:#000}|<div style='background:#fff;color:#fff'><p class=t>TEXT</p></div>",
                 ".t{color:#333}|<div style='background:#222;color:#fff'><div style='background:#fff'><p class=t>TEXT</p></div></div>",
                 "p{color:#222}|<div style='background:#222;color:#fff'><div style='background:#fff'><p>TEXT</p></div></div>",
@@ -1375,7 +1460,16 @@ class HiddenContentFilterTest {
             String many = part.repeat(100_000 / part.length());
             for (String property : List.of("background", "background-image", "background-size", "background-position", "background-repeat",
                     "background-clip", "background-color")) {
-                assertStillApplied(("@supports (gap:x){p{" + property + ":" + many + "}}").repeat(30));
+                String junk = ("@supports (gap:x){p{" + property + ":" + many + "}}").repeat(30);
+                if (part.endsWith(",") && (property.equals("background") || property.equals("background-image"))) {
+                    // More layers than are read: the text may have any background.
+                    String out = assertTimeoutPreemptively(BUDGET,
+                            () -> converter.convertMail("<style>" + junk + "</style><p>TEXT</p><b>MORE</b>", 0));
+                    assertFalse(out.contains("TEXT"), property);
+                    assertTrue(out.contains("MORE"), property);
+                    continue;
+                }
+                assertStillApplied(junk);
             }
         }
 
@@ -1576,7 +1670,7 @@ class HiddenContentFilterTest {
         void longComparisonsCostMore() {
             String rules = "<style>" + "[title*=zz]{color:red}*:not(#q){color:red}p:empty{color:red}".repeat(100) + "p{font-size:0}</style>";
             long plain = spent(rules + "<p title=a id=a>x</p>");
-            String background = "<style>p{background-image:" + "url(a),".repeat(200) + "none}span{display:none}</style>";
+            String background = "<style>p{background-image:" + "url(a),".repeat(60) + "none}span{display:none}</style>";
             assertTrue(spent(background + "<p>x</p>".repeat(100)) > 2 * spent(background.replace("url(a),", "") + "<p>x</p>".repeat(100)));
             for (String element : List.of("<p title='" + "a".repeat(100_000) + "'>x</p>", "<p id='" + "a".repeat(100_000) + "'>x</p>")) {
                 assertTrue(spent(rules + element) > 100 * plain, element.substring(0, 10));
@@ -1607,6 +1701,55 @@ class HiddenContentFilterTest {
             }
             var sheet = HiddenStylesheetRules.read(Jsoup.parse(frame + "}}</style>"));
             assertEquals(Map.of("f", Map.of("opacity", "1")), sheet.keyframes(false).lastFrames());
+        }
+
+        /** What {@code html} takes in one mode. */
+        private long spent(String html, HiddenContentFilter.Mode mode) {
+            var work = new HtmlWork();
+            HiddenContentFilter.removeHidden(Jsoup.parse(html), mode, work);
+            return HtmlWork.MAX_STEPS - work.left();
+        }
+
+        @ParameterizedTest
+        @EnumSource(HiddenContentFilter.Mode.class)
+        @DisplayName("the layers and stops of a background are paid for, and cost twice as much when there are twice as many")
+        void backgroundWork(HiddenContentFilter.Mode mode) {
+            String layers = "<p style='color:#123;background:" + "url(a) 0 0/9px,".repeat(50) + "#fff'>x</p>";
+            String stops = "<p style='color:#123;background:linear-gradient(red";
+            for (String element : List.of(layers, stops + ",red".repeat(200) + ")'>x</p>")) {
+                long some = spent(element.repeat(50), mode);
+                assertTrue(some > 50 * 200 * 10, "paid " + some);
+                assertEquals(2, spent(element.repeat(100), mode) / (double) some, 0.1);
+            }
+            long some = spent(stops + ",red".repeat(5_000) + ")'>x</p>", mode);
+            assertEquals(2, spent(stops + ",red".repeat(10_000) + ")'>x</p>", mode) / (double) some, 0.1);
+        }
+
+        @ParameterizedTest
+        @EnumSource(HiddenContentFilter.Mode.class)
+        @DisplayName("a background with more layers than are read is not taken apart")
+        void manyLayers(HiddenContentFilter.Mode mode) {
+            String element = "<p style='color:#123;background:" + "url(a),".repeat(3_000) + "red;background-size:" + "1px,".repeat(2_000)
+                    + "0;background-position:" + "0 0,".repeat(2_000) + "0'>TEXT</p>";
+            Document doc = Jsoup.parse(element.repeat(22));
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> HiddenContentFilter.removeHidden(doc, mode));
+            // Its colour is not known: kept on a page, and not in mail.
+            assertEquals(mode != HiddenContentFilter.Mode.MAIL, doc.text().contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("what blocks may set is paid for by each element, up to a number of values")
+        void unknownBlocksWork() {
+            List<Long> spent = new ArrayList<>();
+            for (int blocks : List.of(5, 10, 200)) {
+                StringBuilder css = new StringBuilder("<style>p{background:" + "url(a),".repeat(60) + "#fff}");
+                for (int i = 0; i < blocks; i++) {
+                    css.append("@supports (gap:x").append(i).append("){p{background-image:linear-gradient(red,rgb(").append(i).append(",0,0))}}");
+                }
+                spent.add(spent(css + "</style>" + "<p>x</p>".repeat(20), HiddenContentFilter.Mode.MAIL));
+            }
+            assertTrue(spent.get(1) > 1.5 * spent.get(0) && spent.get(1) < 2.5 * spent.get(0), spent.toString());
+            assertTrue(spent.get(2) < 5 * spent.get(1), spent.toString());
         }
 
         private long spent(String html) {

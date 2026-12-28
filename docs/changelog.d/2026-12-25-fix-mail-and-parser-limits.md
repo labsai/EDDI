@@ -105,6 +105,12 @@
   every colour of a gradient has to differ from the background and the text.
 - **Colours set by style rules count in mail**, for the text and behind it: a dark text in a white card inside a dark wrapper is
   kept. Where a block that may not apply sets colours, the text is hidden when it can be close to one it may stand on.
+- **Colours in mail are worked out in more notations**: `lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()`, the colours of the
+  system, `light-dark()` and `var()`. One that only the browser can compute, such as `color-mix()`, hides the text. A translucent text
+  colour is mixed with its background, `currentcolor` is read as a background, and the `text`, `link` and `vlink` colours of `<body>`
+  count, so light text on a dark `bgcolor` is kept, as is a link without a colour of its own. A function or bracket still open at the end of a style is closed there.
+- **Reading backgrounds is part of the counted work**, in mail, pages and files. One with more than 64 layers is not read: it hides the
+  text in mail and leaves it on a page.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
   refused with a reason (UTF-16 and UTF-32 with a byte-order mark are read). A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are

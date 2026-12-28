@@ -535,8 +535,6 @@ class HiddenContentFilterCssSyntaxTest {
             "<span style=\"font-size:0;font-size:+1.2e1px\">SHOWN</span>",
             "<span style=\"font-size:0;font-size:2vmin\">SHOWN</span>",
             "<span style=\"color:transparent;color:hsl(0 100% 30%)\">SHOWN</span>",
-            "<span style=\"color:transparent;color:color-mix(in srgb, red, blue)\">SHOWN</span>",
-            "<span style=\"color:transparent;color:rgb(from red r g b)\">SHOWN</span>",
             // Finding 8: a colour or a size of its own ends an inherited hidden one.
             "<div style=\"color:transparent\"><span style=\"color:darkred\">SHOWN</span></div>",
             "<div style=\"color:transparent\"><span style=\"color:hsl(0 100% 30%)\">SHOWN</span></div>",

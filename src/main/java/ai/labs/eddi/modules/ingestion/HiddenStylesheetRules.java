@@ -12,6 +12,7 @@ import org.jsoup.select.NodeTraversor;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -81,6 +82,9 @@ final class HiddenStylesheetRules {
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
             "background-color", "background-clip", "background-size", "background-repeat", "background-position-x",
             "background-position-y", "display", "position");
+
+    /** Selectors of what every text of a document is in. */
+    private static final Set<String> ROOTS = Set.of(":root", "html", "body", "*");
 
     /** Before the name of a property: declared in a block that may not apply. */
     static final String DOUBTFUL = "?";
@@ -224,6 +228,7 @@ final class HiddenStylesheetRules {
         /** Whether a rule or an inline style makes text tiny or transparent. */
         private boolean hidesText;
         private final Map<String, Map<String, String>> keyframes = new HashMap<>();
+        private final CssColours colours = new CssColours();
         private boolean imports;
         /** Per at-block that is open, what holds around it. */
         private final Deque<Block> blocks = new ArrayDeque<>();
@@ -238,6 +243,10 @@ final class HiddenStylesheetRules {
 
         private Sheet(boolean quirks) {
             this.quirks = quirks;
+        }
+
+        CssColours colours() {
+            return colours;
         }
 
         /** {@code remote} says that other style sheets can hold more of them. */
@@ -289,6 +298,8 @@ final class HiddenStylesheetRules {
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
             order++;
+            colours.define(declarations,
+                    certain && Arrays.stream(selectors.split(",")).map(HiddenContentFilter::normalised).anyMatch(ROOTS::contains));
             Map<String, Declared> all = textDeclarations(declarations, important);
             Map<String, Declared> text = new HashMap<>(certain ? all : hidingOnly(all));
             unsure(declarations).forEach((property, declared) -> text.merge(property, declared, (known, more) -> more.with(List.of(known))));
@@ -433,11 +444,22 @@ final class HiddenStylesheetRules {
     static Sheet read(Document doc) {
         Sheet sheet = new Sheet(doc.quirksMode() == Document.QuirksMode.quirks);
         for (Element style : doc.select("style")) {
+            sheet.colours.read(style.data());
             readRules(style.data(), sheet);
             while (!sheet.blocks.isEmpty()) {
                 // Closed at the end of the style block, as in CSS.
                 sheet.leave();
             }
+        }
+        for (Element styled : doc.select("[style]")) {
+            String style = styled.attr("style");
+            sheet.colours.read(style);
+            if (style.contains("--") || style.contains("dark")) {
+                sheet.colours.define(HiddenContentFilter.declarations(style), ROOTS.contains(styled.normalName()));
+            }
+        }
+        if (doc.select("meta[name=color-scheme]").stream().anyMatch(meta -> CssColours.isDark(meta.attr("content")))) {
+            sheet.colours.useDark();
         }
         // A rule can show what an inline style around it, or an attribute, hides, and
         // the
@@ -859,6 +881,9 @@ final class HiddenStylesheetRules {
                 unsure.put(property.substring(DOUBTFUL.length()), value);
             }
         });
+        if (HiddenContentFilter.namesColour(unsure.getOrDefault("background", "none"))) {
+            unsure.remove("background-color", "transparent");
+        }
         return unsure.isEmpty() ? Map.of() : hidingOnly(textDeclarations(unsure, unsure.keySet()));
     }
 
