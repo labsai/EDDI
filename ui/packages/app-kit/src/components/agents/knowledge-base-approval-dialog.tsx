@@ -63,10 +63,14 @@ export function KnowledgeBaseApprovalDialog({
   const [error, setError] = useState<string | null>(null);
   const notices = request.knowledgeBases ?? [];
   const approvable = notices.filter((notice) => notice.knowledgeBase?.approvable);
-  // Nor what could not be read: without it nobody saw what they would approve.
+  // Nor what could not be read, nor what is shown with a problem.
   const allShown = useQueries({
     queries: approvable.map((notice) => overviewOf(notice.knowledgeBase!.id, request)),
-    combine: (overviews) => overviews.every((overview) => Boolean(approvalIn(overview.data, request)?.seen)),
+    combine: (overviews) =>
+      overviews.every((overview) => {
+        const approval = approvalIn(overview.data, request);
+        return Boolean(approval?.seen) && !approval?.problem;
+      }),
   });
 
   /** Only answer the request this dialog was opened for; a newer one must not inherit the answer. */
@@ -76,14 +80,21 @@ export function KnowledgeBaseApprovalDialog({
   };
 
   const handleApprove = async () => {
+    // What is on screen now is what they approve, not what is read while this runs.
+    const shown = approvable.map((notice) => {
+      const ragId = notice.knowledgeBase!.id;
+      return {
+        ragId,
+        approval: approvalIn(queryClient.getQueryData<ApprovalOverview>(overviewOf(ragId, request).queryKey), request),
+      };
+    });
     setBusy(true);
     setError(null);
     try {
-      for (const notice of approvable) {
-        const ragId = notice.knowledgeBase!.id;
-        // What is on screen now is what they approve.
-        const shown = approvalIn(queryClient.getQueryData<ApprovalOverview>(overviewOf(ragId, request).queryKey), request);
-        await approveAgentForKnowledgeBase(ragId, request.agentId, request.version, shown?.seen);
+      for (const { ragId, approval } of shown) {
+        // From an attempt that failed at a later one.
+        if (approval?.state === "APPROVED") continue;
+        await approveAgentForKnowledgeBase(ragId, request.agentId, request.version, approval?.seen);
       }
       finish({ kind: "approved", approvedVersion: request.version });
     } catch (err) {
@@ -174,7 +185,14 @@ function KnowledgeBaseEntry({ notice, request }: { notice: DeploymentNotice; req
           {t("common.loading", "Loading...")}
         </p>
       ) : approval ? (
-        <AgentApprovalSummary approval={approval} />
+        <>
+          {approval.state === "APPROVED" && (
+            <p className="text-xs font-medium text-success" data-testid="kb-approval-approved">
+              {t("kbApproval.state.approved", "Approved")}
+            </p>
+          )}
+          <AgentApprovalSummary approval={approval} />
+        </>
       ) : (
         <p className="text-xs text-muted-foreground">{notice.message}</p>
       )}

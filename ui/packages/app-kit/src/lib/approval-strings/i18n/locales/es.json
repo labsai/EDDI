@@ -9,7 +9,7 @@
     "agents": "Agentes que la usan",
     "agentsHint": "Un agente decide qué modelo y qué herramientas reciben lo que encuentra aquí. Solo se consulta para los agentes que apruebes; solo se te vuelve a preguntar si un agente hace algo distinto.",
     "none": "Ningún agente usa todavía esta base de conocimiento.",
-    "notShown": "También la usan, sin tu aprobación, agentes que no puedes abrir: {{number}}.",
+    "notShown": "También hay agentes que no puedes abrir configurados para usarla, pero no pueden buscar en ella sin tu aprobación: {{number}}.",
     "more": "Hay más agentes de los que se muestran aquí.",
     "version": "versión {{version}}",
     "deployed": "desplegado",

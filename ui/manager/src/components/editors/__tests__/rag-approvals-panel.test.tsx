@@ -53,9 +53,9 @@ describe("the agents of a personal knowledge base", () => {
     expect(row).toHaveTextContent("Waiting for your approval");
     expect(row).toHaveTextContent("Model: openai / smallAddress: models.example.com");
 
-    await user.click(screen.getByRole("button", { name: "Approve Helper" }));
+    await user.click(screen.getByTestId("rag-approve-a1-2"));
     await waitFor(() => expect(screen.getByTestId("rag-approval-a1-2")).toHaveTextContent("Approved"));
-    await user.click(screen.getByRole("button", { name: "Take back the approval of Helper" }));
+    await user.click(screen.getByTestId("rag-revoke-a1-2"));
     await waitFor(() => expect(screen.getByTestId("rag-approval-a1-2")).toHaveTextContent("Waiting"));
     expect(calls).toEqual(["approve a1 ?agentVersion=2", "revoke a1 "]);
   });
@@ -175,7 +175,9 @@ describe("the agents of a personal knowledge base", () => {
     renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
     expect(await screen.findByTestId("rag-revoke-a2-2")).toBeInTheDocument();
     expect(screen.queryByTestId("rag-approve-a1-2")).not.toBeInTheDocument();
-    expect(screen.getByTestId("rag-approvals-hidden")).toHaveTextContent("3");
+    expect(screen.getByTestId("rag-approvals-hidden")).toHaveTextContent(
+      "cannot search it without your approval: 3.",
+    );
   });
 
   it("shows the server's reason when an approval is refused", async () => {
@@ -188,6 +190,6 @@ describe("the agents of a personal knowledge base", () => {
     const user = userEvent.setup();
     renderWithProviders(<RagApprovalsPanel kbId="kb1" />);
     await user.click(await screen.findByTestId("rag-approve-a1-2"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Write the value out.");
+    expect(await screen.findByTestId("rag-approval-error-a1-2")).toHaveTextContent("Write the value out.");
   });
 });

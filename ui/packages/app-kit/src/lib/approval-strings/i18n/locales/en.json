@@ -9,7 +9,7 @@
     "agents": "Agents that use it",
     "agentsHint": "An agent decides which model and which tools receive what it finds here. It is searched only for the agents you approve; you are asked again only when an agent does something else.",
     "none": "No agent uses this knowledge base yet.",
-    "notShown": "Agents you may not open also use it, without your approval: {{number}}.",
+    "notShown": "Agents you may not open are set up to use it too, but cannot search it without your approval: {{number}}.",
     "more": "There are more agents than shown here.",
     "version": "version {{version}}",
     "deployed": "deployed",

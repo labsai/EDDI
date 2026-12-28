@@ -67,7 +67,7 @@ export function RagApprovalsPanel({ kbId }: { kbId: string }) {
         <p className="text-xs text-muted-foreground" data-testid="rag-approvals-hidden">
           {t("kbApproval.notShown", {
             number: overview.data!.notShown,
-            defaultValue: "Agents you may not open also use it, without your approval: {{number}}.",
+            defaultValue: "Agents you may not open are set up to use it too, but cannot search it without your approval: {{number}}.",
           })}
         </p>
       )}
@@ -141,7 +141,11 @@ function ApprovalRow({ kbId, approval, mayApprove }: { kbId: string; approval: A
       </div>
       <AgentApprovalSummary approval={approval} />
       {error && (
-        <p className="text-xs text-destructive" role="alert">
+        <p
+          className="text-xs text-destructive"
+          role="alert"
+          data-testid={`rag-approval-error-${approval.agentId}-${approval.version}`}
+        >
           {error}
         </p>
       )}

@@ -9,7 +9,7 @@
     "agents": "Agenten, die sie verwenden",
     "agentsHint": "Ein Agent bestimmt, welches Modell und welche Tools erhalten, was er hier findet. Durchsucht wird sie nur für Agenten, die Sie freigeben. Sie werden nur dann erneut gefragt, wenn ein Agent etwas anderes tut.",
     "none": "Noch verwendet kein Agent diese Wissensdatenbank.",
-    "notShown": "Agenten, die Sie nicht öffnen dürfen, verwenden sie ebenfalls, ohne Ihre Freigabe: {{number}}.",
+    "notShown": "Auch Agenten, die Sie nicht öffnen dürfen, sind für ihre Nutzung eingerichtet, können sie ohne Ihre Freigabe aber nicht durchsuchen: {{number}}.",
     "more": "Es gibt mehr Agenten, als hier angezeigt werden.",
     "version": "Version {{version}}",
     "deployed": "bereitgestellt",

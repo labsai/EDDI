@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { useDeployWithGrants, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import type { DeploymentNotice } from "@eddi/app-kit/lib/api/agents";
+import { knowledgeBaseApprovalKeys } from "@eddi/app-kit/lib/api/knowledge-base-approvals";
 
 /** Deploying an agent that uses a personal knowledge base its owner has not approved it for. */
 
@@ -183,9 +185,103 @@ describe("deploying an agent over a personal knowledge base", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
     await user.click(screen.getByTestId("go"));
-    await user.click(await screen.findByTestId("kb-approval-approve"));
+    await waitFor(() => expect(screen.getByTestId("kb-approval-approve")).toBeEnabled());
+    await user.click(screen.getByTestId("kb-approval-approve"));
     expect(await screen.findByTestId("kb-approval-error")).toHaveTextContent("Write the value out.");
     expect(calls).toEqual(["approve v3 v1:abc"]);
+  });
+
+  it("nothing is approved while one of them has a problem", async () => {
+    serve([notice(true)]);
+    const problem = { ...entry, problem: "Write the value out." };
+    server.use(
+      http.get("*/ragstore/rags/kb1/approvals", () =>
+        HttpResponse.json({ agents: [problem], notShown: 0, more: false, mayApprove: true }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByTestId("go"));
+    expect(await screen.findByTestId("agent-approval-problem")).toHaveTextContent("Write the value out.");
+    expect(screen.getByTestId("kb-approval-approve")).toBeDisabled();
+  });
+
+  describe("two knowledge bases", () => {
+    const two = [notice(true), { ...notice(true), knowledgeBase: { id: "kb2", name: "Diary", mine: true, approvable: true } }];
+    let approved: string[];
+    let seen: Record<string, string>;
+    let duringFirst: () => void;
+    let refuseSecond: boolean;
+
+    beforeEach(() => {
+      approved = [];
+      seen = { kb1: "v1:one", kb2: "v1:two" };
+      duringFirst = () => {};
+      refuseSecond = false;
+      serve(two);
+      server.use(
+        http.get("*/ragstore/rags/:kb/approvals", ({ params }) => {
+          const kb = String(params.kb);
+          const agent = approved.includes(kb) ? { ...entry, state: "APPROVED", changes: [] } : entry;
+          return HttpResponse.json({ agents: [{ ...agent, seen: seen[kb] }], notShown: 0, more: false, mayApprove: true });
+        }),
+        http.put("*/ragstore/rags/:kb/approvals/:agentId", async ({ params, request }) => {
+          const kb = String(params.kb);
+          calls.push(`approve ${kb} ${new URL(request.url).searchParams.get("seen")}`);
+          if (kb === "kb2" && refuseSecond) return HttpResponse.json({ error: "Not just now." }, { status: 503 });
+          approved.push(kb);
+          if (kb === "kb1") duringFirst();
+          return HttpResponse.json({});
+        }),
+      );
+    });
+
+    it("sends what was on screen when the button was pressed, for each of them", async () => {
+      let client: QueryClient | undefined;
+      function Client() {
+        client = useQueryClient();
+        return null;
+      }
+      duringFirst = () => {
+        client!.setQueryData(knowledgeBaseApprovalKeys.forVersion("kb2", AGENT, 3), {
+          agents: [{ ...entry, seen: "v1:later" }],
+          notShown: 0,
+          more: false,
+          mayApprove: true,
+        });
+      };
+      const user = userEvent.setup();
+      renderWithProviders(
+        <>
+          <Client />
+          <Harness />
+        </>,
+      );
+      await user.click(screen.getByTestId("go"));
+      await waitFor(() => expect(screen.getByTestId("kb-approval-approve")).toBeEnabled());
+      await user.click(screen.getByTestId("kb-approval-approve"));
+      await waitFor(() => expect(calls).toEqual(["approve kb1 v1:one", "approve kb2 v1:two", "deploy v3"]));
+    });
+
+    it("shows which are approved when a later one fails, and pressing again finishes the rest", async () => {
+      refuseSecond = true;
+      const user = userEvent.setup();
+      renderWithProviders(<Harness />);
+      await user.click(screen.getByTestId("go"));
+      await waitFor(() => expect(screen.getByTestId("kb-approval-approve")).toBeEnabled());
+      expect(screen.queryByTestId("kb-approval-approved")).not.toBeInTheDocument();
+      await user.click(screen.getByTestId("kb-approval-approve"));
+
+      expect(await screen.findByTestId("kb-approval-error")).toHaveTextContent("Not just now.");
+      expect(await within(screen.getByTestId("kb-approval-kb1")).findByTestId("kb-approval-approved")).toHaveTextContent("Approved");
+      expect(within(screen.getByTestId("kb-approval-kb2")).queryByTestId("kb-approval-approved")).not.toBeInTheDocument();
+
+      refuseSecond = false;
+      calls = [];
+      await waitFor(() => expect(screen.getByTestId("kb-approval-approve")).toBeEnabled());
+      await user.click(screen.getByTestId("kb-approval-approve"));
+      await waitFor(() => expect(calls).toEqual(["approve kb2 v1:two", "deploy v3"]));
+    });
   });
 
   it("a version that cannot be approved offers no approval", async () => {
