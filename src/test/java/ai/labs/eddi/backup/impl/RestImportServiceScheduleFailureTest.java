@@ -380,7 +380,65 @@ class RestImportServiceScheduleFailureTest {
         assertEquals(201, runImport("create", null).getStatus());
 
         // only the enabled one: a schedule imported disabled is nobody's to re-enable
-        verify(scheduleStore).setScheduleEnabled(anyString(), eq(false), isNull(), eq(ScheduleConfiguration.DISABLED_BY_UNDEPLOY));
+        // the ids are handed out in archive order: sched2 is the one that came disabled
+        verify(scheduleStore).setScheduleEnabled(eq("newSched1"), eq(false), isNull(), eq(ScheduleConfiguration.DISABLED_BY_UNDEPLOY));
+        verify(scheduleStore, never()).setScheduleEnabled(eq("newSched2"), anyBoolean(), any(), any());
+        verify(scheduleStore, never()).transitionDisabledSchedule(anyString(), any(), any());
+    }
+
+    /**
+     * The deploy's enable pass ran before the import's disable write, so it passed
+     * the still-enabled schedule by and nothing else would switch it on.
+     */
+    @Test
+    @DisplayName("a deploy that overlaps the import leaves the schedule enabled")
+    void overlappingDeployIsNotLost() throws Exception {
+        importWithDeploymentReads(List.of(deployedInProduction()), List.of(deployedInProduction()), true);
+
+        // conditional on the reason the import wrote, so a user's switch-off stands
+        verify(scheduleStore).transitionDisabledSchedule("newSched1", ScheduleConfiguration.DISABLED_BY_UNDEPLOY, null);
+        verify(scheduleStore, times(1)).setScheduleEnabled(anyString(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a schedule switched off by somebody else in between is left off")
+    void aSwitchOffInBetweenIsKept() throws Exception {
+        importWithDeploymentReads(List.of(deployedInProduction()), List.of(deployedInProduction()), false);
+
+        verify(scheduleStore, times(1)).setScheduleEnabled(anyString(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an undeploy right after that deploy switches the schedule off again")
+    void anUndeployInBetweenIsKept() throws Exception {
+        var enabled = new ScheduleConfiguration();
+        enabled.setEnabled(true);
+        when(scheduleStore.readSchedule("newSched1")).thenReturn(enabled);
+
+        importWithDeploymentReads(List.of(deployedInProduction()), List.of(), true);
+
+        verify(scheduleStore, times(2)).setScheduleEnabled("newSched1", false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+    }
+
+    private void importWithDeploymentReads(List<DeploymentInfo> first, List<DeploymentInfo> second, boolean transitioned) throws Exception {
+        stubUnzip(dir -> {
+            writeAgent(dir);
+            writeSchedule(dir, "sched1", "{\"id\":\"sched1\",\"name\":\"nightly\",\"agentId\":\"other\"}");
+        });
+        var deploymentStore = mock(IDeploymentStore.class);
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(first, second);
+        when(scheduleStore.transitionDisabledSchedule("newSched1", ScheduleConfiguration.DISABLED_BY_UNDEPLOY, null))
+                .thenReturn(transitioned);
+        importService.useDeploymentStore(deploymentStore);
+
+        assertEquals(201, runImport("create", null).getStatus());
+    }
+
+    private static DeploymentInfo deployedInProduction() {
+        var deployed = new DeploymentInfo();
+        deployed.setAgentId(NEW_AGENT_ID);
+        deployed.setEnvironment(Deployment.Environment.production);
+        return deployed;
     }
 
     @Test

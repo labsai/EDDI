@@ -14,7 +14,8 @@
 - **Schedules at startup.** The poller claims nothing until the startup agent deployment has finished
   (`IAgentsReadiness`), for at most 10 minutes. A due schedule used to fail with `AgentNotReadyException`.
 - **Imported schedules.** An import creates the schedules of an agent that is not deployed disabled with
-  `disabledReason=agent-undeployed`, so the deploy switches them on. They used to fail until dead-lettered.
+  `disabledReason=agent-undeployed`, so the deploy switches them on. They used to fail until dead-lettered. A deploy that
+  overlaps the import is checked for after the write, so the schedule does not stay off.
 - **Shutdown.** The poller stops claiming at the shutdown signal, and a fire that fails while the node is stopping is
   released without counting a failure (new `IScheduleStore.releaseClaim`). A log flush that meets the already closed
   MongoDB client is an INFO line, not an ERROR.

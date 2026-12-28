@@ -3674,17 +3674,46 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         Deployment.Environment environment = ScheduleConfiguration.resolveEnvironment(schedule.getEnvironment());
         try {
             // A new agent has never been deployed; only a merge can meet a deployed one.
-            if (isMerge && deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed).stream()
-                    .anyMatch(info -> agentId.equals(info.getAgentId()) && info.getEnvironment() == environment)) {
+            if (isMerge && isDeployed(agentId, environment)) {
                 return;
             }
             scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+            if (enabledByAnOverlappingDeploy(scheduleId, agentId, environment)) {
+                return;
+            }
             LOGGER.infof("Imported schedule %s stays disabled until agent %s is deployed", LogSanitizer.sanitize(scheduleId),
                     LogSanitizer.sanitize(agentId));
         } catch (Exception e) {
-            LOGGER.warnf("Could not disable imported schedule %s until its agent is deployed; it stays enabled: %s",
-                    LogSanitizer.sanitize(scheduleId), LogSanitizer.sanitize(e.getMessage()));
+            LOGGER.warnf("Could not match imported schedule %s to the deployment of agent %s: %s", LogSanitizer.sanitize(scheduleId),
+                    LogSanitizer.sanitize(agentId), LogSanitizer.sanitize(e.getMessage()));
         }
+    }
+
+    /**
+     * A deploy that ran while the schedule was being switched off saw it still on
+     * and passed it by, so the deployment records are read again after that write.
+     * The switch back on is conditional on the reason written here: a schedule a
+     * user has switched off since keeps their choice. An undeploy passes a disabled
+     * schedule by too, so one that lands in between is checked for afterwards.
+     *
+     * @return whether the schedule was left switched on
+     */
+    private boolean enabledByAnOverlappingDeploy(String scheduleId, String agentId, Deployment.Environment environment)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        if (!isDeployed(agentId, environment)
+                || !scheduleStore.transitionDisabledSchedule(scheduleId, ScheduleConfiguration.DISABLED_BY_UNDEPLOY, null)) {
+            return false;
+        }
+        if (isDeployed(agentId, environment) || !scheduleStore.readSchedule(scheduleId).isEnabled()) {
+            return true;
+        }
+        scheduleStore.setScheduleEnabled(scheduleId, false, null, ScheduleConfiguration.DISABLED_BY_UNDEPLOY);
+        return false;
+    }
+
+    private boolean isDeployed(String agentId, Deployment.Environment environment) throws IResourceStore.ResourceStoreException {
+        return deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed).stream()
+                .anyMatch(info -> agentId.equals(info.getAgentId()) && info.getEnvironment() == environment);
     }
 
     /**
