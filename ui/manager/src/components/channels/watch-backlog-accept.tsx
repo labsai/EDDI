@@ -7,7 +7,7 @@ import { copyToClipboard } from "@eddi/app-kit/lib/copy-to-clipboard";
 import type { ChannelTarget } from "@/lib/api/channels";
 
 /** The `handoffConfig.accept.from` rule a team needs before a watch may file into its backlog. */
-export function watchAcceptEntry(integrationId: string): string {
+function watchAcceptEntry(integrationId: string): string {
   return JSON.stringify({ source: `watch:${integrationId}`, mode: "REVIEW" });
 }
 
