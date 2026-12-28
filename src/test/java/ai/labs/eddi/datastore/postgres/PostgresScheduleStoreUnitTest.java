@@ -2051,13 +2051,20 @@ class PostgresScheduleStoreUnitTest {
 
     @Test
     void releaseClaim_isFencedAndCountsNoFailure() throws Exception {
-        sut.releaseClaim("sched-1", "sched-1_fire-a", Instant.now().plusSeconds(15));
+        Instant retryAt = Instant.now().plusSeconds(15);
+
+        sut.releaseClaim("sched-1", "sched-1_fire-a", retryAt);
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(connection).prepareStatement(sql.capture());
         assertTrue(sql.getValue().contains("AND fire_id=?"), "the release must be fenced: " + sql.getValue());
         assertFalse(sql.getValue().contains("fail_count"), "a release uses up no retry: " + sql.getValue());
+        assertTrue(sql.getValue().contains("fire_status='FAILED'"), sql.getValue());
+        assertTrue(sql.getValue().contains("claimed_by=NULL") && sql.getValue().contains("claimed_at=NULL"), sql.getValue());
+        verify(preparedStatement).setLong(1, retryAt.toEpochMilli());
+        verify(preparedStatement).setString(3, "sched-1");
         verify(preparedStatement).setString(4, "sched-1_fire-a");
+        verify(preparedStatement).executeUpdate();
     }
 
     @Test

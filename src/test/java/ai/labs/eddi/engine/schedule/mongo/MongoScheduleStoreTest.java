@@ -1527,9 +1527,16 @@ class MongoScheduleStoreTest {
         ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
         ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
         verify(scheduleCollection).updateOne(filter.capture(), update.capture());
-        assertTrue(filter.getValue().toString().contains("sched-1_fire-a"), filter.getValue().toString());
-        assertFalse(update.getValue().toString().contains("failCount"), "a release uses up no retry: " + update.getValue());
-        assertTrue(update.getValue().toString().contains("claimedBy"), update.getValue().toString());
+        BsonDocument rendered = encodedFilter(filter.getValue());
+        assertEquals(new BsonString("sched-1"), clauseFor(rendered, "_id"), rendered.toJson());
+        assertEquals(new BsonString("sched-1_fire-a"), clauseFor(rendered, "fireId"), rendered.toJson());
+        assertEquals(new BsonString("CLAIMED"), clauseFor(rendered, "fireStatus"), rendered.toJson());
+        BsonDocument set = encodedSet(update.getValue());
+        assertEquals(new BsonString("FAILED"), set.get("fireStatus"), set.toJson());
+        assertEquals(Instant.parse("2099-01-01T00:00:00Z").toEpochMilli(), set.get("nextRetryAt").asNumber().longValue(), set.toJson());
+        assertEquals(BsonNull.VALUE, set.get("claimedBy"), set.toJson());
+        assertEquals(BsonNull.VALUE, set.get("claimedAt"), set.toJson());
+        assertFalse(set.containsKey("failCount"), "a release uses up no retry: " + set.toJson());
     }
 
     /**
