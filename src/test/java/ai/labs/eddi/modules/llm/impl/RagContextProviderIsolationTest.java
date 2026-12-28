@@ -79,6 +79,8 @@ class RagContextProviderIsolationTest {
 
     private static final String ALPHA_ID = "65f0aa11bb22cc33dd44ee55";
     private static final String BETA_ID = "65f0aa11bb22cc33dd44ee66";
+    /** The digests of the approvals a search went by. */
+    private static final List<String> GIVEN = List.of("current", "rendered");
 
     private IResourceClientLibrary resourceClientLibrary;
     private IWorkflowStore workflowStore;
@@ -298,7 +300,9 @@ class RagContextProviderIsolationTest {
         provider.callerIdentityContext = mock(CallerIdentityContext.class);
         speaking("alice");
         provider.approvals = mock(KnowledgeBaseApprovals.class);
+        when(provider.approvals.approvedBy(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(GIVEN);
         when(provider.approvals.isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(true);
+        when(provider.approvals.isStillApproved(ALPHA_ID, "alice", "agent-iso", GIVEN)).thenReturn(true);
         sharedStore.removeAll();
         add("ALICES NOTES about apples", ALPHA_ID);
         return config;
@@ -352,7 +356,7 @@ class RagContextProviderIsolationTest {
     @DisplayName("on a version they have not approved it is not opened, and the notice says who can approve what, and how")
     void ownerOnAnUnapprovedAgentVersionIsNotAnswered() throws Exception {
         RagConfiguration config = alices();
-        when(provider.approvals.isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(false);
+        when(provider.approvals.approvedBy(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(List.of());
 
         String context = retrieve(config);
 
@@ -368,7 +372,7 @@ class RagContextProviderIsolationTest {
     void approvalOfVersion1DoesNotCoverVersion2() throws Exception {
         RagConfiguration config = alices();
         when(memory.getAgentVersion()).thenReturn(2);
-        when(provider.approvals.isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(2), any())).thenReturn(false);
+        when(provider.approvals.approvedBy(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(2), any())).thenReturn(List.of());
         when(agentStore.read("agent-iso", 2)).thenAnswer(call -> agentStore.read("agent-iso", 1));
 
         String context = retrieve(config);
@@ -421,8 +425,104 @@ class RagContextProviderIsolationTest {
         IConversationMemory readBack = ConversationMemoryUtilities.convertConversationMemorySnapshot(stored
                 .deserialize(stored.serialize(ConversationMemoryUtilities.convertConversationMemory(live)), ConversationMemorySnapshot.class));
         assertEquals(List.of(), provider.noLongerApproved(readBack, Map.of()));
-        when(provider.approvals.isApproved(any(), any(), any(), any(), any())).thenReturn(false);
+        when(provider.approvals.isStillApproved(ALPHA_ID, "alice", "agent-iso", GIVEN)).thenReturn(false);
         assertEquals(List.of("alpha"), provider.noLongerApproved(readBack, Map.of()));
+    }
+
+    private static Map<String, Object> onlyEntry(List<IData<Object>> stored) {
+        assertEquals(1, stored.size());
+        @SuppressWarnings("unchecked")
+        var entries = (List<Map<String, Object>>) stored.getFirst().getResult();
+        assertEquals(1, entries.size());
+        return entries.getFirst();
+    }
+
+    private List<IData<Object>> keepingTraces() {
+        var step = memory.getCurrentStep();
+        List<IData<Object>> stored = new ArrayList<>();
+        when(dataFactory.createData(anyString(), any())).thenAnswer(call -> new Data<>(call.getArgument(0), call.getArgument(1)));
+        doAnswer(call -> {
+            IData<Object> data = call.getArgument(0);
+            if (data.getKey().startsWith("rag:trace:")) {
+                stored.clear();
+                stored.add(data);
+            }
+            return null;
+        }).when(step).storeData(any());
+        when(step.<Object>getAllData("rag:trace:")).thenReturn(stored);
+        return stored;
+    }
+
+    @Test
+    @DisplayName("a turn goes on only while the very approvals its search went by are stored")
+    void asksForTheApprovalsTheSearchWentBy() throws Exception {
+        var stored = keepingTraces();
+        retrieve(alices());
+        assertEquals(GIVEN, onlyEntry(stored).get("approvedBy"));
+        assertEquals(List.of(), provider.noLongerApproved(memory, Map.of()));
+
+        // The agent as it is now is approved, what the turn went by is not any more.
+        when(provider.approvals.isStillApproved(ALPHA_ID, "alice", "agent-iso", GIVEN)).thenReturn(false);
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, Map.of()));
+
+        when(provider.approvals.isStillApproved(any(), any(), any(), any())).thenReturn(true);
+        onlyEntry(stored).remove("approvedBy");
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, Map.of()));
+    }
+
+    @Test
+    @DisplayName("every trace entry says whether the knowledge base is a personal one")
+    void everyEntrySaysWhetherItIsPersonal() throws Exception {
+        var stored = keepingTraces();
+        retrieve(alpha("id"));
+        assertEquals(false, onlyEntry(stored).get("personal"));
+
+        WorkflowTraversal.clearCache();
+        RagConfiguration index = alpha("id");
+        index.setDocumentIndex(true);
+        retrieve(index);
+        assertEquals(false, onlyEntry(stored).get("personal"));
+
+        WorkflowTraversal.clearCache();
+        RagConfiguration config = alices();
+        retrieve(config);
+        assertEquals(true, onlyEntry(stored).get("personal"));
+        when(provider.approvals.approvedBy(any(), any(), any(), any(), any())).thenReturn(List.of());
+        retrieve(config);
+        assertEquals(true, onlyEntry(stored).get("personal"));
+        speaking("bob");
+        retrieve(config);
+        assertEquals(true, onlyEntry(stored).get("personal"));
+        // Nothing of it is in the turn.
+        assertEquals(List.of(), provider.noLongerApproved(memory, Map.of()));
+        verify(provider.approvals, never()).notApprovedFor(any(), any(), any(), any());
+
+        speaking("alice");
+        when(provider.approvals.approvedBy(any(), any(), any(), any(), any())).thenReturn(GIVEN);
+        when(embeddingStoreFactory.getOrCreate(anyString(), any(), any())).thenThrow(new IllegalStateException("down"));
+        retrieve(config);
+        assertEquals(true, onlyEntry(stored).get("personal"));
+        when(resourceClientLibrary.getCurrentResourceId(any(URI.class))).thenThrow(new IllegalStateException("down"));
+        retrieve(config);
+        assertEquals(true, onlyEntry(stored).get("personal"));
+    }
+
+    @Test
+    @DisplayName("a trace that does not say it asks for all personal knowledge bases of the agent")
+    void anEntryOfAnOlderVersion() throws Exception {
+        var stored = keepingTraces();
+        retrieve(alpha("id"));
+        provider.approvals = mock(KnowledgeBaseApprovals.class);
+        when(memory.getUserId()).thenReturn("alice");
+        when(provider.approvals.notApprovedFor(any(), any(), any(), any())).thenReturn(List.of("Notes"));
+        assertEquals(List.of(), provider.noLongerApproved(memory, Map.of()));
+
+        onlyEntry(stored).remove("personal");
+        assertEquals(List.of("Notes"), provider.noLongerApproved(memory, Map.of()));
+        when(provider.approvals.notApprovedFor("agent-iso", 1, "alice", Map.of())).thenReturn(List.of());
+        assertEquals(List.of(), provider.noLongerApproved(memory, Map.of()));
+        when(provider.approvals.notApprovedFor(any(), any(), any(), any())).thenThrow(new IllegalStateException("down"));
+        assertEquals(List.of("alpha"), provider.noLongerApproved(memory, Map.of()));
     }
 
     @Test
@@ -436,14 +536,14 @@ class RagContextProviderIsolationTest {
 
         provider.retrieveContext(memory, task, "apples", rendered);
 
-        verify(provider.approvals).isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), same(rendered));
+        verify(provider.approvals).approvedBy(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), same(rendered));
     }
 
     @Test
     @DisplayName("nor when the approvals cannot be read, nor without them")
     void unreadableApprovalStoreWithholds() throws Exception {
         RagConfiguration config = alices();
-        when(provider.approvals.isApproved(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("down"));
+        when(provider.approvals.approvedBy(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("down"));
         withheld(config);
         provider.approvals = null;
         withheld(config);
@@ -454,7 +554,7 @@ class RagContextProviderIsolationTest {
     @DisplayName("a knowledge base named by the task needs the approval too")
     void explicitReferenceNeedsTheApprovalToo() throws Exception {
         RagConfiguration config = alices();
-        when(provider.approvals.isApproved(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(false);
+        when(provider.approvals.approvedBy(eq(ALPHA_ID), eq("alice"), eq("agent-iso"), eq(1), any())).thenReturn(List.of());
         when(resourceClientLibrary.getResource(any(URI.class), eq(RagConfiguration.class))).thenReturn(config);
         var reference = new LlmConfiguration.KnowledgeBaseReference();
         reference.setName("alpha");

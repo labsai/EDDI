@@ -773,7 +773,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     systemMessage += "\n\n## Search Results:\n" + markRetrievedContext(task, "httpcall:" + httpCallRag, httpCallContext);
                     LOGGER.debugf("httpCall RAG context injected for task '%s': %d chars", taskId, httpCallContext.length());
                     var traceData = dataFactory.createData("rag:httpcall:trace:" + taskId,
-                            Map.of("httpCall", httpCallRag, "contextLength", httpCallContext.length()));
+                            Map.of("httpCall", httpCallRag, "personal", false, "contextLength", httpCallContext.length()));
                     currentStep.storeData(traceData);
                 }
             } catch (Exception e) {

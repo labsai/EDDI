@@ -59,6 +59,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -188,8 +189,17 @@ public class KnowledgeBaseApprovals {
      *             when that cannot be told; the caller must not search then
      */
     public boolean isApproved(String ragId, String ownerUserId, String agentId, Integer agentVersion, Map<String, Object> templateData) {
+        return !approvedBy(ragId, ownerUserId, agentId, agentVersion, templateData).isEmpty();
+    }
+
+    /**
+     * {@link #isApproved}, with the digests of the approvals it goes by: of the
+     * current values and, when they differ, of the rendered ones. Empty when not
+     * approved.
+     */
+    public List<String> approvedBy(String ragId, String ownerUserId, String agentId, Integer agentVersion, Map<String, Object> templateData) {
         if (ragId == null || ownerUserId == null || ownerUserId.isBlank() || agentId == null || agentVersion == null) {
-            return false;
+            return List.of();
         }
         String result = "unreadable";
         try {
@@ -201,10 +211,52 @@ public class KnowledgeBaseApprovals {
             boolean approved = store.isApproved(ragId, ownerUserId, agentId, current)
                     && (rendered.equals(current) || store.isApproved(ragId, ownerUserId, agentId, rendered));
             result = approved ? "approved" : "not_approved";
-            return approved;
+            return approved ? Stream.of(current, rendered).distinct().toList() : List.of();
         } finally {
             meterRegistry.counter(CHECKS, "result", result).increment();
         }
+    }
+
+    /**
+     * Whether the approvals a search went by ({@link #approvedBy}) are all stored
+     * still. Not so when one was taken back or replaced since.
+     */
+    public boolean isStillApproved(String ragId, String ownerUserId, String agentId, Collection<String> digests) {
+        return !digests.isEmpty() && digests.stream().allMatch(digest -> store.isApproved(ragId, ownerUserId, agentId, digest));
+    }
+
+    /**
+     * The personal knowledge bases of an agent version that their owners have not
+     * approved it for, by name. Empty for every agent version without one.
+     *
+     * @param userId
+     *            who is asking, or null
+     * @throws RuntimeException
+     *             when that cannot be told, by the same rule as
+     *             {@link #variableNotNamed}
+     */
+    public List<String> notApprovedFor(String agentId, Integer agentVersion, String userId, Map<String, Object> templateData) {
+        if (agentId == null || agentVersion == null || usesNoPersonalKnowledgeBase(new AgentVersion(agentId, agentVersion), userId)) {
+            return List.of();
+        }
+        List<String> names = new ArrayList<>();
+        for (String ragId : contentOf(agentId, agentVersion, userId, true).personalKnowledgeBases()) {
+            RagConfiguration knowledgeBase;
+            try {
+                knowledgeBase = ragStore.readNewestIncludingDeleted(ragId);
+            } catch (IResourceStore.ResourceStoreException e) {
+                throw new IllegalStateException("knowledge base " + ragId + " could not be read", e);
+            }
+            if (knowledgeBase == null || !isApproved(ragId, knowledgeBase.getOwner(), agentId, agentVersion, templateData)) {
+                names.add(knowledgeBase == null || knowledgeBase.getName() == null ? ragId : knowledgeBase.getName());
+            }
+        }
+        return names;
+    }
+
+    private boolean usesNoPersonalKnowledgeBase(AgentVersion agent, String userId) {
+        AgentContent read = known.getIfPresent(agent);
+        return read == null ? !searchesPersonalKnowledgeBase(agent, userId) : read.personalKnowledgeBases().isEmpty();
     }
 
     /**
@@ -224,9 +276,7 @@ public class KnowledgeBaseApprovals {
             // Never approved, so nothing was found for it either.
             return Optional.empty();
         }
-        AgentVersion agent = new AgentVersion(agentId, agentVersion);
-        AgentContent read = known.getIfPresent(agent);
-        if (read == null ? !searchesPersonalKnowledgeBase(agent, userId) : read.personalKnowledgeBases().isEmpty()) {
+        if (usesNoPersonalKnowledgeBase(new AgentVersion(agentId, agentVersion), userId)) {
             return Optional.empty();
         }
         AgentContent content = contentOf(agentId, agentVersion, userId, true);
