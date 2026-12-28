@@ -29,3 +29,6 @@
   edge, and the message field was squeezed between the composer buttons. The
   agent selector and the field each take their own line on a phone, and a long
   placeholder ends in an ellipsis.
+- **Chat widget, light theme:** the default white EDDI logo is inverted. A
+  configured or branded logo, and a header whose colour the embedder set, are
+  left alone.

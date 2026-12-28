@@ -60,7 +60,12 @@ export function ChatHeader({ onRateConversation }: ChatHeaderProps = {}) {
       <div className="chat-header__branding">
         {showLogo && logoSrc && (
           <img
-            className="chat-header__logo"
+            className={
+              // EDDI's own logo is a white glyph; an operator's is shown as uploaded.
+              config.logoUrl === undefined && !brand.branded
+                ? "chat-header__logo chat-header__logo--default"
+                : "chat-header__logo"
+            }
             src={logoSrc}
             alt={showTitleText ? "" : title}
           />
