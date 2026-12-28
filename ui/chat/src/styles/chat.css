@@ -415,6 +415,13 @@ a:hover { opacity: 0.85; }
   font-size: 0.85rem;
 }
 
+/* The bubble breaks long words anywhere it has to; a table cell must not, or a
+   wide table squeezes every column to a few letters instead of scrolling. */
+.message__bubble .markdown-body .table-scroll :is(th, td) {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
 .message__bubble .markdown-body th {
   background: var(--chat-surface-raised);
   font-weight: 500;
@@ -1613,6 +1620,12 @@ a:hover { opacity: 0.85; }
 .recovery-banner__btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Under the notice that the conversation could not start: just the button. */
+.chat-start-retry {
+  display: flex;
+  justify-content: center;
 }
 
 /* ─── System notices (the widget talking, not the agent) ─── */

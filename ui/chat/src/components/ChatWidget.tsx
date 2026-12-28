@@ -27,6 +27,7 @@ import {
   offersQuickReplies,
   resolveComposerMode,
   useLeaveGuard,
+  type ConversationMessage,
 } from "@eddi/conversation";
 
 import {
@@ -257,6 +258,11 @@ export function parseConfigFromQuery(params: URLSearchParams): Partial<ChatConfi
 }
 
 /** `demo`: the showcase script to play instead of a server (ChatRoute). */
+/** The agent's turn before anything of it has arrived. */
+function isBlankStreamingReply(msg: ConversationMessage): boolean {
+  return !!msg.isStreaming && msg.role !== "user" && !msg.content && !msg.images?.length && !msg.guardrails?.length;
+}
+
 export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
   const state = useChatState();
   const dispatch = useChatDispatch();
@@ -629,6 +635,11 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
   const lastMessage = state.messages[state.messages.length - 1];
   const replyIsStreaming =
     !!lastMessage?.isStreaming && lastMessage.role !== "user" && !!lastMessage.content;
+  // The indicator below the transcript: thinking/tool/reconnecting, or the dots.
+  const indicatorShown =
+    !isPaused &&
+    (state.isThinking || state.isEscalating || !!state.activeTool || state.reconnecting ||
+      (state.isProcessing && !historyBusy && !replyIsStreaming));
   // A guardrail fired on the reply being written: the wait is it at work.
   const guardrailOnReply = guardrailActive(state.messages, state.isProcessing);
   const isEnded = state.conversationState === "ENDED";
@@ -637,6 +648,14 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
   const showInput =
     !isEnded && (state.quickReplies.length === 0 || state.messages.length > 0);
   const showStartRetry = state.startFailed && !state.conversationId && !isEnded;
+  // In the transcript, right under the notice that says why the start failed.
+  const startRetry = showStartRetry && (
+    <div className="chat-start-retry" data-testid="start-failed">
+      <button className="recovery-banner__btn" onClick={() => void controller.retryStart()} data-testid="start-retry">
+        {t("start.retry")}
+      </button>
+    </div>
+  );
   const sentCount = useMemo(() => state.messages.filter((m) => m.role === "user").length, [state.messages]);
   // Shown in the empty state too: an agent with no greeting has no messages yet,
   // and the header's "Rate this conversation" has to open the card for it.
@@ -717,11 +736,15 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
                   : t("transcript.starting")}
               </p>
             </div>
+            {startRetry}
             {ratingCard}
           </>
         ) : (
           <>
             {state.messages.map((msg, i) => {
+              // A reply with nothing in it yet is the indicator's to show: its
+              // own "…" bubble beside the dots read as two replies.
+              if (indicatorShown && isBlankStreamingReply(msg)) return null;
               const ratingStep = ratings.profile?.messageRating ? ratableByPosition[i] : null;
               return (
                 <Message
@@ -740,6 +763,7 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
               );
             })}
 
+            {startRetry}
             {ratingCard}
 
             {isPaused ? (
@@ -823,20 +847,6 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
               data-testid="recovery-restart"
             >
               {t("recovery.restart")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showStartRetry && (
-        <div className="recovery-banner" data-testid="start-failed">
-          <div className="recovery-banner__actions">
-            <button
-              className="recovery-banner__btn"
-              onClick={() => void controller.retryStart()}
-              data-testid="start-retry"
-            >
-              {t("start.retry")}
             </button>
           </div>
         </div>
