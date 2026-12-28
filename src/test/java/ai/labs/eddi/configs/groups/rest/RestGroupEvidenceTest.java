@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -54,7 +55,7 @@ class RestGroupEvidenceTest {
     void readsNeedViewAndWritesNeedEdit() {
         assertEquals(200, rest.listSheets("owner").getStatus());
         assertEquals(200, rest.readSheet("owner", sheetId).getStatus());
-        verify(guard, org.mockito.Mockito.times(2)).requireAccess("owner", AccessLevel.VIEW, "group");
+        verify(guard, times(2)).requireAccess("owner", AccessLevel.VIEW, "group");
 
         doThrow(new ForbiddenException("no")).when(guard).requireAccess("owner", AccessLevel.EDIT, "group");
         assertThrows(ForbiddenException.class, () -> rest.deleteSheet("owner", sheetId));
