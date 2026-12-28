@@ -292,7 +292,7 @@ class RestRagStoreSpaceMembershipTest {
             gone();
             when(sources.settleOwedByHand(eq(KB), any())).thenAnswer(inv -> {
                 Predicate<RagConfiguration> mayOpen = inv.getArgument(1);
-                return mayOpen.test(left) ? List.of() : List.of(new StillByHand(left, false));
+                return mayOpen.test(left) ? List.of() : List.of(new StillByHand(left, false, false));
             });
 
             assertEquals(1, warnings(rest.deleteRag(KB, 1, true, false)).size(), "still no member");
@@ -437,6 +437,96 @@ class RestRagStoreSpaceMembershipTest {
             assertEquals(2, warnings.size(), warnings.toString());
             assertTrue(warnings.get(0).contains("allowedAgents"), warnings.get(0));
             assertTrue(warnings.get(1).contains("could not be checked"), warnings.get(1));
+        }
+
+        @Test
+        @DisplayName("what waits for a caller at another store is settled or said although the removal here waits for the grant")
+        void owedByHandIsSaidBesideTheGrant() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:agent-only}"));
+            RagConfiguration elsewhere = pgVector("${vault:agent-only}");
+            elsewhere.setStoreType("qdrant");
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE));
+            when(sources.settleOwedByHand(eq(KB), any())).thenReturn(List.of(new StillByHand(elsewhere, true, false),
+                    new StillByHand(stored, true, true)));
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, true, true));
+
+            assertEquals(2, warnings.size(), warnings.toString());
+            assertTrue(warnings.get(0).contains("pgvector") && warnings.get(0).contains("by itself"), warnings.get(0));
+            assertTrue(warnings.get(1).contains("qdrant") && warnings.get(1).contains("repeat this delete"), warnings.get(1));
+            var order = inOrder(sources);
+            order.verify(sources).linkOwedRemovalsTo(KB, "alice");
+            order.verify(sources).settleOwedByHand(eq(KB), any());
+
+            when(sources.settleOwedByHand(eq(KB), any())).thenThrow(new IllegalStateException("down"));
+            assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
+        }
+
+        @Test
+        @DisplayName("what waits for the grant is said although the newest version's store may not be opened")
+        void grantIsSaidBesideTheMissingMembership() throws Exception {
+            RagConfiguration newest = personal(pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}"));
+            RagConfiguration named = personal(pgVector("${vault:agent-only}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(named);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(newest);
+            names("default");
+            when(checker.referencedTenantsOf(newest)).thenReturn(Set.of(FOREIGN_TENANT));
+            gone();
+            when(sources.removeSchedules(KB, named, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, true, true));
+
+            assertEquals(3, warnings.size(), warnings.toString());
+            assertTrue(warnings.get(0).contains("not a member"), warnings.get(0));
+            assertTrue(warnings.get(1).contains("allowedAgents") && !warnings.get(1).contains("permanent=true"), warnings.get(1));
+            assertTrue(warnings.get(2).contains("used before"), warnings.get(2));
+        }
+
+        @Test
+        @DisplayName("a delete that was made is not answered as failed when the versions left cannot be read; nothing is removed then")
+        void unreadableVersionsAfterTheDelete() throws Exception {
+            RagConfiguration stored = pgVector("${vault:db-pass}");
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names("default");
+            when(ragStore.getCurrentResourceId(KB)).thenThrow(new IllegalStateException("database down"));
+
+            Response response = rest.deleteRag(KB, 1, false, true);
+
+            assertEquals(200, response.getStatus());
+            verify(ragStore).delete(KB, 1);
+            assertEquals(1, warnings(response).size());
+            assertTrue(warnings(response).get(0).contains("could not be checked"), warnings(response).get(0));
+            verify(sources, never()).removeSchedules(any(), any(), any());
+            verify(sources, never()).owesARemoval(any());
+        }
+
+        @Test
+        @DisplayName("after a permanent delete no version is left, so the clean-up does not depend on reading one")
+        void permanentDeleteNeedsNoVersionCheck() throws Exception {
+            RagConfiguration stored = pgVector("${vault:db-pass}");
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            var current = mock(IResourceStore.IResourceId.class);
+            when(current.getVersion()).thenReturn(1);
+            var deleted = new AtomicBoolean();
+            when(ragStore.getCurrentResourceId(KB)).thenAnswer(inv -> {
+                if (deleted.get()) {
+                    throw new IllegalStateException("database down");
+                }
+                return current;
+            });
+            doAnswer(inv -> {
+                deleted.set(true);
+                return null;
+            }).when(ragStore).deleteAllPermanently(KB);
+
+            assertNull(rest.deleteRag(KB, 1, true, true).getEntity());
+
+            verify(sources).removeSchedules(KB, stored, PINNED);
         }
 
         @Test

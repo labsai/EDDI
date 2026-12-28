@@ -697,6 +697,19 @@ class KnowledgeBaseErasureGrantTest {
     }
 
     @Test
+    @DisplayName("what is owed by hand where everything is owed a retry too is told apart from what only a caller settles")
+    void owedByHandBesideARetry() {
+        tokens();
+        oweByHand(personal());
+        grantRefuses();
+        assertEquals(List.of(false), service.settleOwedByHand(KB, target -> true).stream().map(StillByHand::retried).toList());
+
+        service.eraseContent(KB, personal());
+
+        assertEquals(List.of(true), service.settleOwedByHand(KB, target -> true).stream().map(StillByHand::retried).toList());
+    }
+
+    @Test
     @DisplayName("emptying the same store another way settles what was owed by hand")
     void anotherRemovalSettlesWhatIsOwedByHand() {
         tokens();
