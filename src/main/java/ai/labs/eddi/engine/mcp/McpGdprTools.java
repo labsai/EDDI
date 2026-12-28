@@ -185,8 +185,8 @@ public class McpGdprTools {
             + "'conversationsTruncated'=true means the per-request conversation cap bit, "
             + "with 'totalConversations' saying how many the user has, and "
             + "'failedConversationIds' names conversations that could not be loaded at all; "
-            + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'failedCategories' "
-            + "do the same for the group sections. A non-empty 'notices' names data a "
+            + "'groupConversationsTruncated', 'sharedArtifactsTruncated' and 'auditEntriesTruncated' mean the cap of that section bit. "
+            + "'failedCategories' names sections a database error left empty or incomplete; exporting again may fill them. A non-empty 'notices' names data a "
             + "section deliberately did not export and the remedy.")
     public String exportUserData(
                                  @ToolArg(description = "User ID to export (required)") String userId) {
@@ -237,6 +237,7 @@ public class McpGdprTools {
                 map.put("groupConversationsTruncated", export.groupConversationsTruncated());
                 map.put("sharedArtifacts", export.sharedArtifacts());
                 map.put("sharedArtifactsTruncated", export.sharedArtifactsTruncated());
+                map.put("auditEntriesTruncated", export.auditEntriesTruncated());
                 map.put("failedCategories", export.failedCategories());
                 map.put("notices", export.notices());
                 String json = jsonSerialization.serialize(map);

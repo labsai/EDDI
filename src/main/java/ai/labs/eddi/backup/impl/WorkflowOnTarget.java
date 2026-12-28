@@ -1,0 +1,197 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.backup.impl;
+
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration.WorkflowStep;
+
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * A source workflow as a sync would write it over a target workflow: its
+ * references point at the target's resources, and the values that belong to the
+ * target (see {@link ScrubbedSecrets}) are the target's own.
+ * <p>
+ * {@link StructuralMatcher} compares this document and {@link UpgradeExecutor}
+ * writes it, so the preview and the write cannot disagree.
+ */
+final class WorkflowOnTarget {
+
+    private WorkflowOnTarget() {
+    }
+
+    /**
+     * @param source
+     *            left as it is: every position that names the same workflow shares
+     *            it (IResourceSource#atPosition)
+     * @param target
+     *            the target's workflow, read unredacted; null when it could not be
+     *            read, and then the source's values stay
+     * @return a new document with its own steps, maps and lists
+     */
+    static WorkflowConfiguration of(WorkflowConfiguration source, WorkflowConfiguration target) {
+        if (source == null) {
+            return null;
+        }
+        WorkflowConfiguration result = copyOf(source);
+        if (target == null) {
+            return result;
+        }
+        Map<String, URI> targetUris = new HashMap<>();
+        WorkflowExtensions.scan(target).forEach(ref -> targetUris.put(ref.key(), ref.extensionUri()));
+        for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(result)) {
+            URI targetUri = targetUris.get(ref.key());
+            if (targetUri != null) {
+                ref.repointTo(targetUri);
+            }
+        }
+
+        Map<URI, List<WorkflowStep>> targetSteps = stepsByType(target);
+        stepsByType(result).forEach((type, steps) -> restoreSteps(steps, targetSteps.getOrDefault(type, List.of())));
+        return result;
+    }
+
+    /** Both lists hold the steps of one type, in the order of their workflow. */
+    private static void restoreSteps(List<WorkflowStep> steps, List<WorkflowStep> targetSteps) {
+        // All counterparts first: restoring a step changes what the others are compared
+        // with.
+        List<Map<String, Object>> contents = steps.stream().map(WorkflowOnTarget::withoutReferences).toList();
+        List<Map<String, Object>> targetContents = targetSteps.stream().map(WorkflowOnTarget::withoutReferences).toList();
+        List<WorkflowStep> counterparts = new ArrayList<>(steps.size());
+        for (int i = 0; i < steps.size(); i++) {
+            int counterpart = ScrubbedSecrets.containsTargetBound(contents.get(i))
+                    ? counterpartOf(i, steps, targetSteps, contents, targetContents)
+                    : -1;
+            counterparts.add(counterpart < 0 ? null : targetSteps.get(counterpart));
+        }
+        for (int i = 0; i < steps.size(); i++) {
+            if (counterparts.get(i) != null) {
+                WorkflowStep step = steps.get(i);
+                // Each map on its own: every step type keeps a credential next to its
+                // destination, so a changed destination in one map says nothing about the
+                // other.
+                step.setConfig(ScrubbedSecrets.restoreMap(step.getConfig(), counterparts.get(i).getConfig()));
+                step.setExtensions(ScrubbedSecrets.restoreMap(step.getExtensions(), counterparts.get(i).getExtensions()));
+            }
+        }
+    }
+
+    /**
+     * Which target step this step may take values from, or -1 when nothing proves
+     * which one it is. A step has no id, and after the repointing its reference
+     * says no more than its place among the steps of its type, so it is:
+     * <ol>
+     * <li>the step at the same place, when the two are the same apart from the
+     * target's values: what is written is then the target's own step;</li>
+     * <li>the step at the same place, when both workflows have as many steps of the
+     * type and all others are the same, so this is the one that was edited. A type
+     * that occurs once on both sides is the plain case of it;</li>
+     * <li>the only step of the type with the same content, when no other source
+     * step has that content either: the step was moved.</li>
+     * </ol>
+     *
+     * @param contents
+     *            the steps without their references, which follow the place and not
+     *            the step; {@code targetContents} likewise
+     */
+    private static int counterpartOf(int index, List<WorkflowStep> steps, List<WorkflowStep> targetSteps,
+                                     List<Map<String, Object>> contents, List<Map<String, Object>> targetContents) {
+        if (index < targetSteps.size() && sameContent(steps.get(index), targetSteps.get(index))) {
+            return index;
+        }
+        if (steps.size() == targetSteps.size()) {
+            boolean othersAreTheSame = true;
+            for (int i = 0; i < steps.size() && othersAreTheSame; i++) {
+                othersAreTheSame = i == index || sameContent(steps.get(i), targetSteps.get(i));
+            }
+            if (othersAreTheSame) {
+                return index;
+            }
+        }
+        int match = -1;
+        for (int i = 0; i < targetContents.size(); i++) {
+            if (ScrubbedSecrets.equalApartFromPlaceholders(contents.get(index), targetContents.get(i))) {
+                if (match >= 0) {
+                    return -1;
+                }
+                match = i;
+            }
+        }
+        if (match < 0) {
+            return -1;
+        }
+        Object matched = targetContents.get(match);
+        return contents.stream().filter(content -> ScrubbedSecrets.equalApartFromPlaceholders(content, matched)).count() == 1 ? match : -1;
+    }
+
+    private static boolean sameContent(WorkflowStep step, WorkflowStep target) {
+        return ScrubbedSecrets.equalApartFromPlaceholders(contentOf(step), contentOf(target));
+    }
+
+    private static Map<String, Object> withoutReferences(WorkflowStep step) {
+        WorkflowConfiguration alone = new WorkflowConfiguration();
+        alone.setWorkflowSteps(List.of(copyOf(step)));
+        WorkflowExtensions.scan(alone).forEach(ref -> ref.container().put(WorkflowExtensions.KEY_URI, ""));
+        return contentOf(alone.getWorkflowSteps().getFirst());
+    }
+
+    private static Map<String, Object> contentOf(WorkflowStep step) {
+        // An absent map and an empty one configure the same.
+        return Map.of("config", step.getConfig() == null ? Map.of() : step.getConfig(),
+                "extensions", step.getExtensions() == null ? Map.of() : step.getExtensions());
+    }
+
+    private static Map<URI, List<WorkflowStep>> stepsByType(WorkflowConfiguration workflow) {
+        Map<URI, List<WorkflowStep>> byType = new LinkedHashMap<>();
+        if (workflow.getWorkflowSteps() != null) {
+            for (WorkflowStep step : workflow.getWorkflowSteps()) {
+                if (step != null && step.getType() != null) {
+                    byType.computeIfAbsent(step.getType(), type -> new ArrayList<>()).add(step);
+                }
+            }
+        }
+        return byType;
+    }
+
+    static WorkflowConfiguration copyOf(WorkflowConfiguration workflow) {
+        WorkflowConfiguration copy = new WorkflowConfiguration();
+        List<WorkflowStep> steps = new ArrayList<>();
+        if (workflow.getWorkflowSteps() != null) {
+            for (WorkflowStep step : workflow.getWorkflowSteps()) {
+                steps.add(step == null ? null : copyOf(step));
+            }
+        }
+        copy.setWorkflowSteps(steps);
+        return copy;
+    }
+
+    private static WorkflowStep copyOf(WorkflowStep step) {
+        WorkflowStep copy = new WorkflowStep();
+        copy.setType(step.getType());
+        copy.setConfig(deepCopy(step.getConfig()));
+        copy.setExtensions(deepCopy(step.getExtensions()));
+        return copy;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T deepCopy(T value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, entry) -> copy.put(key, deepCopy(entry)));
+            return (T) copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(entry -> copy.add(deepCopy(entry)));
+            return (T) copy;
+        }
+        return value;
+    }
+}

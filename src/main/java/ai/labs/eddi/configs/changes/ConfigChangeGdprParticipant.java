@@ -48,7 +48,7 @@ public class ConfigChangeGdprParticipant implements IGdprParticipant {
 
     @Override
     public long erase(String userId) {
-        if (isNoPerson(userId)) {
+        if (ChangeContext.isNoPerson(userId)) {
             return 0;
         }
         return store.pseudonymizeActor(userId, pseudonymizer.pseudonymFor(userId));
@@ -56,7 +56,7 @@ public class ConfigChangeGdprParticipant implements IGdprParticipant {
 
     @Override
     public Object export(String userId) {
-        if (isNoPerson(userId)) {
+        if (ChangeContext.isNoPerson(userId)) {
             return null;
         }
         // One more than the cap, to know whether the cap cut anything off.
@@ -69,13 +69,5 @@ public class ConfigChangeGdprParticipant implements IGdprParticipant {
         section.put("changes", truncated ? held.subList(0, MAX_EXPORTED_CHANGES) : held);
         section.put(UserDataExport.SECTION_TRUNCATED, truncated);
         return section;
-    }
-
-    /**
-     * {@code system} and {@code anonymous} name no person: they stand for every
-     * unattributed write, so a request for either must not rewrite or export them.
-     */
-    private static boolean isNoPerson(String userId) {
-        return userId == null || userId.isBlank() || ChangeContext.SYSTEM_ACTOR.equals(userId) || ChangeContext.ANONYMOUS_ACTOR.equals(userId);
     }
 }

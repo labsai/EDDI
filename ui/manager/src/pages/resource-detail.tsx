@@ -51,6 +51,7 @@ import {
   nextCascadeContext,
 } from "@eddi/app-kit/lib/api/cascade-save";
 import { describeSaveError } from "@/lib/save-error";
+import { RedactedCredentialNotice } from "@/components/shared/redacted-credential-notice";
 import { VersionDiffDialog } from "@/components/editors/version-diff-dialog";
 import { getResource } from "@eddi/app-kit/lib/api/resources";
 import { useAgentContext } from "@/hooks/use-agent-context";
@@ -808,6 +809,7 @@ export function ResourceDetailPage() {
 
       {!isLoading && !isError && data !== undefined && (
         <>
+          {!readOnly && <RedactedCredentialNotice document={data} />}
           {/* The agent this resource is being edited for, when reached from one —
               so the editors' secret pickers can say whether that agent is on a
               restricted key's grant. */}

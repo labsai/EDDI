@@ -368,6 +368,21 @@ public interface IAuditStore {
         return result;
     }
 
+    /**
+     * The lowest sequence number whose entry carries a signature, for several
+     * conversations in one round trip. Verification asks when the entries it was
+     * given do not tell.
+     * <p>
+     * The read ends at the first signed entry of each conversation; a conversation
+     * without one is read to its end.
+     *
+     * @return only the conversations that have a signed entry with a sequence
+     *         number; empty when the store cannot tell (the default)
+     */
+    default Map<String, Long> firstSignedSequences(Collection<String> conversationIds) {
+        return Map.of();
+    }
+
     // === Checkpoints ===
 
     /**

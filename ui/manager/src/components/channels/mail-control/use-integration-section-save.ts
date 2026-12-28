@@ -9,12 +9,8 @@ import {
 } from "@/lib/api/channels";
 import { withEmailFixedKeys } from "@/lib/email-channel";
 import { toastChannelWarnings } from "@/lib/email-channel-messages";
+import { isRedactionRefusal } from "@/lib/save-error";
 import type { MailControlContext } from "./types";
-
-/** The backend's `RedactionMarkerGuard` refusal: the document was read through a redacted view. */
-export function isRedactionRefusal(err: unknown): boolean {
-  return isApiError(err) && err.status === 400 && /redaction marker/i.test(err.message);
-}
 
 /**
  * The save of a section that has no targeted endpoint (the approval gate, the

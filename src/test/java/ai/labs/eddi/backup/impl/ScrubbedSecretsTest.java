@@ -206,6 +206,18 @@ class ScrubbedSecretsTest {
     }
 
     @Test
+    @DisplayName("a placeholder on the target does not win over the source's vault reference, also as a destination")
+    void vaultReferenceReplacesAPlaceholder() throws Exception {
+        String source = "{\"apiKey\":\"${vault:openai-key}\",\"header\":\"Bearer ${vault:token}\"}";
+        assertEquals(source, ScrubbedSecrets.restore(source,
+                "{\"apiKey\":\"${vault:REDACTED}\",\"header\":\"Bearer ${vault:REDACTED}\"}", jsonSerialization));
+
+        // The base URL is the source's then, so the target's key does not go there.
+        String moved = "{\"baseUrl\":\"${vault:url}\",\"apiKey\":\"${vault:REDACTED}\"}";
+        assertEquals(moved, ScrubbedSecrets.restore(moved, "{\"baseUrl\":\"${vault:REDACTED}\",\"apiKey\":\"sk-live\"}", jsonSerialization));
+    }
+
+    @Test
     @DisplayName("vault references count as target-bound; plain values do not")
     void targetBoundDetection() {
         assertTrue(ScrubbedSecrets.carriesTargetBoundValue("{\"k\":\"${vault:a}\"}"));

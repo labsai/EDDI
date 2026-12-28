@@ -330,7 +330,7 @@ class SourceRepeatedReferencesTest {
     @DisplayName("the executor repoints a copy of a shared source config, never the config itself")
     void executorCopyIsIndependent() throws Exception {
         WorkflowConfiguration shared = jsonSerialization.deserialize(llmSteps(LLM_ID, 1), WorkflowConfiguration.class);
-        WorkflowConfiguration copy = UpgradeExecutor.copyOf(shared);
+        WorkflowConfiguration copy = WorkflowOnTarget.copyOf(shared);
 
         WorkflowExtensions.scan(copy).getFirst().repointTo(URI.create("eddi://ai.labs.llm/llmstore/llms/" + MISSING_ID + "?version=9"));
 

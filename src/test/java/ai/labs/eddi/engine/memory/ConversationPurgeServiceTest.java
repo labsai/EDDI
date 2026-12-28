@@ -228,6 +228,18 @@ class ConversationPurgeServiceTest {
     }
 
     @Test
+    @DisplayName("a permanent delete that stops at the descriptor keeps the snapshot, and repeating it deletes both")
+    void failedDescriptorDeleteKeepsTheSnapshot() throws Exception {
+        doThrow(new IllegalStateException("db down")).doNothing().when(descriptorStore).deleteAllDescriptor(CONVERSATION_ID);
+
+        assertThrows(IllegalStateException.class, () -> service.purge(CONVERSATION_ID));
+        verify(memoryStore, never()).deleteConversationMemorySnapshot(anyString());
+
+        service.purge(CONVERSATION_ID);
+        verify(memoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
+    }
+
+    @Test
     @DisplayName("an already ended conversation is not ended a second time")
     void endedConversationIsNotEndedAgain() throws Exception {
         when(memoryStore.getConversationState(CONVERSATION_ID)).thenReturn(ConversationState.ENDED);

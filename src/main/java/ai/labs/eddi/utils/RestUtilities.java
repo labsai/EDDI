@@ -10,7 +10,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -19,6 +21,7 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * @author ginccc
  */
 public class RestUtilities {
+    private static final String RESOURCE_SCHEME = "eddi";
     private static final String EDDI_SCHEME = "eddi://";
 
     private static final String versionQueryParam = "?version=";
@@ -197,8 +200,8 @@ public class RestUtilities {
      * integer.
      * <p>
      * Exists for the {@code updateResourceUri} endpoints on the agent and workflow
-     * stores, which match stored references by "everything before the query" and
-     * then replace them with the supplied URI. Testing only for the presence of a
+     * stores, which match stored references by their {@link #resourcePath} and then
+     * replace them with the supplied URI. Testing only for the presence of a
      * {@code ?} is not enough there: {@code .../workflows/{id}?other=2} would match
      * the stored {@code .../workflows/{id}?version=1} and replace it with a
      * <em>versionless</em> reference, quietly corrupting the pinned version an
@@ -225,6 +228,38 @@ public class RestUtilities {
             return null;
         }
         return uriString.substring(0, queryStart);
+    }
+
+    /**
+     * Whether {@code uri} is the complete {@code eddi://host/...} URI of a
+     * resource, the only form the engine loads.
+     */
+    public static boolean isCompleteResourceUri(URI uri) {
+        return uri != null && RESOURCE_SCHEME.equals(uri.getScheme()) && uri.getHost() != null;
+    }
+
+    /**
+     * Store, type and id of the resource a URI names, whether it is written in full
+     * or relative ({@code /llmstore/llms/<id>}); the version and the host, which
+     * has older aliases, do not count. Two references name the same resource when
+     * these are equal: comparing the beginning of the text also matches an id that
+     * merely starts like the other one.
+     *
+     * @return the path segments, empty when it names no resource
+     */
+    public static List<String> resourcePath(Object uri) {
+        if (uri == null) {
+            return List.of();
+        }
+        try {
+            URI parsed = URI.create(uri.toString().trim());
+            if (parsed.getRawPath() == null || parsed.getScheme() != null && !RESOURCE_SCHEME.equals(parsed.getScheme())) {
+                return List.of();
+            }
+            return Arrays.stream(parsed.getRawPath().split("/")).filter(segment -> !segment.isEmpty()).toList();
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
     }
 
     private static Map<String, String> getQueryMap(String query) {

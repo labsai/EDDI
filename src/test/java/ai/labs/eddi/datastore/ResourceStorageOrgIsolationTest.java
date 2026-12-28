@@ -181,6 +181,7 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
                 assertFalse(storage.setFieldsIf(id, Map.of("name", "beta's"), "status", List.of("open")), "guarded set");
                 assertFalse(storage.setFieldsIf(id, Map.of("name", "beta's"), null, null), "unguarded set");
                 assertFalse(storage.replaceHistory(history(storage, id, 1, "beta's")), "replace an archived version");
+                assertFalse(storage.removeIfFieldsEqual(id, Map.of("status", "open")), "guarded removal");
                 storage.removeAllPermanently(id);
                 return null;
             });
@@ -195,6 +196,26 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
                 return null;
             });
             assertEquals(List.of(), rawRows(backend, id), "the owner removes everything");
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("a guarded removal needs a field to compare, and removes the row only when it matches")
+    void guardedRemovalNeedsAField(String backend) throws Exception {
+        var storage = storage(backend);
+        OrgTestLayout.inMultiMode(() -> {
+            String id = createWithHistory(storage, "acme's");
+            OrgContext.callAs(ACME, () -> {
+                assertThrows(IllegalArgumentException.class, () -> storage.removeIfFieldsEqual(id, Map.of()));
+                assertThrows(IllegalArgumentException.class, () -> storage.removeIfFieldsEqual(id, null));
+                assertFalse(storage.removeIfFieldsEqual(id, Map.of("status", "closed")));
+                assertNotNull(storage.read(id, 2));
+                assertTrue(storage.removeIfFieldsEqual(id, Map.of("status", "open")));
+                assertNull(storage.read(id, 2));
+                return null;
+            });
             return null;
         });
     }

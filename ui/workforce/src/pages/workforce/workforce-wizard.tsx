@@ -10,9 +10,9 @@ import { groupSaveProblems } from "@eddi/app-kit/lib/group-config";
 import { Button } from "@eddi/ui";
 import { useSetupAgent } from "@eddi/app-kit/hooks/use-agent-setup";
 import { useCan } from "@eddi/app-kit/hooks/use-auth";
-import { useDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
+import { useDeployWithGrants, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { resolveSetupVersion } from "@eddi/app-kit/lib/api/agent-setup";
-import { deployFailureMessage, describeUndeployed } from "@eddi/app-kit/lib/deploy-outcome";
+import { deployFailureMessage, describeUndeployed, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { useCreateGroup, useAvailableStyles } from "@eddi/app-kit/hooks/use-groups";
 import { useTemplates } from "@/hooks/use-templates";
 import {
@@ -88,6 +88,8 @@ function WorkforceWizard() {
    * deploy them, not skip them because they were already "created".
    */
   const pendingDeployRef = useRef(new Map<string, number>());
+  /** Deployed advisors: a warning of theirs is shown again until the group is saved. */
+  const deployedRef = useRef(new Map<string, DeployWithGrantsOutcome>());
 
   // ─── State ──────────────────────────────────────────────────────────────
 
@@ -423,6 +425,7 @@ function WorkforceWizard() {
     // previous attempt could not deploy. The grant question is asked ONCE for
     // the whole team (each key listed once), not once per advisor.
     const toDeploy = resolvedMembers.filter((m) => pendingDeployRef.current.has(m.agentId));
+    let problem = "";
     if (toDeploy.length > 0) {
       for (const m of toDeploy) updateProgress(m.id, { status: "creating", error: undefined });
       let results;
@@ -448,6 +451,7 @@ function WorkforceWizard() {
         if (outcome.kind === "deployed") {
           pendingDeployRef.current.delete(target.agentId);
           updateProgress(member.id, { status: "done" });
+          deployedRef.current.set(target.agentId, outcome);
         } else {
           updateProgress(member.id, {
             status: "error",
@@ -458,15 +462,19 @@ function WorkforceWizard() {
           });
         }
       }
-      const problem = describeUndeployed(results, t);
-      if (problem) {
-        // The advisors exist; the group is not saved around advisors that are not
-        // live, and this is not reported as done.
-        toast.error(problem, { duration: 15000 });
-        setIsCreating(false);
-        creatingRef.current = false;
-        return;
-      }
+      problem = describeUndeployed(results, t);
+    }
+    for (const m of resolvedMembers) {
+      const deployed = deployedRef.current.get(m.agentId);
+      if (deployed) showDeployWarning(deployed);
+    }
+    if (problem) {
+      // The advisors exist; the group is not saved around advisors that are not
+      // live, and this is not reported as done.
+      toast.error(problem, { duration: 15000 });
+      setIsCreating(false);
+      creatingRef.current = false;
+      return;
     }
 
     // Build group configuration

@@ -401,8 +401,9 @@ class GroupConversationStoreTest {
         var groupIdFilter = captor.getValue()[0].getQueryFilters().stream()
                 .filter(f -> "groupId".equals(f.getField())).findFirst().orElseThrow();
         // A raw groupId would substring-leak conversations of other groups whose id
-        // contains it — anchoring prevents that cross-group leak.
-        assertEquals("^group-1$", groupIdFilter.getFilter());
+        // contains it, so the filter compares for equality.
+        assertEquals("group-1", groupIdFilter.getFilter());
+        assertTrue(groupIdFilter.isExact());
     }
 
     @Test

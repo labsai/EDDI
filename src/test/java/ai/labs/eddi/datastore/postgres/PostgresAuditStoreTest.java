@@ -318,6 +318,44 @@ class PostgresAuditStoreTest extends PostgresTestBase {
         assertTrue(store.maxSequences(List.of()).isEmpty());
     }
 
+    @Test
+    @DisplayName("firstSignedSequences is the lowest position with a signature, for a whole batch as for each conversation alone")
+    void firstSignedSequences() {
+        store.appendEntry(signedAt("conv_a", 0, null));
+        store.appendEntry(signedAt("conv_a", 1, " "));
+        store.appendEntry(signedAt("conv_a", 5, "v5:signed"));
+        store.appendEntry(signedAt("conv_a", 3, "v5:signed"));
+        store.appendEntry(signedAt("conv_b", 0, null));
+        store.appendEntry(signedAt("conv_b", AuditEntry.UNSEQUENCED, "signed"));
+
+        List<AuditEntry> many = new ArrayList<>();
+        for (int i = 0; i < 97; i++) {
+            many.add(signedAt("conv_" + i, 0, null));
+            many.add(signedAt("conv_" + i, 1 + i, "v5:signed"));
+            many.add(signedAt("conv_" + i, 200, "v5:signed"));
+        }
+        store.appendBatch(many);
+        List<String> ids = new ArrayList<>(List.of("conv_a", "conv_b", "conv_none"));
+        for (int i = 0; i < 97; i++) {
+            ids.add("conv_" + i);
+        }
+
+        var batch = store.firstSignedSequences(ids);
+
+        assertEquals(98, batch.size());
+        assertEquals(3L, batch.get("conv_a"));
+        assertEquals(97L, batch.get("conv_96"));
+        for (String id : ids) {
+            assertEquals(batch.containsKey(id) ? Map.of(id, batch.get(id)) : Map.of(), store.firstSignedSequences(List.of(id)), id);
+        }
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+    }
+
+    private static AuditEntry signedAt(String conversationId, long sequence, String hmac) {
+        return new AuditEntry(UUID.randomUUID().toString(), conversationId, "agent1", 1, "user1", "production", 0, "parser", "input", 0, 10L,
+                null, null, null, null, null, 0.0, Instant.now(), hmac, null, sequence);
+    }
+
     // ─── Equal timestamps (scheduling-alerts-audit-2) ───────────
 
     /**

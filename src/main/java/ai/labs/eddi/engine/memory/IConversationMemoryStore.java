@@ -922,6 +922,12 @@ public interface IConversationMemoryStore {
     List<String> getConversationIdsByUserId(String userId);
 
     /**
+     * Find all conversation IDs whose user id starts with {@code prefix}, compared
+     * literally: the conversations of one agent test run, for example.
+     */
+    List<String> getConversationIdsByUserIdPrefix(String prefix);
+
+    /**
      * Delete all conversations belonging to a specific user (GDPR Art. 17).
      *
      * @param userId

@@ -45,14 +45,23 @@ class InMemorySpendControlChangeStore implements ISpendControlChangeStore {
         return list(status, Integer.MAX_VALUE).size();
     }
 
-    @Override
-    public synchronized boolean compareAndSetStatus(String id, Status expected, SpendControlChange next) {
-        Optional<SpendControlChange> current = read(id);
-        if (current.isEmpty() || current.get().status() != expected) {
-            return false;
+    /**
+     * Runs once, just before the next replacement: another writer that is faster.
+     */
+    Runnable beforeReplace;
+
+    private void otherWriter() {
+        Runnable other = beforeReplace;
+        beforeReplace = null;
+        if (other != null) {
+            other.run();
         }
-        rows.put(id, SpendControlChangeJson.write(next));
-        return true;
+    }
+
+    @Override
+    public boolean compareAndSet(SpendControlChange expected, SpendControlChange next) {
+        otherWriter();
+        return rows.replace(expected.id(), SpendControlChangeJson.write(expected), SpendControlChangeJson.write(next));
     }
 
     @Override
