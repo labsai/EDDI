@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.hitl.HitlSchedules;
 import ai.labs.eddi.engine.runtime.internal.readiness.IAgentsReadiness;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -130,6 +132,23 @@ class SchedulePollerStartupShutdownTest {
         verify(store).releaseClaim(eq(schedule.getId()), anyString(), any());
         verify(store, never()).markFailed(anyString(), anyString(), any());
         verify(store, never()).markDeadLettered(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("an approval timeout cut off by the shutdown is re-armed as on a running node")
+    void shutdownKeepsTheRearmOfServerSchedules() throws Exception {
+        var schedule = due();
+        schedule.setMetadata(Map.of(HitlSchedules.METADATA_TYPE_KEY, HitlSchedules.METADATA_TYPE_TIMEOUT));
+        when(readiness.isAgentsReady()).thenReturn(true);
+        when(executor.fire(any(), anyString(), anyInt())).thenAnswer(inv -> {
+            when(shutdown.isShuttingDown()).thenReturn(true);
+            return null;
+        });
+
+        poller.pollAndAwait();
+
+        verify(store).markSkipped(eq(schedule.getId()), anyString(), any());
+        verify(store, never()).releaseClaim(anyString(), anyString(), any());
     }
 
     @Test

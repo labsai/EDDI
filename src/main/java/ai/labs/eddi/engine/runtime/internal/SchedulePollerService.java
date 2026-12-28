@@ -1136,7 +1136,7 @@ public class SchedulePollerService {
     }
 
     private void onFireFailed(ScheduleConfiguration schedule) {
-        if (refusingFires()) {
+        if (refusingFires() && !isRearmedWithoutCounting(schedule)) {
             releaseWithoutCounting(schedule);
             return;
         }
@@ -1145,6 +1145,16 @@ public class SchedulePollerService {
         } catch (Exception e) {
             LOGGER.errorf(e, "[SCHEDULE] Error handling failure for schedule %s", schedule.getId());
         }
+    }
+
+    /**
+     * The server's own schedules that {@link #failFire} re-arms instead of
+     * counting. A shutdown keeps that: released as a failed row instead, one whose
+     * fail count already reached {@code max-retries} could never be claimed again.
+     */
+    private static boolean isRearmedWithoutCounting(ScheduleConfiguration schedule) {
+        return HitlSchedules.isHitlTimeout(schedule.getMetadata()) || AuditCheckpointSchedules.isServerOwned(schedule)
+                || HealthSchedules.isRollup(schedule.getMetadata()) || DocumentLibrarySchedules.isReaper(schedule.getMetadata());
     }
 
     /**
