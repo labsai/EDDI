@@ -93,11 +93,11 @@ export function TopBar({ onMenuClick, sidebarVisible }: TopBarProps) {
               key={`${idx}-${crumb.to}`}
               className={cn(
                 "items-center gap-1",
-                idx === breadcrumbs.length - 1 ? "flex min-w-0" : "hidden md:flex",
+                idx === breadcrumbs.length - 1 ? "flex min-w-0" : "hidden lg:flex",
               )}
             >
               {idx > 0 && (
-                <ChevronRight className="hidden h-3.5 w-3.5 text-muted-foreground/60 md:block rtl:rotate-180" aria-hidden="true" />
+                <ChevronRight className="hidden h-3.5 w-3.5 text-muted-foreground/60 lg:block rtl:rotate-180" aria-hidden="true" />
               )}
               {idx === breadcrumbs.length - 1 ? (
                 <span className="truncate font-medium text-foreground" aria-current="page">

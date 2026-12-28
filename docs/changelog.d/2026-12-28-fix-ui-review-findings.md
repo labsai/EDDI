@@ -32,3 +32,5 @@
 - **Chat widget, light theme:** the default white EDDI logo is inverted. A
   configured or branded logo, and a header whose colour the embedder set, are
   left alone.
+- **Manager top bar at 768px:** breadcrumbs overlapped the status pill. Below
+  `lg` only the current page is shown, as on phones already.
