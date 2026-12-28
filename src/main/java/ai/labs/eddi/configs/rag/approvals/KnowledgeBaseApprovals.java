@@ -457,7 +457,7 @@ public class KnowledgeBaseApprovals {
         String owner = knowledgeBase.getOwner();
         store.approve(new KnowledgeBaseApproval(ragId, owner, agentId, agentVersion, chain.digest().total(),
                 chain.digest().encodedParts(), now));
-        requireStillTheirs(ragId, owner, agentId, agentVersion, chain.digest().total());
+        requireStillTheirs(ragId, owner, agentId, agentVersion);
         known.put(new AgentVersion(agentId, agentVersion), content);
         unreadable.invalidate(new AgentVersion(agentId, agentVersion));
         return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(), List.of(),
@@ -470,7 +470,7 @@ public class KnowledgeBaseApprovals {
      * knowledge base first and remove its approvals after that, so an approval that
      * is stored too late for them is noticed here.
      */
-    private void requireStillTheirs(String ragId, String owner, String agentId, int agentVersion, String digest) {
+    private void requireStillTheirs(String ragId, String owner, String agentId, int agentVersion) {
         RuntimeException refused;
         try {
             if (Objects.equals(personal(ragId, false).getOwner(), owner)) {
@@ -484,7 +484,8 @@ public class KnowledgeBaseApprovals {
                     + "approved. Try again in a moment.");
         }
         try {
-            store.revoke(ragId, owner, agentId, agentVersion, digest);
+            // This version only: another one with the same content was approved before.
+            store.revoke(ragId, owner, agentId, agentVersion, null);
         } catch (RuntimeException e) {
             LOGGER.errorf("The approval of agent %s v%d for knowledge base %s could not be removed again: %s", sanitize(agentId), agentVersion,
                     sanitize(ragId), sanitize(e.getMessage()));

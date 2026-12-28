@@ -671,6 +671,20 @@ class KnowledgeBaseApprovalEndpointsTest {
         assertTrue(message.contains("could not be removed again"), message);
     }
 
+    @Test
+    @DisplayName("and another version with the same content stays approved")
+    void anotherVersionStaysApproved() {
+        chain.put(AGENT, 3, agent(1));
+        chain.put(AGENT, 5, agent(1));
+        rest.approveAgent(KB, AGENT, 3, null);
+        store.afterApprove = () -> currentIs(new IllegalStateException("down"));
+
+        assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 5, null));
+
+        assertEquals(List.of(3), store.findByOwner("alice", 10).stream().map(KnowledgeBaseApproval::agentVersion).toList());
+        assertTrue(approved(3));
+    }
+
     private void doReturnCurrent() {
         try {
             doReturn(id(KB, 1)).when(ragStore).getCurrentResourceId(KB);
