@@ -55,15 +55,16 @@ which neither a reader nor an agent's context window could usefully hold.
 
 | Period | Entries | Size |
 |---|---|---|
-| [November 2026](changelog/2026-11.md) | 177 | 857 KB |
-| [October 2026](changelog/2026-10.md) | 267 | 1236 KB |
-| [September 2026](changelog/2026-09.md) | 223 | 1217 KB |
+| [December 2026](changelog/2026-12.md) | 358 | 1532 KB |
+| [November 2026](changelog/2026-11.md) | 404 | 2585 KB |
+| [October 2026](changelog/2026-10.md) | 267 | 1282 KB |
+| [September 2026](changelog/2026-09.md) | 223 | 1268 KB |
 | [August 2026](changelog/2026-08.md) | 213 | 845 KB |
 | [July 2026](changelog/2026-07.md) | 147 | 648 KB |
 | [June 2026](changelog/2026-06.md) | 26 | 67 KB |
 | [May 2026](changelog/2026-05.md) | 34 | 76 KB |
 | [April 2026](changelog/2026-04.md) | 104 | 220 KB |
-| [March 2026](changelog/2026-03.md) | 59 | 183 KB |
+| [March 2026](changelog/2026-03.md) | 59 | 184 KB |
 
 The two running registers — **Decision Log** and **Regression Notes** — live at the
 bottom of this file. Only their newest rows stay here: rotation moves older ones
@@ -71,507 +72,1158 @@ into the same monthly archives, under headings of the same names.
 
 ---
 
-## 🔒 chore(docker): base images with the Java4Shell-fixed JDK; Keycloak 26.8.2 pinned by digest (2026-11-21)
+## 🧹 fix(changelog): rotation also moves old register rows, so the nightly job can run again (2026-12-28)
 
-**Repo:** EDDI (`chore/base-images-fixed-jdk`)
-
-### What changed and why
-
-All three base images EDDI ships now have a build whose JDK fixes Java4Shell (CVE-2026-114938). Until now the
-repository pinned builds with a vulnerable JDK and relied on the interim `-XX:-UseBASE64Intrinsics` flag:
-
-| Image | Was | Now | JDK |
-| --- | --- | --- | --- |
-| `ubi10/openjdk-25-runtime:1.24` (production, both `FROM` lines) | `dab1be80…`, built 2026-11-11 | `6110c805…`, built 2026-11-19 (`1.24-21`) | OpenJDK 25.0.5.0.8 → 25.0.5.1 |
-| `eclipse-temurin:25-jre` (demo runtime) | `a640968a…`, built 2026-11-11 | `4ed132f6…`, built 2026-11-20 | `jdk-25.0.5+8` → `jdk-25.0.5.1+2` |
-| `quay.io/keycloak/keycloak` (compose `auth` overlay, Helm, kustomize `auth` overlay, the Manager's Keycloak compose files) | `26.8.0` (tag only, 2026-10-10) | `26.8.2@sha256:7e66a96e…`, rebuilt 2026-11-19 | OpenJDK 21.0.12.1 → 21.0.13.1 |
-
-- **Keycloak is pinned by digest as well as by tag.** Keycloak rebuilt the `26.8.2` tag on 2026-11-19 with the
-  fixed JDK, so a node that pulled `26.8.2` before then still holds the vulnerable build under the same tag. The digest
-  pins the rebuilt one. The move from 26.8.0 to 26.8.2 also brings Keycloak's own fixes from 26.8.1 and 26.8.2. CI's
-  `Auth E2E (Keycloak)` job runs the Manager's Keycloak compose file on it. No CI job starts `docker-compose.auth.yml`,
-  so its stack was run by hand on 26.8.2 (2026-11-21): `keycloak-guard` passed, the `eddi` realm imported,
-  Keycloak started healthy on OpenJDK 21.0.13.1 with the flag active, and `keycloak-admin-rotate` rotated a default
-  `admin/admin` account through `kcadm` `reset-password`, verified the configured login and wrote its marker, and
-  passed again on a rerun.
-- **Helm chart 2.14.3 → 2.14.4**, with `EXPECTED_CHART_VERSION`. `keycloak.image` gains a `digest` field, rendered as
-  `tag@digest` the way `nats.image` already is. The digest selects the image, so an operator who overrides
-  `keycloak.image.tag` must also set `keycloak.image.digest` to the matching digest, or clear it with
-  `--set keycloak.image.digest=""`; a tag-only override still runs the pinned 26.8.2 build. `ThirdPartyImagePinsTest`
-  now requires the same Keycloak
-  `MAJOR.MINOR.PATCH@sha256` reference on every delivery path (compose, `ui/*` compose, Kustomize, Helm).
-- **Confirmed inside the images:** `java -version` in each pinned image (amd64) prints `25.0.5.1`
-  (Red_Hat-25.0.5.1.2-1), `25.0.5.1+2` (Temurin) and `21.0.13.1` (Red_Hat-21.0.13.1.2-1).
-- **The flag stays.** [`security.md`](security.md#removing-the-flag) allows removing it, together with
-  `Java4ShellMitigationTest`, now that all three pins carry a fixed JDK. It is kept for now as a second line of
-  defence for deployments that override the Keycloak image or still run an earlier pull of a rebuilt tag. Its removal
-  is a change of its own.
-- Docs: `security.md` (status line, the image table, a note on images published before these pins) and
-  `mcp-server.md` (the Keycloak version the stacks pin). `Java4ShellMitigationTest`'s Javadoc records the new pins.
-
-### What's next
-
-- Backport to the 6.7 line for 6.7.1 (labsai/EDDI#1500). That branch is on chart 2.14.1, so it moves to 2.14.2.
-- Remove the flag from all five places and delete `Java4ShellMitigationTest` in one change, when the team decides
-  the safeguard is no longer wanted.
-
----
-
-## Model catalog refresh: Fable 5.2, GPT-6.2, Gemini 4, Kimi K3.1 (2026-11-19)
-
-**Repo/branch:** EDDI, `claude/model-api-support-audit-6cd65c` (rename before pushing).
-
-Audited the model pickers and the parameter rules against each provider's own
-docs (Anthropic models overview, OpenAI models + changelog, Gemini models +
-changelog, Mistral models, Moonshot models page, xAI release notes).
-
-- **Pickers** (`ui/packages/app-kit/src/lib/model-suggestions.ts`,
-  `llm-provider-catalog.ts`, `openai-compatible-providers.json`): added
-  `claude-fable-5-2` and the limited-access `claude-mythos-5-2`/`5-1`/`5` (Anthropic list; Fable 5.2 also Vertex, Bedrock `global.` profile),
-  `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` (OpenAI, Azure),
-  `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, and
-  `kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed`. Dropped what the providers now
-  deprecate or retire: `gemini-2.5-pro`/`gemini-2.5-flash` (route to 3.8 and
-  3.5 Flash-Lite from 2026-12-01, with breaking changes), `mistral-large-2512`
-  (retired 2026-10-31) and `mistral-medium-3-5` (deprecated 2026-10-31). Kimi
-  K2.6 and K2.7-code stay listed, last, because the parameter rules still cover
-  them and `ModelParameterCatalogTest.noDeadRegex` requires that.
-- **Parameter rules** (`model-parameters.json`, regenerated
-  `llm-parameter-catalog.data.ts`): Fable/Mythos 5.2 follow the 5.x rules
-  (fixed temperature/topP, no topK, adaptive thinking only); `gpt-6.2*` rejects
-  sampling parameters unconditionally and has no `none` effort; Azure
-  `gpt-6.2*` rejects the penalty parameters; Gemini `thinkingLevel` accepts
-  `xhigh`, which a rule restricts to Gemini 4 Neon/Hydrogen (other models reject it).
-- **Reference prices:** `claude-fable-5-2*` at $8/$40 (it would otherwise match
-  the $10/$50 `claude-fable-5*` fallback). GPT-6.2 and Gemini 4 prices are left
-  unset (`unpricedPolicy: ALLOW`) until published figures are confirmed.
-
-**Second pass (every picker id re-checked against provider docs):**
-`MiniMax-M3.1-Flash-Preview` is `MiniMax-M3.1-Flash` in MiniMax's docs (rules match both);
-`deepseek-ai/DeepSeek-V4-Pro` is not a Hugging Face repo, so the picker now lists
-`DeepSeek-V4.1-Flash` and `moonshotai/Kimi-K3.1-Pro`; added `qwen4-max` (Alibaba),
-`global.openai.gpt-6.2-astra`/`-sol` (Bedrock lists both), `gemini-4-hydrogen` (Vertex), and
-OpenRouter's Fable 5.2, GPT-6.2 Sol and Gemini 4 Neon. Confirmed unchanged: all Anthropic,
-xAI, Groq, DeepSeek, GLM, OCI chat ids, the Ollama tags and the Azure GPT list. Not
-confirmable from docs: the `*-latest` Mistral aliases (the model pages hide an alias),
-`qwen3.8-max`, `qwen3.7-flash`, the Vertex-specific ids for Gemma and Claude, and OCI's
-`xai.grok-4.20-reasoning`/gpt-oss ids; they were left as they were.
-
-**Not done / open:** `gpt-6.2-*` `reasoningEffort` and `verbosity` support was
-not confirmed from the docs; Gemini 4 sampling-parameter behaviour is not
-documented, so the existing "3.6 and newer ignore temperature" rule is
-unchanged. The DeepSeek, Qwen, GLM and MiniMax ids were re-checked against the vendors' model lists
-(see the second pass above); what remains unconfirmed is only the list under "Not confirmable from docs". Their
-*parameter rules* were not re-verified against the APIs.
-
----
-
-## 🔒 fix(security): Java4Shell interim mitigation, -XX:-UseBASE64Intrinsics on every shipped JVM (2026-11-18)
-
-**Repo:** EDDI · **Branch:** `fix/java4shell-base64-intrinsics`
+**Repo:** EDDI (`fix/changelog-register-rotation`)
 
 ### What changed and why
 
-CVE-2026-114938 ("Java4Shell", Red Hat [RHSB-2026-018](https://access.redhat.com/security/vulnerabilities/RHSB-2026-018)) is memory corruption in the AVX-512 VBMI accelerated path of `java.util.Base64.Decoder`. With malformed input, an unauthenticated attacker can crash the JVM or run code in it on x86-64 hosts from Intel Ice Lake and AMD Zen 4 on. EDDI decodes such input before authentication: MIME encoded words and DKIM signatures of inbound mail, and webhook signature headers. Keycloak does as well. Fixed JDKs are 25.0.5.1 and 21.0.13.1. On 18 Nov, Red Hat had published neither a fixed UBI image nor a fixed RPM: the newest `ubi10/openjdk-25-runtime:1.24` build is the 11 Nov digest pinned here, and both it and the UBI repository carry `25.0.5.0.8`.
+The nightly collation failed with "The newest entry alone exceeds the target". The newest entry
+was about 3 KB; the real cause was the two running registers, which rotation never touched and
+which had grown past the whole 200 KB target together with the header.
 
-- `src/main/docker/Dockerfile`: `-XX:-UseBASE64Intrinsics` added to `JDK_JAVA_OPTIONS`, which survives an operator's `JAVA_OPTS` / `JAVA_OPTS_APPEND`.
-- `src/main/docker/Dockerfile.demo`: the same flag on the bare `java` ENTRYPOINT (Temurin 25.0.5).
-- Keycloak 26.8.0 (bundles OpenJDK 21.0.12.1): `JAVA_OPTS_APPEND=-XX:-UseBASE64Intrinsics` in `docker-compose.auth.yml`, `helm/eddi/templates/keycloak.yaml` (chart 2.14.2 → 2.14.3, `EXPECTED_CHART_VERSION` with it) and `k8s/overlays/auth/keycloak-statefulset.yaml`.
-- New `Java4ShellMitigationTest` pins the flag in all five places.
-- `docs/security.md`: new "JVM Advisory: Java4Shell" section, covering who is affected, what ships, the manual mitigation for older images, and how to check the running JVM. `docs/upgrading-from-6.5.md`: a note under "Changes after 6.7.0".
+- `scripts/rotate-changelog.py` now moves the oldest register rows, by date, into
+  `docs/changelog/<YYYY-MM>.md`, under headings of the same names. Each register keeps up to an
+  eighth of the target (25 KB). Only single-line rows that lead with a real date move.
+- The size check uses the text about to be written, including the regenerated Archive table, so
+  a second run changes nothing.
+- The error now reports the header, register and newest-entry sizes, and writes nothing.
+- `scripts/collate-changelog.py` removes one `../` from links in register rows, as it already
+  does for entries. No existing row had a relative link.
+
+**Files:** [`rotate-changelog.py`](../scripts/rotate-changelog.py),
+[`collate-changelog.py`](../scripts/collate-changelog.py),
+[`changelog_common.py`](../scripts/changelog_common.py),
+[`ChangelogRotationScriptTest.java`](../src/test/java/ai/labs/eddi/docs/ChangelogRotationScriptTest.java)
+
+---
+
+## fix(logging): log lines flagged by code scanning are sanitized (2026-12-28)
+
+**Repo:** EDDI (`fix/code-scanning-alerts`)
+
+All 31 open code scanning alerts were checked against the code before 6.8.0.
+
+**What changed and why:**
+
+- The values in the 20 lines flagged as `java/log-injection` go through `LogSanitizer.sanitize`. The console was already protected by `LogCaptureFilter`; a file or syslog handler that an operator adds is not. Only log text changes.
+
+**Decisions:**
+
+- Nine CodeQL alerts were traced and dismissed as false positives, each with its reason on the alert. One of them, the page counter in `DictionaryStore.readExpressions` (`java/tainted-arithmetic`), was first taken for an endless loop with `limit=0`. It is not one: `ResultManipulator.limitEntities` turns 0 into the list size, so the second page is empty and ends the loop.
+- Two Scorecard alerts stay open and do not block the release: the npm package in the optional MCP sidecar image is pinned by version and not by hash, and the branch protection of `main` is not the strictest possible.
+
+---
+
+## 🐛 fix(tools): results that are not complete are not cached (2026-12-27)
+
+**Repo:** EDDI (`fix/incomplete-tool-results-not-cached`)
+
+Follow-up to the tool result cache changes of `fix/delegation-and-group-scope`. For HTTP-call and A2A tools it matters only where a task opted them into caching with `toolCacheScopes`; nothing needs configuration.
+
+- A `forEach` HTTP call with failed items is no longer cached, so the next call tries again. The model, the metrics and the quotas see its `207` as before: the tool run signals it with `ToolExecutionService.RanIncompletely`, which only the result cache acts on. Counting `207` as a failed call was not taken, because part of the work was done and is paid for.
+- The failure texts of an A2A call now start with `Error:` (`Error: A2A agent returned HTTP 503`), and a weather answer that cannot be read is a `ToolFailureException`. Both are failed calls everywhere: not cached, seen by the repeat guard and shown as `error` in the `tool_result` event.
+- An A2A task without a final answer (still working, needs more input or authentication) is not cached either, by the same signal: the next call asks the peer again instead of repeating that text for the TTL. It stays a successful call for the model, the metrics and the quotas.
+- **A remote tool's answer does not decide whether its call is counted by `toolQuotas`.** An A2A call keeps its count once its request was sent, also when the peer answers with an HTTP error, a JSON-RPC error, a failed task or something unreadable. Only a call that sent nothing gives it back (a refused credential or target, a connection that was never made). An MCP call keeps its count once the server answered, with a result or an error result. A reply that reads like EDDI's own "not executed" (`{"status":"NOT_EXECUTED"}`, `{"status":"DENIED"}`) reaches the model as `The remote tool answered: …` and counts as a call that ran, for the repeat guard too; what EDDI writes itself is read as before. HTTP-call tools keep their documented rule: a status other than 2xx gives the count back.
+- The refusal of an A2A call with files under an email sender role's tool ceiling starts with `Error:`, as the plain call's does. A file call whose connection was never made is no longer recorded as sent.
+
+### Numbers that change: tool success and failure counters
+
+- `eddi_tool_execution_failure_total` now also counts a failure the tool **returned** (a text starting with `Error:`, an HTTP call's `{"error": …}` or a status other than 2xx). Until now these were in `eddi_tool_execution_success_total`, while the `tool_result` event and the trace already showed an error. The counter, the `execute_tool` span (`error.type=tool_error`) and the event now read one classification (`ToolOutcomeClassifier`). A result that says the call did not run is in neither counter.
+- After the upgrade the failure rate on the dashboards rises and the success rate falls by these calls, with no change in how the tools behave. The `EddiToolFailureRatio` alert can fire for a tool that often answers 404; exclude such a tool by its `tool` label. Agent Health is not affected: it reads the trace.
+
+---
+
+## Vault and MCP sessions: when a check cannot be made (2026-12-27)
+
+**Repo:** EDDI. **Branch:** `fix/vault-grant-check-failures`. Follows the vault binding and API session checks.
+
+### What changed
+
+- Whether a store keeps vault metadata is now a property of the store
+  (`ISecretPersistence.keepsMetadata`), no longer concluded from what was read. MongoDB and
+  PostgreSQL both keep it, so in `auto` every secret is refused whenever the tag key cannot
+  be had: the database does not answer, the key or the master key check does not open, or a
+  metadata entry holds no text. The message names which of these it is and what to do. A
+  server that has loaded the key keeps checking with it through a database failure.
+- A MongoDB document with fields of another type is one marked and refused secret instead of
+  a failed listing. PostgreSQL treats a list it cannot parse the same way.
+- Whenever a row is handed out without a check (`off`, or a store that keeps no metadata) the
+  log says so once with the reason.
+- `adopt-master-key` tags what is stored once, returns it, and opens no new acceptance
+  window. A server whose key is not the stored one writes neither the record nor tags over
+  the new ones.
+- A provisional claim on a session of the older MCP transport ends with its request and after
+  a minute at the latest, and an accepted message takes over nobody else's session.
+- `PUT …/grant` is audited (`vault.grant.update`) with the actor and both lists before and
+  after. Cached copies are dropped before an entry is written, so a slow ledger delays no
+  revocation; the entry is written also when dropping them fails.
+- A grant edit that ends after its host list was written, for whatever reason, drops the clients
+  built under the old list. The `409` for a changed agent list tells with `hostsWritten` whether the
+  hosts were written, and passes on the warning about a missing ledger entry. The Manager's access
+  dialog follows it: a host edit that was not written stays in the dialog and is sent again.
+- `adopt-master-key` also completes when the record of the upgrade period is damaged, and writes a
+  sound one.
+- The Manager's access dialog says when stored destinations could not be read and were left
+  out, and saves "no restriction" for such a secret only when that is chosen.
+- Storing a value for a space secret whose grant awaits confirmation works and says so in the
+  warnings header. Agent setup and `POST …/grant/agents/{agentId}` answer such a secret with
+  the reason and the way to confirm it instead of an internal error.
+- Inside the upgrade period a tag that cannot be written no longer fails the read that the
+  period allows; the row is tagged at a later read or pass.
+- `grantsNeedConfirmation` in the answer of `adopt-master-key` follows from the stored secrets,
+  so repeating an interrupted adoption still says what is left to confirm.
+- Confirming grants needs the key the vault stores now. A server whose key was replaced answers
+  `409` and asks for its restart instead of writing tags the other servers refuse.
+- An acceptance window opens only when there is no record, no secret carries a tag and the
+  server has not read a record before. A record that cannot be read opens none. A window opened
+  on a vault that holds secrets is a `[SECURITY]` warning in the log.
+- An accepted message on the older MCP transport leaves another account's provisional claim and
+  its remaining time as they are.
+- Storing an existing secret again with lists is audited as a grant edit, for the vault and for a
+  space. Each entry holds the lists its own write replaced and stored, which both stores now return
+  from the write. A write whose outcome is unknown is recorded as attempted, with the lists asked for.
+- A grant edit or confirmation whose entry the audit ledger does not take stays in effect. The entry
+  goes to the log (`[SECURITY]`, as JSON, each list cut by itself when it is very long), `eddi_vault_grant_audit_lost_total` counts it (attempts with an unknown outcome included) and the answer has a
+  warning.
+- Storing a secret, or its host list, with an unknown outcome drops the cached copies on every server,
+  since the write may be stored. A failure to drop them does not replace the original error.
+- `adopt-master-key` makes sure a record of the upgrade period exists before it replaces the key, so an
+  adoption that is interrupted opens no acceptance window later.
+- The Manager's Workspaces page shows the warning that comes with a stored space secret, as the Secrets
+  page does.
+- Agent setup names the vault's reason and the repair call to administrators only; other callers
+  are told to ask an administrator to confirm the key.
+- The messages for a damaged salt, master key check and system value name the entry and how to
+  repair it, and a damaged marker left over from a finished salt migration is removed at the start.
+- The Manager's access dialog asks for "no restriction" to be chosen also when a secret awaiting
+  review has no destinations.
+- Both stores' guarded writes agree that a list holding `null` is neither an absent nor an
+  empty list.
 
 ### Design decisions
 
-- **`-XX:-UseBASE64Intrinsics`, not `-XX:UseAVX=2`.** It removes only the vulnerable path; `UseAVX=2` also drops every other AVX-512 optimisation, and a JVM on ARM64 refuses to start with it.
-- **No `-XX:+UnlockDiagnosticVMOptions`.** In all three pinned images, `PrintFlagsFinal` reports `UseBASE64Intrinsics` as a product flag that takes effect from the command line.
-- **Not changed:** `mise.toml` (Temurin 25.0.4, for development only; no fixed Temurin build was available) and the integration-test Keycloak compose files under `ui/manager/` (CI only, never exposed).
+- **Refuse, say why, and recover without help where possible.** A database that does not answer ends by itself and is
+  reported as that. A damaged key or record names the call that repairs it (`adopt-master-key`, `accept-stored-grants`,
+  or storing the secret again).
+- **A new installation and an upgrade are as before.** Secrets from before the tags are accepted during the upgrade period;
+  only a key or record that is there and cannot be used is a reason to refuse.
+- **One damaged row never blocks the others.** It is marked in the list and refused alone.
 
-### What's next
+### Upgrade
 
-Three base images carry a vulnerable JDK, each with its own pin: the UBI `openjdk-25-runtime` digest (production image), the `eclipse-temurin:25-jre` digest (demo image) and `quay.io/keycloak/keycloak:26.8.0`. Remove the flag from all five places, and delete `Java4ShellMitigationTest` in the same change, only when **all three** are fixed (OpenJDK 25.0.5.1 or later, and 21.0.13.1 or later for Keycloak). Moving one pin leaves the others exposed. Bump `mise.toml` once Temurin 25.0.5.1 is out.
+Finish the upgrade on all servers before adopting a master key: a server of the earlier release opens a new acceptance
+window when it adopts one.
 
----
-
-## 📝 docs(readme): the README is rewritten as a front page, not a manual (2026-11-18)
-
-**Repo:** EDDI (`docs/readme-redesign`)
-
-### What changed and why
-
-**`README.md` is restructured: a 200-line front page, then the full feature list.** It had grown
-by accretion: every feature added a bullet, every deployment fix a paragraph, and
-the result was a page whose first screen was nine badges and a table of contents,
-whose middle was 200 lines of feature bullets and a 43-row index that duplicated
-[`docs/README.md`](README.md), and which printed operator runbooks (the compose
-overlay matrix, the Kubernetes Secret procedure, the Maven command table) inline.
-It never showed one line of agent configuration, in a product whose pitch is that
-agents are configuration.
-
-The new page answers, in order, what a visitor asks: what is this and is it for
-me, how do I run it, what does it look like, how does it work, what is in it,
-where are the docs, how do I build it. Sections:
-
-1. Banner, name, the badges (the ten the page had, plus the licence), one
-   paragraph, link row.
-2. **Why EDDI**: run, limit, approve, record, then two design choices, and a plain statement that EDDI is a service you
-   deploy rather than a library you import, pointing readers who want a library
-   at LangChain4j (which EDDI builds on) rather than at frameworks in other
-   languages. This replaces the comparison table, whose concurrency row
-   ("virtual threads — true OS-level parallelism") was wrong and whose tone
-   invited argument rather than evaluation.
-3. **Quick start**: the two installer commands, the URL, what is served at which
-   path, and how to get a first agent. Options and alternatives are links.
-4. **What it looks like**: three screenshots instead of eleven, one each for
-   run, approve and record.
-5. **How it works**: an LLM agent's configuration (model, prompt, built-in
-   tools), copied from [`langchain.md`](langchain.md#agent-mode-enhanced-features)
-   with the key as a vault reference and Claude Sonnet 5.5 as the model, then who writes such documents and a short
-   paragraph on the pipeline. Behaviour rules get one sentence: most agents are
-   an LLM task with tools, and a first draft that led with a rule gave them far
-   more room than their use warrants.
-6. **What's included**: one table, eleven rows, each row linking to its guides.
-7. **Documentation** by intent, **Development** (short), **Community and
-   support**.
-8. **Full feature list**: every feature the old page listed, kept at the end for
-   readers who want it on one page and for in-page search, but rewritten to be
-   lighter: one short line per feature, plain headings, a link row to the guides
-   under each heading, and no em dashes. Two claims are corrected on the way:
-   virtual threads are not "OS-level" concurrency, and SSRF validation is the
-   built-in tools', not every outbound call's.
-9. **License**.
-
-Headings no longer carry emoji, so their anchors are plain (`#quick-start`,
-`#development`).
-
-### Positioning
-
-The page now calls EDDI "the open-source AI agent management system" and
-organises **Why EDDI** around four verbs: run, limit, approve, record.
-"Multi-agent orchestration middleware" described one capability; what the
-product does around an agent (grant its tools, cap its cost, gate its actions,
-keep the ledger) is management, and that is what a reader evaluating it for a
-regulated setting is looking for. `AGENTS.md`, `docs/README.md` and the
-repository description still use the older phrase; aligning them is a separate
-decision.
-
-### Nothing was deleted, it moved
-
-| Was in `README.md` | Now in |
-| --- | --- |
-| Installer options, `eddi update`, the CLI-not-found note, manual update, the upgrade pointer | [`getting-started.md`](getting-started.md#installer-options) (Option 0) |
-| The compose command matrix, the overlay list, the Ollama and NVIDIA notes | [`docker.md`](docker.md#compose-files-and-overlays) |
-| Prerequisites (Node, mise), dev-mode notes, the dev vault key, the Maven Command Reference, the system-property table, the JaCoCo path | [`CONTRIBUTING.md`](../CONTRIBUTING.md#maven-command-reference) |
-| The Kubernetes install block | already in [`kubernetes.md`](kubernetes.md); the README links to it |
-| The docs index, the compliance table, the security bullet list | already in [`docs/README.md`](README.md), the feature guides and [`security.md`](security.md) |
-
-`AGENTS.md` pointed at `README.md#️-development` and called the README's Maven
-table canonical; both now point at `CONTRIBUTING.md`.
-
-### Build inputs
-
-The README is graded by tests, which shaped three choices. It still prints one
-`quarkus:dev` command carrying `-Djvm.args=--add-modules=jdk.incubator.vector`
-(`JlamaRuntimeFlagsTest` requires every dev-mode document to show one). It prints
-no `kubectl apply -k` and no `labsai/eddi:latest` (`DeploymentManifestsTest`), and
-no multi-file compose command (`ComposeStackTest`); the commands that moved to
-`docker.md` are the same combinations the matrix already renders.
-
-### Images
-
-- **Banner:** `screenshots/eddi-banner.jpg`, rendered from
-  [`branding/readme-banner/banner.html`](../branding/readme-banner/banner.html).
-  The old one was a 1200×630 social card (tall for a README) whose tagline, "The
-  Enterprise AI Orchestrator", matched neither the README nor the repository
-  description. The new one is 1280×380, carries the README's own line, and shows
-  an agent's configuration instead of generic artwork.
-- **Screenshots:** retaken from the current Manager on its mock API; the old set
-  showed the pages as they looked at 6.0. The mock API always reports version
-  `6.0.0-demo`, so the capture hides the sidebar's version label rather than
-  print a release number that never changes.
-- **[`ui/manager/scripts/capture-readme-images.mjs`](../ui/manager/scripts/capture-readme-images.mjs)**
-  regenerates all of them, so the next refresh is one command rather than a
-  manual session.
-
-### "Works with the AI you already use"
-
-A new section after **Why EDDI** answers a question the page left open: is EDDI
-a replacement for ChatGPT or Claude? It is not. The Manager lets you do
-everything by hand, but the intended experience is to connect the assistant you
-already use over MCP or REST and have it build and operate agents, or consult
-EDDI agents that hold access (a database, an internal API) the assistant does
-not. The section also says EDDI works alone, through Workforce, the chat UI or
-Slack.
-
-`AGENTS.md`, `docs/README.md` and `docs/mcp-server.md` said 108 MCP tools; all
-now say 120.
-
-### Three independent reviews
-
-The page was reviewed by three models with the same brief. Where they agreed,
-it changed:
-
-- **The sample ran nothing.** It listened for a `help` action that no rule
-  emitted. It now uses `"actions": ["*"]`, and the text calls it the LLM step of
-  an agent rather than the agent.
-- **Governance claims carry their conditions.** The ledger is "HMAC-signed once
-  a signing key is configured"; agent signing is "optional"; the Red Hat line
-  says what CI does (checks every image against the certification requirements)
-  rather than asserting a status.
-- **The MCP tool count is 120**, which is what `McpToolContractTest` pins. The
-  README said 108, as `AGENTS.md`, `docs/README.md` and `docs/mcp-server.md` did.
-- **The quick start reaches a reply**: a health check, where the model key goes,
-  the wizard or the Operator, then chat. It says the default install has no
-  login and is loopback-only, and that a hand-run `docker compose up` needs
-  `EDDI_VAULT_MASTER_KEY`.
-- **The screenshots show the pitch**: a group discussion (run), the pending
-  approvals page (approve) and an agent's audit trail (record) replace the
-  dashboard and a rule-driven conversation.
-
-Not taken: moving the full feature list out to a docs page, and restoring the
-comparison against Python frameworks. Both were decided the other way on
-purpose.
-
-### Review findings on the moved text
-
-Moving the installer, compose and build material put old text in front of a
-reviewer for the first time, and some of it was wrong:
-
-- **`OLLAMA_PULL_MODEL=` did not skip the model pull.**
-  [`docker-compose.ollama.yml`](../docker-compose.ollama.yml) read it with
-  `${OLLAMA_PULL_MODEL:-llama3.2:3b}`, and `:-` substitutes the default for an
-  empty value as well as an unset one. It is now `-`.
-- **The PostgreSQL and cluster commands generated new secrets on every run.**
-  The database volume keeps its first password and the vault its first master
-  key, so the second run failed or could not decrypt. `docker.md` now writes
-  them into `.env` once, into a file only its owner can read, and as hex: the
-  base64 the old command produced contains `/` and `+`, which break the MongoDB
-  connection string the cluster stack builds from `MONGO_PASSWORD`.
-- **`eddi update` does not always pull the latest image.** A pinned install
-  stays pinned; the page says so and shows `--eddi-version`. The manual
-  `docker compose pull` is no longer called equivalent, because it does not
-  refresh the compose files.
-- **The installer options could not be used after `curl | bash`**, which keeps
-  no script. A download line comes first.
-- **`echo … > .env` replaced an existing `.env`**, vault key included.
-  `CONTRIBUTING.md` now says to add the line in an editor instead of through a
-  redirect.
-- **`-Dquarkus.profile` does not default to `dev`** outside dev mode.
-- **Single-quoted `-Djvm.args` does not work in `cmd.exe`.**
-- **A wizard-created agent is not in Workforce**: the wizard deploys to `test`,
-  and Workforce lists production agents marked as listed.
-
-### The test count
-
-The Tests badge said 20,000+. CI now runs more than 50,000: about 38,400 JUnit,
-11,300 Vitest and 500 Playwright. The badge says 50,000+, and `AGENTS.md` gives
-the breakdown and why a grep for `@Test` counts fewer (parameterized tests run
-once per case). Coverage is stated for the backend, which is where the gate is.
-
-### Not done here
-
-- The repository description and topics on GitHub are settings, not files. The
-  description says "19+ LLM providers" where the docs say 19.
-- The social preview image (uploaded in repository settings) is still the old
-  banner.
+Before putting a database back to a copy from before the upgrade, stop every server. A server that keeps running refuses
+the untagged secrets until `accept-stored-grants`; earlier it opened a new acceptance window by itself.
 
 ---
 
-## The combined frontend batch's CI failures, fixed (2026-11-17)
+## API calls: values in the request path are checked for dot segments (2026-12-26)
 
-**Repo:** EDDI · **Branch:** `feat/workforce-app` (PR #1285, the batch of #1285 #1287 #1307 #1308 #1310 #1315 #1317 #1331 #1333 plus `main`)
+**Repo:** EDDI. **Branch:** `fix/request-path-and-helm-credentials`.
 
-Each PR was green on its own; merged together, these broke because one PR moved a file or added a meter that another PR, or `main`, still referred to by its old place.
+### What changed
 
-**What changed**
+- A value substituted into the path of an API call is percent-encoded, dots included. The rendered path is now also checked: a segment that contains a value and reads `.` or `..` after decoding once is refused, also when the value brings its own separator (`a/../b`), a `;…` parameter, a blank at the end, a NUL character, a `?` or a `#`, and the request is not sent. RFC 3986 section 6.2.2.2 lets a server decode unreserved characters before it removes dot segments, so encoding alone does not settle how such a segment is read.
+- The check covers values put together (`{a}{b}`, `.{a}`) and runs on the rendered path, before `${vars:…}` and `${vault:…}` are resolved. It sits where the path is rendered, which the approval preview, the call itself, retries, `forEach` items and batches share.
+- Values such as `6.2.0`, `..name` and `a..b` arrive unchanged. Dot segments written by the author, also in an `{#if}` section, or in a global variable stay allowed.
+- The keys of a map (`{#each m}{it.key}{/each}`) are percent-encoded in the path like its values, and `{m.get(k)}` finds a value by the key it gave.
+- An LLM tool call gets the refusal as its result and the turn goes on; it is counted in `eddi.httpcalls.tool.argument.refused` with `reason=path`. A call triggered by a behavior rule fails its step like any request that cannot be built; the reason is in the server log, and the task error only says that the call was not sent.
+- See [Values in the request path](httpcalls.md#values-in-the-request-path).
 
-- **Full Metrics Reference dashboard** (`docs/monitoring/eddi-full-metrics-dashboard.json`, regenerated k8s copies). The User event stream row reused panel id 450, which the Team Budgets row's "Spend-control changes" panel already had. The row and its panels now use 454–457. A new panel, 458 "Cross-node relay (cluster mode)", charts `eddi_cluster_events_transient_published_total` and `eddi_cluster_events_transient_dropped_total`, the core-NATS relay of user events. The meters had been registered without a panel, which `MetricsDashboardCoverageTest` rejects.
-- **`SetupPromptCapMirrorTest`** now reads `SETUP_MAX_SYSTEM_PROMPT_LENGTH` from `ui/packages/app-kit/src/lib/api/agent-setup.ts`, where the app-kit move put it. The Javadoc of `AgentSetupService.MAX_SYSTEM_PROMPT_LENGTH` names the new path too.
-- **Chat UI test**: the test "ignores tool_result … the status stays" was written for the pre-merge widget. Under the merged controller (`@eddi/conversation`, `state.ts` `activeTool`), a `tool_result` clears the tool line and returns to "Thinking…", and its neighbour "clears the tool status when its tool_result arrives" already pins that. The test now checks the same thing, and still checks that nothing of the payload reaches the page.
-- **Backend E2E**: `brand-leak.fullstack.spec.ts` read `RESOURCE_TYPES` through `new URL("@eddi/app-kit/lib/api/resources", import.meta.url)`. The mechanical `@/` → `@eddi/app-kit/` rewrite had turned that module specifier into a file path that does not exist. It now reads `ui/packages/app-kit/src/lib/api/resources.ts`.
-- **Operator Activation E2E** (`ci.yml`): the job still ran `ui/manager/scripts/install-playwright-chromium.mjs`. The script now lives in `ui/scripts/`, so the job runs `../scripts/install-playwright-chromium.mjs`, as the other E2E jobs do.
-- **CodeQL**: two new alerts, both in moved files, are fixed.
-  - `js/polynomial-redos` in `property-value-utils.ts`: `DECIMAL_NUMBER` is now `^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$`. Fraction digits can follow only a literal `.`, so no run of digits can be split between two quantifiers. It accepts the same inputs as before.
-  - `js/incomplete-sanitization` in `ui/packages/core/src/boundaries.test.ts`: the `exports` pattern target replaces every `*` (`split("*").join(…)`), which is also Node's rule.
-
-**Not changed**: `MongoClusterE2EIT.streamLeaderFailoverUnderLoad` failed with `LOST=118`. That is a failure mode of stream-leader failover that predates this branch, not a result of the transient-event subscription. The same test failed with `LOST` on branches without that subscription (runs 43730561735 and 43740262094). In this run the conversation's stored fence (a `KV_EDDI_LEASES` revision) ended up above every revision the bucket handed out after a leader step-down, so every later write was refused as fenced, while the client had still been answered 200. That needs its own fix in the lease and fencing code.
-
----
-
-## 🐛 fix(conversation): recovery and Stop trust only a read that holds the turn's own step (2026-11-16)
-
-**Repo:** EDDI · **Branch:** `feat/workforce-tier1-ux` (PR #1308, review round)
-
-- **The bug.** The backend keeps a running say turn in memory and stores it only when it completes (`ConversationStepRunner`); `/cancel` only raises an in-memory flag, and a cancelled turn is never stored — `settleCancelledTurn` records `EXECUTION_INTERRUPTED` over the previous step. So a current-step read during the turn answers `READY` with the **previous** step. `followDroppedTurn` applied that read as the turn's outcome (the partial reply replaced by the previous answer, the turn called finished), and `verifyStop` took it for a turn that "finished anyway" (the partial bubble removed, a false notice). The controller tests mocked reads the backend never gives.
-- **The fix** (`ui/packages/conversation/src/controller/agent-conversation.ts`). Each turn reads the latest stored step as it is sent, not awaited (`readBaseline`, only when `reconnectDelaysMs` or `stopVerifyDelaysMs` is set). `latestStepMark` names a read's latest step by its timestamp and its entries' keys and timestamps; a later read counts only when its mark differs. An unknown baseline proves nothing, and a baseline read served late enough to see the turn itself only makes every read unprovable — both err on the safe side. `followDroppedTurn` keeps polling until a read provably holds the turn, else "Connection lost". `verifyStop` reads until a read settles the stopped turn either way: its own step (finished anyway, `ENDED` included, applied), or a stopped state the turn did not start in over the previous step (Stop took); a turn still running when the delays run out gets "still running". Stop captures the turn and `turnsSent` before awaiting the cancel, so a turn sent meanwhile is never marked interrupted. A stream that closes without `done` after tokens is followed like a dropped one. `TurnResult` `sent` carries `recovered`, and Workforce no longer says "the connection ended" beside a recovered reply.
-- **The rest of the review.** Edit binds its draft to the conversation it started in and keeps an unsent message below the edited one; the attachment cap holds on a retry, and a staging that outlives its surface starts no upload; `ReplyAnnouncer` takes a `historyKey` (a conversation opened is history), announces only the new tail of a transcript rebuilt with fresh ids (rerun, undo, redo) and re-announces identical words; Mermaid suppresses its own error rendering and keeps the source one disclosure away (`conversation.diagram.source`, 11 locales); the quick switcher scrolls its selection into view and sits above the tablet drawer; the shortcuts dialog scrolls on a short screen; `docs/workforce-guide.md` no longer equates a recovery timeout with an unreachable server; `ui/chat/AGENTS.md` names the lazy subpath exceptions.
-
----
-
-## Conversation search and tool_result review fixes (2026-11-16)
-
-Repo: EDDI, branch `feat/conversation-search-tool-events`.
-
-- `ToolTraceRedaction.summary` redacts again after normalization, so a credential split by a bidi character cannot be rejoined into the `tool_result` summary.
-- `searchConversations` applies the exact-owner restriction only when authorization is enabled (`ConversationAccessGuard.authorizationEnabled()`), counts only rows with readable memory toward the page offset (an orphan ahead of a match no longer yields an empty page), and skips a descriptor whose resource URI does not parse instead of failing the page.
-- `ToolLoopRunner.executeToolCall` emits no `tool_result` for a call aborted by a cancel or an interrupt.
-- The app-kit MSW search handler orders matches newest first before paging.
-
----
-
-## feat(signing): crypto inventory entry for key generation, and four review fixes (2026-11-16)
-
-**Repo:** EDDI (`feat/agent-signing-key-provisioning`, PR #1365, review round after merging `main`)
-
-### What changed and why
-
-- **Crypto inventory.** `main` added `CryptoInventoryTest`, which fails on any JCA algorithm the
-  inventory does not list. `AgentSigningService.generateKey` asks `KeyPairGenerator` for `Ed25519`,
-  so `KeyPairGenerator` → `Ed25519` is now in `CryptoInventoryTest.ALLOWED`, and the agent identity
-  row of [`cryptography.md`](cryptography.md) says what it is for: an agent's signing key pair,
-  whose private half goes straight to the secrets vault.
-- **A revoked duplicate revokes its version, whatever the order.** `AgentIdentity.signingKey()`
-  took the first entry of the signing version. With an active `v2` listed before a revoked `v2`, the
-  save validator accepted signing while `GroupSigningGuard` (any revoked entry of that version)
-  refused to sign. `signingKey()` now returns a revoked entry of that version when there is one; the
-  Manager's `newestSigningKey` applies the same rule, so its "no usable key" warning agrees.
-- **A revoked key keeps its Revoke button.** Deleting the private half on revoke is best effort and
-  revoking again retries it (the backend already supports that, and the confirmation dialog says
-  so), but the Manager hid the button once a key was revoked.
-- **Key requests stay with their agent.** Generate and revoke follow the version they created only
-  while the page still shows the agent they were started on; navigating to another agent meanwhile
-  no longer selects a version that agent may not have.
-- **No edits while a key request is in flight.** The key change writes a new version the page then
-  follows; an edit made meanwhile built a draft on the version before it and hid the key change. The
-  sections, `editAgent` and the fieldset are now locked while either key mutation is pending.
-
-- **The revoke endpoint's OpenAPI text no longer overclaims.** It said a revoked key's signature
-  "proves nothing"; peer verification (`GroupSigningGuard`, via `getKeyForVersion`) does not check
-  the revoked flag yet. It now says revocation stops the agent signing, and what verification still
-  accepts, as the Manager's confirmation dialog already did.
-- **A revoke dialog does not survive a change of agent.** `SecurityIdentitySection` is keyed by
-  agent id, so its pending-confirmation state resets and a confirm can never revoke a key of the
-  agent the page moved to.
-- The Generate button uses the shared `Button` (outline, small) instead of a hand-styled one.
-
-No new UI strings.
-
----
-
-## 🔀 merge: the rest of the frontend-unification stack, one combined branch (2026-11-16)
-
-**Repo:** EDDI (`feat/workforce-app`, #1285, with #1287, #1307, #1308, #1310, #1315, #1317, #1331 and #1333 merged in, then `main`)
-
-The owner batched the stack behind one CI run. Each PR head was merged with a real merge commit (so GitHub marks it merged); this entry records what the merges had to decide.
-
-### What changed and why
-
-- **The Workforce/app-kit split (#1285) against current main.** #1285 was cut from an old #1284, so main's 245 commits since had to cross the split. Main-added modules that the moved code imports went to `@eddi/app-kit` with `git mv` (tool labels and argument fields, the human tie-break fields, the group lessons/outcomes, HITL oversight, team budget and spend-control APIs and their mock handlers, the team budget card and dialogs, the quotas API); `agent-tool-refs` and the sessions hook test went to `ui/workforce`. Imports were rewritten to `@eddi/app-kit/…` (relative inside the package). The locale split is kept: a key main added lives where the code that renders it lives (app-kit when a shared component renders it). Main's CJK font stacks moved into app-kit's `styles/app.css`; the Workforce branding tests and the landing-page role routing (now through `AppNavigate`) moved with their code. `@types/node` is `^26.6.6` in the two new workspaces, like everywhere else.
-- **One `tool_result` event.** Main (#1263) and #1307 had each added a `tool_result` SSE event. They are now one: `{tool, callId, status, durationMs, ok, summary}` — main's call id, status and duration, #1307's `ok` (`status == "ok"`) and redacted summary. `ConversationEventSink` and `StreamingResponseHandler` gain a five-argument `onToolResult(tool, callId, status, durationMs, summary)` that defaults to the status-only form; #1307's three-argument form is gone. `ToolLoopRunner` emits once per call from main's `finally`, with #1307's trace-based summary; a call that wrote no result entry is reported `error`, a result that says `NOT_EXECUTED` is `not_executed`, and — #1307's rule, accepted by the owner — a call cut off by a cancel or an interrupt gets no event (the end of the turn clears the tool line). `SSEEventType` also lists `hitl_resume` and `approval_required`, which the Java already sent.
-- **The controller.** `agent-conversation.ts` keeps one `turnsSent` counter (both sides had added an increment) with #1308's `activeTurn`, its dropped-stream follow before main's host failure presentation, and `moved()` in `stop()`.
-- **Composer.** `ChatPanel` keeps #1317's @mention hand-off together with #1331's composer modes (a separate secret value).
-- **#1287's moves.** Main's changes to the group types that #1287 moved went into `@eddi/core/groups`; `Badge` imports go to `@eddi/ui`, the team components to `@eddi/conversation/team`.
-- **Monitoring.** The Full Metrics dashboard keeps main's rows and appends #1315's user-event row with fresh ids; the Kubernetes copies were regenerated with `scripts/sync-monitoring-assets.py`.
-- **Platform Operator.** The prompt carries every PR's text, the merged `tool_result` payload, the conversation listing's `mine=true` / `excludeGroupMembers=true` filters, and #1333's rule that a scheduled run is toasted only on the first failure of a streak and on recovery. Revision 79.
+**Files:** [`RenderedPathSegments.java`](../src/main/java/ai/labs/eddi/modules/apicalls/impl/RenderedPathSegments.java), [`ApiCallExecutor.java`](../src/main/java/ai/labs/eddi/modules/apicalls/impl/ApiCallExecutor.java), [`ToolArgumentBodyEscaper.java`](../src/main/java/ai/labs/eddi/modules/apicalls/impl/ToolArgumentBodyEscaper.java).
 
 ### Design decisions
 
-- One event per tool call, not two: two `tool_result` frames per call would have broken every client that pairs calls.
-- The squash of #1284 into main was resolved in favour of the stack wherever main's file equals #1284's branch head; files #1285 had moved that the squash brought back to their old paths were removed.
+- Refused, not rewritten: no spelling of `..` is read as a plain name by every server.
+- One round of decoding: the value `%2E%2E` is sent as `%252E%252E` and is the text `%2E%2E` for the server.
+- The author's dots and the edges of expressions are marked in the template before it is rendered, so what came from a value is known instead of guessed by comparing texts. Dots written inside an expression (`{id ?: '..'}`) count as the value's.
+- An empty value is unchanged (`/agents/{id}` gives `/agents/`). Only literal dots next to an empty value (`.{a}`) count, because the segment that is sent is a dot segment.
 
 ---
 
-## Shared UI packages move to @types/node 26 with the apps (2026-11-16)
+## Helm chart 3.3.3: the login of an external PostgreSQL is escaped (2026-12-26)
 
-**Repo / branch:** labsai/EDDI, carried by `feat/catalog-workforce-end-users` (#1273) to turn `main` green again.
+**Repo:** EDDI. **Branch:** `fix/request-path-and-helm-credentials`.
 
-**What changed:** Dependabot's #1431 bumped `@types/node` to `^26.6.6` in `ui/manager` and `ui/chat` and dropped 24.19.2 from `ui/package-lock.json`, but `ui/packages/core`, `ui/packages/ui` and `ui/packages/conversation` still asked for `^24.19.2`. `npm ci` then refused the lock (`Missing: @types/node@24.19.2 from lock file`), so every UI job on `main` failed at Install. The three shared packages now ask for `^26.6.6` too, in their `package.json` and in their workspace entries in the lock (edited by hand, so the Windows pruning of the wasm32-wasi children described in `ui/manager/AGENTS.md` cannot happen).
+### What to do after upgrading
 
-**Why it slipped through:** the Dependabot PR was opened before the shared packages existed and was never rebased, so its own CI saw only the two apps.
+| If you run | Do this |
+|---|---|
+| The chart with `eddi.datastore.externalJdbcUrl`, and `externalJdbcUsername` or `externalJdbcPassword` is written pre-escaped (a backslash as `\\`, or `$${`) | Write the plain value, as PostgreSQL has it, before the upgrade. Otherwise EDDI's database logins fail |
+| The same, and one of the two is an expression such as `${NAME}` that EDDI expanded | Write the value itself, or use `eddi.existingSecret`. The chart now treats the text as the login |
+| Any other values file | Nothing. A value without a backslash, `${`, a line break or a blank at its start or end renders as before |
 
----
+### What changed
 
-## Chat widget first-load budget raised to 180 KB (2026-11-16)
+- `eddi.datastore.externalJdbcUsername` and `externalJdbcPassword` go through `eddi.propertyValue`, the helper that the in-chart PostgreSQL and NATS logins already use. A backslash or `${` in them now reaches EDDI as written. Both stay required.
+- The helper now also writes U+0085, U+2028, U+2029 and a blank or tab at the end of a login as `\uXXXX`, for the in-chart logins too. YAML reads the first three as line breaks, and the last got lost in the render.
+- `values.yaml` says to put these logins in quotes, because YAML reads an unquoted `12345678` as a number.
+- Images up to 6.7.1, the chart's default among them, still change a login that holds `$$` or `\$`, or a backslash together with `${`. `values.yaml` says so: with such an image, use another password or supply the properties file in `eddi.existingSecret`.
+- `eddi.vaultMasterKey` is rendered as before, because escaping it would change the effective key of existing installs. `values.yaml` now says to percent-encode special characters in `externalConnectionString`.
+- The chart lint in CI renders an external login with special characters.
 
-**Repo / branch:** labsai/EDDI, carried by `refactor/manager-chat-on-conversation` (#1283).
+**Files:** [`secret.yaml`](../helm/eddi/templates/secret.yaml), [`Chart.yaml`](../helm/eddi/Chart.yaml), [`values.yaml`](../helm/eddi/values.yaml), [`ci.yml`](../.github/workflows/ci.yml).
 
-**What changed:** in `ui/bundle-budget.json`, the chat widget's first-load budget (`chat.html`) goes from 170 KB to 180 KB gzip, by the owner's decision. The Manager pages stay at 700 KB.
+### Design decisions
 
-**Why:** #1283 measured 170.9 KB with every other check green, and two PRs still stacked on it change the widget (#1308: streaming, edit, Mermaid; #1331: the embed launcher).
-
-**Design decisions:** 180 KB is still about 45 KB below the 224.8 KB phase-0 baseline. Bringing the first load back down stays with the frontend-unification plan.
-
----
-
-## @eddi/conversation: CodeQL and review fixes (2026-11-16)
-
-**Repo / branch:** labsai/EDDI, `feat/ui-eddi-conversation` (#1280).
-
-**What changed:**
-
-- `markdown/markdown-plugins.ts`: `looksLikeMath` and `looksLikeCode` no longer backtrack polynomially (CodeQL `js/polynomial-redos`). Math is an `indexOf`/`lastIndexOf` scan; the fence check's indent class excludes `\n`. Same answers on every sample the old regexes were checked against (`markdown-plugins.test.ts`), and adversarial runs of `$` and newlines stay fast.
-- `controller/agent-conversation.ts`:
-  - a retry or post-approval refresh adds images not yet shown instead of dropping every image;
-  - undo/redo applies the restored step's conversation state;
-  - `resume()` takes its own generation and ends a running turn before it reads, so an older resume or stream cannot land over it;
-  - a turn's post-stream re-read no longer overwrites a newer turn's undo/redo flags, and Stop's late cancel no longer marks a turn sent after it as interrupted (a `turnsSent` counter, the same one #1308 uses);
-  - the local (demo) turn drops events once stopped or replaced.
-- `controller/state.ts`: snapshot dedupe compares a run of whole `\n\n` segments, so an entry that holds a blank line is recognised in the joined streamed bubble.
-- `react/context.tsx`: `ConversationProvider` moves the upload-ownership ref when the conversation changes, also while no composer is mounted.
-- `markdown/Markdown.tsx`: same-page links get the `user-content-` prefix rehype-sanitize puts on ids, so GFM footnote links resolve.
-- Chat UI `demo-api.ts`: the demo stream honours the turn's abort signal, scripted delays included.
-- Manager: the MSW stream mock writes one `data:` line per payload line; the RTL fullstack spec opens the widget on the backend's port; the sanitizer test waits for the lazy HTML parser before its negative checks.
-
-**Design decisions:** Stop still releases the composer at once instead of blocking sends until `/cancel` returns. The cancel's result is applied only if no turn was sent since, which is the design #1308 builds on.
+- A patch version: the chart keeps a major for a values file that no longer renders, and every values file still renders.
 
 ---
 
-## Manager first-load budget raised to 660 KB (2026-11-16)
+## Approvals: only credential names hide an argument, and one redaction pass per call (2026-12-26)
 
-**Repo / branch:** labsai/EDDI, carried by `feat/agent-signing-key-provisioning` (#1365) so the PRs waiting on it can merge.
+**Repo:** EDDI. **Branch:** `fix/request-path-and-helm-credentials`.
 
-**What changed:** in `ui/bundle-budget.json`, the first-load budget of the Manager pages (`manage.html`, `workforce.html`, `welcome.html`) goes from 650 KB to 660 KB gzip, by the owner's decision. The chat widget's budget stays at 170 KB.
+### What changed
 
-**Why:** `main` sat just under 650 KB, so every PR adding a little UI or operator-prompt text crossed it: #1273 and #1365 measured 651.1 KB, #1375 650.9 KB and #1278 650.7 KB, each with everything else green.
+- An approver of a tool call now sees the values of arguments whose name has a credential word but is clearly about something else: `tokenAddress`, `passwordless`, everything below `secretary`, and a number under a token count such as `max_tokens` that holds no other credential word. They were shown as `<REDACTED>`.
+- Every other name with a credential word still masks its value (`accessToken`, `api_key`, `passwordHash`, `passwordAdmin`), a `…Url` too, because such addresses often carry a login or a signature, and so does one with letters outside ASCII or with a second credential word (`passwordForTokenAddress`). Values that look like a secret by themselves stay masked under any name.
+- This holds in every approval view, the request preview included. Copies that are stored for later (the tool trace of a turn, audit samples, agent test records, recorded request bodies) mask the value under every name with a credential word, as before: nobody decides about them, and they stay. `SecretRedactionFilter.isCredentialFieldName` is unchanged for its other callers.
+- `HitlToolCallPreview.shown(call)` returns the shown text, whether the call is too large or malformed to be shown, and why, from one redaction pass. Reading the approval status parsed and redacted each pending call's arguments several times. The results are the same.
+- See [pauseDetails shape](hitl.md#pausedetails-shape).
 
-**Design decisions:** 660 KB is still about 84 KB below the 743.8 KB phase-0 baseline. Getting the first load back down (lazy-loading what grew it) stays with the frontend-unification plan; this raise only buys headroom for the PRs already in flight.
+**Files:** [`JsonArgumentRedactor.java`](../src/main/java/ai/labs/eddi/secrets/sanitize/JsonArgumentRedactor.java), [`HitlToolCallPreview.java`](../src/main/java/ai/labs/eddi/engine/hitl/HitlToolCallPreview.java).
 
----
+### Design decisions
 
-## Manager first-load budget raised to 700 KB (2026-11-16)
-
-**Repo / branch:** labsai/EDDI, carried by `feat/ui-eddi-conversation` (#1280).
-
-**What changed:** in `ui/bundle-budget.json`, the first-load budget of the Manager pages (`manage.html`, `workforce.html`, `welcome.html`) goes from 660 KB to 700 KB gzip, by the owner's decision. The chat widget's budget stays at 170 KB.
-
-**Why:** #1280 moves `@eddi/conversation` into the Manager bundle and measured 660.3 KB, hours after the budget had been raised to 660 KB. The PRs stacked on it (#1283 to #1333) keep adding Workforce features, so the owner chose one raise covering the stack instead of one per PR.
-
-**Design decisions:** 700 KB is still about 44 KB below the 743.8 KB phase-0 baseline. Bringing the first load back down (lazy-loading what grew it) stays with the frontend-unification plan, and is worth doing once the stack has landed.
+- The words that make a name be about something else (`address`, `name`, `type`, `count` and similar) are a closed list, so an unknown name masks its value. `id` is not on it, because in some products a token id or secret id is the credential.
+- The rule only takes masking away where the text filter would not mask either, so the redactor is still never weaker than that filter.
 
 ---
 
-## ♿ fix(workforce, chat): focus after Forget, and a non-modal auto-opened embed panel (2026-11-16)
+## Connections, vector stores and channel identities: checks made earlier, and said earlier (2026-12-25)
 
-**Repo:** EDDI · **Branch:** `feat/workforce-memory-composer-embed` (PR #1331, review findings)
+**Repo:** EDDI. **Branch:** `fix/connection-and-store-checks`.
 
-- **"What I remember about you": focus survives Forget.** `useDeleteMemory` returns its invalidation from `onSuccess`, so the page's own `onSuccess` runs once the list was re-read without the entry and then focuses the row that took its place ([`workforce-memory.tsx`](../ui/workforce/src/pages/workforce/workforce-memory.tsx), [`use-user-memory.ts`](../ui/packages/app-kit/src/hooks/use-user-memory.ts)). While a delete runs, the other Forget buttons are `aria-disabled` (and ignore clicks) instead of `disabled`, which used to drop the focus the person had on one. Test: "moves focus to the row that took the forgotten one's place".
-- **`/chat/embed.js`: `aria-modal` only when the panel took focus.** Opened by default (`data-open`, no focus move), an `aria-modal` dialog hid the host page from screen readers while the person was still on it. The panel is now modal only when the person opens it (button, `EddiChat.open()`), and the attribute is removed on close ([`launcher.ts`](../ui/chat/src/embed/launcher.ts)). Covered in `launcher.test.ts`.
+A set of checks that were made too late, or not for every way in, each with the notice that tells the person concerned before a chat fails.
+
+### What changed
+
+- **Vector-store hosts are judged as the address that is dialled.** An IPv6 host and its port were joined without brackets, so the address check read a different address than the client connected to. Every `host:port` in `EmbeddingStoreFactory` is now built by one helper that brackets an IPv6 literal, for pgvector, Qdrant and a MongoDB `proxyHost`, and for the destinations a host-restricted secret is checked against (IPv6 hosts used to be refused there as unparseable).
+- **A MongoDB vector store checks the hosts it finds by itself.** The check covered the hosts written in the connection string. The hosts an SRV record names and the members a replica set reports are now checked as the client resolves them, for the port it dials: the name is looked up once for all ports of the host, every address of the answer is judged, and the driver connects to exactly those addresses (`OutboundTargetPolicy.resolveValidatedHost`).
+- **A knowledge base's store grant is asked before anything is opened.** Removing a pgvector knowledge base, and the vector-space check before retrieval, document search and ingestion, read the table's catalogue first and asked the vault grant afterwards. The grant now comes first on every path.
+- **Saving a knowledge base needs membership of the spaces it names** (workspaces enforced): create, update and duplicate answer `403` for a `${vault:<tenant>/…}` or `${vars:<tenant>/…}` of a space the caller is no member of. The same for a channel integration's `platformConfig` (Slack `botToken` and `signingSecret`, a webhook's signing secret), without `platformConfig.connection`.
+- **A delete never connects where it may not, and says what it left.** A delete or erasure whose store secret is not granted to knowledge-base work, or whose caller is no member of the store secret's space, completes without opening the store. The answer of a knowledge-base delete keeps its status and carries `{"warnings": […], "code": "VECTORS_LEFT_BEHIND"}` with the store, the table or collection and the tag of the entries. For a missing grant the removal is recorded (for the whole knowledge base after a permanent delete or an erasure, with a keyed token of the person instead of their id) and made by itself once the grant is opened (the answer asks to narrow it again afterwards), in the store it was recorded for: when the store's parameters lead elsewhere by then, the removal waits until they are restored. When the vault or the stored grant could not be checked, the removal is recorded and retried in the same way, and the answer asks an administrator to look at the secret's access list, not to open the grant. A GDPR erasure answers differently from a delete: `207` with the knowledge base in `outstanding` (next entry), and in `reviewItems`, until then. For a missing membership nothing retries: it is written to the log and to the audit ledger (`LEFT-BEHIND`), and after a permanent delete of a personal knowledge base it is on record until an administrator repeats that delete, which removes the vectors and drops the record, also when another removal of the knowledge base still waits for the grant. When the store's parameters cannot be expanded, that permanent delete answers `503` and puts nothing on record. Whether a deletion may open the store is decided by the very store parameters the removal then uses, expanded once. A permanent delete of a personal knowledge base whose store is unreachable still answers `503`; every other delete completes and says that it could not be checked what is left. A delete that judges no removal on record (its caller may not open the store, or the knowledge base was deleted before) says when one is still to come.
+- **An erasure says what is still stored.** `GdprDeletionResult` has a new list `outstanding`: data of the person whose removal is on record and still to come. While it is not empty the erasure is not `complete`: REST answers `207`, the MCP tool `partially_completed`, and the Manager's erasure page lists the items. What the erasure of a person's email identities leaves outstanding is part of it, also when a step fails for another part of the data. A repeated erasure names the item again until the vectors are gone: the removal's record keeps a keyed token of the person (`erasure_token` / `erasureToken`), which goes with the record. Every removal owed for a personal knowledge base is recorded with that token, from the configuration it is about, so a removal that an ingestion run records after the erasure is named too, and so are vectors a permanent delete had to leave. Each item says what it waits for: the vault grant, an administrator, or the next retry. A run that ends while its owner is being erased takes back what it wrote, although the source is still listed; when the source's state cannot be invalidated first, or the configuration cannot be read, the removal is put on record instead, and the retry invalidates the state before it removes vectors. When the database takes neither, the server log has an `ERROR` and no answer can name those vectors, see "What no answer can show" in [GDPR compliance](gdpr-compliance.md). A run of a personal knowledge base starts only once its owner's token could be derived (`409`, or a skipped scheduled run, until the database answers). A source's removal whose record carries no token, from an earlier version or because the token could not be derived, is listed in `reviewItems` once nobody is named by the knowledge base any more. The erasure holds a knowledge base before it removes anything or puts a removal on record, so a removal made later never meets newer content. The cascade still runs to its end.
+- **A whole knowledge base's removal is one operation against one store.** The attempt, its record and the clean-up of the table use one expansion of the store's parameters; a retry holds a claim and looks the record up again under it, and an accepted ingestion asks once more before it writes.
+- **Deleting without the vector store finishes EDDI's own part.** Uploaded files that could not be deleted are put on record and deleted by a retry that opens no store.
+- **Embedding model and store caches do not keep a client built across an invalidation.** A secret rotated while a client was being built could leave the client with the old secret in the cache.
+- **Deploying needs use access to every connection the agent names** (workspaces enforced). The `403` lists all connections concerned at once. The deployment preflight reports it as a blocking notice.
+- **People's own accounts are used only by an approved agent.** A `PER_USER` or `CALLER_SUPPLIED` connection resolves only from an agent version and workflow version saved by `eddi.caller-identity.author-roles`, the rule `${caller:token}` already has. New: `GET /agentstore/agents/{id}/personal-accounts` (what an approval vouches for) and `POST /agentstore/agents/{id}/personal-accounts/approval` (one call that re-saves the unmarked workflows and the agent as new versions, moves their descriptors on, and says `approved: true` with the version, and in `deployable` whether it can be used yet, when something failed after the agent was stored); `mayApprove` in the former says whether the caller holds a role that approves, which the Manager's dialog goes by; the preflight notice `PERSONAL_ACCOUNTS_NEED_APPROVAL`; the same warning on a deploy (`X-Eddi-Warnings`, `warnings`); a `[PERSONAL-ACCOUNT]` startup warning listing the agents concerned. A turn one agent starts in another keeps the caller's credentials only when the calling chain meets this rule as well as the one for `${caller:token}`. New refusal `NOT_PERMITTED` (`403`), with a sentence for the chat user that names no setting. Among the agent's other workflows, one no author saved counts when it names a connection, written out or through a global variable (`${vars:…}`, also a nested one); variables are read at each check. The credential of an MCP server or an A2A peer is bound when the turn starts, so changing the variable behind it takes effect with the next turn, not in a call later in the same one. When a configuration cannot be read at the moment, the call is refused with "could not be checked, try again"; that is not remembered, and no approval is asked for.
+- **Your own account in your own agent works without approval.** Agent and workflow versions record who saved them (`savedBy`, store-owned). A `PER_USER` call goes through when the authenticated user of the conversation saved the agent version and every workflow version no author saved, so building and trying out an agent is not blocked.
+- **"Without linked accounts" stays with the work.** Whether a turn may use people's own accounts is decided where it is started, also when no caller is signed in then, and applies on the thread the turn runs on. The answer is kept with the turn (`turn:credentialsWithheld` on the step, seen only in a detailed conversation view), so the resume after an approval and a self-continuation follow it (one that waited in the queue is decided again over the conversation it then runs on); a rerun of that step runs without linked accounts too, whoever asks for it, also when the first run failed, while the person's next message is an ordinary turn; undo and redo move the mark with its step. It is kept as well with a check-back it books (schedule metadata `credentialsWithheld`, which an edit cannot clear), with its dead letter, and with a group discussion it starts or continues (`credentialsWithheld`). Records without it are judged as before. A server of the earlier version does not write or read it.
+- **The ingestion of a single document into a personal knowledge base leaves a record too.** When the knowledge base was erased, deleted or moved meanwhile and the written chunks cannot be taken out again, the removal is put on record with the owner's token, retried, and named in the erasure's `outstanding`. It removes the chunks of that ingestion only. If it cannot be recorded, the server log has an `ERROR` naming the knowledge base. Nothing is written while the owner's token cannot be derived. An earlier server leaves such a record owed.
+- **An approval says everything it vouches for, and is all or nothing as far as it can be.** The assessment, the approval's answer and the Manager say when the agent also forwards the sign-in token (`alsoForwardsSignInToken`), because the same mark releases it. The approval checks every workflow before writing; a write that fails afterwards is reported with the workflows already saved again, and repeating it saves nothing twice.
+- **Saving a configuration that names a personal-account connection warns** (API calls, MCP calls, language-model tasks) when the saver holds no author role: `X-Eddi-Warnings: PERSONAL_ACCOUNTS_NEED_APPROVAL` and a `warnings` sentence. Never a refusal.
+- **The Manager asks where a deployment is started.** A blocking preflight notice stops the deploy with its reason and next step. For an unapproved agent with personal accounts a dialog shows what an approval vouches for; an administrator approves and deploys the approved version, anyone else copies a request for an administrator, and both may deploy as it is. Nobody approves what could not be loaded: the dialog says so and offers a retry. The same version is not asked about twice. Deploy warnings, the knowledge-base "vectors left behind" sentences and the Slack "workspace unconfirmed" warning are shown as warnings that stay until dismissed.
+- **An erased personal knowledge base is never used again.** It has no owner, so saving it, uploading and running a source answer `403`, and the message now says why and to create a new knowledge base. A late removal therefore meets no newer content. An ingestion accepted just before the erasure ends with `REMOVAL_OWED`.
+- **A legacy Slack connector's workspace counts too** when an integration is saved: serving the workspace of a deployed agent's connector token needs edit access to that agent. Edit access is checked first, so Slack is asked only about the connectors of agents the caller may not edit.
+- **A Slack user id always carries its workspace.** An integration without `platformConfig.teamId` takes the workspace from its bot token (`auth.test`); `slack:<user>` is no longer produced. The rule that another integration's workspace may not be borrowed compares the declared `teamId` with the effective workspace of the other integration. Thread mappings stored under an older id are adopted only in an owned channel and only for the app that started them, never in a direct message; a group discussion or follow-up continues for its starter under an older id on the same terms, and otherwise after a new mention. A reply counts as part of such a thread only when its mapping may be adopted, and one whose old conversation has ended is answered in a fresh conversation. The workspace lookup made on saving asks the bot token's `allowedHosts` before it resolves the secret. New: `POST /usermemorystore/memories/slack/teamless-copy` (administrator; keeps the assessment of each entry and links a superseded one to the copy of its replacement, or leaves it out and counts it in `supersededNotCopied`), a `[SLACK]` startup warning, and a save-time warning `slack-workspace-unconfirmed`. The token is looked up for an administrator's save only; for anybody else the answer always carries the hint `slack-workspace-from-token`, which the Manager shows as information. When there is a Slack integration or legacy connector the saver may not edit, a new integration (or one whose token or signing secret changes) needs `teamId`, and the save asks for it (`400`) with where to find it; an edit that leaves token, signing secret and workspace as they are does not, however the vault references are spelled. When the bot token of another integration that has to be compared cannot be read from the vault at the moment, the save answers `503` and stores nothing; one whose secret does not exist or may not be sent to Slack has no workspace and stops nobody. The administrator's warning is one sentence, whether the secret is missing or not readable, Slack refused the token, or Slack did not answer: the workspace could not be determined; enter `teamId` or ask an administrator to check the token.
+- **The Manager has a field for the Slack workspace ID,** in the create dialog and on the integration's page. When a save needs it, the message is shown at that field (also when only spaces were stored) and everything entered stays; when the channel type was changed while saving, it is shown as a notification; duplicating an integration without one leads to the original. The two `400` answers of the Slack workspace rules carry a code (`SLACK_TEAM_ID_NEEDED`, `SLACK_IDENTITY_NOT_YOURS`) as `error` beside `message`.
+- **A Teams user id carries the bot:** `teams:<appId>:<tenantId>:<aadObjectId>`.
+- **A document index checks the earlier versions of other knowledge bases** for one that reads its location unfiltered.
+- **The list of a workflow's output actions** (`GET /outputstore/actions`) leaves out a rule set or output set the caller may
+  not view, as the list of actions for behavior rules does already.
+- **A channel's background application proof runs once.** A request that arrived just as a running proof ended could start a second one.
+- **A webhook's signing secret is measured only for an administrator's save.**
+- **What a permanent delete leaves for a permitted caller names the store the caller was judged for.** The store's parameters are expanded once for the check and the record. When they cannot be expanded, the permanent delete of a personal knowledge base with a persistent store answers `503` and is repeated once they can be: with workspaces enforced before it removes anything, otherwise uploaded files may be gone by then. An ordinary delete made earlier may have removed files and vectors already. Any other delete completes, with a warning when something may be left. A caller who repeats the delete and may not open the store of an earlier record is told that vectors are left and who can remove them; the store is named in the server log and the audit ledger only.
+- **An update that removes a source uses one expansion of the store's parameters** (workspaces enforced) for the membership check, the grant check, the record and the removal. When they cannot be expanded, the update answers `503` and changes nothing.
+- **What a run left is recorded for that run**, when the knowledge base could not be read at its end or the clean-up after a removed source failed. The retry decides then: a source that is still there keeps its documents, a removed one goes completely, and beside a source of another type only the chunks of that run are removed. Such a record does not hold up the new source's runs, and however often its removal fails, the new source embeds its documents again only once for it (`content_forgotten` / `contentForgotten` on the record; an earlier version neither reads nor needs it). Nor does a removal that keeps failing at one vector store make a source that runs at another one start over. A run opens one vector store and keeps it, and what it left is removed from that store and recorded for it, also when a global variable in the store's parameters was changed while it ran; the same holds for a run whose source got another scope meanwhile. When the source's stored state cannot be changed at that moment, its chunks stay until a retry has done both. A run that wrote nothing leaves no record. A removal left to the source's next run is made in the store that run opens.
+- **Whether a turn runs without linked accounts is decided once** for its caller, its mark and its dead letter, and a turn that does carries no credentials of the caller either.
+- **A credential keeps the variables it was configured with.** An MCP, A2A or API-call credential written as `${vars:…}` carries that reference to every call made with it, so a variable changed during the turn is judged as when the credential was bound, however long the turn takes. This replaces a history of variables that was kept for an hour.
+- **The user directory entry is erased last, and only when nothing is outstanding.** It decides which mail data belongs to the account, so it stays while a removal is still to come, is named in `outstanding` with the reason, and goes when the erasure is repeated after that; every `outstanding` item, the Manager, the MCP tool and the docs say so. Until now it stayed only while a step had failed.
+- **A Slack bot token and its `allowedHosts` come from one read** when a saved integration's workspace is looked up, so the hosts checked are always those of the token used.
+- **An ordinary edit of a Slack integration needs no other integration's token.** When its workspace ID, bot token and signing secret stay as they are, only the workspace IDs and references others declare are compared.
+- **Deleting a knowledge base also reports a removal owed for a source it no longer lists** (`VECTORS_LEFT_BEHIND`). When that content is in a store the knowledge base used earlier, the answer says so and does not name the store of the deleted version. When a removal failed or the removals on record could not be read, the answer says that it could not be checked whether anything is left; until now only the server log did.
+- **The GDPR docs say how to finish when a store or secret is gone:** bring the original store back and let EDDI remove the data. An empty store at the same address only settles the record, so it needs evidence that the original data is destroyed.
+- **A scheduled team discussion follows the rule for started turns:** prepared inside a call somebody else approved, it runs without the approver's credentials.
+- **The Manager loads the Platform Operator's prompt on demand.** The prompt text and the list of earlier default lines are no longer part of every page's first load, only of the operator page and of provisioning; whether an upgrade is due is still known at once.
+
+### After upgrading
+
+- **Agents that use linked accounts.** Agents whose current version or workflows were last saved by an editor stop using `PER_USER` and `CALLER_SUPPLIED` connections until an administrator approves them. The startup log lists them (`[PERSONAL-ACCOUNT]`); approve each with the call above and deploy the approved version. `eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts versions saved before author marks existed, unseen; remove it once the approvals are made.
+- **Slack integrations without `teamId`** need a valid bot token, or their events are refused (`403`). The startup log lists them (`[SLACK]`). Their users have new ids: threads in channels continue, new conversations do not read memories stored under `slack:<user>`; copy them per person with the administrator call. GDPR erasure and export of such a person address both ids.
+- **Teams** is unreleased. A deployment built from `main` holds Teams conversations and memories under the old two-part ids, which are no longer read.
+- **Review what was stored before the new save-time rules:** knowledge bases and channel integrations that name a secret of a space their owner does not belong to, and deployed agents that name a connection their editor was never given. They keep running; removals already on record for such a knowledge base are still retried without a caller.
+- **Approver lists that name Teams users** need the new id form.
+- **Rolling back, or running both versions side by side.** A worker of the version before this change does not know the record of a whole knowledge base's removal and leaves it owed; the removal is made once an upgraded worker runs; opening the vault grant alone is not enough, and without such a worker the entries have to be deleted in the store by hand. Narrow the grant again once the removal is made. The erasure that made the record names it in `outstanding`. It leaves the record of vectors that wait for an administrator alone as well, and logs that the record is incomplete. Do not reuse an erased knowledge base while nodes of both versions run; create a new one. If a server of the earlier version stored one as an ordinary knowledge base all the same, the removal it still owes is held, logged and kept as outstanding until that knowledge base is deleted permanently, so that it does not take what was added since. Start a GDPR erasure, or repeat one, only once every server runs the new version: a server of the earlier version does not look at these records, so its "complete" does not cover them, and it removes the person's user directory entry although removals are outstanding. A server of the earlier version that writes a group discussion drops its `credentialsWithheld` mark, and the mark does not come back when all servers are upgraded: from then on that discussion's member turns are judged by its group alone, as before this version. Let discussions that must run without linked accounts finish, or start them again, once every server is upgraded.
+
+### Design decisions
+
+- **The writer of a version is recorded per version, as a keyed token, not derived from the owner.** The owner of a resource is not who saved a given version; anyone with edit access can save one. The token is the deployment's erasure token of the user id (`GdprPseudonymizer.stableTokenFor`), so no user id is stored in a version or an export. A cascade does not make its caller the writer: it keeps the writer when that is the caller and records none otherwise, as it never raises the author mark.
+- **A refused personal account is said the same way on every tool path.** The plain sentence reaches the model from an API call, an MCP tool and an A2A call (`ToolExecutionService.describeFailure` passes a `NOT_PERMITTED` connection refusal on; every other connection failure stays generic), and each refusal logs its reason (`[PERSONAL-ACCOUNT]`).
+- **Own-account use is limited to `PER_USER` and to an authenticated user id.** A `CALLER_SUPPLIED` credential belongs to whoever sent the request (on a resumed turn, the approver), and a self-asserted user id proves nothing about who is chatting.
+- **Editors are told in a dialog they can pass, not blocked.** Deploying an unapproved agent is legitimate (it works for its builder), so the dialog offers "Deploy without approval" and remembers the answer per version for the browser session.
+- **The author mark is reused for linked accounts** instead of a list of agent ids on the connection: anyone who may edit a listed agent could save a version that forwards the data, while the mark is per version. Consent per user and agent can be added on top later.
+- **An approval is an explicit re-save, never automatic and never in place.** Versions are immutable; the call does what an administrator re-saving by hand does, in one step, and shows first what it vouches for.
+- **A missing membership leaves nothing that EDDI retries by itself.** A retry runs with no caller; with a secret open to every agent it would connect for the very request that was not allowed to. After a permanent delete of a personal knowledge base the content is still on record, but as one that waits for a person: it counts as outstanding in the owner's erasure until an administrator, or a member of the workspace, repeats the delete.
+- **An update that removes a source from a store the caller may not open is refused** rather than completed without the store: unlike a deletion it can be made by someone who may.
+- **The Slack workspace comes from the bot token** instead of a per-integration namespace: no new id format, and declared and undeclared integrations name a person the same way.
+- **A Slack save with an unconfirmed token is stored with a warning**, not refused, so an integration can be completed later and an import does not fail on it.
+
+**Files:** [`EmbeddingStoreFactory.java`](../src/main/java/ai/labs/eddi/modules/llm/impl/EmbeddingStoreFactory.java), [`RestRagStore.java`](../src/main/java/ai/labs/eddi/configs/rag/rest/RestRagStore.java), [`RagSourceIngestionService.java`](../src/main/java/ai/labs/eddi/modules/ingestion/RagSourceIngestionService.java), [`SpaceReferenceGuard.java`](../src/main/java/ai/labs/eddi/engine/security/spaces/SpaceReferenceGuard.java), [`ConnectionResolver.java`](../src/main/java/ai/labs/eddi/connections/ConnectionResolver.java), [`CallerTokenChainPolicy.java`](../src/main/java/ai/labs/eddi/engine/security/CallerTokenChainPolicy.java), [`PersonalAccountAgents.java`](../src/main/java/ai/labs/eddi/connections/PersonalAccountAgents.java), [`RestSlackWebhook.java`](../src/main/java/ai/labs/eddi/integrations/slack/rest/RestSlackWebhook.java), [`TeamsUserIdentity.java`](../src/main/java/ai/labs/eddi/integrations/teams/TeamsUserIdentity.java); docs: [`connections.md`](connections.md), [`rag.md`](rag.md), [`workspaces.md`](workspaces.md), [`slack-integration.md`](slack-integration.md).
 
 ---
 
-## 🐛 fix(workforce): hand-off review fixes — secret input, failed starts, held team questions (2026-11-16)
+## 🔒 fix(groups): whose identity and whose data a handed-over turn uses (2026-12-25)
 
-**Repo:** EDDI · **Branch:** `feat/workforce-teams-mention-artifacts` (PR #1317, review findings)
+**Repo:** EDDI (`fix/delegation-and-group-scope`)
 
-- **Secret input never leaves through a hand-off.** Entering secret mode drops the chosen @mention target, and `handleSend` refuses the hand-off branch while secret mode is on, so a typed secret is sent as a secret turn in this chat — never as the plain first message of another agent's or team's conversation, and never into the browser's hand-off record ([`chat-panel.tsx`](../ui/packages/app-kit/src/components/chat/chat-panel.tsx)). An edited message brought back by ↑ / Edit also drops a target picked before.
-- **A hand-off is linked only once its question arrived.** `onInitialConversationStarted` now fires after the first message was sent (through `mutateAsync`, whose promise settles even after the page unmounts), not after the conversation was created; when the start or the send fails, the question goes back into the composer instead of being lost. On the board, a handed-in question is linked from its own start's stream slot (`lib/team-handoff-link.ts`), never from whatever board is on screen, and a refused start hands the question back like a typed one.
-- **A team question that arrives while the board streams is held, on screen** (`board-held-question`): **Start it** (enabled once nothing streams) or **Discard**. It used to wait silently and start a paid discussion by itself when the running one ended.
-- **Marker wording.** "Recorded in this browser only" is visible text on both markers (it was a `title`, unreachable by touch, keyboard and most screen readers); "It did not start." became "Not linked yet." (`Workforce.handoff.notLinked`), which is also true while the question is on its way.
-- **Hand-off storage across tabs.** Writes start from what storage holds, not the cache, and the cache is dropped when the last subscriber leaves, so a tab that stopped listening cannot overwrite another tab's records ([`workforce-handoffs.ts`](../ui/packages/app-kit/src/lib/workforce-handoffs.ts)).
-- **Home with teams but no agent** picks the first team, so it can send.
-- **Decision summary:** a `NONE` record with an unparsed ruling (`raw`) says "No structured decision was read: the conclusion is kept as prose below." (`groups.decisionPlain.unparsed`) instead of claiming no decision was reached.
-- **Turn notes:** escalation notes say "Another model was tried because …" — the note is recorded when the cascade moves on, before the next model answers. The operator prompt and the guide say the same.
-- i18n: 5 new keys and 1 renamed, in all eleven locales; the five escalation sentences reworded in all eleven.
-- Answered, not changed: the human-turn announcement with no signed-in principal ("It's your turn") — that only happens with auth off, where anyone may answer the turn.
+Work that changes hands (an agent asking another agent, a sub-agent, a discussion started from a turn, a nested sub-group, a check-back an agent books for itself) now keeps the rules of the place it came from. Nothing here needs configuration; what an operator should know after upgrading is at the end.
+
+### A turn that an approved call starts runs with no caller
+
+- When somebody other than the conversation's owner approves a tool call, their identity covers that call. A conversation the call starts or continues (`converse_with_agent`, `create_sub_agent`) and a discussion it starts (`delegate_to_group`) now run with **no caller**, like the rest of the resumed turn already did: a `${caller:token}` or `${caller:userId}` reference in there fails closed, and the message says what to do instead (the owner asks that agent directly, or approves the call themselves). The approved call itself still carries the approver's token, and an owner approving their own call is unchanged.
+- The header is no part of what an approval is pinned to (it is known only at the resume), so a non-owner's approval of a pinned HTTP call matches the request that was previewed; a configured header of that name is never sent.
+- The same holds when the approved call is an HTTP or MCP call back into EDDI. While such an approval is in force every outbound request (`httpcalls`, `OutboundHttp`, A2A, MCP, the internal loopback) carries `X-Eddi-Started-Turns-Callerless`; an EDDI that receives it starts conversations, turns and discussions for that request with no caller. The header can only take the caller away.
+- A decision such a call makes on another paused conversation or discussion (`/resume`, `/approve`, a tool approval, `/human-input`, and the MCP tools for them) stays a valid decision, but what it resumes runs with no caller and with no approver bound around its approved calls.
+- One rule for it: `CallerIdentityContext.callerForStartedTurn()` / `startsTurnsCallerless()`.
+
+### Discussions other people take part in
+
+- A member agent's conversation belongs to the person who started the discussion. Once the discussion has a HUMAN member who is not that person (or its roster cannot be read), a member's turn no longer uses anything that is the starter's own: no personal document library tools, only `group` memories (loaded, recalled, written), no document library cards, no `PER_USER` connection, no check-back booking. Files in the discussion, group memory, `SERVICE` connections and team lessons work as before; a group whose only human is its starter and every 1:1 conversation are unchanged.
+- People a group names without making them members count as readers from the start of the discussion: the facilitator's `escalateTo` while `ESCALATE_HUMAN` is an allowed move, and the person who decides a tie of a `HUMAN_DECIDES` vote (`GroupGapsValidation.peopleWhoMayBeAsked`), in the stored configuration and in the one a running discussion was started with. A discussion that stored phases of its own to run on (`runtimePhases`) is read by those as well, and somebody it is waiting for counts, so an edit of the group does not take them out. Not when that person is the starter. The team-library rule reads the same roster, so it counts them too.
+- The agent is told: a short "Shared discussion" paragraph in its system prompt (only when it has a library or memory tools) and a plain reason in every refused call, with the two things that work instead (share the file into the discussion, ask in a private chat). The Manager's group editor says it next to the HUMAN member settings, and the Platform Operator knows the answer to "why did the tools vanish".
+- **It follows the work.** A conversation a member hands work to carries the engine-reserved context `originGroupConversationId` (clients cannot set it); a discussion started from another one (nested sub-group, `delegate_to_group`) stores `originGroupConversationId`. The roster of a discussion includes the human members and the starter of every discussion up that chain, so team documents and the rules above are judged the same at every depth. An unreadable discussion up the chain counts as shared.
+- In a shared discussion `converse_with_agent` continues a conversation by id only when every turn stored in it was handed over from the discussion (or one it was started from) and ran while other people took part. What a turn ran as is recorded on its step (`discussion:sharedWithOtherHumans`, and `discussion:ranForStarterAlone` once any part of it, the loading of the memories included, ran with only the starter); a step that recorded nothing counts as not shared. Any other conversation holds what is its user's alone; the message goes to a new conversation instead, and the answer says so and names it.
+- `read_team_scorecard` and the budget proposal tools name only the discussion's own group while other people read it; overseen teams and `agentOps.scorecard.groupIds` are left out, and the answer says that other teams are not shown there. They are not checked per reader: a person's team shares are known only from their own sign-in. A conversation the discussion hands work to gets no team.
+- A member's own conversation follows the same rule (`DiscussionAudience.everyMemberTurnSharedWith`, `InputData.historyAudience` on every member turn and follow-up). When somebody joins later, the member's next turn runs in a fresh conversation with the discussion so far and its files. The earlier one stays on the discussion under `<member key>:<conversationId>` (the agent id, or the engine's key for a role such as the facilitator), so clean-up, erasure, the cost ceiling and the budget cover it; the same now holds for one that had ended. A turn refused because somebody joined while it was queued reports `HISTORY_NOT_FOR_AUDIENCE` and is moved the same way, without using up a retry; at most two fresh conversations per turn. A follow-up question refused in the queue is handled like one refused at once, under the same limit and the same rule on the asking person's credentials. What the start of a fresh conversation spent is counted, and the agents it created are covered by the discussion's clean-up, also when that conversation is itself replaced before its first turn.
+- A member's turn that waits for an approval when somebody joins does not go on (`IConversationService.memberHistoryIsNotFor`): it ran for the starter alone, and its answer would go to everybody. Who reads the discussion is asked before the group rejects the call, again by every resume right before the turn goes on (a person's decision, a timeout's, the group's own, on whichever server), and once more before the answer is taken into the discussion. The turn is skipped with a reason the transcript shows and its pause ends; a REST caller that waits for the reply gets `409` with that reason (`HISTORY_NOT_FOR_AUDIENCE`), and `eddi_hitl_decision_not_applied_total` has the new `reason="audience_changed"`. The discussion goes on, and the member's next turn runs in a fresh conversation. It is not run again at once, because that would repeat calls it already made.
+- `ESCALATE_HUMAN` is not offered to the facilitator of a group that runs as a GROUP member of another discussion, and refused with a reason if chosen anyway: a nested discussion cannot pause, so its question was cancelled before anybody could answer. The configuration is still accepted, since the same group can run on its own or by `delegate_to_group`, where the move works as before. In such a nested run the `escalateTo` person does not count as a reader either (one rule for both, `GroupConversation.runsAsMembersTurn`). The person who decides a tie still counts there: a tied vote shows them its question before the parent discussion cancels the wait.
+- An HTTP-call tool whose request carries, or may carry, one person's credential is never answered from or stored in the tool result cache, also when `toolCacheScopes` names it (`IApiCallExecutor.resultAudience`), as MCP and A2A tools already were. That is: `${caller:…}`, a `${context:…}` secret or a connection that is not `SERVICE`, also behind a `${vars:…}` or inside a vault secret; and a secret vaulted for the conversation's user. Nor is a call any part of which reads the conversation (`{properties.…}`, `{context.…}`, …): the cache key holds the call's parameters and not what the conversation held, so an answer would outlive the property it was made for. A digest of the rendered request was considered for the key and not taken: the call's own `preRequest` instructions run first and may change what is read, so rendering for the key would either repeat their side effects or see other values than the call. Calls built from their declared parameters, `{vars.…}`, vault secrets and `SERVICE` connections are cached as before. In a shared discussion `user` and `conversation` entries are kept per discussion (`ToolCacheService.withinDiscussion`): nothing cached in the starter's private chats, or before somebody joined, is used there. The `global` scope and every other call are cached as before.
+- A failed tool call is not cached, whatever shape its failure has: an HTTP call's `{"error": …}` and a status other than 2xx now count as well (`ToolOutcomeClassifier`, the one definition of a failed call), not only a text that starts with `Error:`. The text of such a failure can come from a response template, which reads the conversation. What a successful call returns holds the server's answer alone: output, quick replies and property instructions go to the conversation, never into the result.
+- What a request template reads is taken from the template as the runtime engine parsed it (`ITemplatingEngine.readsOtherThan`), so the answer and the rendered request cannot differ; the parsed template is the one the render uses, so a text is parsed once. Loops over a declared parameter are understood; a section other than `{#if}` and loops, a reference that is more than a plain name, and whatever does not parse count as reading the conversation. A call repeated by `forEach` or `batchRequests` is judged by its array and its filter too, and a parameter whose name a context entry of the turn also has counts as the conversation's.
+- A memory the starter's own turn still owed when somebody joined (the turn waited for an approval, or the write had failed) is written then, under the rules of every make-up write, and stays out of the shared turn. A member's conversation that gets no further turn (replaced, or its paused turn is not resumed) writes what it owes as well (`IConversationService.storeOwedMemories`); after a paused turn that is not resumed, once the end of that turn is stored, also when the store takes it only at a later attempt. What a shared turn sets for its user alone is no longer recorded as owed. A write that fails is logged and counted. Every write of an owed memory into an empty slot is now a guarded write of the erasure guarantee (`OwedMemoryWriter`, on MongoDB and PostgreSQL): it asks for an erasure of the user before and after the insert, and an erasure waits for one that is running. A memory from before the erasure is given up (`eddi_turn_long_term_writes_total{outcome="skipped_erased"}`); while the records cannot be read it stays owed. One that had to be withdrawn and could not be is named by the erasure's user-memory step (`userMemoriesResweep`) as well as by its last check (`asyncWritePending`).
+- A conversation a shared discussion handed work to does not continue by itself: refused with the reason `shared_discussion`, when the turn asks and again when a booked continuation fires. A later turn of such a job is followed back to the hand-over by its continuation number, so it is covered too. A discussion that could not be read because the database did not answer does not end the job (`TeamLibraryEnvironment.readersOf`): nothing runs, the fire fails and is retried with the schedule backoff up to `eddi.schedule.max-retries`; one that is gone still ends it.
+- A `PER_USER` credential asks the roster again at the moment it would be released, so a person who joined while the turn ran is seen there too. A revision of an answer and a reviewer's edit run under the same rule as the task's own run.
+- A credential that comes with a request is treated like a linked account: in a shared discussion a `CALLER_SUPPLIED` connection and `${caller:token}` (HTTP call headers, MCP `apiKey`) are refused, with a message that names the reason and the two ways on (a private chat, a service account). One check, `TeamLibraryEnvironment.refusesPersonalCredentials`, serves these two and `PER_USER`: shared as the turn recorded it, or shared now, or not readable. It holds for the credential of an approver as well. `${caller:userId}` is a name and still resolves; turns outside a group discussion are unchanged. The token refusal counts as `eddi_caller_identity_resolution_total{outcome="shared_discussion"}`.
+- The recall limit and the search page count the group's memories in a shared discussion: both stores apply the restriction in their query (`getGroupEntries`, `searchGroupEntries`), so `most_accessed` keeps its recency reservation over the group's entries, access counts are raised only for entries that were shown, and a search raises none. A newer personal entry does not take the place of a group one. Recalled `userInfo` keeps its stored visibility and is given up like any other personal memory when a conversation becomes shared; a resumed turn reads the roster again.
+- The check on a continued conversation is made again on the history the turn actually runs on, under the conversation's turn order (`InputData.historyAudience`): after a turn its user sent in between, nothing runs there and the message goes to a new conversation. It is asked once more when the turn starts, with the people who take part by then, so a person who joins while the turn waits is seen. Every message a discussion hands over carries the condition, to a conversation the call has just started and to a new sub-agent (`create_sub_agent`) too; it applies only while other people take part. A message refused while it was queued is answered like one refused at once, not as a busy conversation. A `longTerm` property without a visibility of its own counts as the group's when the agent's `defaultVisibility` says so.
+- When such a conversation did not take the message because a turn from outside the discussion left it paused or ended, the caller is not shown that turn's approval or state: the message goes to a new conversation. A pause or an end the discussion's own turns caused is answered as before. When that cannot be told at that moment (the conversation cannot be read, or does not read as the user's conversation with that agent), the answer says only that the message was not delivered and that the conversation could not be checked: try again shortly, or leave out the `conversationId`. Files named for the call are not granted into a conversation that already holds such a turn; when the turn is found only later, the grant made stays (a single grant cannot be withdrawn) and stays counted, and the calling agent is told where else the files are readable. The one retry of that call may grant the same files once more, to the new conversation, also when `sharing.maxSharesPerTurn` is used up; those grants are counted too, so every later share of the turn sees the true number, and no other file passes the limit.
+- A discussion that carries the link claims schema version 13, so a build that does not know the field refuses to resume it instead of re-saving it without the link. Every other discussion stays at its version. Old documents read as started from none.
+
+### Human turns of people who left the group
+
+- A person taken out of a group while a turn waits on them can no longer read the prompt or answer: `403` with a plain text, and the turn leaves their inbox. While the group's configuration cannot be read, the person is told that their membership could not be checked and to try again; the turn stays in their inbox. Each access decision reads the group once and admits the person only when that one answer is "member". The owner, administrators and approvers see `pendingMemberRemoved` on the pending entry and the approval status (shown in the Manager's inbox) and use the controls they have: cancel, the turn timeout, or an administrator answering for the member. A task-force task assigned to the person (`pendingKind: TASK`) is checked like every other turn. Tie-break deciders and escalation addressees need not be members and are unaffected.
+
+### Check-backs
+
+- At most `agentOps.followUp.maxChainLength` (default 3, editable in the Manager's agent editor) check-backs follow one another without a message from the user. The refusal tells the agent that the user's next message starts afresh. The count rides on the engine-reserved context `followUpDepth` and on `metadata.followupDepth`, and survives REST edits, self-continuations and delegation, to another agent as well as to a group discussion (stored on the discussion as `followUpDepth` and carried by every member turn).
+- In a shared discussion `list_followups` and `cancel_followup` cover only check-backs booked from the same conversation. The list says that there may be others which are not shown, and the id of such a one answers like an unknown one. The booking conversation is kept as `metadata.bookedInConversationId`, which a REST body can neither add nor change. In the user's own conversations nothing changes.
+- A fired check-back's input is the agent's note under one fixed line that says it is the agent's own note, not a message from the user.
+
+### Negotiation record
+
+- Text a member writes (terms, concessions) is put on one line and between quotes in the rendered negotiation table, so it stays inside its author's entry. Stored proposals are unchanged.
+
+### Design decisions
+
+- **One mechanism for "who reads this"** (`DiscussionAudience`): a context key for 1:1 conversations and one stored field for discussions, read through `TeamLibraryEnvironment.audience` / `sharedWithOtherHumans`. The team-library rule and the personal-data rule use the same roster.
+- **A parent link, not a copy of ids:** a person who joins the parent later counts at once.
+- **The roster is read once per turn** (recorded on the step as `discussion:sharedWithOtherHumans`); tools that act on personal data ask again when they run.
+- **The memory tool stays in a shared member turn**, limited to `group` entries, instead of disappearing: group memory keeps working and the refusal text explains itself.
+- **The removed-member check is in the access guard**, where the administrator's break-glass is decided, and both entry points (REST, MCP) pass it.
+- **File hand-offs into a team library are not judged by the roster:** they add to a library and disclose nothing to the discussion.
+
+### After upgrading
+
+- The first `converse_with_agent` call after a second person joined a discussion starts a new conversation with the agent, also when it names one from before; the answer says so.
+- A member agent of a running discussion with a second person starts one fresh conversation at its next turn, because its earlier turns recorded nothing. It counts as a new conversation for quotas.
+- Check-backs with target `agent` that were booked before the upgrade recorded no booking conversation, so a shared discussion neither lists nor cancels them; the user's own conversations with the agent do.
+- `CONTINUE_CONVERSATION` in work a shared discussion handed over is refused (`shared_discussion`); let the discussion's own rounds carry such work on.
+- Agents with `enableMemoryTools` or a document library that are members of groups with a second HUMAN member see only group-visible memories and no personal library there. If such a team relied on the starter's personal memory, store the shared facts with visibility `group`.
+- The same now holds for a group that names somebody to answer the facilitator's escalations or to decide a tied vote, whenever another person starts the discussion. Take `ESCALATE_HUMAN` out of `allowedMoves`, or choose another tie policy, where the agents should keep working with the starter's own data.
+- `PER_USER` and `CALLER_SUPPLIED` connections and `${caller:token}` are refused in those discussions; use a `SERVICE` connection where the whole team should act.
+- HTTP-call tools with a caller's, `PER_USER` or `CALLER_SUPPLIED` credential that were opted into caching run on every call again, and so do those that read the conversation anywhere in the request; expect more requests to that system. To keep such a call cached, take the value from a declared parameter or a global variable. The first cacheable call after somebody joins a discussion runs live too.
+- Rules that match the input of a fired check-back see the new first line; match on the context `followUpDepth` instead.
+- In a rolling upgrade, a node of the previous build refuses to resume a nested or delegated discussion created by a new node (schema 13) until it is upgraded.
+- **Before rolling back to the previous build:** finish or cancel the open discussions that were started from another discussion or from a check-back (nested sub-groups, `delegate_to_group`). The previous build cannot resume them: an approval or a human answer on one is refused, because the document is newer than it understands. It can still cancel one, and a single-node restart may mark a running one as interrupted and cancel it; a discussion cancelled that way stays cancelled after returning to this build. A discussion that was only paused and left untouched resumes normally once this build runs again. Discussions started directly by a person are not affected.
+- **If you had to go back without that step:** a discussion that is paused and left untouched goes on once this build runs again, unless one of the cancellations in the next point ends it first; do not decide or cancel it on the previous build. On a single node, start the previous build with `eddi.hitl.crash-recovery.recover-in-progress=false` (`EDDI_HITL_CRASH_RECOVERY_RECOVER_IN_PROGRESS=false`): its startup pass otherwise cancels group discussions that were still running when the process stopped. The setting also turns off the recovery of ordinary conversations left in progress, so remove it after returning to this build. With NATS there is no startup pass and nothing to set.
+- **Timeouts of those discussions while only servers of the previous build run:**
+  - `AUTO_APPROVE`, `AUTO_REJECT` and the skip of an expired human turn (`SKIP_TURN`, tie-breaks included) are not applied. The pause is kept, and the timeout is tried again every `eddi.schedule.hitl-timeout-retry-interval` (default `2m`) and never dropped. Once a server of this build runs again, the next try it makes applies the overdue decision, so somebody who wants to answer first has little time.
+  - `ABORT`, for an approval as for a human turn, still cancels the discussion when it expires. So does the retention of pending approvals (`eddi.hitl.pending.max-age`, off by default), which covers discussions waiting for an approval and not those waiting for a human turn. `eddi.hitl.crash-recovery.recover-in-progress=false` stops neither.
+  - Before a planned rollback, therefore, decide, answer or cancel the paused discussions of this kind while this build still runs, above all those with a timeout: afterwards their deadlines pass without a decision, or end the discussion.
+
+**Files:** [`CallerIdentityContext.java`](../src/main/java/ai/labs/eddi/engine/security/CallerIdentityContext.java), [`DiscussionAudience.java`](../src/main/java/ai/labs/eddi/engine/memory/DiscussionAudience.java), [`TeamLibraryEnvironment.java`](../src/main/java/ai/labs/eddi/engine/documents/library/team/TeamLibraryEnvironment.java), [`GroupHumanMembers.java`](../src/main/java/ai/labs/eddi/engine/security/GroupHumanMembers.java), [`FollowUpTools.java`](../src/main/java/ai/labs/eddi/modules/llm/tools/impl/FollowUpTools.java), [`NegotiationEngine.java`](../src/main/java/ai/labs/eddi/engine/internal/groups/NegotiationEngine.java), [`Conversation.java`](../src/main/java/ai/labs/eddi/engine/runtime/internal/Conversation.java); docs: [`group-conversations.md`](group-conversations.md#discussions-other-people-take-part-in), [`hitl.md`](hitl.md), [`user-memory.md`](user-memory.md), [`agent-ops-tools.md`](agent-ops-tools.md), [`document-handover.md`](document-handover.md).
+
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
+---
+
+## Document jobs: limits that hold across instances, and a second look at lost jobs (2026-12-25)
+
+**Repo:** EDDI. **Branch:** `fix/document-jobs-followups`.
+
+Follow-up to the background job fixes of 2026-12-24 (#1812).
+
+- **The per-user and per-team limits hold across instances.** Two instances that counted the running jobs at the same moment both found room. A claim now takes one of the user's and one of the team's numbered places (`ClaimPlaces`), and a partial unique index in MongoDB and PostgreSQL gives each place to one running job. The one that finds no place leaves the job queued, without using an attempt. The lock that lets the looks of one instance take turns stays for a MongoDB without those indexes. Exceptions are listed in [scheduling](scheduling.md#document-job-sweeper): a job whose document moves to a team while it runs, and a MongoDB that cannot build the indexes: then claims take no place and the running jobs are only counted, as before, and jobs are still accepted. A later try builds the indexes.
+- **A job that stopped reporting too often is not lost for good.** When an instance was replaced during an outage, nobody wrote that the outage had ended the job, and the staleness rule ended it instead, which was final. A tool call may now run it again after the same wait, while it was run again fewer than two times. A job that itself brings its instance down is so claimed at most nine times by default, and never after that.
+- **A run that was taken over does not remove the later run's index.** A run delayed after its last check, for example while it waited for the lock on the document's chunks, would remove every chunk that was not its own, although the job had been run again and was `READY`. It now asks again whether it still holds its claim once it has the lock, before it removes anything. The window that remains is described in [scheduling](scheduling.md#document-job-sweeper).
+- **A tool's automatic request compares the whole end it judged** (state, claim number, number of re-runs and reason), not only the number of re-runs. Before, a job whose runner had corrected its end in the meantime, for example to a damaged file, was run again all the same.
+- **A streamed download from a conversation announces its length.** The body was sent in chunks, so when a stored file lost its end the server could close the response as if it were complete. `Content-Length` now tells the client that bytes are missing, and the stream never gives more or fewer bytes than announced.
+- **A `HEAD` request closes the stored file**, for a conversation download and for a library document. The body of such a request is never written, and only writing it closed the stream.
+
+### Design decisions
+
+- **Places and a unique index instead of a lock or a counter.** A counter has to be given back by an instance that may be gone; a place belongs to the `RUNNING` record itself and is free as soon as that state ends. Every write that ends that state also clears the places, so that a node built before this change, which writes none, can start the job again during a rolling upgrade or a rollback. What such a node itself takes out of `RUNNING` keeps them.
+- **The bound on lost jobs uses `reopens`**, which also counts re-runs after an outage. A job that was run again twice after outages and then stops reporting is final. That is on the safe side, and needs no new field.
+
+---
+
+## Deployment files, installers and approvals: current images and stricter defaults (2026-12-25)
+
+**Repo:** EDDI. **Branch:** `fix/service-images-and-installer-checks`.
+
+### What to do after upgrading
+
+| If you run | Do this |
+|---|---|
+| An install made by `install.ps1` or `install.sh`, above all in a folder outside your home such as `C:\eddi` | Run the current installer's repair mode: `.\install.ps1 -RepairPermissions -EddiDir <folder>` or `EDDI_DIR=<folder> bash install.sh --repair-permissions`. It changes permissions only, no setting. `eddi update` does not do this |
+| The Keycloak overlay | Back up the Keycloak volume first, as for every Keycloak upgrade. Then run `eddi update`. Without the installer, take the new compose files and run `docker compose -f docker-compose.yml -f docker-compose.auth.yml pull`, then the same command with `up -d` in place of `pull` (name every `-f` file you started with). Keycloak 26.8.4 upgrades its database by itself |
+| The Helm chart with `keycloak.enabled` | Upgrade to chart 3.3.2. If your values set `keycloak.image`, update `tag` and `digest` together (the digest wins) |
+| The monitoring overlay | Grafana goes from 11 to 13.4.1 and upgrades its volume by itself. An older Grafana cannot read the volume afterwards, so back it up if you keep dashboards of your own in it |
+| The Open WebUI demo | Open WebUI goes from 0.6.5 to 0.14.3. The same applies to its volume |
+| An `.env` whose vault key contains `$` or a backslash | Nothing breaks. The installer now warns; [Vault passphrase characters](secrets-vault.md#vault-passphrase-characters) has the three steps to a stronger key |
+
+### What changed
+
+- **Install folder** ([Install Folder Permissions](security.md#install-folder-permissions)). Both installers make sure that only the installing user (and the machine's administrators) can change the folder that holds the `eddi` command. A new folder is created that way; an EDDI folder that is open to others is repaired, with a list of files to look through. Where a repair could be wrong (another owner, a link in an open folder, files that are not from EDDI, a parent folder others can rename), the installer stops before changing anything and prints the command to run. Permissions are compared by SID, so this works on every Windows language. `eddi.cmd` no longer starts programs from the current folder.
+- **Repairing an earlier install.** `--repair-permissions` / `-RepairPermissions` runs only this folder check, without Docker or the network, and ends with an error when the folder is not fully protected afterwards. On Linux and macOS the check also repairs EDDI's own files in a folder that has no `.eddi-config` yet, looks again before it reports success, and warns when a folder above can be changed by other accounts. The Windows commands that the installer and the documentation show now also remove rules that name other accounts.
+- **Vault passphrase.** The prompt says which characters it accepts before it asks: at least 16, and no `$` or backslash, which Docker Compose changes. `EDDI_VAULT_KEY` passes the key of a new installation without showing it in the process list. `--vault-key` and `-VaultKey` work as before and print a hint. A key that is already stored is never rewritten. An `EDDI_VAULT_MASTER_KEY` exported in the calling shell no longer replaces the one in `.env` for the first start.
+- **Files beside the installer.** A compose file that happens to lie next to the installer is no longer used instead of the checked download; the installer says so. `--local` still uses them, and `EDDI_LOCAL_FILES=true` does for an offline install. The checksum list is fetched right before the first download, so an install that needs no download needs no list, and the images already on the machine are used when they cannot be pulled.
+- **GCP provisioning** installs a pinned `cosign` on the VM and checks the signature of the release's `SHA256SUMS` before running `install.sh`. The updates on that VM check it too, also when it started from a branch or an older release. `EDDI_ALLOW_UNVERIFIED_INSTALLER=true` covers old releases without a usable list, not a missing signature of a newer one. `create` no longer reports a finished setup when EDDI did not become ready in time; it says what to check and exits with an error.
+- **Python helpers in `install.sh`** run isolated (`python3 -I`), so modules in the current folder are not loaded.
+- **Keycloak 26.8.4** everywhere, pinned by digest. A new weekly workflow, [`keycloak-release-check.yml`](../.github/workflows/keycloak-release-check.yml), keeps one issue open while a newer patch release exists, and refreshes its text when the pinned version changes. **Grafana 13.4.1** and **Open WebUI 0.14.3** are pinned by digest as well.
+- **Automated approvals.** `auto-approve-copilot.yml` withdraws its own approval when a pull request has newer commits, before any other check, judged by the head it reads at that moment; a failure turns the run red and never leads to an approval. Reviews by people are not touched. `vercel.json` counts as a deploy file.
+- **MCP sidecar example.** The text said that the sidecar is contained; it can call EDDI's API over the shared network. The example and [its page](mcp-client.md) now say so and show the command that adds authentication.
+- **Rule-based sample agent.** The step that asks for an API key said the key is encrypted. It now says that the key stays in the conversation's stored data.
+- **Release documentation.** [Environments](release-versioning.md#environments) gained the steps for issuing new credentials when moving them, and for `METRICS_PAT` and the default workflow token.
+
+### Design decisions
+
+- **Repair first, refuse only when unsure.** The checks all run before the first change, so a refusal leaves the folder exactly as it was. Only the installer's own content is looked at, so `EDDI_DIR=$HOME` keeps working.
+- **The folder stays readable on Linux.** The containers read the mounted files as other users; mode 700 would stop them.
+- **The stored vault key is not re-encoded.** Writing it differently would make it another key, and the secrets stored with it unreadable.
+- **`EDDI_VAULT_KEY` does not replace a stored key**, and the installer says so. A variable left in a profile must not change the key of a working installation; `--vault-key` is the explicit way.
+
+---
+
+## 🛡️ fix(email, ingestion): tighter mail intake and parser limits (2026-12-25)
+
+**Repo:** EDDI (`fix/mail-and-parser-limits`)
+
+### What changed and why
+
+**E-mail channel**
+
+- **Hidden text is looked for in bounded time.** A mail whose style blocks are too elaborate to tell hidden from
+  visible text with a set amount of work is refused as `parse_error:TOO_COMPLEX`, with a plain explanation in the mail log.
+  The work is counted, not timed, and all HTML parts of a mail share it. Cascade layers and long
+  values count for each element they are read for. While a mail waits for DNS only its header is read again.
+- **Waiting mail no longer hides the mail behind it.** A poll lists on past mail that waits for a limit (at most ten
+  listings), and the daily limits count turns by when they started, not by when the mail arrived.
+- **A Message-ID belongs to the mail that is proven to carry it.** Mail without an aligned signature over its
+  Message-ID gets a ledger row of its own, so it can no longer stand in for the genuine mail with that id. Held mail,
+  resubmission and the grace period for DNS failures work on that row. Once 20
+  mails are recorded under one Message-ID, further ones that fail the proof are only counted; the genuine one always gets
+  its row. The order of arrival makes no difference, a mail
+  handed back after a crash runs only as the same mail, and whether a thread is known no longer depends on how many
+  refused mails name its Message-ID.
+- **Delivery reports are believed only from whoever can know**: an authenticated mail system of the recipient, the
+  mailbox, its SMTP provider or one of the new `trustedBounceDomains`. Any other report suppresses nobody; it shows in
+  the mail log and the owner digest. The reply keeps one decision per recipient, whether it counts as sent or failed, and
+  **Stop mail to this address** beside a recipient (or `POST …/email-suppressions` with `logRowId` and `address`) acts on
+  exactly that one. If it was decided meanwhile, nothing is stopped and the log refreshes.
+  A send-out to an address stopped by hand is refused with that reason and where to lift it.
+  A requester whose address is stopped, or bounced, gets no copy of a send-out; the mail still goes out and the result says so.
+- **Mail written to somebody else gets no extra rights.** When the signed `To`/`Cc` does not name the integration, the
+  sender role's additional rights are withheld and the mail log says so. New: `acceptedRecipients` names lists and forwarding
+  addresses, and `requireSignedRecipient` (off by default) refuses such mail. A reply to EDDI's mail counts as
+  addressed only from somebody that mail was sent to.
+- **An overall daily limit.** `maxTurnsPerDay` counts all senders together: 1000 by default for a conversation-mode
+  mailbox with an empty `senderAllowlist`, otherwise none. Mail beyond it waits; the owners are told. Delivery reports and
+  the self-test are processed all the same.
+- The mail log explains these reasons in plain words, in all languages of the Manager.
+- **A reply is submitted once.** The claim on it is checked and renewed right before each submission. A reply the
+  mail server may have, but whose outcome could not be recorded, is not sent again: it ends `FAILED` with
+  `OUTCOME_UNKNOWN`, and the owners get the notice `reply_unconfirmed`.
+- **A send-out whose recipient's stop cannot be read is not given up for good**: the list is read again, and a repeated call tries
+  the mail again, three attempts at most.
+- **Records under a quoted spelling of an address count as that sender's**: a waiting reply is sent and a conversation is answered.
+- **A send-out reads the recipient's stop again right before it is submitted.** An address stopped meanwhile gets no
+  mail, and neither does anybody while that list cannot be read; the row says why. The requester's stop is read again too,
+  right before the copy goes out; the mail itself does not depend on it, at the check before the approval either.
+- **A reply's row agrees with its recipients.** It says that a recipient waits for a decision only while one does, also when
+  a report and a decision come in at the same time, and it names a copy as bounced only when that is proven.
+- **The audit ledger records a refusal only when the mail was refused**, not when it was put on hold or settled meanwhile.
+- **Whose delivery report counts is told apart below shared provider domains.** Under `onmicrosoft.com`, `mailgun.org`,
+  `sendgrid.net` and the like the whole name must be the same. Elsewhere a report counts from the recipient's domain and the names
+  above and below it, not from one beside it, and the signature has to be from such a name too. The same holds for the SMTP provider:
+  its domain and the names between it and the SMTP host count. Of a mailbox service only the exact domain does; and Exchange's own address is not believed from a public mailbox
+  service. A delay is noted only when it is proven, like a failure.
+- **One mail that cannot be processed does not hold up the others.** An unexpected error concerns that mail only: it is
+  tried again with growing pauses, and after five tries the owners are told, once a day. It is refused as
+  `failed:<exception>` then if other mail got through meanwhile, else after three days. An outage counts against no mail: the poll
+  backs off as before. When it keeps the turn of a mail from starting, the mail is tried again with the same growing pauses, up to
+  an hour, is never refused, and the owners are told.
+- **An address in quotes is the same address**: `"alice"@example.com` is stopped, allowed and counted as
+  `alice@example.com`, and a stop, list entry or waiting mail stored in quotes keeps working. A stop stored
+  for a spelling with an unnecessary backslash (`"a\lice"@example.com`) has to be set again; it is
+  cleared, exported and erased when the request uses that spelling, as are mail rows and email identities stored under one. An address with a plus-tag stays one of its own.
+  In an export, a reply names the role of its recipient, and a bounced one is left out, under any spelling.
+- **The approver of a held mail sees the address first**, then whether it was authenticated, then the name the sender gave, in
+  quotes and on one line.
+- **A mail is found again among copies with the same Message-ID**: first at the place it was last seen, then by size, up to 200
+  copies, and among at most 1,000 mails that name that id. Where a limit ends the search, it says so instead of "not found",
+  and a mail to be run again is looked for later, after 2 minutes to an hour, so that others get their turn.
+
+**Document ingestion**
+
+- **Sitemaps** are limited in URLs, tags and attributes, and a sitemap that was not read to its end is reported as
+  incomplete, so no page is removed because of it. Text in CDATA sections, comments and quoted values does not count
+  towards those limits. Plain-text sitemaps are read with any kind of line end, and UTF-16 and
+  UTF-32 with a byte-order mark in every form.
+- **JPEGs** are counted with the memory their decoding needs. A progressive JPEG that is too large is refused with the
+  way out: save it as a baseline JPEG or make it smaller.
+- **Hidden text**: Word text hidden through a style, one-point text in PowerPoint, and more ways to hide HTML
+  (named and `hsl()` colours, zero scales, `margin` and `padding` shorthands) are left out. Ordinary visible text is
+  kept, also where only the browser can tell (a CSS variable, a positioned or transformed element, right-aligned text). Also
+  left out now: a `clip-path` that leaves nothing, `filter:opacity(0)`, `content-visibility:hidden`, elements moved far above
+  the page, and text whose `-webkit-text-fill-color` is transparent or the background's colour. Text a gradient shows
+  through is kept, and so is text whose `transform` a browser would ignore or whose `float` is `none`, as a browser has it. Long
+  chains of Word styles are resolved in linear time. A rule in a style block that hides only elements of a certain
+  `display` is held against the element it matches, and a `clip-path`, `filter` or gradient a browser would ignore is ignored.
+- **Office files are read by their index.** The main document, its styles, the slides and the sheets are the ones the
+  file's relationships name, whatever the parts are called; parts nothing refers to are left out. Without that index the usual
+  names still count. Of alternative content one version is read, so a text box no longer appears twice. Document
+  defaults and table styles count when Word text is hidden, and only a run's own properties say so. What a table's style hides
+  ends at a text box in the table.
+- **Style rules in mail are matched as a browser matches them**: by position, `:not()`, `:is()`, `:link` and attributes, with
+  escapes. An attribute's value counts as it is written, unless the selector says `i` or HTML compares that attribute without case. A rule applies only to what it names; one that cannot be judged hides nothing. A tiny font size and a transparent
+  colour count when a rule sets them, and the element's own style or a stronger rule wins. What stands beside an off-screen
+  indent keeps the text only when it moves it. Lengths without a unit
+  are ignored, long values are read. Behind transparent text a gradient counts in mail, a remote picture does not.
+- **Visible text in newsletters is kept**: text over a background picture or gradient whatever its colour, an element a stronger
+  rule shows again, one that only a class of another spelling would hide, and text hidden only where an `@supports` condition is
+  known not to hold. The terms mail uses are known, with the answer of WebKit and Blink on a desktop; those for Firefox, old Edge or iOS alone do
+  not hold, and `not` before them does. With any other condition, what the block hides is left out, unless a stronger rule that
+  applies shows it, and what the block shows does not count; each part of a background it sets counts for itself. `*|` and `|` before a name in a selector are read.
+- **What shows hidden text again has to do so for certain**: a rule in another cascade layer never does, and in mail no animation or
+  transition does, as many mail programs run none. In an uploaded HTML file read for its visible text an animation counts by its last
+  frame, under its exact name, when that frame stays or the animation runs for ten seconds or without end, unless the hiding
+  declaration is important or the animation follows scrolling; a time or count only the browser can compute keeps the text. A background picture that cannot be
+  seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
+- **A background picture shows text only when it surely lies behind all of it**: size, repetition and place are checked on each axis, and
+  every colour of a gradient has to differ from the background and the text. An image set to `contain` that does not repeat
+  leaves part of the box free, so the colour behind it counts.
+- **`min-width` and `min-height` count** where a box is set to no size or a few pixels: text is kept where one of more than 10px,
+  in an absolute unit, makes room for it and no rule takes that back. `block-size` and `inline-size` of zero are read as well.
+- **A box without a size hides its text with any `overflow` that cuts it off**, such as `auto`, `scroll` or `clip`, or with `contain` or a
+  `clip-path`, also where the element is a box only by its parent or a style rule; size containment without a height counts as no size.
+  A mask of nothing but transparent gradients hides its element.
+- **Colours set by style rules count in mail**, for the text and behind it: a dark text in a white card inside a dark wrapper is
+  kept. Where a block that may not apply sets colours, the text is hidden when it can be close to one it may stand on.
+- **Colours in mail are worked out in more notations**: `lab()`, `lch()`, `oklab()`, `oklch()`, `hwb()`, `color()`, the colours of the
+  system, `light-dark()` and `var()`. One that only the browser can compute, such as `color-mix()`, hides the text. A translucent text
+  colour is mixed with its background, `currentcolor` is read as a background, and the `text`, `link` and `vlink` colours of `<body>`
+  count, so light text on a dark `bgcolor` is kept, as is a link without a colour of its own. A function or bracket still open at the end of a style is closed there.
+  Variables are also put into colour functions, as in `rgb(15 23 42 / var(--opacity))`, and a backslash or a capital letter elsewhere in the
+  style no longer keeps them from being read. Colour attributes are read by HTML's rules for legacy colours, and `color-scheme` without case.
+  A gradient whose direction or colour stops a browser refuses leaves the background declared before it, and
+  gradients in a `style` attribute count by their colour stops; other lists in it, such as fonts and shadows, do not.
+- **Long attributes, names and class lists in style rules are compared in one pass** and paid for by their length, for every
+  element they are asked for.
+- **Reading backgrounds is part of the counted work**, in mail, pages and files. One with more than 64 layers is not read: it hides the
+  text in mail and leaves it on a page.
+- **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
+- **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
+  refused with a reason (UTF-16 and UTF-32 with a byte-order mark are read). A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
+  refused with a reason as well, and PNG text chunks are no longer inflated.
+- **Office attributes and styles are read by namespace and kind**: an attribute of another namespace changes nothing, a style
+  that is missing or of the wrong kind falls back to the default one, one without a type is a paragraph style, and a workbook without relationships is read in its own order.
+- **Fallback content** of `video`, `audio` and `object` is no longer read from web pages and uploaded HTML; it stays in
+  mail.
+- **Page renders**: a render its caller gave up on leaves the waiting queue at once, so the next one is no longer
+  refused as busy while nothing is waiting.
+
+### After upgrading
+
+- Nothing has to be configured. On PostgreSQL four columns are added and two indexes are built in the background.
+- Finish the upgrade on all nodes, and do not go back while mail is held: an earlier version cannot find such mail in the
+  mailbox again ([upgrade notes](email-integration.md#operations)).
+- A conversation mailbox open to any sender that starts more than 1000 turns a day needs `maxTurnsPerDay` set. After
+  a start the log names, once, every polled integration that runs on the default.
+- If a role such as `owner` is withheld for mail that arrives through a list or BCC, add the list's address to
+  `acceptedRecipients`.
+- If your mail relay writes delivery reports under a domain of its own, or from servers beside your SMTP host, add that domain
+  to `trustedBounceDomains`; for Amazon SES that is `amazonses.com`, for Exchange
+  Online that is your tenant's name, such as `contoso.onmicrosoft.com`.
+- Uploaded Office files are read anew only when they are ingested again. A slide or sheet that the file no longer lists
+  then disappears from the knowledge base.
+- A reply interrupted while it was being submitted used to be sent again and could arrive twice. It now ends as
+  `OUTCOME_UNKNOWN`; look for the notice `reply_unconfirmed` and answer by hand if the sender did not get it.
+
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
+### Design decisions
+
+- `requireSignedRecipient` is opt-in: BCC, aliases and lists are ordinary ways for mail to arrive.
+- Where only a browser could tell whether text shows, the text is kept.
+- Unproven delivery reports are kept visible instead of dropped, since many genuine reports are not signed.
+
+**Files:** [`EmailInboundProcessor.java`](../src/main/java/ai/labs/eddi/integrations/email/EmailInboundProcessor.java),
+[`DeliveryReportProof.java`](../src/main/java/ai/labs/eddi/integrations/email/reply/DeliveryReportProof.java),
+[`HiddenStylesheetRules.java`](../src/main/java/ai/labs/eddi/modules/ingestion/HiddenStylesheetRules.java),
+[`WebCrawler.java`](../src/main/java/ai/labs/eddi/modules/ingestion/crawl/WebCrawler.java),
+[`CssSelector.java`](../src/main/java/ai/labs/eddi/modules/ingestion/CssSelector.java),
+[`XmlStructure.java`](../src/main/java/ai/labs/eddi/modules/ingestion/crawl/XmlStructure.java),
+[`JpegCoefficients.java`](../src/main/java/ai/labs/eddi/modules/ingestion/extract/JpegCoefficients.java),
+docs: [email integration](email-integration.md), [RAG](rag.md)
+
+---
+
+## 🔒 fix(ui): what replies may load, what a browser keeps per person, and what a price list may leave out (2026-12-25)
+
+**Repo:** EDDI (`fix/ui-content-and-session-scope`)
+
+### What changed and why
+
+- **Diagrams load nothing.** A `mermaid` block in a reply is drawn as before, but a diagram that asks for content from another address (a picture node, a participant icon, a style with a web address) is no longer drawn. Its source stays readable, with a line saying why. This is the rule pictures in replies already followed. Mermaid's label cleaning is stricter too, and a diagram's own configuration can no longer change it. ([`mermaid-guard.ts`](../ui/packages/conversation/src/markdown/mermaid-guard.ts), [`rich-mermaid.ts`](../ui/packages/conversation/src/markdown/rich-mermaid.ts))
+- **Exported transcripts follow the same rule.** In a Markdown file saved or copied from a discussion (Workforce) or a conversation (Manager), pictures are links and HTML is text; a picture inside a link becomes a second link after it. Headings, lists, tables, code and links are unchanged. ([`export-markdown.ts`](../ui/packages/conversation/src/markdown/export-markdown.ts))
+- **A link's tooltip shows where it goes first**, then the title the text gave it.
+- **Browser storage is kept per signed-in person.** Recently opened pages and agents, saved discussion templates, pinned teams and the chosen workspace are stored under the person's id. Signing out removes the recent lists and the tab's pointers; templates, pinned teams and the workspace stay and are there at the person's next sign-in. ([`personal-storage.ts`](../ui/packages/app-kit/src/lib/personal-storage.ts))
+- **The operator's approval card explains secret access in an agent creation**: that the new agent is granted the stored keys it names, and whether a key may be sent to any host or to the listed ones. ([`escalation-flags.ts`](../ui/manager/src/lib/operator/escalation-flags.ts))
+- **Importing a model price list shows a looser policy before saving.** When the file would allow models without a price that are refused today, the page says so and offers to keep the current policy with one click. A file with an unknown policy is refused with the reason.
+- **`PUT /administration/model-prices` needs `unpricedPolicy` and `entries`.** Without the policy it was silently reset to the default, and without entries the list was emptied. Both now answer `400` and name the missing field. ([`RestModelPriceCatalog.java`](../src/main/java/ai/labs/eddi/engine/pricing/rest/RestModelPriceCatalog.java))
+- Comments and [the Manager guide](agent-manager-gui.md) now say that only `eddi-admin` writes `platform.*` variables, and what the operator check does not cover.
+
+### After upgrading
+
+- A script that sends a price list with `PUT /administration/model-prices` must send both fields. Read the list, change it and send it back whole.
+- With sign-in enabled, nothing says whose the discussion templates and pinned teams are that an older version stored in a browser. Workforce keeps them unused and asks, showing only how many there are; the person adds them to their own or removes them, and may leave the question open. Old recent lists and the old workspace choice are dropped. With authentication off everything is kept without a question, and what a tab still running the older version saves later is merged in. Going back to an older version does not delete them, but that version does not show them; they are there again after the next upgrade. ([`saved-work.ts`](../ui/workforce/src/lib/saved-work.ts), [`older-work-notice.tsx`](../ui/workforce/src/components/workforce/older-work-notice.tsx))
+
+### Decisions
+
+- Mermaid's parsed diagram is checked for pictures instead of its text, since YAML and JSON can write one key in many ways; the finished drawing is checked again before it is shown.
+- Templates, pinned teams and the workspace survive sign-out because they are the person's own work and preferences; only traces of use are removed.
+- Saved work without an owner is asked about, neither deleted nor given to whoever signs in first. The question shows no names or contents, since the items may be somebody else's. An answer applies to the counted items only; if they changed meanwhile, the question is asked again.
+- A change to templates or pins is applied to the list as stored, not as the tab last saw it, so tabs do not undo each other. Where an item exists twice, the copy under the person's own name wins.
+- A diagram is also refused when `url(…)` stands only in a label: which text becomes a style differs between Mermaid's diagram kinds. The line under it says that it *may* ask for other content.
+
+---
+
+## chore(deps): security patch releases ahead of the Quarkus platform (2026-12-25)
+
+**Repo:** EDDI · **Branch:** `chore/library-security-updates`
+
+The newest Quarkus platform (4.0.2.1) does not carry these patch and minor releases yet, so `pom.xml` sets them itself:
+
+| Library | From | To |
+| --- | --- | --- |
+| Netty | 4.2.20.Final | 4.2.22.Final |
+| Vert.x | 5.2.3 | 5.2.5 |
+| MongoDB Java driver | 5.14.0 | 5.16.0 |
+| Jackson 3 (`tools.jackson`) | 3.1.9 | 3.1.10 |
+| Jackson 2 | 2.23.0 | 2.23.1 |
+| Reactor Netty HTTP (Azure OpenAI) | 1.3.9 | 1.3.10 |
+| DOMPurify (Manager, Workforce, documentation site) | 3.5.1 | 3.5.2 |
+
+- **One property each.** `netty.patch.version`, `vertx.patch.version`, `mongodb-driver.patch.version` and `jackson3.patch.version` are temporary: remove each one when the Quarkus platform manages the same or a newer version. `jackson2.version` replaces seven copies of the same number.
+- **Enforcer floor.** The `ban-vulnerable-jackson3` rule now refuses Jackson 3 below 3.1.10.
+- **Docs.** [`security.md`](security.md#dependency-advisories-assessed-and-not-overridden) no longer lists the MongoDB driver as waiting for the platform; the enforcer row in [`architecture.md`](architecture.md) names the new floor.
+
+**Behaviour:** no configuration changes, and nothing to do after upgrading. Vert.x 5.2.5 matches route patterns with a new engine; EDDI registers only literal paths itself, so nothing changes for them.
+
+---
+
+## 🔐 fix(stores, audit, gdpr): credentials, limits, audit verdicts and exports say what is true (2026-12-25)
+
+**Repo:** EDDI (`fix/store-audit-export-consistency`)
+
+### What changed
+
+- **Workflow and parser documents hide plaintext credentials from editors**, like the other configuration
+  types. An administrator still reads them as stored. A document that carries the marker is not stored; the
+  Manager says before saving which step to take: paste a `${vault:…}` reference, or ask an administrator.
+  Moving a workflow to a new version of one of its resources works without touching the credential.
+- **Conversation logs and approval details** show compiled prompts and audit data only to people who may see
+  the agent's configuration. The user of the conversation and an approver without that right get the rest.
+- **The agent limit of a tenant is exact**, also when several agents are deployed at once or on several nodes.
+  The refusal says how many agents are allowed and in use, and what to do. At the limit a deployed agent can still
+  be updated, and it keeps its place when its earlier version is undeployed while the new one loads. An agent that already serves when its
+  deployment cannot be recorded stays in service and keeps its place until it is undeployed or recorded. The log says
+  so and what to do: deploy it again once the database answers, or undeploy it. Nothing records it by itself.
+  The answer of a waited deploy (`error` beside `READY`), the MCP tools (`deployError`), the Manager and Workforce say
+  it, too. When the wait ends while the deployment is still being recorded, `error` says that this is not confirmed yet.
+  If the agent was undeployed meanwhile, `error` says instead that it is not in service.
+  The Workforce wizard shows such a warning again on every attempt until the workforce is saved.
+  Four exceptions: in a cluster, while the
+  shared list of deployments with `autoDeploy=false` cannot be read, such an agent on another node is not counted;
+  a server that stands still for more than 10 minutes just before a deployment is recorded can exceed it by one;
+  an agent that serves without a record is no longer counted by the other nodes once the database took no writes
+  for more than 10 minutes; and an update of a deployed agent that overlaps with a new deployment and an undeploy of
+  the earlier version can exceed it by one.
+- **Listing quotas and reading or resetting the usage report a database that does not answer** with `503` and what
+  to do, on both databases. PostgreSQL used to answer with an empty list, zero usage or a reset that was not made.
+- **Audit verification reports `SIGNATURE_REMOVED`** for an entry without a signature that was written while
+  the deployment was already signing. It counts as tampering. The Manager explains it. A signed entry earlier in
+  the conversation is found, too, when it lies outside the range that is verified.
+- **A GDPR erasure and export now cover** agent test runs, spending-control changes and the version 5 user data
+  in `properties` and `properties_migrated_v6`. An erasure that runs beside an approval, a test run or another
+  erasure is not undone by it. The export lists the test runs a person cancelled, too, also when the run
+  was closed for another reason before it ended (new field `cancelledBy` on a run). A test run that is closed before
+  it ended is remembered until its temporary conversations are deleted, also when its server stops first or its suite is deleted
+  meanwhile (new field `conversationCleanup` on a run). Such a run, or one whose record cannot be read, is not removed when old runs are.
+- **A permanent delete of a conversation that stops half-way can be finished.** The memory is now deleted last, so the
+  retention sweep, an erasure and the clean-up of test runs still find the conversation, and its owner can repeat the
+  delete. A GDPR erasure and export now also reach descriptors that earlier releases left without a memory. How an
+  administrator finds them is in [GDPR](gdpr-compliance.md), under "A deletion is all or nothing".
+- **A test conversation that could not be deleted when its run ended is deleted later.** The run shows
+  `"conversationCleanup": "PENDING"` until then; its result does not change. Removing old runs checks this again in the
+  delete itself.
+- **A test run that is still running is not removed when old runs are.** A run whose result could not be stored is closed
+  as `ABORTED` a few minutes later, also when its server did not restart.
+- **Re-pointing a workflow step** (`PUT …/workflows/{id}/updateResourceUri`) matches the resource by its exact store, type
+  and id, in the full and the relative spelling. The new URI has to be a complete `eddi://` URI.
+  Re-pointing an agent at another version of a workflow (`PUT …/agents/{id}/updateResourceUri`) follows the same rule.
+- **A sync or import refuses a new workflow with a hidden credential**, in the workflow itself or in a resource it
+  names, before it creates any of its resources. An upgrade does the same for a workflow that exists already: nothing
+  in that workflow is changed, and the refusal names the field and what to do. The other workflows are upgraded. A
+  resource that is not written anyway, because the workflow has no step for it, does not hold the workflow back, and
+  neither does a credential this instance has its own value for. If the source's steps cannot be applied after all,
+  because a new resource could not be created, a workflow stored here with a hidden credential stays as it is; the
+  report names the resources that were already written.
+- **A sync or upgrade keeps the credential inside a workflow step** (a parser step's
+  `semanticFallback.embeddingParameters.apiKey`, for example), like the credentials of the other configurations. A
+  workflow that differs only there is shown as unchanged and is not written. A placeholder that an earlier sync left
+  here is replaced once the source holds a vault reference, in every configuration. Where it is not certain which step a
+  credential belongs to, the placeholder is written and a warning names the step that needs its credential.
+- **An export names what is missing**: `failedCategories` covers every section, and `auditEntriesTruncated` says
+  that only the newest 10,000 audit entries are included.
+- Group ids are compared as text when group workspaces, group conversations and shared artifacts are looked up.
+
+### Decisions
+
+- The stored credential is never merged back into a document an editor saves: that would let an editor move it
+  to a host of their choice.
+- A place under the agent limit is reserved first and the agents are counted afterwards. The reservation is
+  extended while the deployment runs and ends with it, or 10 minutes after the last extension if the server died.
+  A deployment that lost it asks again before the agent goes into service, and ends in `ERROR` if the limit is full.
+- The version 5 collections carry no organisation. Their erasure and export are limited to the caller's
+  organisation like every other store; once a deployment tells organisations apart, a document assigned to none is
+  reached by nobody's request, and the erasure or export says so in a notice.
+- An erasure withdraws a pending spending-control proposal the person made, because the rule that nobody approves
+  their own proposal compares the name. It also stops a test run of theirs that is still executing.
+- Who last saved a deployment setting stays recorded; the GDPR page lists it and how to replace it.
+- A workflow step has no id. The sync matches it by its type, and by its place or its content where a type occurs
+  several times. It never guesses: a credential entered again costs less than one in the wrong step.
+
+### After upgrading
+
+- **Finish the upgrade on all servers before you rely on the agent limit.** A server of the previous version reserves
+  no place, so agents deployed at the same time through old and new servers can exceed the limit.
+- **Repeat every erasure made during the upgrade.** A server of the previous version does not erase agent test runs,
+  spending changes and version 5 user data, and it can write back a spending change it had read before the erasure,
+  with the erased name.
+- **Before you upgrade the first server, start no more agent test runs and wait until the running ones have ended.**
+  Start new ones only when all servers run this release. When a run ends on a server of the previous version, it removes the
+  agent's oldest run records without looking whether their test conversations still have to be deleted. How to find
+  conversations left that way, and what to check before deleting one, is in [GDPR](gdpr-compliance.md), under
+  "Rolling upgrades".
+- **Move plaintext credentials out of workflow steps and parser documents** into the secrets vault. Editors
+  cannot save such a document until its credential is a reference.
+- **Give every node the same audit signing key.** An entry written by a node without it is reported as
+  `SIGNATURE_REMOVED`, also when the whole deployment ran without its key for a time. The moment signing began is
+  recorded at the first start of this release.
+- **Keep the clocks of the servers in agreement**, well under 10 minutes apart. Otherwise the agent limit and the
+  spending ceiling can be exceeded, see [Tenant quotas](tenant-quotas.md#clocks-of-the-servers).
+- **Repeat an erasure** that was done before this release if the person started test runs, proposed or decided
+  spending changes, or used version 5.
+- PostgreSQL gets the table `tenant_agent_reservations` by itself.
+
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
+### Before going back to the previous version
+
+- **First start no new agent test runs, and wait until the running ones have ended** (status `RUNNING` in
+  `GET /agenttests/runs/{runId}` and in the list of an agent's runs). A run that ends later can still leave work behind.
+- **Then wait until no closed agent test run has conversations left to delete, and keep this version running until
+  then.** The previous version does not find those runs, for example one closed by an erasure, so their temporary
+  conversations would stay. A run that still
+  has some shows `"conversationCleanup": "PENDING"` in `GET /agenttests/runs/{runId}` and in the list of an agent's
+  runs. To check all of them at once, count them in the database: MongoDB
+  `db.agenttestruns.countDocuments({conversationCleanup: "PENDING"})`, PostgreSQL
+  `SELECT count(*) FROM resources WHERE collection_name = 'agenttestruns' AND data->>'conversationCleanup' = 'PENDING'`.
+  A running server deletes them, usually within 20 minutes after the run was closed. If a delete fails, its log says why,
+  and it tries again at least once an hour. If the previous version runs already, start a server with this release again
+  later: it finds the runs that are still stored and finishes.
+
+**Docs:** [Security](security.md), [Audit ledger](audit-ledger.md), [GDPR](gdpr-compliance.md),
+[Tenant quotas](tenant-quotas.md)
+
+---
+
+## 🔒 fix(tools, hitl, llm): stricter checks around tool calls and LLM steps (2026-12-25)
+
+**Repo:** EDDI (`fix/tool-call-and-llm-step-checks`)
+
+### What changed and why
+
+**Tool approvals**
+
+- **What an approver sees is what runs.** Tool arguments are redacted field by field as JSON ([`JsonArgumentRedactor`](../src/main/java/ai/labs/eddi/secrets/sanitize/JsonArgumentRedactor.java)): keys and structure stay, only secret values are masked. An object below a credential-named field is shown field by field when its names are ordinary ones, otherwise masked as one value, since a name could be the secret. Arguments that are not exactly one JSON object (a repeated field, text after it) are marked `argsTruncated`, the surfaces say why (`argsNotShownReason`: `TOO_LARGE` or `NOT_ONE_JSON_OBJECT`; `detail=full` over REST and MCP carries it too), and an approval does not run them. Every approval read judges this from the arguments the call would run with, on MongoDB and PostgreSQL, so a pause stored before the upgrade is shown correctly too. An httpcall tool refuses such arguments before the gate. Ordinary calls look as before. The preview URL stays readable around a masked value.
+- **Slack "Edit & approve"** is not offered for a call with masked values that cannot be put back safely; the card says that the call can be edited in the Manager.
+- **Text beside a gated call.** What a model writes next to a call that waits for approval runs through the task's `outputGuardrails` before anybody sees it. A redaction rewrites it; a block or a failure drops it and the pause shows its pending message alone. The pause always happens. A task with `addToOutput: "false"` shows no such text.
+- **"Make permanent" on a suspended category** keeps protecting running conversations: the suspension stays active for agent versions before the new one (`suspension.permanentFromVersion`) instead of being lifted at once. The Manager says from which version these calls always need approval. A node of an earlier release that rewrites the entry drops that version; it is restored from the applied recommendation. A new suspension always covers every version, also when an earlier one was made permanent at the same moment.
+
+**HTTP calls**
+
+- **Model-supplied arguments are escaped in form, XML and multipart bodies too**, not only in JSON ones. Text such as `Tom & Jerry` or `50% off` arrives unchanged at the receiver. A body the arguments would break is refused with a reason. Deployment logs a warning for a body type whose arguments cannot be escaped. In a multipart body only the values a part's header prints are held to the header rule, so a file's text may have line breaks and quotes beside its name; deployment warns about a header read that cannot be followed. Where the alternatives of a section or the passes of a loop end differently, the stricter place counts. Deployment also warns about an argument in an XML CDATA section, where a receiver does not decode entities, and about a computed read of an argument's field inside `{#with argument}`. `{json:serialize(…)}` of a field, a loop variable or a `{#let}` is the JSON of the original value.
+- **A `${connection:…}` reference is honoured only where an author wrote it** (the header itself or a `${vars:…}` variable), not when it comes out of a stored vault value. The chat user is asked to enter their own key; the log names the header, and so does the task error for whoever may edit the agent.
+- **Failure messages** no longer carry a secret in its URL-encoded form, and a failed request is logged with its method and origin only.
+
+**Agent tests**
+
+- A test suite that uses a secret limited to certain hosts is refused when it is saved and when a run starts, naming the secret and what works instead.
+
+**LLM steps**
+
+- **Rolling summary:** stored properties are sent to the summarizer as input data, screened by the task's `inputGuardrails` and bounded, instead of as part of its instructions.
+- **`REFUSE_WHEN_BUDGETED`** now also counts the agent's `maxCostPerConversationUsd` for a guardrail's own model call.
+- **Audio transcription (OpenAI)** uses the same HTTP client as the chat models: a bounded response, and the destination checked on every request.
+- **Model, embedding and MCP servers on a plain `http://` URL** are asked with HTTP/1.1 again, without an offer to upgrade to HTTP/2 that some local servers answer by dropping the request body. `https` is unchanged.
+- **A document image or audio request that was refused before it was sent** (its address is not allowed) no longer counts as spend.
+- Several text patterns (numbers in cited summaries, document part names, URLs in error messages) take time in proportion to the text's length.
+
+### After upgrading
+
+- **Several nodes:** finish the upgrade on all nodes before anybody approves a waiting tool call or presses "Make permanent". A node of the earlier release does not have the new checks: it runs a call this release would refuse, and lifts the suspension at once.
+- **After a rollback,** check the Oversight page: a suspension that covered only older versions covers every version again, and one made permanent on a node of the earlier release is lifted; suspend it again where needed. Reject, do not approve, a waiting call that was shown as not runnable.
+- **HTTP-call templates that already escape a form or XML value by hand** would escape it twice. Remove the manual escaping, or set `escapeToolArguments: false` on that call. Deploying the agent logs a warning that names the call and the expression, also for an argument that used to add whole `key=value` fields to a form (`a=b&{extra}`), for one in an XML CDATA section, and for a field read inside `{#with argument}`.
+- **A vault secret whose value is a `${connection:…}` reference:** write the reference in the header, or move it to a global variable.
+- **Agent test suites that use host-limited secrets:** create a test secret without a host limit for them. Such a suite cannot be saved or run until then.
+- **A suspension you made permanent** is listed on the Oversight page until somebody lifts it. Deploy the new version, and lift it when no conversation runs on an older one.
+- **An unpriced guardrail model** under `REFUSE_WHEN_BUDGETED` and an agent cost ceiling is now refused, so its `failMode` applies. Add a price for the model.
+- **The Platform Operator** has a new prompt revision; the Manager offers the upgrade.
+
+### Design decisions
+
+- The suspension stays active rather than being copied into old versions: an agent version is never changed after it was written.
+- Azure's transcription and chat models keep the Azure SDK's own HTTP client; their destination is checked before the client is built.
+
+---
+
+## 🔒 fix(vault, mcp, openai, spaces): grant lists are tagged, unbound sealed data retires itself, MCP sessions belong to their opener, the /v1 key must be a real one (2026-12-25)
+
+**Repo:** EDDI (`fix/vault-and-session-binding`)
+
+### What an operator has to do after upgrading
+
+Nothing, in the normal case. Read the startup log once: it says what the vault migrated
+and when the last pass of the two upgrade windows is due.
+
+- **Rolling upgrades that take longer than a day:** set `eddi.vault.binding-settle-period`
+  to something longer *before* the first node of the new version starts.
+- **`/v1` with a shared key and authentication on:** a production start is now refused
+  when `eddi.openai-compat.api-key` is `sk-eddi-demo`, `sk-eddi-change-me`, shorter than
+  16 characters or of fewer than 6 distinct characters. Replace the key
+  (`openssl rand -hex 32`), or start once with `eddi.openai-compat.allow-weak-api-key=true`
+  to get there. Without authentication (the demo stack) the start only warns.
+- **`eddi.vault.grant-binding` with a misspelled value** no longer starts; it is `auto`,
+  `enforce` or `off`.
+- **Once the upgrade has settled** (the log says "Every sealed value is bound to its
+  row", and no secret is listed as refused): optionally set
+  `eddi.vault.grant-binding=enforce` and `eddi.vault.accept-unbound-legacy-data=false`.
+  Both pin the result outside the database.
+- **After restoring secrets from another copy, or after a rollback to the previous
+  version in which grants were edited:** secrets may be listed as needing review. Confirm
+  them on the Secrets page, or all at once with
+  `POST /secretstore/secrets/admin/accept-stored-grants`.
+
+### What changed and why
+
+**1. A secret's grant lists carry a keyed tag.** `allowedAgents` and `allowedHosts` are
+plain columns that a grant edit rewrites without touching the value, and an empty list
+means "no limit". Each list is now stored with an HMAC-SHA256 tag
+over the tenant, the key name and the list's meaning, under a key derived from the
+vault's KEK-wrapped checksum key (`VaultGrantBinding`). Every write of a list writes its
+tag in the same statement, on MongoDB and PostgreSQL (two new nullable columns,
+`allowed_agents_tag` and `allowed_hosts_tag`; two new document fields). Before a secret
+is resolved, and before its grant is read for a decision (`getMetadata`), both tags are
+checked (`VaultGrantGuard`). A list without a valid tag is refused with a message for
+the administrator; the listing marks it (`grantUnverified`), the Manager shows it on
+the row with a one-click confirm, and the startup log names every such secret.
+
+- *One tag per list*, not one for both: a grant edit and a host edit are independent
+  single-column writes, and a combined tag would be broken by two legitimate edits at
+  the same time.
+- *The meaning is tagged, not the spelling*: every way to write "all agents" gives one
+  tag, order and duplicates do not matter, and an absent host list equals an empty one,
+  so the two stores verify alike.
+- *Not in the tag*: ciphertext and DEK generation. Value, DEK and KEK rotations leave
+  tags valid.
+- *`getMetadata` checks, `getStoredMetadata` does not.* The host check after a cached
+  resolution and the resolver's grant cache both read the grant through `getMetadata`,
+  so it has to be checked there too. The administrator's views and edits use the new
+  `getStoredMetadata`, because a grant that is not believed must still be visible and
+  replaceable.
+
+**2. Upgrade without a migration step.** The first node that starts with the check
+writes a signed record of when it did. For `eddi.vault.binding-settle-period` (24 h) a
+list without a valid tag is accepted, tagged (a guarded write: the list must still mean
+what was read) and logged. That is no weaker than before the upgrade and is what lets
+nodes of the previous version keep editing grants in a mixed cluster. A pass at every
+start (`VaultBindingMigration`, off the startup thread) tags what nobody reads. The end
+of the period refuses nothing by itself; see 12.
+
+**3. Values sealed without row binding retire themselves.**
+`eddi.vault.accept-unbound-legacy-data` used to default to `true` for good, and sealed
+runtime data (OAuth grants) was re-sealed only by a DEK rotation. The property is now
+unset by default. The same startup pass re-seals named secrets nobody has read and, via
+the new `SealedDataRotationParticipant.rebindAll`, OAuth grants on the generation they
+are on. A pass that finds nothing left records it; unbound values that still appear
+inside the settle period are accepted, and they are refused once the last pass at the end
+of the period has found none either (see 12). An explicit `true` or `false` wins.
+
+**4. An MCP session answers only the account that opened it** (`McpSessionOwnership`,
+a Vert.x filter below authentication). Another account naming the `Mcp-Session-Id`
+gets `404`, like an unknown session, for calls, the event stream and termination. The
+principal name is compared, so a renewed token keeps the session.
+`eddi.mcp.bind-sessions-to-caller=false` turns it off.
+
+**5. `tools/list` shows a caller the tools of their roles** (`McpToolFilter`, from the
+existing `McpToolTiers`). Listing only: a call is still judged by name and then by the
+tool's own gate, so a hidden tool still answers `FORBIDDEN`. The filter never throws
+(the MCP server reads a throwing filter as "yes"). `cacheScope` is `PRIVATE`.
+`eddi.mcp.role-aware-tool-list=false` turns it off.
+
+**6. The `/v1` shared key is judged** (`OpenAiApiKeyStrength`), as the vault master key
+is: see above.
+
+**7. Sharing by address refuses instead of guessing.** A bare e-mail address that is one
+account's principal or sign-in name and another account's *verified* e-mail is refused,
+naming both as `user:<principal>`. The explicit `user:` form means exactly that
+principal when one exists, so the refusal's own advice works.
+
+### The failure matrix for 1–3, and the test that holds each row
+
+| State | Outcome | Test |
+| --- | --- | --- |
+| Row written by this version | verifies, inside and after the window | `VaultGrantBindingTest.NewRow` |
+| Grant edit, guarded grant edit, host edit, value rotation | still verifies | `NewRow.everyWriteKeepsTheTag` |
+| DEK rotation, KEK rotation | tags untouched, still verifies | `NewRow.rotationsKeepTheTags` |
+| Row from before the tags, inside the window | resolves, is tagged on read or by the startup pass | `OldRow` |
+| Row from before the tags, never touched, deployment off until twice the period | refused, listed, one call repairs | `OldRow.afterTheWindowItNeedsConfirmation` |
+| Old-version node edits late in the window, nobody reads the secret | tagged by the last pass, not refused | `TheLastPass.coldEditIsTaggedByTheLastPass` |
+| Period over, last pass not finished | still accepted (and the read asks for the pass); the listing agrees | `TheLastPass.nothingIsRefusedBeforeTheLastPass` |
+| Last pass recorded | every node refuses a list without a valid tag at once | `TheLastPass.afterTheLastPassEveryNodeRefuses` |
+| Node starts after the deadline, pass not recorded | that start runs it | `TheLastPass.aLateStartRunsTheLastPass` |
+| Last pass began early, or a row could not be tagged | nothing recorded, owed again, repeated | `TheLastPass.anUnfinishedPassRecordsNothing`, `VaultBindingMigrationTest` |
+| Record of the last pass removed or damaged | damaged counts as recorded; removed reopens until twice the period at most | `TheLastPass.theRecordOfTheLastPassCannotBeUsedToReopen`, `theLastPassIsOwedForOneMorePeriodOnly` |
+| List changed or tag removed after the window | refused | `ChangedOutsideEddi` |
+| Tag and list taken from another row | refused | `NewRow.tagsAreBoundToTheRow` |
+| Old-version node edits or creates inside the window | accepted and tagged | `MixedCluster` |
+| Old-version node edits after the last pass | refused until confirmed; the edit is kept | `MixedCluster.oldNodeAfterTheWindow` |
+| Second new node starts later | shares the first node's window | `MixedCluster.theWindowIsTheDeploymentsNotTheNodes` |
+| Record removed, tagged rows exist | no new window, refused | `Record.removedRecordDoesNotReopen` |
+| Record and tag key removed | no new window either: the rows still carry tags | `Record.removedRecordAndKeyDoNotReopen` |
+| Record removed, tag key damaged | tagged row refused, message names `adopt-master-key` | `Record.removedRecordAndDamagedKeyRefuse` |
+| `enforce`, store without metadata | refused | `NoMetadata.enforceRefusesWithoutMetadata` |
+| Tagging loses its race to an untagged change | not reported as tagged or accepted, stays refused | `OldRow.lostRaceIsNotReported` |
+| Confirming lists that are no longer stored | `CHANGED`, nothing tagged | `OldRow.confirmOnlyWhatWasShown` |
+| Record forged | not believed | `Record.forgedRecordIsNotBelieved` |
+| Whole store restored from before the upgrade | migrated again, without a restart | `Record.restoredOlderStoreIsMigratedAgain` |
+| Record and every tag removed | indistinguishable from "not upgraded"; only `enforce` refuses | `Record.everythingRemovedLooksLikeAFirstUpgrade` |
+| Secrets from before the tags restored into an upgraded store | refused; `accept-stored-grants` repairs all | `RestoredCopy.olderSecretsIntoNewerStore` |
+| Older list and its own older tag put back | verifies (a tag is not a version) | `RestoredCopy.olderStateOfTheSameRow` |
+| Tag key stored but does not open | every row refused, tagged or not; `adopt-master-key` is the way back | `Unusable.anUnusableKeyRefusesUntaggedRows` |
+| Database does not answer | untagged row as before, tagged row refused with "try again" | `Unusable.aStoreFailureIsNotADamagedKey` |
+| List with an entry that is not text | that row alone refused and marked; a grant edit repairs it | `MalformedList` |
+| Tag key replaced (`adopt-master-key`) | every list tagged anew by that explicit admin action | `ReplacedKey` |
+| Store without metadata | nothing recorded, nothing refused | `NoMetadata` |
+| Unbound named secret nobody reads; unbound OAuth token | re-sealed by the startup pass | `VaultUnboundRetirementTest.passResealsEverything`, `ConnectionGrantResealerTest` |
+| Clean pass, period over, last pass clean | unbound refused, on every node | `retiresAfterTheLastPass` |
+| Unbound value written late in the period, nobody reads it | re-sealed by the last pass, not refused | `anOlderNodeWritingLate` |
+| Unbound value read inside the period | accepted; the read writes no vault metadata | `aReadInsideThePeriodChangesNoRecord` |
+| Last pass leaves a value, or began before the period ended | nothing recorded, owed again | `anUnfinishedLastPassIsRepeated`, `aPassAcrossTheDeadlineIsNotTheLastPass` |
+| Something could not be re-sealed | nothing recorded, everything keeps opening | `notCleanMeansNotRetired` |
+| Copy restored from before the binding, after retirement | refused; `=true` + restart brings it back | `restoredCopyIsRecoverable` |
+
+**8. What a confirmation covers.** `PUT …/grant` confirms the lists the request carries
+and no other; when the other list still awaits confirmation the answer carries
+`grantUnverified` and a note. `POST …/grant/accept` takes the lists that were reviewed
+and answers `409` with the current ones if they changed. A confirmation or a startup
+pass reports a secret only when its tags were really written. The Manager sends the
+row's lists with "Confirm as shown" and both lists from the access dialog.
+
+**9. When the tag key is unusable.** Tagged secrets are refused whether or not the
+record is present, the listing keeps working and marks them, and the confirm calls
+answer `409` naming `adopt-master-key`. A record that is missing while any secret
+carries a tag, valid or not, opens no new window. Under `enforce` nothing passes
+unverified, a store without vault metadata included.
+
+**10. MCP with lazy authentication.** The session check resolves a deferred identity
+instead of reading "nobody", and a request whose credentials nothing resolved owns
+no session.
+
+**11. Review follow-ups.** Confirming a grant is one guarded statement over both lists
+and both tags on MongoDB and PostgreSQL (`confirmSecretGrantTags`), so one list is never
+confirmed without the other. The bulk call returns `unresolved` next to `accepted`.
+`PUT …/grant` takes `expectedAllowedHosts` and writes the host list only if it is still
+the one that was loaded; the Manager's dialog sends it. The startup pass counts a row it
+could not inspect as not confirmed, so an interrupted pass does not start the countdown
+for unbound values, and it asks for the window's deadline for every row. The MCP session
+check also covers a path-named session when the header is present, and forgets a
+session only after the endpoint has ended it. The signed-in e2e stack uses a shared key
+the new `/v1` check accepts.
+
+**12. The end of the settle period is a pass, not a timer.** A grant edit or a sealed
+value that a node of the previous version wrote late in the period, on a row nobody read
+before the deadline, used to be met for the first time after it and refused. Now the end
+of the period starts one more pass over everything (`VaultBindingMigration` waits for
+the deadline in a virtual thread and takes a ten-minute claim; a node that finds the
+pass claimed stands back and walks the rows itself only if the records then still say a
+pass is owed. An unfinished pass is repeated after 1, 5, 15, 60 and 60 minutes, and then
+hourly for as long as grant lists are owed; a start after the deadline runs it too, and
+a read that meets such a row asks for it). Refusal starts when that pass has finished and recorded so
+(`vault-grant-binding-final`, `vault-unbound-data-retired-final`, both signed). A pass
+counts as the last one only if it began after the period had ended and left no row
+untagged or unbound. `enforce` and an explicit `accept-unbound-legacy-data` are
+unchanged: they never wait.
+For grant lists the pass is owed for one more period at most. Without that bound,
+taking the record of the last pass away (or putting an earlier copy of the vault
+metadata back) would have made the pass look owed for ever, and a changed list would
+then have been tagged long after the upgrade. Both instants come from the signed
+"since" record, so nothing written to the database moves them. For unbound values no
+such bound is added: an absent record already means "accept" there by design, and
+`=false` is the setting that does not depend on the database. Reading an unbound value
+no longer withdraws the record, so an allowed read does not depend on a metadata write.
+`adopt-master-key` removes the record of an earlier window's last pass, so the window it
+opens ends with a pass of its own.
+
+**13. More review follow-ups.** The MCP session check also matches the endpoint below
+`quarkus.http.root-path`. The background re-seal of an OAuth grant writes only if the
+row still holds the access-token IV it read, besides the version: a grant that was
+disconnected and linked again starts at the same version (`updateSealedTokens`, MongoDB
+and PostgreSQL). Sharing and ownership transfer check the caller's authority over the
+resource before the directory is asked who an address belongs to, so the refusal that
+names the candidate accounts reaches only somebody who may share it; the wording for
+two accounts holding the same verified address no longer speaks of a sign-in name.
+Confirming one grant drops cached values before the grant is read back, and also when
+a repeated call finds it verified already. The legacy SSE transport's first-use rule is
+documented. The Secrets page uses the shared `Button`.
+
+**14. The worker's question has three answers; a confirmation answers with what it wrote.**
+Whether a last pass over the grant lists is still owed is now asked in two ways. A read
+keeps its answer at once and stays closed when the record cannot be read. Whoever runs
+the pass gets `OWED`, `NOT_OWED` or `UNKNOWN` (`VaultSecretProvider.LastPass`): a pass
+that failed, or a record that could not be read, is `UNKNOWN`, and the pass then goes on
+at its longest interval (hourly) instead of stopping. It stops only on `NOT_OWED`, which
+comes from the record of the last pass or from the clock (twice the period). A repeat
+logs a failure once per run of failures and a report only when it differs from the last.
+`POST …/admin/accept-stored-grants` answers with each grant exactly as it was confirmed
+(taken at the write, not read again). Each secret is confirmed by its own write, so a
+call that fails part-way now answers `500` and still lists what it had confirmed, since
+a repeat finds those verified and does not name them; the restore guide says so and
+points to the `[SECURITY]` log lines for an answer that was lost.
+`POST …/{key}/grant/accept` drops the cached value and grant of that one secret, on
+every node, with the existing single-secret event, instead of everything.
+
+**15. Two more follow-ups.** A row the last pass refuses only because the record of
+the last pass could not be read at that moment leaves the pass unfinished, so it is
+repeated instead of ending the window over a row it never tagged; a row refused because
+that record is really there stays refused. When `adopt-master-key` tags the grant lists
+anew and that stops part-way (or a list changes under it), the adoption's own handler
+logs the way back as before, and the answer now carries `grantsNeedConfirmation: true`
+with a sentence naming `accept-stored-grants`; what was tagged stays tagged.
+
+**16. A key that does not open, lists that are not text, and who confirmed.**
+- `auto` now tells a tag key that is stored but does not open from a store that keeps no
+  metadata. In the first case every secret is refused, tagged or not, with the way back in
+  the message and one `[SECURITY]` line; the second is as before. A database that does not
+  answer is reported as that and not as a damaged key.
+- `adopt-master-key` returns the grants it tagged anew (`accepted`, `unresolved`, as
+  `accept-stored-grants`) and says to restart every other server: each reads the key once.
+  Reading it again on a failed check was considered and left out, because it would not
+  cover what such a server writes.
+- `eddi.vault.grant-binding` is read once at startup, and an unknown value stops the start.
+- A grant list with an entry that is not text is refused and marked on its own; the
+  listing, the bulk confirmation and the passes go on, and `PUT …/grant` replaces it (a save
+  in the Manager's access dialog does too when the entry is `null`).
+- A session of the older MCP transport is recorded for its first caller only once the
+  endpoint accepted the message, and ids over 256 characters are refused.
+- Every confirmation names its actor in the log and in the audit ledger
+  (`vault.grant.confirm`).
+
+The Manager loads the Platform Operator's prompt on demand, which keeps every page's first load within its budget.
+
+### Design decisions
+
+- **Time, not membership, ends the window, and a pass, not the clock, starts the
+  refusals.** The cluster knows its live members, but a node of the previous version
+  does not advertise a version, and a single node has no cluster. A period is simple to
+  state and to change; the pass at its end is what makes "finish the rollout within
+  the period" sufficient for rows nobody reads.
+- **The last pass is a waiting thread, not a stored schedule.** It runs once per
+  deployment; a system schedule would add a stored, listed, reserved-name schedule for
+  that. Correctness does not depend on one node running it: every write is guarded on
+  what was read.
+- **Fail closed after the window, with one call to repair.** No path makes a secret
+  unreadable for good: a refused secret is confirmed with one click or call, and an
+  unbound value is brought back with one setting and a restart.
+- **What stays possible, and is documented:** an older list put back with its own older
+  tag verifies; and somebody who can write the database can remove the record *and*
+  every tag, which looks like a deployment that has not been upgraded.
+  `eddi.vault.grant-binding=enforce` and `eddi.vault.accept-unbound-legacy-data=false`
+  close the second.
+- **The shipped realm's `eddi-mcp` client is unchanged.** Its scope mapping is exactly
+  the five roles the MCP tool tiers use, and `offline_access` has to be a *Default*
+  scope: MCP clients request only the scopes EDDI advertises, so an Optional one is
+  never asked for and logins would again end with the 30-minute SSO session.
+
+**Files:** [`VaultGrantBinding.java`](../src/main/java/ai/labs/eddi/secrets/crypto/VaultGrantBinding.java),
+[`VaultGrantGuard.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultGrantGuard.java),
+[`VaultUnboundRetirement.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultUnboundRetirement.java),
+[`VaultStateMarker.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultStateMarker.java),
+[`VaultBindingMigration.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultBindingMigration.java),
+[`VaultSecretProvider.java`](../src/main/java/ai/labs/eddi/secrets/impl/VaultSecretProvider.java),
+[`MongoSecretPersistence.java`](../src/main/java/ai/labs/eddi/secrets/persistence/MongoSecretPersistence.java),
+[`PostgresSecretPersistence.java`](../src/main/java/ai/labs/eddi/secrets/persistence/PostgresSecretPersistence.java),
+[`RestSecretStore.java`](../src/main/java/ai/labs/eddi/secrets/rest/RestSecretStore.java),
+[`ConnectionGrantResealer.java`](../src/main/java/ai/labs/eddi/connections/grants/ConnectionGrantResealer.java),
+[`McpSessionOwnership.java`](../src/main/java/ai/labs/eddi/engine/mcp/McpSessionOwnership.java),
+[`McpToolFilter.java`](../src/main/java/ai/labs/eddi/engine/mcp/McpToolFilter.java),
+[`OpenAiApiKeyStrength.java`](../src/main/java/ai/labs/eddi/integrations/openai/OpenAiApiKeyStrength.java),
+[`OpenAiStartupGuard.java`](../src/main/java/ai/labs/eddi/integrations/openai/OpenAiStartupGuard.java),
+[`UserDirectory.java`](../src/main/java/ai/labs/eddi/engine/security/spaces/directory/UserDirectory.java),
+[`secrets.tsx`](../ui/manager/src/pages/secrets.tsx);
+docs: [`secrets-vault.md`](secrets-vault.md), [`mcp-server.md`](mcp-server.md),
+[`open-webui-integration.md`](open-webui-integration.md),
+[`configuration-reference.md`](configuration-reference.md), [`metrics.md`](metrics.md).
+
+### Not run locally
+
+The new MongoDB and PostgreSQL statements run against real databases in
+`MongoSecretPersistenceTest` and `PostgresSecretPersistenceTest` (Testcontainers).
+`McpCallerIdentityIT` drives the listing and the session check through the real MCP
+transport with two accounts; like every `*IT` it runs in CI and was not run locally.
+
+---
+
+## Recover from dropped connections: pgvector pools and model calls (2026-12-24)
+
+**Repo:** EDDI. **Branch:** `fix/connection-recovery`. Both found by running the document features on live instances.
+
+- **pgvector knowledge bases stayed broken after PostgreSQL dropped their connections.** The pool that pgvector knowledge bases share since the v2 layout (not in 6.7.1) never checked a connection, so after a restart or a failover it lent the same dead ones again and again. While the pool was in use they were never idle long enough to be closed: every search answered `502` for as long as it was observed (198 s), the semantic document search fell back to the lexical one, and deleting chunks and a GDPR erasure failed with the server back up. `PgVectorConnectionPools` now checks each connection when it is borrowed, for at most 2 seconds, and replaces a dead one; one that dies while it is borrowed fails that caller and is discarded, also when the server ended the session itself (`57P0x`). The pool itself has no limit on how often it replaces a failed one, so a server that accepted logins but answered the check too slowly would have held the caller for ever: a borrow now stops replacing after 30 seconds and fails with an `SQLException` (usually within a minute, including the connection it was opening). A login is now limited to 30 seconds as well: the driver waits for ever for a server that takes the TCP connection and never answers.
+- **A model call whose connection was closed without an answer was not retried.** The JDK's HTTP client reports it as a plain `IOException` ("header parser received no bytes" on HTTP/1.1; "Connection closed", "Idle connection closed by HTTP/2 peer" or a stream reset on HTTP/2), which `LlmFailureClassifier` did not know. An expired keep-alive connection was enough to end a document summary, and the same classifier serves chat calls. These failures now count as transient, like "connection reset" did, so the configured retries apply. The words count only on an `IOException`, and an HTTP/2 stream reset only with a reason that does not blame the request. Memory consolidation (Dream) has a check of its own, which now shares this part, so such a failure no longer fails the schedule. A failed consolidation call now counts toward an explicitly set `maxSummarizationCalls`.
+
+- **Test only:** `ScheduleClaimEmailGateTest` removes schedules other test classes left in the shared PostgreSQL container. It failed in CI
+  whenever such a class ran before it in the same JVM.
+
+**Design decision:** checking on every borrow costs one round trip to PostgreSQL. A check only of connections idle for a while would save it, but would still lend dead connections in the first moments after a failover.
 
 ---
 
@@ -581,411 +1233,75 @@ _For recording decisions that come up during implementation that aren't in the p
 
 | Date       | Decision                                                              | Context                               | Alternative Considered                                      |
 | ---------- | --------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------- |
-| 2026-11-08 | An audit entry signed with a since-revoked agent key reports AGENT_KEY_REVOKED (unproven), whenever it was signed | Revocation had to apply to audit agent signatures | Keeping entries signed before the revocation valid by the ledger timestamp: no revocation time is recorded, and a forger holding the HMAC key writes the timestamp |
-| 2026-11-08 | Agent signatures that cannot vouch (missing, revoked key, deleted agent) count in agentSignatureUnproven, not invalid | A permanent agent delete raised tamperingSuspected; a stripped signature verified VALID | Mapping them to the HMAC status (stripped signature stays VALID) or to invalid (routine deletes alarm) |
-| 2026-11-08 | Audit verification reads key revocation from the agent's newest version, soft-deleted included (IAgentStore.getNewestVersionIncludingDeleted) | Revoke-then-soft-delete turned AGENT_KEY_REVOKED back into VALID | Probing readIncludingDeleted upward per entry; reporting every soft-deleted agent's entries unproven |
-| 2026-11-08 | A plain-Base64 audit agent signature (the form 6.7.0 and earlier wrote) is checked against the entry version's legacy identity.publicKey over the bare HMAC, whatever the agent's flags; with no legacy key it is AGENT_KEY_UNAVAILABLE | Authentic rows written by 6.7.0 and earlier (where the unversioned key was written into the vault outside the API) read AGENT_SIGNATURE_INVALID and raised tamperingSuspected forever | Unproven for every unversioned signature (honest rows lose their proof); judging them by the signing rules this change introduces (still reads as forged) |
-| 2026-11-07 | The key version of an audit agent signature is stored inside `agentSignature` (`v<n>:<sig>`), not as its own column | Making audit agent signatures verifiable needed the key version persisted | A `keyVersion` field on `AuditEntry` with a PostgreSQL column and Mongo field: a schema change on the append-only ledger for a value that is meaningless apart from the signature |
-| 2026-11-16 | A recovery or Stop read counts only when its latest step differs from the one stored before the turn | The backend stores a say turn only at completion, so a read while it runs shows READY and the previous step | Trusting the state of a current-step read; tracking a client-side step count (continuations, other tabs and the shared chat store make it drift low, which is the unsafe direction) |
-| 2026-11-16 | Cross-pod user events go over core NATS (`publishTransient`), not the JetStream invalidation stream | Hints need neither durability nor replay; on the stream they shared its message cap and the outbox with cache invalidations and could force a cluster-wide resync after an outage | The JetStream event stream with a separate outbox threshold; a second JetStream stream |
-| 2026-11-16 | Workforce toasts a schedule's first failure and its recovery, never its routine runs or repeated retries | A heartbeat schedule would otherwise toast and notify every minute | A per-schedule time throttle on every notice |
-| 2026-11-11 | An approved action still owed when its discussion ends is settled NOT_SENT by the discussion store, never sent | Every ending (cancel, crash recovery, cadence reclaim) passes the store; at most once forbids sending after a crash | Auto-send on recovery; a settle call at each terminal-transition site |
-| 2026-11-11 | A re-approval owes a new attempt only if the earlier one ended FAILED, SKIPPED or NOT_SENT, with the earlier record's idempotency key | A SUCCEEDED or OUTCOME_UNKNOWN action must never be sent twice; one task offers one key. No engine path re-approves a task today, so this is the record's rule, not a recovery path | `putIfAbsent` per task (silently dropped the re-approval); recomputing the key per attempt |
-| 2026-11-11 | A standing team's backlog task keys its idempotency key on the backlog task id, when its subject matches exactly one pulled backlog task and one discussion task | The task is re-run in new discussions; a per-discussion key let the target receive the same publish twice | Keying on the subject; adding a backlog id to every discussion task |
-| 2026-11-09 | Approved-result actions run through the existing httpcalls executor (`IApiCallExecutor`), HTTPCALL only in v1 | Reuses vault resolution, the reference guard, redaction and caps instead of a second outbound path; one executor done fully | MCP-tool actions in the same change; a bespoke OutboundHttp call |
-| 2026-11-09 | At-most-once: record in the approval CAS, persist a RUNNING claim before the send, never resend a RUNNING record | An external side effect cannot be exactly-once without the target's help; a double publish is worse than a visible OUTCOME_UNKNOWN | Retrying RUNNING records; a separate journal store |
-| 2026-11-09 | A `system:*` (AUTO_APPROVE) approval records SKIPPED instead of running the action | The feature exists to publish only human-approved text | A `runOnAutoApprove` switch |
-| 2026-11-09 | httpcalls keep no self-URL exception under SSRF protection; a literal target the check refuses fails at deploy, an unresolvable one only logs | Review B1: refused targets deployed fine and failed the first turn with a 500 | Adding the OutboundTargetPolicy self exception to httpcalls (widens what a config editor can reach); refusing deploy on a DNS failure (a transient resolver outage would take agents down) |
-| 2026-11-09 | Keep OIDC off /v1 in permit mode with a higher-priority HttpAuthenticationMechanism that returns the anonymous identity | Review B7: proactive auth handed the shared key to OIDC, which answered 401 before the permit policy or OpenAiAuthFilter ran | A disabled OIDC tenant for /v1 via TenantConfigResolver/TenantResolver (changes default-tenant startup and path-segment tenant selection); a per-path auth-mechanism; disabling proactive auth globally |
-| 2026-11-07 | Every `email.*` audit entry names a mail address as `GdprPseudonymizer`'s token (`senderPseudonym` / `recipientPseudonym`) beside its domain, superseding the SHA-256 + domain of 2026-10-24 for inbound refusals and replies | An unkeyed hash next to the domain is confirmed by hashing the candidate addresses at that domain, and the write-once ledger keeps it past erasure | Keep the SHA-256 (reversible by enumeration); drop the recipient (unauditable); the suppression list's hash (a lookup key, not audit output) |
-| 2026-11-07 | Unread `dream.batchSize`/`maxUsersPerRun` removed from the model behind `@JsonIgnoreProperties`; unread schedule `tenantId`/`allowSelfScheduling` deprecated and kept | Docs review: config fields nothing reads | Wiring them up: Dream has no multi-user sweep to batch, and schedules have no tenant model or self-scheduling gate to plug into; removing the schedule fields: they are DB columns with PUT carry-over semantics |
-| 2026-11-07 | A migrated channel's descriptor copies the default-target agent's owner and space, but narrows `internal`/`published` to `space` and copies no grants | Channel migration wrote no descriptors; a startup job has no caller to stamp with | Leaving it unowned (legacy: visible to everyone under the default legacy policy, with the bot's credentials); copying the agent's visibility verbatim (publishing a credentials-bearing config) |
-| 2026-11-07 | Schedule leases are written and judged on the database's clock; the poller's claim re-checks nextFire <= now, manual fires use tryClaimAnyTime | Two paths to a duplicate fire: a row re-armed between a poll's read and its claim, and claimedAt compared across instances' clocks | A poller-only due-checked claim beside the old one (leaves the unsafe call as the default); clock_timestamp() (changes during the statement) |
-| 2026-11-07 | SecretScrubber.scrubJson throws on a document it cannot parse instead of returning it unscrubbed | It returned the input, credentials included, on any exception; serializer output can exceed Jackson's read limits | Returning a redacted placeholder document (an export that silently loses a config is worse than one that fails) |
-| 2026-11-06 | Presence age is the time since this node saw the record's revision change, on its monotonic clock; a record found already written has no age until rewritten | A writer's `updatedAt` or the server's write time compared with this node's wall clock misjudged every skewed node: members vanished, drains were refused, live nodes reported stale | Keep wall-clock ages with a skew allowance (only moves the threshold); date a first-seen record as fresh (a dead node looks live to the drain guard for up to one TTL after a reconnect) |
-| 2026-11-06 | Tool cards are live only; nothing is restored from a stored conversation | The stored trace (`langchain:trace:*`) is redacted only on its way out through the stream, so reading it back would show unredacted tool results | Restoring from the detailed snapshot |
-| 2026-11-06 | The "this turn ran tools" notice is an inline warning beside Edit and Regenerate, not a confirm step | The effects already happened and an Edit runs nothing until the user sends; a confirm on every edit trains click-through | A confirm dialog before each Edit or Regenerate of a tool turn |
-| 2026-11-06 | The Chat UI widget shows no tool cards and never imports the tool entry | It is at 169.4 of 170 KB gz, and tool activity is not part of the embedding contract | Lazy-loading the cards into the widget |
-| 2026-11-06 | Conversation listing takes `mine=true` (exact owner, any caller incl. admins); the Manager's chat resume, chat history and operator restore/History use it | An admin's chat panel resumed an end user's newest READY conversation and sent the next message into it | Filtering in the Manager (it does not know the owner principal); a separate endpoint (the listing already has every other filter) |
-| 2026-11-06 | Parser semantic fallback runs only when the dictionaries understood nothing, and yields an example's expressions | Paraphrases missed by dictionaries | Classifying every input by embeddings (cost per turn, rules lose determinism); free-text LLM intent output |
-| 2026-11-06 | Partial phrase matching is opt-in, ambiguous fragments yield nothing | The dead implementation was fixed | On by default (fewer words than designed would trigger a phrase); picking the first ambiguous phrase |
-| 2026-11-06 | A non-200 merge update fails the import with the store's own response; a refused snippet update costs the snippet only | A dictionary or httpcalls update the store refused was created instead, unvalidated, as a duplicate with the same origin id | Validating in the direct create path and keeping the fallback (a merge target that exists must never be duplicated); failing the whole import on a snippet refusal (snippets are best-effort by design) |
-| 2026-11-06 | A queued turn of a vanished conversation is reported as ENDED through the skip contract | RT-1: it ran on its stale snapshot and wrote erased properties back | A new 404 channel on the skip contract, which carries only a snapshot |
-| 2026-11-06 | The late outcome of a watchdog-abandoned turn is inert (cache refresh only) | RT-5: it settled the next turn's state and dead-lettered it in cluster mode | Keying the failure maps by turn token: larger, and still needs the abandoned turn to stop writing state |
-| 2026-11-06 | Stream backstop: end a started turn's stream after agentTimeout + one keep-alive interval of silence, code turn_timeout | RT-2: a hung abandoned body held its stream open indefinitely | Notifying the stream from the watchdog: the skip contract would report a turn that may still produce output as finished |
-| 2026-11-06 | Per-turn LLM tool budgets are counted on the conversation step (`TurnCounter`), keyed by budget and, for delegations, by task id | A tool object is rebuilt per tool assembly, and a turn assembles once per cascade step and again on a HITL resume, so a field counter multiplied the budget | A shared counter in a CDI bean keyed by conversation id (state outside memory, lost on a resume on another node); counting in `AgentOrchestrator` and passing the count into each tool (spreads one budget over two classes) |
-| 2026-11-06 | `/me/events` events are hints with no replay; clients refetch on (re)connect | A replay needs a per-user history shared by every pod; a refetch already shows the outcome of anything missed | `Last-Event-ID` with a per-node ring buffer |
-| 2026-11-06 | Each node scopes cluster-delivered user events against its own connections; principals travel hashed | The audience is data from the authoritative record; entitlement is decided where the connection's identity is | Sending per-user copies addressed by raw user id |
-| 2026-11-06 | A stream over the per-user cap is refused with 429, not the oldest evicted | Eviction lets misbehaving tabs knock each other off in a loop; a closed tab's slot is swept when the user opens a stream at the cap | Evicting the oldest stream |
-| 2026-11-06 | The anonymous bucket (authorization off) is exempt from the per-user stream cap; the node cap still applies | Every caller shares that bucket, so a per-user cap there caps the whole deployment | Applying the per-user cap to it |
-| 2026-11-06 | Both signed-in apps open the user event stream through one `UserEventBridge` that only invalidates queries | Events carry ids only, so refetching through access-checked endpoints is the one safe way to show them, and one bridge keeps it to one stream per tab | Each screen opening and interpreting its own subscription |
-| 2026-11-06 | Workforce asks for browser-notification permission only from a click in the approvals panel, and notifies only while the tab is hidden | Browsers penalise prompts on load, and a visible tab already has the toast | Prompting on first load; notifying while visible |
-| 2026-11-06 | The composer's modes are one resolver in `@eddi/conversation` (field > lock > text; only `password` is secret; no quick replies under the lock) | The widget and the app-kit composer had drifted: the app-kit field vaulted email addresses, and both echoed a secret when the lock was switched off | Fixing each composer separately |
-| 2026-11-06 | The widget grows 0.16 KB gz for T2.5 rather than offsetting it | The growth is the secret-echo fix itself; it stays under the 170 KB budget, and no dead code was found to remove | Lazy-loading the secret mode (a chunk fetch at the moment a user types a key) |
-| 2026-11-06 | `/chat/embed.js` is a literal JAX-RS path that reads the built file from the classpath, cached an hour | The `/chat/{path:.*}` catch-all would answer with HTML, which `nosniff` refuses as a script; host pages hard-code the URL, so it cannot be content-hashed or immutable | Serving the launcher under `/scripts/js/` only; a redirect |
-| 2026-11-06 | The launcher sets `tokenOrigin` only when the host gives a token provider | With `tokenOrigin` the widget holds its start up to five seconds for a token | Always setting it |
-| 2026-11-06 | "My memory" lists `_gdpr_` rows as a note, not as entries | The backend refuses to delete them on this path; a button that always fails is worse than saying they exist | Listing them read-only |
-| 2026-11-06 | The @mention hand-off is client-side: a new conversation with the question as its first message, linked by markers kept in the browser | The backend's handoff is agent-to-team-backlog under author consent, not a person moving a question; writing a marker into the transcript would claim a record that does not exist | Reusing cross-team handoff; a fake marker message in the origin conversation; blocking T2.2 on a backend record |
-| 2026-11-06 | Turn notes explain only cascade_escalation, llm_retry and guardrail_triggered, live only | Those are the only per-turn signals the stream carries; the stored trace is not client-safe | Inferring an escalation from timing or the model name; restoring from the detailed snapshot |
-| 2026-11-06 | The human-turn banner's wording follows the viewer, but its form stays for everyone | The client cannot know which token claim the server takes as the principal; the server's check decides, and a 403 is explained | Hiding the form from non-members (would lock out a member whose principal is another claim) |
-| 2026-11-06 | Artifact versions switch, not diff | The history arrives with each version's full content, so switching needs no request; a diff over 256 KB documents needs its own bounded algorithm | A naive LCS line diff |
-| 2026-11-05 | The team kind lives in its own entry, `@eddi/conversation/team`, and its components keep react-i18next | The Chat UI's first load sits on its 170 KB budget, and the team components are rendered only by the two i18next apps; their 152 strings stay nested `groups.*` keys so no call site changed | Exporting from the main entry and trusting tree-shaking; converting every `t(key, fallback)` call to the package's `useConversationText` |
-| 2026-11-05 | The group discussion contract moves to `@eddi/core/groups`, the configuration type stays in app-kit | The controller and the components need the contract and may not import app-kit; the configuration references team handoffs and the group HITL editor's config | Moving the configuration too (drags app-only modules into core); duplicating the types |
-| 2026-11-05 | The Operator stays on its own loop this phase | AgentConversation has no approval-policy hooks yet, and the operator's store tests and security-reviewed guards must not change in the same step | Migrating it now with rewritten tests |
-| 2026-11-05 | Conversation search matches titles only, scoped to the caller by an exact userId match, administrators included | A title is never from a secret turn and is erased with the descriptor; "my conversations" is the end user's search, and the exact owner keeps paging simple and foreign rows unread | Searching outputs now (memory documents, unscrubbed tool text); letting admins search everyone's (the listing's filter does that) |
-| 2026-11-05 | Search is a case-insensitive escaped substring (regex i / ILIKE), not a Mongo text index or a Postgres tsvector | Titles are short, users expect substring matches, the owner predicate bounds the scan, and both backends' escaping already exists | Full-text indexes (stemmed words, no substrings, new schema on both backends) |
-| 2026-11-05 | tool_result's summary goes through ToolTraceRedaction, the redaction the task_complete toolTrace uses, on the whole text before truncation | One redactor for both outward channels; a cut before redaction can leave a key too short to recognise | A second redactor for the event; truncating first |
-| 2026-11-05 | The tool_result parser lives in a separate @eddi/core/tool-events entry | The widget is at its bundle budget and shows no tool cards | Parsing in AgentConversation's switch (widget bytes) |
-| 2026-11-05 | Conversation titles are written with a conditional single-field update and the precedence USER > LLM > AUTO | A background model title must never overwrite the owner's rename, and a read-modify-write would race it | Read-modify-write of the whole descriptor; a version check (conversation descriptors all live at version 0) |
-| 2026-11-05 | Default conversation title is read from the turn after Conversation's secret scrub, skipping secretInput, vaulted, secret-context and guardrail-withheld turns | One place that sees every way a turn becomes secret, and never the plaintext | Deriving from the request input before the pipeline (misses scope:secret vaulting) |
-| 2026-11-05 | The rename/pin PATCH is not in the Platform Operator's allow-list | Renaming is the conversation owner's act, not an administrative one | Granting it with the other conversation-store reads |
-| 2026-11-05 | Google Workspace recipe ships without a send tool and neutralises header CR/LF in the template | Read + send turns mail-borne prompt injection into exfiltration; the argument schema ignores `pattern`, so a CR/LF ban there would be a no-op | A send tool behind `toolApprovals` by default (still one approval away from mailing attacker-chosen content); a schema `pattern` (silently ignored) |
-| 2026-11-05 | HITL decisions bind to a canonical SHA-256 plan hash; strict mode opt-in per agent/group or per deployment | Approvals were bound to a pause, not to the exact arguments/actions that ran | Reusing JacksonCanonicalizer (number formatting not canonical); a deployment-HMAC instead of a per-pause nonce (key rotation and cluster distribution for no gain); storing group plan hashes |
-| 2026-11-05 | Discovery streams work items to `DiscoveryContext.accept`; F1 processes each one synchronously | The crawler's budget stop, ownership fence and conditional requests interleave with per-page work, so a returned list would buffer the whole site and change the order of side effects | Returning `List<WorkItem>` from `discover` |
-| 2026-11-05 | `WorkItem.Action` gains `UNCHANGED` alongside UPSERT/DELETE | An HTTP 304 against the stored validators is a provider-confirmed "unchanged" with no content and no comparable version token | Encoding 304 as UPSERT with a fake version token |
-| 2026-11-05 | `Coverage.FULL_TRAVERSAL` is separate from `FULL_LISTING` | A crawl needs a "learned something definitive" guard before absence counts as deletion, but an authoritative listing (uploads) must believe an empty result | One FULL_LISTING value plus a flag; applying the crawl guard to every source, which would never delete the last uploaded file |
-| 2026-11-05 | Text extraction stays in the framework, selected by `Content` kind (HtmlPage / FileBytes / Text) | Keeps the limits and the blank-page-skipped and blank-file-failed semantics in one place for every source | Connectors extracting their own text |
-| 2026-11-05 | `SourceError.isDefinitive()` (NotFound, Permanent) decides "gone" vs "could not look"; a failure with no document id is never evidence | It is a lossless mapping of the crawler's `contentUnknown`, and it generalises to provider errors | Exposing a raw contentUnknown boolean in the contract |
-| 2026-11-05 | A request the provider refuses as made is `SourceError.Rejected`, not definitive; `Permanent` is kept for answers about the document | "Malformed request" was listed under `Permanent`, which counts as absence, so a connector bug would delete the documents it touched. The web connector's content-known 4xx stays `Permanent`: that is the server's answer for the page, as the crawler always treated it | One `Permanent` kind for both; making `Permanent` non-definitive, which would keep unexportable files' stale chunks for ever |
-| 2026-11-05 | `SourceMetadataKeys.CITATION_URL` is `"url"`, the key chunks already carry | The vocabulary describes stored data rather than renaming it | A new `citationUrl` key on chunks |
-| 2026-11-05 | Workforce is installable without a service worker | Browsers no longer require one; Workforce shows signed-in data that must never be served from a cache, and an app shell risks a stale UI after a deploy | An app-shell worker; a Workbox setup (vite-plugin-pwa) |
-| 2026-11-05 | The Workforce manifest is rendered by the backend from the brand | A static manifest cannot carry a deployment's name, colour and icon | A static `workforce.webmanifest` in the build |
-| 2026-11-05 | Stop re-reads the conversation twice and says when the turn ran on | `/cancel` stops a running turn only on its own pod; its 200 does not mean the turn stopped | Trusting the 200; one immediate read (it sees the cancel's own mark) |
-| 2026-11-04 | D4: catalog listing is opt-in per agent and per group (`listed`, default false); with workspaces enforced, `published`/`internal` visibility also count; the Platform Operator only ever by its explicit flag | Without opt-in, an upgrade would offer the operator, test agents and internal helpers to every signed-in user | Listing every usable deployed agent (R6); visibility only (useless with workspaces off) |
-| 2026-11-04 | D5: Workforce links admins to `/manage/operator` instead of mounting the Operator drawer | The operator's allow-list, gate guard and revision are a Manager feature; an end-user app has no business carrying them | Keeping the drawer for admins only (still ships the operator into the end-user app) |
-| 2026-11-04 | D6: `/` and `/welcome` send an `eddi-user` without editor/admin to `/workforce`; `landing-redirect.js` no longer jumps straight to `/manage` | The pre-auth redirect script cannot read roles, so only the SPA can decide; a stored `manage` preference now passes through `/welcome` (same bundle, no extra cost) | Reading roles in the redirect script (no token before sign-in) |
-| 2026-11-04 | Authors keep reading the stores in Workforce; only users without editor/admin read the catalog | Moving editors onto the catalog would hide every team they built until it is listed | All Workforce reads through the catalog |
-| 2026-11-04 | Budgets are the phase-0 result plus ~2–6 % headroom (630 KB Manager, 170 KB widget), in KB of 1000 bytes of gzip -9 | Plan §2.6/§7 phase 0 asks for budgets from measured numbers | Budgets at the plan's §1.2 numbers (too loose to catch regressions after the wins); KiB (the plan's table mixes units) |
-| 2026-11-04 | The widget's feature-matrix column is a Vitest spec, not Playwright | `ui/chat` has no Playwright tier; adding one is a lockfile change on Windows | Driving the widget from the Manager's Playwright config (couples the two apps' installs) |
-| 2026-11-03 | NATS auth/TLS failures and "never connected since boot" fail readiness by default | Review C2: such nodes served every turn unfenced while green | Capping unfenced time in the coordinator (owned by another workstream); keeping readiness UP |
-| 2026-11-03 | Cluster scheduler jobs run on virtual threads behind a timer-only pool | Review D6: two blocked jobs starved presence past its TTL | A dedicated presence thread only (presence is owned by another workstream) |
-| 2026-11-03 | Transient (autoDeploy=false) deployments are recorded in a NATS KV bucket with tombstones, not in the deployment collection | B1: they existed only as events | A database status + epoch: survives a full cluster restart (against autoDeploy=false semantics) and an unknown status value breaks older nodes mid-upgrade |
-| 2026-11-03 | Cluster messages are signed with an HMAC key kept outside NATS; unsigned accepted unless eddi.cluster.signing.required=true | C4: one NATS credential controlled every node | Per-message asymmetric signatures (key distribution, cost); refusing unsigned by default (breaks rolling upgrades and existing installs) |
-| 2026-11-03 | No margin when an audit position counter is re-seeded | B5 recommended one | A margin is a chain gap that verification grades BROKEN; re-seeds are counted instead |
-| 2026-11-02 | Analytics read a projection (`approval_decisions`) fed by the decision event and rebuildable from the ledger | GDPR redaction empties ledger output; cancellation rows lack agents; no index on `output.*`; overflow drops | Aggregating the ledger directly; maintained `$inc` counters (not idempotent under retry/backfill) |
-| 2026-11-02 | Summaries aggregate in Java over a bounded, indexed query (50k rows, `truncated` flag) | One implementation for MongoDB 6 and PostgreSQL, percentiles from fixed buckets | `$bucket` / `GROUP BY` twins per backend |
-| 2026-11-02 | Re-gating is a runtime overlay with synthetic WAIT rules; promotion is a human-applied config change | Nothing ungates without a human; a suspension must never auto-execute and must not rewrite configuration | Rewriting `exempt` on demotion; an AUTO_APPROVE demotion inside ConversationHitlService |
-| 2026-11-02 | No MCP write tools and no bulk sample verdict | An MCP client is often a model; bulk OK is the rubber-stamping the queue prevents | Mirroring every REST action as an MCP tool |
-| 2026-11-02 | Humans execute task-force tasks after the agents' waves, one task per pause | A person inside a wave future would hold every agent's wave budget hostage; one pause per task keeps a single pendingHumanInput and one content-to-task mapping | Humans inside waves; batching several tasks into one pause |
-| 2026-11-02 | targetEachPeer phases and nested groups containing humans stay refused | The resume bookmark has no (speaker, target) coordinate, and nested pauses would need parent-follows-child pause propagation across two documents | Extending ResumePoint for peer targets in this PR |
-| 2026-11-02 | VERIFY rework skips HUMAN-assigned tasks | A rework would pause from inside VERIFY, and resuming VERIFY replays the whole verification pass | Reworking human tasks with a VERIFY-phase pause |
-| 2026-11-02 | A HUMAN_DECIDES tie-break pauses through the I6 AWAITING_HUMAN_INPUT path, not the approval path | Approval endpoints are binary and carry no content, and any eddi-approver could then set the outcome of a vote; the I6 path already has the decider-or-admin guard, timeouts, crash recovery, CAS and the inbox | A PHASE approval with the choice in the note; letting approvers break ties |
-| 2026-11-02 | GroupConversation schema v5 for PendingHumanInput.detail and RESUME_KIND_TIE_BREAK | Both are resume-consumed: an older pod resolving a tie-break would re-run the vote's last repeat | Riding v4 because the fields are additive |
-| 2026-11-02 | A tie-break audit entry carries no decisionOutcome | It is a human turn, not an approval; the approval-analytics contract skips null outcomes, and new outcome values would widen that contract | DECIDED / TIMED_OUT outcome values |
-| 2026-11-02 | A team's monthly spend is charged from the root discussion's cost-ledger delta; the root group pays and a nested child charges nothing | The ledger already holds member, nested and group-system spend and records by replacement, so a delta cannot double-count; the per-call spend feed has no root and cannot express the in-run ceiling | Per-call `ISpendSink` events (attribute nested children to the child group, tenant-accepted charges only); reading the tenant counter (stays 0 with quotas disabled) |
-| 2026-11-02 | Gates fail closed on an unreadable team budget, metering never fails work | A budget nobody can read is not a budget with room; failing open would drop every cap during an outage | Fail-open at the gate |
-| 2026-11-02 | The ceiling a running discussion obeys is expressed in its own `totalCost` and excludes its boundary | Lets the existing ceiling checks enforce it unchanged; equality exhausts, like the tenant | A parallel check in every phase engine |
-| 2026-11-02 | Tool-call arguments are screened before the approval gate, and again block-only after approval; `disclosure` is a guardrail type, not a transform; result rules deferred | A call certain to be refused must not reach a human, and an approver must see what will run; approval binds to a request, so nothing may be rewritten after it | Screening after the gate (approvers see unredacted text, approvals spent on refused calls); rewriting approved calls (sends text nobody approved); a new `GuardrailAction` for labels (unknown actions block) |
-| 2026-11-04 | Tool-argument schema check runs before the approval gate via a `ToolArgumentValidator` executor marker | Malformed generated-tool calls reached human approval, then failed or silently no-op'd at the API | A new map threaded through `ToolContribution`/`ToolSetup` (more plumbing for the same result); a hand-written validator (networknt already ships) |
-| 2026-11-04 | setup-api sync identifies generated apicalls by an `openApiOrigin` marker set at setup; unmarked agents are refused with how to add it | Sync must not regenerate hand-written httpcalls | Heuristic adoption by targetServerUrl match (could overwrite hand-written configs) |
-| 2026-11-04 | `dryRun` on setup-api is hidden from the OpenAPI schema | No addition may become callable by the Platform Operator, whose setup-api tool is generated from that schema | A sibling endpoint (the brief asked for the body field) |
-| 2026-11-04 | Retry jitter only shortens the backoff (`[base × (1 − r), base]`), never lengthens it | Adding ±20% jitter as OpenClaw does | Symmetric jitter, which could push a sleep past `maxBackoffDelayMs`, the total backoff budget or the turn deadline |
-| 2026-11-04 | Peer-content caps (12,000 per entry, 96,000 per list) are engine constants, not group config | Bounding peer text in group prompts | A per-group setting: it would have to be threaded through every `buildPhaseInput` caller for a safety bound nobody has needed to tune; the I9 context window is the tuning knob |
-| 2026-11-04 | `headTail` became the default only for an *unset* strategy; explicit `truncate` and the fallbacks keep start-only | Making head-and-tail truncation the default | Changing `truncate` itself, which would have silently changed configs that asked for it by name |
-| 2026-11-03 | Vault references in a SERVICE judge's parameters need a secret granted to all agents ("*") and are re-checked at run time | A group has no agent identity, so the deploy-time VaultGrantChecker cannot apply; an editor could otherwise aim any vault key at an endpoint of their choosing | A group-level grant model; restricting parameters to ${vars:...} |
-| 2026-11-03 | `approvalContext` is rendered once at pause commit and persisted as `hitlApprovalContext`; every surface serves that text, re-redacted | The Slack card is posted once, so the Manager, REST, MCP and a later audit must show the same text the approver saw; a read-time render would drift (snippets, artifacts, republished config) and would need the whole multi-MB conversation memory on every poll | Rendering at read time on each surface; rendering only for Slack |
-| 2026-11-03 | Showing the context in a Slack channel needs the integration's own opt-in `hitlApprovalContext=true`, on top of the designer's `approvalContext` | The channel audience (everyone who can read it) is wider than the approver role the Manager, REST and MCP surfaces are gated to | Designer opt-in only; always on |
-| 2026-11-03 | Slack values are `plain_text` sections; a card that carries context is posted with link and media unfurling off | The text is conversation data a model may have written: plain text cannot form a mention, a disguised link or bold spoofing, and a model-chosen URL must not make Slack fetch it | Escaping mrkdwn (`SlackMrkdwn.escape` leaves `@here` and bold untouched) |
-| 2026-11-03 | A render failure becomes an item with an `error`; it never throws into the pause commit | A broken template must not strand a pause or hide the approval from the person who has to decide | Failing the pause; dropping the block silently |
-| 2026-11-03 | A lease is trusted for ttl − 2×heartbeat after the last acknowledged renewal, counted from its send time; past that isLost() is true and callbacks fire | A holder cut off from NATS ran on past the TTL (A1) | Keeping the lease until a conflict is seen (the old behaviour); counting from the reply's arrival (the server's TTL starts earlier) |
-| 2026-11-03 | Lease values carry a per-process lease id; conflicts are re-read and adopted when the id matches | Applied-but-timed-out writes read as takeovers (A2) | Matching on node+boot only — a second lease of the same process under the same key could be mistaken for this one |
-| 2026-11-03 | Release notifications are addressed to the nodes that said they wait; no broadcast for plain releases | Every node received every release (D7) | Keeping the broadcast during the upgrade — old waiters poll instead, a hint is never needed for exclusion |
-| 2026-11-02 | A deployment price catalog completes config prices; EDDI ships reference prices that are never active until an admin adopts them | Cache, thinking and unpriced spend were invisible to budgets; `TokenPricing` said "deliberately no built-in provider price table" | Active shipped defaults (stale silently, upgrades change charges); per-tenant catalogs (EDDI meters one tenant) |
-| 2026-11-02 | Unknown cache prices are charged at the input price | Anthropic/Bedrock cache tokens were $0 | Charging them $0 until priced (under-counts a hard budget) |
-| 2026-11-02 | The SERVICE judge calls SummarizationService.summarizeWithUsage, not GuardrailModelClient | GuardrailModelClient is package-private and bound to an LLM task's GuardrailContext/PaidCallGate, which a group does not have; the group summarizers already price and book through SummarizationService + TokenPricing + GroupCostLedger | Reusing the guardrail client; a new model client |
-| 2026-11-02 | The judge's parameters accept vault/vars references only for credential keys, and refuse ${connection:...} | A group config must not become a plaintext key store, and ChatModelRegistry rejects connection references for model parameters at call time | Accepting literals with a warning; resolving connections for the judge |
-| 2026-11-02 | One `hitl.approval` entry per decision event with a `units[]` list (answer, tool call, phase, task) and `schema: 2`; legacy fields kept | Analytics needs per-unit outcomes, categories and edit sizes; existing readers need the old fields | One entry per unit (breaks the one-entry-per-decision shape, multiplies ledger sequence numbers); a separate store written alongside the ledger |
-| 2026-11-02 | An approved edit of a rule-pause answer replaces only the draft's own output item and data keys; nothing re-runs; a guardrail-refused edit re-pauses on the unchanged draft | Re-running later tasks would re-trigger the pause rule; a refused edit must not consume the human's pause | Truncating and re-running the rest of the turn (as REVISE does); screening before the CAS (model calls on the request thread and inside Slack's 3-second window) |
-| 2026-11-02 | A group SYNTHESIS edit is appended as an unsigned reviewer entry (`hitl:<decidedBy>`, `errorReason: reviewer-edit`), reusing the SYNTHESIS type | Signed transcript entries must never be rewritten; the existing "last synthesis" extraction then needs no change and older pods deserialize it | A new transcript entry type; rewriting the signed entry in place |
-| 2026-11-02 | Slack edits of tool arguments are merged server-side against the raw arguments; redacted values cannot be edited from Slack | Slack only ever sees redacted arguments; a value left as shown must keep its raw secret, and a marker must never become an argument | Sending raw arguments to Slack; refusing every edit of a call that has any redacted value |
-| 2026-11-02 | `HitlDecisionRecorded` is fired with `fireAsync` through `Arc.container()` from the plain audit writer | Nothing a consumer does may run on the decision's critical path; the HITL collaborators are plain classes built in their facades' constructors | A synchronous event; new CDI constructor parameters on the facades |
-| 2026-11-02 | Cross-team handoff requires two-sided consent (source `targets` and target `accept.from`), enforced in `TeamHandoffService`, not by prompt | A one-sided design lets an author with EDIT on any agent write into any team's backlog | Source-only allow-list; wildcard accept rules (explicit ids keep consent auditable) |
-| 2026-11-02 | Handoff provenance is a side map on the workspace (`handoffs.origins`), not a `TaskItem` component | The cadence writeback rebuilds tasks with the shorter constructors and already drops `createdByAgentId`; a component would also touch ~30 call sites | Adding `origin` to the `TaskItem` record |
-| 2026-11-02 | The default accept mode is REVIEW (an intake inbox no cadence can pull) | The handed-over text crosses a trust boundary and will be read by the receiving team's models | AUTO by default |
-| 2026-11-02 | The approval source for the tool is a new `team`, not `builtin` | `exempt: ["builtin:*"]` would silently un-gate cross-team writes | Reusing `builtin` |
-| 2026-11-02 | `toolQuotas` reserve inside `ToolExecutionService.executeToolWrapped` (after cache, before execution), release on failure, keep on timeout | A quota that counts cache hits or refused calls, or that cannot give a failed call back, charges users for nothing; a timed-out call may still have completed its side effect | Reserving in `ToolLoopRunner` around the supplier (cannot see the cache; the refusal would be cached and charged); counting at result time (overshoots under concurrency) |
-| 2026-11-01 | Late agent-test charges adjust the stored terminal record (compare-and-swap on `heartbeatAt`) | A timed-out run would otherwise wait up to the turn timeout plus the write-back wait before it could report | Holding finalisation for abandoned turns |
-| 2026-11-01 | Dead-letter forwarding is fenced by a shared erasure tombstone, checked before and after publishing | The snapshot outlives the shared purge, so "does the conversation exist" cannot see an erasure under way, and one check still races the purge | Relying on the existence check alone |
-| 2026-10-27 | docs.labs.ai redirects to docs.eddi.technology with an explicit 301 (not Vercel's default 308), on every path, kept forever | Domain decision for the GitBook replacement; released images print docs.labs.ai links indefinitely | `permanent: true` (308) — equally permanent, but not the decided code |
-| 2026-10-27 | The prompt and response are removed from the stored step once the ledger accepted the turn's entries; tool calls, usage, cost, model name and guardrail records stay | The ledger is the system of record and holds the full text; the copy was a fifth of the document. Agent tests, cost metering and history replay read the small keys back from the stored step | A config switch (no consumer needs the text in memory); a hash/reference in place of the text (the ledger is addressable by conversation id and step index already); stripping `audit:tool_calls` too (agent tests read it from the stored step) |
-| 2026-10-27 | Current-step and approval-status reads load a server-side projection (last step/output + computed totals) instead of the whole conversation document | Whole-document reads ran at ~100 KB/s on a bandwidth-limited database link; 0.5–3 MB documents made these reads take 11–29 s | Caching the snapshot (stale across nodes, does not help the first read); a `$slice` find projection without totals (undoAvailable, output/step pairing and conversationCost need the full lengths and every step's spend) |
-| 2026-10-26 | Due resubmission rows of a deleted integration are left to ledger retention, not refused by the sweeper | Once the query is scoped to one integration they block nobody; a sweeper pass over all RECEIVED rows would again read one global batch | Refusing them in the inbound sweep; deleting an integration's ledger rows with it (the rows are GDPR-reachable history) |
-| 2026-10-25 | A conversation-mode reply's recipient is decided in one function, from the ledger row cross-checked with the mail's step in conversation memory and the conversation's identity, on every attempt | Authentication is a fact of the inbound mail; the processor forces it on, and the reply path checks it again from two independent records, so a reply to an unauthenticated or anonymous sender cannot be produced even for a turn that should not have run | An authenticated flag on the ledger row (a new column on both stores for a fact the step already holds); trusting the processor's check alone |
-| 2026-10-25 | Replies are rebuilt from the conversation on retry; group replies, whose discussion keeps no copy of the mail, are retried only by the node that holds them | The ledger stores no body or subject (plan §12); a group conversation has no field for the answered mail's subject | Storing the subject in the ledger; an extra copy of the mail in the group conversation |
-| 2026-10-25 | A mail whose conversation was started but whose turn never ran is found again in the mailbox by Message-ID and run once | The raw mail is not kept, and the mailbox still has it (flagged or moved); the hand-back is a conditional transition and the turn carries the mail's ledger key | Keeping the rendered input (a body in storage); marking it lost (a mail silently not processed) |
-| 2026-10-25 | The email suppression list stores a SHA-256 of the address per integration, and GDPR erasure deletes the entry | Enough to answer "suppressed?" and to clear it for someone who knows the address; conversation mode only answers mail the person sends, so an erased person is written to again only if they write first | Plain addresses (a list of correspondents); keeping a hash after erasure (plan §23 Q4 — keeps the identifier the request asked to remove) |
-| 2026-10-25 | Suppressions are cleared through two channel REST endpoints, not an MCP tool or an operator grant | An administrator needs a way to undo a bounce without database access; the operator holds no channel endpoints by design | Store-only clearing (database access); an MCP tool (one more admin surface to secure) |
-| 2026-10-25 | Email trigger mode never runs a mail twice once a side effect may have happened; a claim that did nothing is given back and the mail, still unmarked in the mailbox, runs again | The CLAIMED state separates "nothing left EDDI" from the point of no return; only a crash while starting the conversation is ambiguous, and that one is REFUSED with an owner notice | Refusing every stranded claim (lost mail that had run nothing); re-running submitted turns (double side effects); a sweep that opens its own IMAP session (two nodes on one mailbox) |
-| 2026-10-25 | The thread mapping key of a correlated email conversation includes the sender's address | Message-IDs travel in every forward; under identityMode integration all senders share a user id, so a thread-only key lets anyone join any thread | An explicit sender field checked after lookup (one more stored fact and a check that can be forgotten); correlating by user id only (unsafe in integration mode) |
-| 2026-10-25 | Unauthenticated email senders get a one-off email-anon id with no user-memory store and no memory tool, enforced in ConversationService and ContextualToolsProvider | Their From is a claim anyone can make; memory written under it would be read by the next forger | A shared anonymous id (one sender's injection persists for all); relying on the random id never recurring (still writes orphaned memories) |
-| 2026-10-25 | Mail-server outages back off inside the poller and are COMPLETED fires with the error in the fire log | The schedule retry ladder dead-letters after a few minutes, which would silently stop a mailbox after a short outage | FAILED fires (dead-letter); SKIPPED fires (no error recorded) |
-| 2026-10-25 | Polling state lives in a new IEmailMailboxStateStore (Mongo + Postgres), not the ledger or the cluster KV | The cursor is one value per mailbox that must outlive every ledger row's 30-day retention; the KV buckets are node-local and volatile in single-node mode | A cursor row in the ledger (expires, mixes per-message and per-mailbox facts); NATS KV (lost on restart) |
-| 2026-10-25 | Save-time warnings travel as stable codes in an X-Eddi-Warnings response header | The channel save responses carry no body to extend, and codes let the Manager translate them in 11 locales | A response body (changes the create/update contract); log-only warnings (invisible to the author) |
-| 2026-10-25 | Mail in the folder before an integration's first poll is never processed | Connecting an integration to a full mailbox must not make an agent work through years of mail | Processing everything unread (cost and side effects nobody expected); a startFrom key (more surface, deferred until asked for) |
-| 2026-10-25 | A validly signed message with a second From, or a duplicated Subject/Date/Message-ID/In-Reply-To/References, is FAIL, not ALIGNED_PASS | Bottom-up selection hashes only one instance; the other is unsigned attacker text that clients may display | Trusting the signature alone; downgrading to PASS_UNALIGNED (would hide that the message is malformed) |
-| 2026-10-25 | DKIM l= is refused as FAIL rather than honoured | It lets anyone append unsigned text that EDDI would read as the sender's | Honouring l= and ignoring the extra body (EDDI's parser would still read it) |
-| 2026-10-25 | Signatures under a t=y key make a message NONE, not FAIL | RFC 6376 §3.6.1: testing-mode mail must be treated as unsigned | FAIL (would misreport a sender who is merely testing) |
-| 2026-10-25 | A temporary DMARC lookup failure assumes strict alignment and flags the result temporary | Strict still authenticates an exact-domain signature, and never over-authenticates a subdomain one | Relaxed (could authenticate what the domain's policy forbids); FAIL (punishes the common exact-domain case for a DNS blip) |
-| 2026-10-25 | dnsjava, not JNDI's DNS provider | JNDI gives no TTLs, no rcode, no control of the server per lookup and no TCP fallback control; dnsjava is BSD-3-Clause with one runtime dependency | JNDI (com.sun.jndi.dns); a hand-written DNS client |
-| 2026-10-24 | Self-continuation is delivered as a one-shot schedule on the cluster-aware schedule machinery, not through the conversation coordinator's queue | E8 needs a continuation that survives a node crash, runs once under the conversation lease, and lands in dead letters when lost | Coordinator queue (in memory, lost on a crash); a custom scheduler (AGENTS.md forbids it) |
-| 2026-10-24 | `maxContinuations` counts per conversation (steps carrying the engine-written `continuation:number`), not per chain | A counter the author or a property setter can reset is no bound; a job that needs more starts a new conversation | A conversation property as counter (writable by config); per-chain counts reset by user input |
-| 2026-10-26 | Docs move off GitBook to an Astro + Starlight build of `docs/` on Vercel at docs.eddi.technology; docs.labs.ai redirects permanently; flat URLs from file names | GitBook URLs carry the SUMMARY section and break when a page moves; the backend's flat docs links 404 there; the marketing site already moved to eddi.technology on Vercel | Keeping docs.labs.ai canonical (docs stay on the old brand domain); folding the docs into the website repo (plain Astro with 11 locales, and docs PRs could not be validated before merge); GitHub Pages (no real redirects) |
-| 2026-10-26 | DNS rebinding is closed per client: Vert.x checks the connected peer before sending, OutboundHttp re-checks after the exchange, MCP re-validates per request | Found by a repository security scan; previously an accepted risk | A JVM-wide InetAddressResolverProvider (affects every lookup in the process, loaded before app classes in Quarkus); IP-literal URLs with a Host header (breaks SNI and certificate checks) |
-| 2026-10-25 | HITL notification recipients are bounded by an operator domain allowlist, defaulting to the sender's own domain | Agent authors choose recipients but the mail goes out under the operator's sender and relay, with author- and user-influenced text; an unbounded list makes the relay an open mailer | Unbounded recipients (open mailer); a per-agent allowlist (set by the same author it is meant to bound) |
-| 2026-10-24 | Proposed (not approved): make → judge → repair extends the shipped output guardrails with a `judge` type (closed-vocabulary issue codes) and `onExhausted: deliver-best`, rather than a new loop (planning/evaluated-generation-plan.md) | Analysis of hosting a multi-stage video-generation pipeline found seven existing loops; #1064/#1112 made output guardrails the natural home | Checks in responseValidation, a classifier issues mode, free-text judge feedback, loops in LifecycleManager, a refine ILifecycleTask, groups for the per-item loop, a workflow engine |
-| 2026-10-24 | HITL email notifications go to configured recipients only, not to "every approver" | EDDI's approvers are role holders in the identity provider, which EDDI cannot enumerate; a list built from past sign-ins would keep mailing a revoked approver indefinitely | Recording roles in the user directory at sign-in (stale and unrevokable); mailing the conversation owner (usually the end user, not an approver) |
-| 2026-10-24 | The audit entry of a notification records the recipient as SHA-256 + domain, not the address | The audit ledger is write-once and erasure only pseudonymises its userId, so a plain address would outlive an erasure; the hash still answers "was this address mailed?" for someone who has it | Plain address (unerasable personal data); no recipient at all (unauditable) |
-| 2026-10-24 | Operator-configured relays get their own socket policy instead of a bypass | An on-premises relay on a private address or port 25 is a normal deployment, but the pinning, metadata refusal and TLS verification are still worth having; a bypass would lose them | Allowing private addresses through eddi.email.allowed-hosts (would open them to channel authors too); opening a raw socket outside SafeSocketConnector |
-| 2026-10-24 | Hidden-content pass in two modes: conservative for pages (comments, 1px, transparent, explicitly same-coloured text), strict for mail | Pages hide accordions, tabs and "read more" content with display:none/hidden/opacity until script reveals it — content RAG wants; mail runs no script, so anything hidden there is only for a machine | One strict rule set for every caller (dropped FAQ answers and tab panels from crawled pages); opt-in only for mail (leaves RAG without the white-on-white and zero-size defences) |
-| 2026-10-24 | Style-block hiding rules over-approximate instead of being capped | A rule cap is a bypass: a display:none rule placed after the cap would leave the hidden text in | Truncating the style text or the rule count; exact selector matching per rule (one document search per rule, quadratic) |
-| 2026-10-24 | A forward (Fwd:/FW:/WG:/TR: subject, or a forward separator) is never quote-stripped | Outlook writes the same From/Sent block for forwards as for replies, and a forwarded invoice is the content of a trigger-mode mail | Stripping by header block alone (deleted the forwarded mail) |
-| 2026-10-24 | httpcall `forEach` is a new field, not `batchRequests` made to collect | Old configs with `batchRequests` on a waiting call send one request; reusing the field would silently send N | Extending `batchRequests`; dropping the fire-and-forget restriction |
-| 2026-10-24 | `forEach.maxConcurrency` defaults to 1 | Sequential sends the same load as the calls written one after another; parallel is opt-in for APIs that allow it | A small default such as 4 |
-| 2026-10-24 | A `forEach` item that threw (timeout) is never retried | The request may have been processed and billed | Retrying timeouts with the response retry policy |
-| 2026-10-24 | Single-agent revise is `hitlConfig.onRejection: REVISE`, RULE pauses only, the frozen request kept as step data | Plan decision 9.5; a rejected tool call already reaches the model with the note | A new verdict value on the approval API; rebuilding the request from memory at resume (loses retrieved context and tool results) |
-| 2026-10-24 | `maxReworks` runs the rework inside the VERIFY phase | The phase list stays linear and resume bookmarks untouched | Jumping the phase loop back to EXECUTE |
-| 2026-10-24 | A guardrail-refused message is withheld from every later model-facing history by a step flag written at block time (`llm:input_withheld:<taskId>`), not by re-screening | The classifier does not re-screen history, so a message it blocked reached the model on the next turn | Making the classifier screen history (cost multiplies by the window); storing the redacted text in memory (size, and a classifier redaction is the block message anyway) |
-| 2026-10-24 | `postResponse` runs after an input block, like every other fallback | An input-blocked `convertToObject` + `addToOutput: false` task answered nothing | Correcting the docs instead — that left the silent empty answer |
-| 2026-10-24 | Webhook dedup refuses (503) per integration (own budget, fair share from half capacity, hard stop at 90%) rather than evicting; shared via the DEDUP bucket in a cluster | The dedup cache is the only replay protection of the github / generic-hmac schemes, and it sat on the 1,000-entry default shared by all integrations | A configurable size property (could be set below the traffic); fail-closed on any eviction (Caffeine cannot report one) |
-| 2026-10-26 | A rejection note from a person asks the model to revise; automated `system:` decisions keep the "declined" text | The note is the user's way to say "not like this"; the model should come back with a new proposal to approve. Automated notes are explanations, and the group auto-reject would otherwise be retried in a loop. | Matching on the note text; a new verdict type that means "revise" |
-| 2026-10-19 | The REST turn timeout counts from the request's arrival (first route of the router), and a turn still queued when its caller gave up is dropped unrun | Under a burst the worker-pool wait before the timeout was armed reached 79 s, and turns nobody waited for spent the model and the database | A default `turnDeadlineMs` for every agent; arming the timeout on a Vert.x timer at arrival, which races the resource method's own response |
-| 2026-10-19 | `say`/`rerun` run on virtual threads, conversation starts stay on the worker pool | Starts on virtual threads collapsed a 2-CPU node (event loops starved); the pool is their only concurrency bound | All agent endpoints on virtual threads; a new start-concurrency limit (follow-up) |
-| 2026-10-19 | `/q/metrics` is served by an EDDI route on two dedicated threads, ahead of Quarkus' blocking handler | The blocking route shares the worker pool and went blind for two minutes in every overloaded run | The Quarkus management interface, whose blocking routes use the same pool |
-| 2026-10-15 | Webhook channel starts the conversation and admits the turn on the request thread | 202 must carry the conversation id and quota refusals must be a 429 | A separate executor like Slack's (429 unreportable), a non-consuming quota pre-check (none exists; racy) |
-| 2026-10-15 | Self-hosted OpenAI-compatible servers get their own type, `openai-compatible`, with author-declared capability flags (jsonMode, jsonModeWithTools, vision; all off by default) instead of catalog rows | `type: openai` + `baseUrl` inherited OpenAI's JSON-with-tools and vision rules; the catalog validator requires a fixed https URL and model | Adding self-hosted rows to `openai-compatible-providers.json`; a new `extraBody` key next to `customParameters` |
-| 2026-10-17 | GDPR database-log pseudonym is keyed (ledger key, else a persisted per-deployment salt); old unsalted pseudonyms are not migrated, and ledger step 7b keeps the unsalted token | L9: unsalted SHA-256 of an e-mail id is dictionary-reversible | Re-keying old rows (raw id is gone); keying step 7b too (breaks v3/v4 signatures) |
-| 2026-10-17 | A secret create under grant-enforcement=enforce requires allowedHosts; ["*"] is the explicit opt-out, [] is refused | allowedAgents limits which agent references a secret, not where it is sent; every editor can choose the destination (security review 2026-10-17, H1) | A [SECURITY] warning only, which keeps scripts working but leaves the default open; requiring hosts in every mode, which overrides the warn/off opt-out |
-| 2026-10-15 | LLM input/output guardrails use an EDDI-native `ContentGuardrail` SPI, not `dev.langchain4j.guardrail` | WS4/R0 implementation against langchain4j 1.22.0 | lc4j `InputGuardrail`/`OutputGuardrail` + `EddiChatExecutor` (mandatory executor = unbudgeted model-call path; sealed results; mandatory builder fields) |
-| 2026-10-15 | Tenant cost is metered per settled step from the completion callback, with an `audit:metered_cost` marker; LLM tasks get a soft pre-call gate (fallback answer) | `recordCost` had no caller; the tool-call gate alone never stopped a tool-less agent | Metering per LLM task (double counts — `audit:cost` is already a per-step total); metering in `GroupCostLedger` (member turns already settle through `say`); failing the turn on refusal (the tool gate is soft; a deterministic reply is friendlier) |
-| 2026-10-15 | A listing above the page ceiling is refused with 400, not clamped | A clamp returns a short page a client mistakes for the whole; a refusal tells it to page. The ceiling (1000) is the Manager's largest page — it resolves agent names and dashboard counts from one page of 1000, and 200 broke both | Silent clamping, as the conversation listing did at 100; a 200 ceiling with the Manager paging |
-| 2026-10-15 | An agent with any `scope: secret` instruction never has its turn input dead-lettered | The capture runs before the pipeline, so the scrub cannot help, and a client cannot be relied on to flag every secret turn; losing replayability for those agents' failed turns is the lesser cost | Per-turn detection of secret-shaped input (the redaction filter still runs on everything captured) |
-| 2026-10-15 | An approver-only caller may cancel only an `AWAITING_HUMAN` conversation | The role exists to decide pauses; a cancel of an executing turn is the owner's or an admin's to make | A separate cancel permission |
-| 2026-10-15 | The Chat UI's `?token=` is an operator opt-in, `eddi.chat.url-token.enabled`, default off; served to the widget as a script global before the bundle | Security review M6: a token in the URL is login CSRF and is logged by the first request | Keeping it on and documenting the risk; a fetched JSON config, which would race the `?token=` read |
-| 2026-10-15 | All three CSP filters use negative Vert.x orders so they run before the `/q` sub-router mount | Security review L11: at order 20 the Swagger filter never ran, and Quarkus passes the order to Vert.x unchanged, ascending | Moving Swagger UI off the sub-router, or a Java `Filters` observer — both heavier than three numbers |
-| 2026-10-15 | `quarkus.oidc.resource-metadata.force-https-scheme` defaults to `false`; the advertised MCP resource scheme follows the request | Security review L3: a plain-http instance with auth on advertised an https identifier nothing served | Keeping `true` (wrong on every plain-http instance); deriving it from `quarkus.http.proxy.*` (no config signal separates plain http from a TLS proxy without forwarded headers) |
-| 2026-10-15 | `k8s/quickstart.yaml` keeps all three `*_ALLOW_UNAUTHENTICATED` flags `true` behind a loud banner | Review L4 asked for the MCP/secret-store opt-outs to be `false` like Helm | Setting them `false` with OIDC off: `HighValueSurfaceGuard` refuses to boot, so the quickstart would crash-loop; Helm's `false` is paired with a render-time refusal, which a static manifest cannot express |
-| 2026-10-15 | `docker-compose.yml` enforces "no non-loopback bind while unauthenticated" with a one-shot `bind-guard` service on the `mongo` image | Review L4; the contract was only a comment | A busybox/alpine init image (extra pull, breaks offline); an entrypoint wrapper on `eddi` (intrusive); installer-only check (does not cover `docker compose up` by hand) |
-| 2026-10-15 | `mongodb.existingSecret` requires `eddi.existingSecret` | The chart builds `mongodb.connectionString` from `mongodb.rootPassword` | Reading the password back out of the operator's Secret (`lookup` is empty under `helm template` and dry runs, so the render would differ from the install) |
-| 2026-10-15 | Tool cost ceilings enforced by default (`eddi.tools.budget.enforce-by-default=true`); `enforceBudget: false` is the named opt-out | Security review M8: every stored ceiling was advisory because the opt-in key was undeclared, and the $0.00 built-in pricing that justified the opt-in was fixed releases ago | Keep the opt-in and only document it |
-| 2026-10-15 | Remote MCP/A2A tool parameter schemas are governed (text redaction, per-tool and per-server byte caps; descriptions stripped before a tool is dropped) | Security review M7: schemas are prompt content authored by the remote party, and a partial schema would make the model call the tool wrongly | Govern descriptions only; truncate the serialised schema mid-document |
-| 2026-10-15 | `eddi.self.base-url` is the one exemption from `eddi.security.ssrf-protection.enabled` for configured endpoints (LLM `baseUrl`, embedding endpoints, spec locations) | It is deployment configuration set by the operator, not agent configuration, and an agent that talks to EDDI's own `/v1` API is a supported arrangement; without it, turning the switch on would break that on every deployment, since the self address is loopback or private by construction. Bare database hosts get no exemption: EDDI's listener is never a database. |
-| 2026-10-15 | Templated httpCall hosts are refused while eddi.security.ssrf-protection.enabled=false; allowed-hosts list added | A conversation-controlled host reached loopback and private APIs | Defaulting protection to true (breaks the localhost reference agent and every configured internal API) |
-| 2026-10-15 | Only eddi.caller-identity.author-roles (default eddi-admin) may store a config containing ${caller:token} | An editor-authored call spent the chatting admin's token on EDDI's admin API | Disabling self-release by default (breaks the Platform Operator); HITL-gating every caller-token call (a prompt per tool call) |
-| 2026-10-13 | Model-version rules live in a data catalog consulted when a model is built, rejected parameters are dropped with a WARN (switchable) | Exposing 30 more parameters per provider without knowing which model accepts them would make agents easier to break; dropping a certain-4xx parameter keeps the agent answering | Fail the build of the model; only document the rules |
-| 2026-10-13 | No catalog rule without an official source; unknown models fail open | A wrong rule silently removes a working setting, a missing rule only costs a visible vendor error | Infer rules from model-name prefixes |
-| 2026-10-12 | A2A streaming uses the agent-qualified `sayStreaming`, like A2A's non-streaming `say()` | #1008 fixed the #949/#953 compile break by routing A2A streaming through the conversation-id overload and its ownership check | Keeping #1008's routing (A2A streaming and non-streaming would apply different access rules) |
-| 2026-10-12 | In-memory vector stores live in their own never-evicting registry keyed by knowledge base; an ingestion run re-embeds everything when the store's epoch differs from the one recorded with the source's state | In-memory KBs emptied after 30 idle minutes or any secret rotation, and unchanged content hashes stopped scheduled runs from refilling them | Keeping them in the client cache with a longer TTL; a per-document epoch column (wider schema change for the same effect); evicting the largest KB when a memory cap is hit |
-| 2026-10-07 | Bind `POST /agentstore/agents/{id}/cascade` for the operator while `PUT /agentstore/agents/{id}` stays excluded | Multi-step edits cost one approval per step (five for a knowledge-base binding); dependent steps cannot be pre-approved because approval binds to the resolved request | Plan-level / template approval (explicitly out of scope); a looser same-id-only rule on mappings (would forbid swapping to a different config of the same type); admin-only on the REST endpoint (stricter than every write it composes, and would 403 an editor-operator that holds every other write) |
-| 2026-10-07 | Operator edits LLM, apicall and mcpcall configs with RFC 6902 PATCH; gate-guard reads patch operations and refuses copy/move | The operator's llmstore PUT could never work for a config holding a ${vault:…} reference: ConfigReferenceGuard refuses the echo, and an allowed echo would have stored the plaintext key | Relaxing ConfigReferenceGuard with an "unchanged from the stored document" exemption (the guard does not know the target, and the read-back is conversation data); a server-side toolApprovals restriction (cannot distinguish the operator from an admin) |
-| 2026-10-07 | Operations whose required input the generator cannot send are skipped and reported, not generated half-working | An approved `updateResourceUri` call could only ever fail, and the model could not say why | Generating them and warning (the tool still exists for the model to call); failing the whole setup (one unusable endpoint would block every other tool) |
-| 2026-10-07 | A gated call whose request the credential-reference guard refuses is refused before the pause, not approved unpinned | An admin approved a setupAgent call that was refused the instant they approved it | Adding an "allowed if unchanged from the stored document" exemption to the guard; weakening the guard; an approval-card warning flag (dead on every call the operator can make) |
-| 2026-10-06 | A deploy refused by the vault-grant gate returns 200 + `failure`, not 409 | Handoff preferred 409 so callers notice a grant refusal | 409: every other failed waited deploy is a 200 with the outcome in the body; one outcome would get two shapes across 4 in-process callers, the Manager and quarkus-eddi |
-| 2026-10-06 | One-agent grant append is a compare-and-set loop over the existing guarded write, not a new persistence method | Two admins granting two new agents at once lost one grant with the replacing PUT | A new atomic `$addToSet` per store (Mongo + Postgres twins) for the same guarantee |
-| 2026-10-04 | Cluster console: read-only insights for eddi-viewer, content and actions for eddi-admin | Ids, counts and timings help a read-only on-call role; a dead letter's input is what a user typed, and every action changes the live cluster |
-| 2026-10-04 | No purge-all, no stream/bucket delete, no lease hand-over in the console | Each could lose data or bypass fencing; per-item discard and the scripted DELETE endpoint remain |
-| 2026-10-04 | Activity timeline in its own JetStream stream rather than node-local rings | Behind a round-robin load balancer a node-local timeline changes on every refresh |
-| 2026-10-04 | Operator gets cluster reads but no recovery action | Actions act on the live cluster, not on a reviewable document; not in operator-write-scope-plan's write set |
-| 2026-10-13 | The Kubernetes copy of the Full Metrics Reference ships as two linked dashboards | Keeps plain client-side `kubectl apply -k` working; the source dashboard is unchanged | Requiring `kubectl apply --server-side` (changes every operator's apply command); raising the test's budget (removes the headroom that caught this) |
-| 2026-10-06 | Agent detail edits a draft saved by an explicit Save, with Save & leave on the app's one unsaved-changes prompt | Every inline edit created an agent version and could not be undone | Keeping auto-save with an undo stack; a second navigation guard beside the router's single blocker |
-| 2026-10-06 | One `LlmRecoveryLog` INFO line per recovery action, emitted by the call site that performs it | Six ad-hoc log lines had no shared shape and no conversation id; "one recovery, one line" needs a single place that formats it | Keeping each component's own log message and documenting them (not greppable as one family, no ids) |
-| 2026-10-06 | A HITL resume applies onError, responseValidation and the final-answer re-ask, but not the breaker, cascade, truncation/context re-asks or a deadline | The resume pins the paused model and must not replay tools; the breaker and cascade decisions were made before the pause | Re-running the cascade on resume (would re-enter the tool loop and replay approved tools) |
-| 2026-10-03 | HTTP latency panels chart mean and peak; http.server.requests publishes no histogram | The P50/P95/P99 panels queried _bucket series nobody publishes | A percentile histogram on every uri-tagged series (cardinality x ~70), and SLO buckets (still x ~10) |
-| 2026-10-03 | eddi_vault_errors_count_total no longer counts "no such key" | Agent signing probes a missing key every turn, so the counter could not be alerted on | Tagging the counter by kind (a second tag shape on an existing meter is dropped by the registry) |
-| 2026-10-06 | R8 circuit breaker is a new per-model class with half-open single-probe, not a generalisation of the MCP/A2A breakers | Those are private consecutive-failure counters with no half-open state or per-class window; an LLM model needs N-of-M by class and one concurrent probe | Rewriting both existing breakers onto a shared utility in the same change (behaviour-visible for MCP/A2A) |
-| 2026-10-06 | R5 recovery order: repair, same-model re-ask, then escalate | A format slip is usually fixed by the model that made it; escalating first pays a pricier model per hiccup | Escalating to the next cascade step first (pays a different, pricier model for every one-off format slip) |
-| 2026-10-04 | Manager imports send `X-EDDI-Space` | 6.6 scopes merge-import matching to the importing space; the raw-fetch import calls never sent the selected space | Leaving placement to the default space (merge would silently target a different copy than the one on screen) |
-| 2026-10-04 | Operator allow-list not extended for `/auditstore/admin-actions` in the UI PR | `findMissingEndpoints` refuses activation when the spec lacks an allow-listed endpoint | Duplicating #952's allow-list line (would break activation on main until #952 merged) |
-| 2026-10-04 | Manager uses a data router with one catch-all route wrapping `<App />` | `useBlocker` needs a data router; converting every route would churn the table and every `MemoryRouter` test | Route objects per page |
-| 2026-10-03 | A2A pinned to 1.0 (spec v1.0.1), with 0.3 and pre-0.2 tasks/send still served on the same endpoint; dialect chosen by method name | The pre-0.2 dialect was unreadable to every current SDK, and 1.0 renamed every method and enum | Serving only 1.0 (breaks 0.3 peers and every older EDDI client); a separate endpoint per version (a card can name one URL per interface, and the method names never collide) |
-| 2026-10-03 | Server-issued A2A task ids embed the conversation id; turns carry the task id in the input context | tasks/get had to survive a restart without redesigning the task store, which the NATS cluster work owns | Storing tasks in a new collection (a parallel store P11 would have to replace); trusting the node-local cache (loses every task on restart) |
-| 2026-10-03 | /chat img-src appends eddi.chat.img-sources, default https: | Designer image output items on other hosts were blocked by the widget's own CSP | Default empty (feature broken out of the box); Manager-wide img-src widening |
-| 2026-10-03 | Chat token hand-off: ready/token-request/token protocol with a 401 retry hook; allow-list stays ?tokenOrigin= (exact origins) under the operator's frame-ancestors | The widget's first request beat the host's token, was refused and never retried | A backend-served origin list (new endpoint for a value frame-ancestors already enforces); delaying start on a fixed timer |
-| 2026-10-03 | GDPR erasure redacts audit content and re-signs only rows that verified; rows and sequences are kept | Erasure left verbatim PII in audit input/output/llmDetail/toolCalls and reported complete:true | A v6 canonical form over content digests (redactable without the key); deleting rows (breaks the chain); pseudonymising only (the old behaviour, kept as eddi.audit.erasure-mode=pseudonymize) |
-| 2026-10-03 | Administrative REST actions are audited by excluding the data plane, not by listing admin paths | "Every API call is audited" was false; no actor was on record for config, deploy, vault, backup or GDPR actions | An allow-list of admin paths, which silently misses the next endpoint; auditing reads (volume, and the proxy access log already has them) |
-| 2026-10-03 | Dream deletes/overwrites are compare-and-set on updatedAt; on a miss the user's newer write wins | Dream deleted or overwrote facts written during its LLM call | A version counter field (schema change on both backends for the same guarantee) |
-| 2026-10-03 | A group member may hold one seat; repeats are refused at save time and dropped on read for stored configs | Duplicate members shared one member conversation (review top issue #12) | One conversation per seat (needs a seat id through every agentId-keyed group structure) |
-| 2026-10-03 | Generic sealed data is AAD-bound to a caller context with an unbound-read fallback; a DEK rotation re-seals bound | `seal()` bound nothing, so a grant token copied between rows opened | Forced re-encryption migration; binding without fallback (would strand every existing grant) |
-| 2026-10-03 | /v1 requests without a chat id are keyed by a hash of their first system + first user message (`chat-key-fallback=history`), with `shared` as the opt-back | One `:default` conversation per user/agent shared context across unrelated chats and grew without bound | Always-new conversation per request (breaks history-less clients and memory); inferring restarts from message counts; honouring a caller-supplied EDDI conversation id (needs an ownership check, deferred) |
-| 2026-10-02 | EDDI's Deployment upgrades with `Recreate`; Helm `eddi.updateStrategy` can opt back into `RollingUpdate` | `maxSurge: 1` ran two EDDI JVMs against one database during every rollout, and the engine's turn lock, nonces and caches are node-local | Keep `RollingUpdate` and only document the overlap (rejected: the default would stay unsafe) |
-| 2026-10-02 | Installers fetch the compose files for `latest` from the newest release tag (GitHub releases API), falling back to `main` with a warning | The `latest` image is the newest release while `main` can be ahead of it | Pin the image to the resolved tag as well (rejected: changes what `eddi update` pulls) |
-| 2026-10-02 | The metrics job keeps aggregate counts only; the stargazer roster is no longer collected | A per-person record kept forever, for a question the star count answers | Keep the roster and document a retention rule (rejected: data minimisation) |
-| 2026-10-02 | The two "first agent" tutorials are folded into one page (creating-your-first-agent/README.md) and the sub-pages are deleted | Both repeated the same steps with different mistakes; one tested page is cheaper to keep correct than two. The anchors other pages link to are directory links and still resolve | Correcting both pages in place (two copies of the same steps to keep in sync) |
-| 2026-10-02 | Doc examples keep `labsai/eddi:6.4.0` / `EDDI_VERSION=6.4.0` although 6.5.0 is tagged | ReleaseVersionSourceTest ties every pointer to helm/eddi/Chart.yaml's appVersion, still 6.4.0 until the post-release PR lands; bump-version.py moves them all together. Superseded on 2026-10-12: the post-release PR moved the chart to 6.5.0, so the examples were bumped with it when main was merged | Writing 6.5.0 now (fails the build until the chart moves) |
-| 2026-10-02 | Conversations with no owner anywhere are admin-only; the snapshot owner is the fallback | F1: a stripped descriptor opened a conversation to every token | Keeping "unowned = open" for legacy data — the pre-v5.1.6 legacy case records its owner in the snapshot, so the open rule protected nothing real |
-| 2026-10-02 | The generic descriptor/sharing API answers for configuration types derived from the IRestVersionInfo stores | F1 | A deny-list of non-config types (breaks silently on the next new type); moving conversation descriptors to their own collection (a data migration on both backends for the same protection) |
-| 2026-10-02 | Triggers need EDIT on their targets for create, update and delete | F2 | USE (any chat recipient could re-point); OWN (excludes team editors who legitimately maintain the routing) |
-| 2026-10-02 | Metrics default to a role (eddi-admin, eddi-metrics) rather than any token | F7 | Keeping `authenticated` (a role-less token read the exposition); shipping the eddi-metrics role in the realm files (needs three realm copies and a chart bump for an opt-in scrape account) |
-| 2026-10-02 | Parameter-conversion 404s become 400 with a JSON body; other 404s unchanged | JAX-RS §3.2 maps a bad query/path parameter to 404, indistinguishable from a missing resource | A global ParamConverter (does not cover built-in types) |
-| 2026-10-02 | A timed-out turn stays in inFlightConversations until its body returns | the registry was the only handle /cancel and GDPR stop had on it | Interrupt-only abandonment (swallowable) |
-| 2026-10-02 | HITL timeouts whose decision cannot be applied yet are re-armed at a fixed interval and never dead-lettered | A COMPLETED-and-disabled one-shot silently turned a finite policy into wait-forever | Retrying on the normal backoff ladder (dead-letters after ~21 min) |
-| 2026-10-02 | Schedule fires re-check USE against a creator access snapshot (teams + admin flag) taken at creation | principalMayUse(id, principal) refuses team shares; server has no team membership without a token | Re-checking the bare principal; skipping the check |
-| 2026-10-02 | Scheduler lease is raised at startup to outlast fire-timeout + grace instead of failing startup | A misconfigured scheduler should not take the platform down | Failing startup; heartbeat-renewed leases (more store surface) |
-| 2026-10-02 | Conversation-bound tools are excluded from the tool cache entirely, not narrowed to the conversation scope | Their state also changes within a conversation (new uploads, peer artifacts) and several have side effects; the classification is derived from the tool class (non-CDI-bean = per-conversation) | Forcing the conversation scope (still stale within a conversation); extending the hand-kept name list |
-| 2026-10-02 | EDDI's RetryConfiguration is the single LLM retry layer; provider SDK retries are set to 0 | 3 × 3 = 9 upstream calls per failure; EDDI's layer is configurable, budgeted and skips non-retryable 4xx | Disabling EDDI's layer and keeping the SDK retries (not configurable per task, no shared backoff budget) |
-| 2026-10-02 | Manager deletes default to soft; hard delete is an explicit unticked option in every dialog | Review #7: "Delete Group Only" sent permanent=true and also deleted the workspace | Keeping permanent defaults with stronger wording; removing hard delete from the UI entirely |
-| 2026-10-02 | Data router with one catch-all route around the existing <Routes> to get useBlocker | No in-app unsaved-changes guard was possible under <BrowserRouter> | Rewriting the route table as route objects; intercepting link clicks by hand |
-| 2026-10-02 | Role-aware UI fails open when the token carries no EDDI role | A deployment may map roles from another claim; hiding admin screens from a real admin is worse than noise | Hiding everything not positively allowed |
-| 2026-10-02 | MCP role tiers mirror REST `@RolesAllowed` per tool; `eddi-viewer` is kept as an MCP-only read-and-converse role; audit trail and conversation logs stay admin + viewer (REST: admin); schedules and memory writes stay admin-only over MCP | Review §2 #17: MCP setup open to editors, deploy closed to them, config reads open to viewers, and no hierarchy for reads | A real role hierarchy in `requireRole` (would also widen every admin-only check implicitly); dropping `eddi-viewer` from MCP entirely (breaks every viewer-based MCP client) |
-| 2026-10-02 | MCP tool failures become `isError: true` through an interceptor that rethrows `errorJson` results as `ToolCallException` | Every tool returns a `String`, and the unit tests compare those strings | Changing every tool's return type to `ToolResponse` |
-| 2026-10-02 | Store Long as valueLong and Double/BigDecimal as valueDouble (new Property fields); a Long that fits an int is stored as valueInt | PropertySetterTask/PrePostUtils dropped or blanked them | Widening valueInt/valueFloat (breaks stored documents); storing numbers as strings (loses type in templates and conditions) |
-| 2026-10-02 | A postResponse fromObjectPath that resolves to nothing writes nothing | The two property engines disagreed (postResponse stored "", property.json skipped) | Keeping "" (overwrote a good value with an empty one whenever an API omitted a field) |
-| 2026-10-02 | Failed preRequest/postResponse property instructions are recorded under step key propertyInstructions:errors and do not fail the turn (scope secret excepted) | The failure was a log line only | Failing the turn (the response has already been received; one bad instruction would discard the others) |
-| 2026-10-02 | The parser builds next-turn quick-reply dictionaries from the previous step's quickReplies:* data, which client-context quick replies never get; postResponse-built ones are marked server-generated on their Context | N3: client context quick replies minted expressions/actions | Stripping only the expressions (a value still generates an expression); a new persisted provenance field on IData |
-| 2026-10-02 | A parser step's config.uri document is merged with the inline step: step config keys win, step extensions are appended after the document's | N1: the uri was ignored | Document-only or inline-only (either breaks existing workflows that carry both) |
-| 2026-10-02 | Setup-created agents no longer get expressionsAsActions=true | Not needed by their inputmatcher-* rule; amplified N3 | Keeping it (documented risk) |
-| 2026-10-02 | Unknown, foreign and malformed ids are "not found" (404) on both datastores, checked before any statement is sent | PostgreSQL answered 500, MongoDB 400 on a GET and 500 on a POST, for the same request; archives and URLs from one backend carry the other's id format | 400 for a malformed id on both (MongoDB had it on some paths) — rejected: a UUID is not malformed, only foreign, and most callers cannot tell the backends apart |
-| 2026-10-02 | PostgreSQL sorts `DESC NULLS LAST`, and its field indexes are rebuilt in that order (`idx_resources_fdesc_*`, replacing `idx_resources_field_*`) | MongoDB sorts a missing field last, PostgreSQL first | `NULLS LAST` on the old ascending index — rejected: the planner can no longer read a sorted page off it and sorts the whole collection per listing page |
-| 2026-10-02 | On an upgraded database the `idx_resources_fdesc_*` replacements are built `CONCURRENTLY` in the background, under a per-index advisory lock, and the old index is dropped only once the new one is valid | A blocking `CREATE INDEX` at boot locks the shared `resources` table (a descriptor per conversation) against writes cluster-wide for the whole build | `CREATE INDEX CONCURRENTLY` at boot — rejected: it waits for every open transaction, so boot could stall, and two booting instances race on one name; keeping the ascending index and adding the new one beside it — rejected: two indexes per field cost every write |
-| 2026-10-02 | The EDDI 5 migrations are inert when `eddi.datastore.type=postgres` | `holdsRetention()` dereferenced the lazy `MongoDatabase` proxy on PostgreSQL and held retention for ever | Injecting `Instance<MongoDatabase>` — rejected: the proxy is already lazy; the defect was calling it, and EDDI 5 never ran on PostgreSQL |
-| 2026-10-02 | RAG stores are addressed by the config id; a `storeNamespace` field keeps 6.5.0 KBs on their name-derived store until renamed or switched | Cross-KB poisoning via `?kbId=` and same-name KBs sharing a store | A startup migration moving vectors (EDDI does not own external stores); filtering legacy KBs (would hide all 6.5.0 chunks) |
-| 2026-09-30 | An idle limit below 1 disables idle-ending; old versions with no active conversation are still undeployed | `-1` ended every conversation, while the retention settings read `-1` as "never" | Treating `-1` literally; also stopping undeploys (a separate decision needing its own setting) |
-| 2026-09-30 | A NEGOTIATION group's prompt-less Arbitration phase is repaired in the backend at run time and on save, not rejected | Only the Manager repaired it, so behaviour depended on which client saved the group | A 400 at save (the Manager saved this shape itself, so its groups would become unsaveable) |
-| 2026-09-30 | Schedule `enabled` changes only through `/enable`/`/disable`; a configuration PUT keeps the stored value inside the same atomic write on both stores | CodeRabbit on labsai/EDDI#854: the Manager editor's save re-enabled a schedule another operator had disabled after the dialog read it | Optimistic concurrency on `updatedAt` with 409 (needs a client protocol change, and the other lifecycle fields already follow the keep-stored rule); simply omitting `enabled` from the PUT (the model defaults it to `true`) |
-| 2026-09-29 | Merge with main: a captured conversation property is kept at turn end; a secret input shorter than 4 characters is removed as a whole token, in values only | The wizard pattern hands a captured key to a later turn; a short PIN echoed into a reply must not persist, but digits inside other numbers and field names must | Main's property scrub; no search below 4 characters; renaming map keys in token mode |
-| 2026-09-29 | One wall-clock deadline, max(3 × connect timeout, request timeout), covers every SafeHttpClient send path including buffered body reads; redirect bodies go to a 64 KiB discarding subscriber | H16/R8 after #862: the per-request timeout stops at the headers, and 3xx bodies reached the caller's handler (an unclosed stream per hop on the bounded paths) | Leaving buffered paths to per-caller bounds; discarding redirect bodies without a cap (downloads a huge courtesy page in full) |
-| 2026-09-29 | Reconciled fix/outbound-http-hardening with #862 by keeping main's implementation wherever both fixed the same finding | Two parallel fixes; main's shipped first and is what other code builds on | Keeping the PR's handler-level BoundedBodyHandlers alongside main's sendBounded (two mechanisms for one job) |
-| 2026-09-29 | Block the NAT64 local-use prefix 64:ff9b:1::/48 whole instead of unwrapping its trailing 32 bits | RFC 8215 allows any RFC 6052 prefix length inside it, so the IPv4 address need not be at the end | Unwrapping per prefix length (the length is a per-network choice EDDI cannot see) |
-| 2026-09-29 | PR #831 keeps #859's `ClientContextGuard` and #860's converse ownership check, drops its own `ReservedContextKeys` and started-conversation set, and applies the delegation USE check to continuations | Two implementations of one boundary drift apart; the USE check on continuations closes the one case the started set covered that ownership does not | Keeping the started set alongside the ownership check (two continuation rules for one tool); stripping in `ConversationService` as well (a second boundary for the same keys) |
-| 2026-09-29 | Reconciled with main: main's per-write auto-vault slots (AutoVaultedSecrets) replace this branch's per-conversation key; only the deltas main lacked are kept | Both sides fixed C2; one implementation, main's | Keeping both; keeping the per-conversation key and pre-allocated conversation id |
-| 2026-09-29 | Where this branch and #861 fixed the same Slack finding, keep #861's implementation (approval records + card ids, owner-bound signatures, mandatory namespaced ids) | Two parallel bindings of one decision are harder to reason about than one | Keeping both bindings; keeping this branch's opt-in user-id namespacing |
-| 2026-09-29 | Every Slack route the event handler takes must belong to an app holding the secret that verified the event | Thread locks and group follow-ups are found by a sender-chosen timestamp, outside the webhook's channel-owner check | Checking the channel only (a DM is owned by nobody) |
-| 2026-09-29 | KEK rotation keeps main's rollback and adds re-runnability only for what a rollback cannot undo | Both branches fixed "a half-way rotation strands DEKs"; one mechanism, main's, with the pending salt and either-KEK verify for the unrecoverable cases | Forward-only re-run (this branch's original); rollback without the pending salt (loses DEKs when the salt write fails) |
-| 2026-09-29 | Libraries that come from Quarkus or integrate with it take the version the Quarkus platform ships, never a newer one | Quarkus validates its platform as a set; running ahead of it invites classpath and behaviour mismatches nobody tested | Taking the newest stable release of every library independently |
-| 2026-09-29 | langchain4j stays at 1.20.0 (1.20.2 reverted) | The Quarkus 3.39.5 platform ships langchain4j 1.19.3 via quarkus-langchain4j-bom | 1.20.2 with langchain4j-community-oci-genai pinned at 1.20.0-beta30 |
-| 2026-09-29 | Global-key ownership for the rememberFact tool is decided by an owner-conditional write in the store (ON CONFLICT … WHERE on PostgreSQL; an owner-filtered upsert against a new unique partial index on MongoDB) | Read-then-upsert let two agents both see a key as free and the later value win (CodeRabbit on #860, CWE-367) | Serialising writes per user in the tool (single-node only); a transaction around read and write (not available on standalone Mongo) |
-| 2026-09-29 | OpenAI-compatible vendors are catalog entries, not Java classes | One JSON file feeds the backend registry and (through a parity test) the Manager, so a new vendor is a data change. | A Java builder class per vendor; a REST catalog endpoint. |
-| 2026-09-28 | json-schema-validator 3.x, victools jsonschema-generator 5.x and bson4jackson 3.x not taken | All three require Jackson 3 (tools.jackson.*) in their public API; the ban-jackson3 enforcer rule forbids it and the Quarkus BOM ships Jackson 2 | Lifting the Jackson 3 ban for three libraries as part of a dependency bump |
-| 2026-09-28 | UI majors: take every stable major whose peers allow it; keep TypeScript 5.9 in the Manager, hold jsdom at 30.0.x, and pin react-hooks to its two classic rules | typescript-eslint 8.71 caps TypeScript below 6.1; Vitest 5.0.2 cannot unwrap jsdom 30.1 Blobs; react-hooks 7 `recommended` adds 119 React Compiler findings | Forcing TS 7 with overrides / --legacy-peer-deps; jsdom 30.1 with a Blob shim in test setup; fixing 119 compiler findings inside a dependency bump |
-| 2026-09-28 | A vault reference in synced content yields to the target's own value at the same place; it travels only where the target has none | Which vault entry an environment uses belongs to that environment; a promotion that repointed production at staging's entry broke every call it made | Transferring references as-is (the defect); stripping them entirely (a first promotion would lose the only hint of which entry to create) |
-| 2026-09-28 | Local edits are detected by a `syncedVersion` recorded on the descriptor at every sync or import write, and a resource changed on both sides is written only when named | The descriptor already travels forward with every version through `DocumentDescriptorFilter`, so a version past the recorded one is a local edit without any new store; overwriting a hotfix by default is the one outcome a promotion must not produce | Content hashes in a separate collection (a second store to keep in step); warning but writing anyway (the hotfix is still lost) |
-| 2026-09-28 | A resource for a step the source added is created only when the workflow adoption that places it is decided to succeed, before anything is written | The previous refusal made adding a step impossible to promote; creating unconditionally left an orphan whenever the adoption was refused afterwards | Refusing (unusable); creating then deleting on refusal (a second failure path mid-sync) |
-| 2026-09-28 | Without `targetAgentId`, a sync targets the agent promoted from that source (by `originId`), with `createNew` to force a copy and 409 when ambiguous | The guide already said the originId "is what lets the next sync match it", but nothing matched on it, so every call without a target made another full copy | Keeping "no target means create" (not idempotent for scripts and CI); picking the most recent of several (a guess) |
-| 2026-09-28 | A parser document's dictionaries are matched as resources keyed under the document, and the parser repointed by source id — never paired by position | Pairing a document's references by position with the target's copy made a dictionary *replaced* by another at the same place compare equal, so the preview said SKIP and nothing was synced; keying them lets the ordinary machinery diff, create and update them | Positional pairing against the target's copy (the first version of this change — silent on a replacement); pairing by the target descriptor's originId (only covers resources an import created, and still leaves new dictionaries uncreated) |
-| 2026-09-28 | An archive without a parser document imports its parser step unchanged, instead of pruning the step as a `create` does for any other missing config | Every archive written before parser documents travelled lacks the file; pruning would leave the agent unable to parse input, and a `merge` would fail with no local copy to answer the reference. The pipeline never loads the document, so the old behaviour was harmless | Treating parser like every other type (breaks every existing archive); failing with a message (the operator cannot act on it — the product wrote the archive) |
-| 2026-09-28 | A sync recreates a resource the target's step names but the target no longer has — only when the store confirms it is gone | Every agent promoted before parser documents travelled names a parser its instance never had; refusing that CREATE would fail every later sync of it | Reporting it as a failure (permanent 207 for every previously promoted agent); recreating on any read failure (a timeout would orphan a live resource) |
-| 2026-09-28 | Shares resolve names and emails through a user directory; the principal stays the storage key | Sharing with an email stored `user:<email>`, which matched no principal and reached nobody while answering 200 | Keying grants on email (mutable; unverified emails let anyone collect shares), or requiring raw principals from users |
-| 2026-09-28 | Space secrets and variables use hashed (64-bit) per-space tenants, authorized by membership and checked again at deploy; a reference assembled from variable pieces is refused at resolution | Editors could not store their own keys, and any editor could overwrite a global variable other teams relied on | Per-secret ACLs; letting EDIT on an agent imply use of the owner's team secrets |
-| 2026-09-28 | Conversation review is opt-in per agent version and read-only, with a notice shown before the first message | Owners of shared agents could not see how the agent was used, and silent access to other people's chats is not acceptable | Owners always reading conversations; an opt-in that applies retroactively to versions that did not announce it |
-| 2026-09-27 | A client-flagged secret input is searched for from 4 characters, not 8 and not 1 | A PIN or short password is what a password field carries; below 4 the replace-everywhere search shreds the turn's reply and map keys for a guessable value. Same floor in the turn-end scrub, read-time masking and audit buffer | The 8-character context-value floor; every nonempty form |
-| 2026-09-26 | Chat UI: KaTeX and highlight.js are loaded on first use, not bundled | Wiring the advertised features statically tripled the widget bundle (645 → 1086 kB) | Static imports; dropping the features from the README |
-| 2026-09-26 | A client-flagged secret input is scrubbed when its turn ends, and the turn output's `input` is the masked display copy on the wire | The parser overwrote the placeholder with the normalized plaintext, so exposing `input` alone would have leaked a copy | Exposing `input` without the engine fix; scrubbing properties the designer captured the input into (breaks the wizard pattern) |
-| 2026-09-26 | Older stored secret turns are masked on read, not migrated | Every secret turn carries `context.secretInput`; masking on read closes the exposure for history at no migration cost | A data migration; leaving history exposed |
-| 2026-09-26 | Chat UI math is `$$…$$` only | Single-dollar math turned dollar amounts into formulas | remark-math defaults |
-| 2026-09-26 | A queued turn whose snapshot was superseded is rebuilt over a reloaded memory (revision probe first) | H13a/E1: queued turns ran on request-time memory | Always reloading (doubles every turn's load); refreshing the memory in place (the Conversation's longTerm baseline would stay stale) |
-| 2026-09-26 | Persistent schedules may roll over (opt-in, idle only, conversation properties carried) at a step limit instead of trimming | 16 MB document limit | Trimming steps (destroys history, violates "full data is never deleted by optimization"); on by default (silently resets a stateful agent's history) |
-| 2026-09-26 | The in-chart and Kustomize MongoDB authenticate by default, and Helm refuses to render without a password | C5c: any pod could read and rewrite all EDDI data | NetworkPolicy only (inert without an enforcing CNI); auth opt-in (leaves the default open) |
-| 2026-09-26 | The /chat framing allow-list is an operator property (default 'none'), in its own CSP filter | M-F3: the global DENY blocked the documented embed | Relax frame-ancestors for every path; XFO ALLOW-FROM (unsupported) |
-| 2026-09-26 | The wizard's spec-by-URL needs eddi.csp.extra-connect-sources; connect-src stays strict by default | M-F4: the browser blocked the fetch | Allow https: in connect-src by default (opens exfiltration for any injected script) |
-| 2026-09-26 | A failed merge import writes each updated resource's pre-import content back as a new version (and restores its descriptor) | M-P4: rollback only deleted created resources, leaving the target half-promoted | Deleting the imported version / restoring history in place (history is append-only everywhere else) |
-| 2026-09-26 | `IResourceStorage.storeHistoryAndRemove` takes the expected version and has no default implementation | M-P5: a delete racing an update erased the committed version and lost its tombstone | Keeping an unconditional default for non-transactional backends |
-| 2026-09-26 | Tool-loop retry wraps one model request, not the loop | H11a: whole-loop retry re-executed tools | Keeping whole-loop retry with a dedupe journal on the live path (more state, same result) |
-| 2026-09-26 | Cascade escalation carries the executed tool exchange to the next step (default on, `carryToolResultsOnEscalation`) | H11b: each escalation re-ran side-effecting tools | Refusing to escalate after any tool ran (defeats agent-mode cascades) |
-| 2026-09-26 | The carried-exchange fallback retries only a rejected FIRST request of a step, and only for a 400/422-class rejection | A failure after tools ran would re-run them; auth/model errors cannot be fixed by dropping the exchange | Retrying on any non-retryable failure (replays side effects, masks auth errors) |
-| 2026-09-26 | HTTP/MCP/A2A tool results are cached only when named in `toolCacheScopes` | A cache hit skips a write | A new `cacheableToolSources` list (extra field, same effect) |
-| 2026-09-26 | Manager approval decisions carry the shown pause (pauseId when reported, else a fresh re-read compared on kind/start/call ids) | A queue row up to 10 s old approved whatever the conversation was paused on, including an unreviewed tool-call batch | Sending toolDecisions only (does not stop a rule-row approval landing on a tool pause); waiting for the backend pauseId alone (leaves current main unprotected) |
-| 2026-09-26 | Audit screen verdict comes from GET /auditstore/verify, green only when verified | hmac presence was shown as a verified shield | Verifying client-side (no key in the browser); keeping the count banner with softer wording |
-| 2026-09-26 | Fixed-time crons (no `*` in minute or hour) fire once per local time across DST: skipped time at the transition, repeated time at its first occurrence; wildcard crons keep real-time cadence. Accepted Vixie consequences: `0 2,3` collapses into one fire on spring-forward, fixed hour ranges do not repeat the doubled hour | M-Q1: `30 2 * * *` double-fired / was skipped in DST zones | Shifting a skipped time by the gap length (ZonedDateTime.of): `30 2,3` would collapse into one fire |
-| 2026-09-26 | An oversized fire-and-forget batch is refused whole, not truncated; `maxBatchSize` default 100, ceiling 1000 (both operator-configurable) | M-Q3: uncapped fan-out from upstream/LLM data | Silent truncation (reports success while dropping requests) |
-| 2026-09-26 | A schedule PUT keeps `metadata`/`tenantId`/`allowSelfScheduling` only when the body omits them; naming the field (even `null` or `{}`) sets it | UI High 5: edited system schedules became chat schedules | Treating metadata as never editable over REST: an operator could not deliberately clear a marker |
-| 2026-09-26 | Dismissing a dead letter is a store operation conditional on DEAD_LETTERED, 409 otherwise | Unfenced `markCompleted` reset live claims (double fire) | Fencing on fireId: a dead-lettered row holds no claim to fence on |
-| 2026-09-26 | A schedule PUT is judged on the STORED row for managed schedules: RAG ingestion refused outright (409), team cadence requires EDIT on the group | Review MAJOR 1: carrying metadata over let USE+VIEW re-cron a knowledge base's crawl | Requiring KB EDIT for ingestion edits (as fireNow does): the knowledge-base save re-creates the row from its source cron, so an edit here would be silently undone anyway |
-| 2026-09-26 | Batch cap default and ceiling are operator properties (`eddi.httpcalls.batch.*`); a `maxBatchSize` above the ceiling is refused at save time | Review MINOR 2: hard-coded cap was a regression with no escape hatch | Silent runtime clamping only |
-| 2026-09-26 | `RestAgentStore.updateAgent` keeps the stored `dynamicOrigin`; duplicate and new-agent ZIP import drop it; create still accepts it | The marker authorizes permanent deletion, so only the engine may write it; setup writes it through the loopback REST create | Stripping on create (breaks `AgentSetupService`); a separate engine-only store field (larger change, same outcome) |
-| 2026-09-26 | Reserved context keys are read with exact-key lookups (`getData`, new `getExactDataPerStep`) **and** `ClientContextGuard` also drops keys that start with a reserved name | `getLatestData`/`getAllLatestData` match by prefix, so `groupIdSuffix` and friends passed the exact-name guard and were read as the reserved key (PR #831, CWE-863) | Only the exact lookups (the next prefix read reopens it); only the prefix drop (leaves every reader relying on a distant boundary); changing `getLatestData` to exact matching (many callers rely on the prefix, e.g. `httpCalls:*`, `output:*`) |
-| 2026-09-26 | `teardown_agent` and end-of-discussion cleanup require a `dynamicOrigin` marker on the target agent in addition to the created-ids list | The list alone decided and could be forged; deletion is permanent | Trusting the list once the context channel is closed (one leak away from deleting a person's agent) |
-| 2026-09-26 | Short secret context values (4–7 chars) are exact-match scrubbed, top-level string entries only | S4: a PIN copied into a property survived; object leaves would blank unrelated data | Substring replacement; matching object leaves |
-| 2026-09-26 | Success bodies: text redaction for secrets ≥ 8 chars, JSON scrubbed as a tree | Echo redaction must not corrupt the data a call fetches | Redacting every length by substring; redacting error bodies only |
-| 2026-09-26 | HITL decisions may carry a pauseId (epoch-ms of the pause start), checked before and after the resume CAS | A stale REST/MCP decision could approve a later, different pause | A stored random pause UUID (needs a schema field and migration for RULE pauses) |
-| 2026-09-26 | A non-owner approver's identity is bound only around the tool calls they approved; the rest of the resumed turn has no caller | ${caller:token} calls after an approval ran with the approver's token, including un-previewed calls after a RULE pause | Keeping the whole-turn binding (privilege escalation); dropping it entirely (breaks approved caller-bound calls) |
-| 2026-09-26 | Audit HMAC key pinned in the vault (sealed under a reserved system tenant's DEK) and keyed by id in v5 signatures | KEK rotation silently changed the audit key and invalidated the whole ledger | Requiring operators to configure a separate key (kept as an option, eddi.audit.hmac-key); a KEK-wrapped meta value (would need its own re-wrap step in rotateKek) |
-| 2026-09-26 | Lost master key is resolved by an explicit admin call (adopt-master-key), not automatically | A stale replica and a lost key look identical from a node; guessing either way loses data | Auto-adopting on mismatch (lets a stale replica strand tenants); manual DB edit (undocumented) |
-| 2026-09-26 | UNKNOWN_KEY only for key ids recorded as sealed system values | The key id in a row is attacker-writable text | Rewording docs only |
-| 2026-09-26 | Unreadable vault salt fails startup | Legacy-salt fallback derives the wrong KEK on random-salt deployments | Falling back and warning; marking the vault unavailable |
-| 2026-09-26 | Schedules that run as a real user are that user's for every operation, workspaces on or off | H2a: editors could list/disable/delete other users' dream schedules | Workspace-only scoping (left the per-user leak open with workspaces off) |
-| 2026-09-21 | Default the per-tool timeout to 120000ms and leave it ON, rather than shipping it disabled | A bound nobody enables does not fix a hang; and the field is null on every agent already stored, so the engine-side fallback is what actually decides the default | Shipping `-1` by default (inert for everyone), and a 30s default (would cut into legitimate nested-agent and delegation calls, and duplicate the MCP/A2A transport timeouts) |
-| 2026-09-21 | Return an error string on expiry instead of throwing | `RetryConfiguration.isRetryableError` treats `TimeoutException` as retryable, so a thrown timeout becomes a retry loop over a hang; and the rate-limit branch already established "tell the model, keep the turn" | Throwing a `LifecycleException` (fails the turn), throwing `TimeoutException` (retried), a custom checked exception (every caller would have to translate it back into a string anyway) |
-| 2026-09-21 | Run the bounded call on a shared virtual-thread executor, inline when unbounded | A timeout needs a second thread by construction; virtual threads make the abandoned worker of a hung tool nearly free, and running inline when disabled keeps the untouched path byte-identical | A fixed platform-thread pool (an abandoned worker costs a whole thread and stack, and a pool of N hung tools deadlocks the N+1st), a pool per call (leak by construction) |
-| 2026-09-21 | Add `int timeoutMs` as a tenth parameter rather than a field on `ToolInvocation` | The brief asked for the `rateLimit` shape end to end, and `rateLimit` is a parameter; it also breaks stale Mockito stubs at COMPILE time instead of silently mismatching at runtime | Putting it on the `ToolInvocation` record (would have kept every `any(ToolInvocation.class)` stub compiling while no longer describing the call), a separate 10-arg overload (same silent-mismatch problem) |
-| 2026-09-21 | Count abandoned workers on a gauge, but put no admission bound on the timeout executor | A leak an operator cannot see is the dangerous half of the trade-off, and counting is unambiguously right; refusing healthy tool calls because unrelated ones are stuck trades a per-tool failure for a conversation-wide one, which is a product call rather than a review fix | A bounded-queue or semaphore executor with a model-visible "too many tools running" error (Copilot's suggestion, left open for a human), a per-tool `Semaphore` (same blast radius, more bookkeeping), doing nothing and leaving the accumulation undetectable |
-| 2026-09-21 | Leave the `String` overload unbounded | Its only caller is `McpCallsTask`, which has no `LlmConfiguration.Task` and already bounds its tools with `McpCallsConfiguration.timeoutMs` | Giving it the same default (would apply an LLM-task setting to a workflow step that cannot configure it) |
-| 2026-09-21 | Walk `docs/` rather than list it in `ComposeStackTest`, and assert the sweep's shape | A guard that reads only the top level would have failed over a nested page that *does* document a stack; a false failure is how a guard gets deleted rather than fixed | Listing the top level only (the reviewed version), naming the nested directories explicitly (a third place to forget when one is added) |
-| 2026-09-29 | Each Slack approval card carries a random card id in its buttons, recorded with the card; a click must present the id recorded for the current pause | Subject + pause matching let an old card of the same subject approve a newer pause | Storing the posted message `ts` on the record after `chat.postMessage` (a post-then-update window, and a failed update leaves a live card unusable) |
-| 2026-09-28 | The Slack workspace comes only from a declared `platformConfig.teamId`, for owned channels too; without one the identity is team-less | A signing secret authenticates the integration, not the workspace in the payload | Trusting an owned channel's payload team_id; scoping team-less ids by integration name (names are mutable) |
-| 2026-09-28 | Adoption of raw-id `/v1` chat mappings is opt-in (`adopt-legacy-header-mappings`, default false) | A raw mapping may have been written for an OIDC principal under `http-policy=authenticated`; its origin is unrecorded | Adopting by default (reopens the cross-namespace reach); heuristics on the id's shape |
-| 2026-09-28 | `/v1` refuses an OIDC principal carrying the reserved `openwebui:` prefix | Such a principal equals a header-derived identity | Namespacing OIDC principals too |
-| 2026-09-27 | Removed the standalone bare-id memory MOVE for both OpenAI-compat and Slack; kept adopt/rekey only | The move read the shared bare-id namespace on an attacker-chosen id and could relocate+erase an OIDC user's memories (review Finding A/B) | A mapping-gated move (still leaks on a bare-id string collision with an OIDC principal) |
-| 2026-09-27 | HITL owner binding refuses an ambiguous integration name and enforces global per-type name uniqueness | Integration display names were not unique, so a copied name could bind a decision to the attacker's config (review Finding C) | Keying everything on a unique resource id (larger blast radius on a security branch) |
-| 2026-09-27 | Slack webhook rejects an event whose claimed workspace disagrees with the signing integration's declared teamId; a teamId-less unowned (DM) event is bound team-less, not to the payload team | Payload team_id was attacker-controllable in a validly-signed DM event → cross-tenant memory read (review residual #1) | Trusting the payload team when the integration declares none |
-| 2026-09-26 | Conversation guard resolves the owner from the archived descriptor; no descriptor at all = 404 for non-admins | A soft delete left the snapshot readable and drivable by every authenticated caller | Admin-only `/active` + `/end` (editors undeploy and already end them all); deleting audit entries with the conversation (append-only ledger) |
-| 2026-09-26 | GDPR erasure stops in-flight work through a CDI SPI (`UserErasureParticipant`) called before the cascade, not a direct call | The services that own turns and discussions depend on GdprComplianceService, so the dependency cannot point the other way; same pattern as SealedDataRotationParticipant | Injecting ConversationService/GroupConversationService directly (dependency cycle); a CDI event (no failure reporting into failedSteps) |
-| 2026-09-26 | `_gdpr_` memory keys are refused at the store (`upsert`/`mergeProperties`) and written only via `upsertReserved` | A caller-side check misses the next write path; a category check is forgeable because REST/MCP callers choose the category | Validating in each caller only; honouring the key when category == gdpr |
-| 2026-09-26 | Manager treats a deployment at an older version as "live" (flagged `deployedVersion`) instead of "Not deployed" | Every save bumps the version and the per-version status endpoint answers only for the exact version | A backend "any version" query parameter (needs a contract change); asking the listing for every card (N requests) |
-| 2026-09-26 | Workforce Stop cancels on the server before closing the stream; a 409 closes it without claiming CANCELLED | Stop only aborted the SSE connection, leaving the run spending | Aborting first and cancelling after (a failed cancel would then leave a running discussion with nothing following it) |
-| 2026-09-26 | A stream that ends without a terminal event is "interrupted", and the UI follows the stored conversation | A dropped connection froze the board or showed FAILED for a still-running discussion | Closing placeholders as SKIPPED on interruption (those members may still be answering) |
-| 2026-09-26 | returnDetailed hardened by redaction + denylist rather than an owner gate | The detailed conversion is a central chokepoint reached by several endpoints and the owner is not cheaply available at that layer; raw full-fidelity data stays on the owner/admin-gated raw endpoint | Restricting returnDetailed to admin/editor/owner at every call site |
-| 2026-09-26 | UserMemoryTool default allowedVisibilities = [self] | Secure-by-default: a prompt-injected model must not broadcast group/global memories unless an operator opts in; the configured defaultVisibility is always unioned in so it is never self-blocking | Leaving visibility fully model-chosen |
-| 2026-09-26 | Slack HITL decisions require a persisted record of the card the owning integration posted, matched to the subject's current pause | Signature and approver list bound the integration, not the subject | In-memory marker (lost on restart); trusting the button value |
-| 2026-09-26 | Slack users are `slack:<team_id>:<user_id>` in EDDI; raw-id mappings are re-keyed only | Raw Slack ids shared the OIDC principal namespace | Keeping raw ids for existing users (leaves the collision open); a one-shot bulk migration |
-| 2026-09-26 | OpenAI-compat header users are `openwebui:<id>` in EDDI; raw-id mappings are re-keyed only (opt-in since 2026-09-28) | `X-OpenWebUI-User-Id` shared the OIDC principal namespace, so a shared-key holder reached OIDC users | Namespacing OIDC principals too (they are already canonical); a one-shot bulk migration |
-| 2026-09-26 | Mask secret input by scrubbing input:initial post-pipeline in Conversation's finally, not at store time | The plaintext must reach parser/property tasks (vaulting) during the turn but never persist; the finally runs on error/pause paths too and precedes the audit redaction | Storing a placeholder up front (would break scope=secret vaulting and normalization) |
-| 2026-09-26 | Chat markdown images render as links (keep img in sanitize schema + component override) rather than dropping img from the schema | The "renders as a link" behaviour needs the node to reach the renderer; the override prevents any fetch, preserving the URL as a click-through | Dropping img from the sanitize schema (loses the URL entirely and cannot render a link) |
-| 2026-09-26 | Deep links preselect the agent only; starting a conversation stays an explicit user action | Auto-starting as the admin from a URL param is a CSRF-style side effect | Keeping the auto-start behind a confirmation step |
-| 2026-09-26 | Bind EDDI to 127.0.0.1 by default in compose, opt-in `EDDI_BIND` to expose | An unauthenticated default must not be network-reachable out of the box; MongoDB was already loopback-bound, EDDI was not |
-| 2026-09-26 | Helm: require explicit opt-in for /mcp and /secretstore when OIDC is off | Deriving the opt-outs from oidc.enabled silently opened the two highest-value surfaces, defeating HighValueSurfaceGuard |
-| 2026-09-26 | CI: sign the image digest and require the release tag to be an ancestor of main | A tag on any commit could publish and sign :latest, bypassing review; a digest signature cannot be moved by a later tag push |
-| 2026-09-26 | Bound outbound response reads with a shared BoundedBodyReader (cap + deadline) rather than per-tool ad-hoc checks | One implementation across attachment/web/pdf/A2A paths, mirroring the crawler's tested readBounded; size is enforced while streaming, not after buffering | Keep per-tool post-buffer size checks (the status quo that let unbounded bodies into memory first) |
-| 2026-09-26 | Drop the shared WebClientSession cookie jar for httpcalls in favour of a plain WebClient | The single app-scoped session replayed one user's Set-Cookie on another user's call to the same host; no httpcalls feature needs cookies | Scope a WebClientSession per conversation/principal (more machinery for a capability nothing uses) |
-| 2026-09-26 | Strip `SafeHttpClient.SENSITIVE_HEADERS` on every cross-origin redirect hop in the shared httpcalls client (`HttpClientModule`), and additionally disable redirect-following for a request whose header carries a resolved (reference) credential | Vert.x's redirect handler strips none of these headers cross-origin, so a literal credential written in the config leaked too; the hop-level strip covers every credential source, and the per-request disable is the stronger measure for resolved secrets | Disable redirects only for reference credentials (the first cut: missed literal credentials); strip only the three RFC headers (Vert.x does not even do that) |
-| 2026-09-26 | Under enforced workspaces a render gets only snippets from the agent's space, its owner's own snippets (personal-space agents only) and legacy snippets; granted/published snippets from other spaces are never auto-injected | C4c + pre-push review: snippets are injected by name, so a grant or publish is a push into other tenants' prompts (incl. the counterweight preset names) | Ranking grants/published below closer tiers (they remain the only candidates for unclaimed names such as the presets); scoping by the chatting user |
-| 2026-09-26 | Caller-supplied and already-rendered output is marked verbatim per data entry, persisted in ResultSnapshot, and never templated again | C4a + review: context output was rendered as Qute; a HITL resume or a second templating pass re-rendered data | Key-prefix convention (collides with an action named "context", suffix is client-chosen); a transient flag (lost on tool-call resume) |
-| 2026-09-26 | Strip engine-reserved context keys at the client entry points (REST, streaming, MCP trigger context) with an opt-in config list, rather than verifying them downstream | The engine trusted client-supplied values for group memory scope, dynamic-agent policy, created-agent tracking and delegation depth | Marking trusted entries with a flag on `Context` (does not survive the store round-trip, so reloaded steps would lose the policy); stripping inside `ConversationService` (internal group/delegation callers use the same methods) |
-| 2026-09-26 | Runtime templates render with an EDDI-built Qute engine assembled from the Quarkus engine's resolvers through allow-lists | The injected engine exposes config:, inject:/cdi:, str:eval and unrestricted reflection to agent-authored templates | Keeping the Quarkus engine and scrubbing template text (unbounded syntax surface); hand-writing all extension resolvers (duplicates Quarkus's generated ones) |
-| 2026-09-26 | Values read via fromObjectPath are stored verbatim, with no opt-out | They are user/upstream data; no legitimate configuration needs them evaluated, and valueString covers composing text | A config flag to restore rendering (would re-open the path per agent) |
-| 2026-09-22 | `StanceSummaryConfig` carries no `enabled` flag | Stances always exist (extraction needs no config), so the flag could only mean "may this spend?" — already said by naming a provider/model. A flag could contradict them. | EDDI |
-| 2026-09-22 | `cost_updated` carries cumulative cost, never a delta | The ledger records by replacement, so duplicates are idempotent; a delta frame replayed after a reconnect would double-count, and PARALLEL turns interleave. | EDDI |
-| 2026-09-22 | `memberStances` rides schema v4 without a bump | It is a display projection — reproducible from the transcript, read by no resume path. The bump rule is scoped to resume-consumed fields. | EDDI |
-| 2026-09-22 | Per-style difference is band ORDERING, not a renderer per style | Every discussion reduces to phases × members × entries; a style table means an unknown style still renders, and adding one is a row rather than a component. | EDDI Manager |
-| 2026-09-22 | One `useDiscussionDigest` adapter for all three transcript surfaces | Two data shapes × three renderers is exactly how a DISSENT once rendered as an opinion on two of them; one adapter makes the drift structurally impossible. | EDDI Manager |
-| 2026-09-22 | `split` restacks instead of being width-gated | A gated mode would discard the half the user picked and silently rewrite their stored preference. | EDDI Manager |
-| 2026-09-22 | Round boundaries are recovered from QUESTION entries but validated against the stored index | Only the current round's start is persisted. Trusting the QUESTION invariant blindly split a discussion on a stray marker; validating and falling back narrows the switcher instead of slicing the view wrongly. | EDDI Manager |
-| 2026-09-22 | The interaction band is a list, not a graph | A force-directed diagram of five nodes is decoration and of twenty is unreadable; a list answers "who did this member take on" and "who went unchallenged" at any size with no layout engine. | EDDI Manager |
-| 2026-09-22 | DELPHI gets no interaction band | Naming who answered whom would undo the anonymity the method rests on — the reason its later rounds run ANONYMOUS. | EDDI Manager |
-| 2026-09-22 | A first-time live sync fetches the source's export archive and imports it, rather than creating resources itself | `executeUpgrade` has no create path, and writing one meant a second implementation of everything `RestImportService` already does for a ZIP — schedules, connections, capability registration, rollback | Writing native creates in `UpgradeExecutor` (would quietly do less than a ZIP import and drift from it); materialising the archive locally from `IResourceSource` (duplicates the export's layout rules) |
-| 2026-09-22 | The sync source policy is three independent settings, all defaulting to the strict behaviour, with an exact-origin allow-list as the preferred one | A compiled-in refusal of every private address made the feature unusable for self-hosted deployments, but relaxing it globally by default would let any caller of the endpoint probe hosts behind the deployment | Reusing `eddi.security.ssrf-protection.enabled` (it governs agent-config-driven calls, a different trust question, and defaults the other way); a single "allow internal" switch (cannot express "this one staging host") |
-| 2026-09-22 | `includeFirstAgentMessage` drops a message only when it is the agent's, and the flag is deprecated | The unconditional `removeFirst()` emptied the history of any agent with no `ai.labs.output` step, and Anthropic rejected the call; the Anthropic rule the flag exists for no longer applies | REMOVING it — agent behaviour lives in stored JSON, and silently ignoring a deliberate setting would start sending a greeting the author chose to withhold, with no diagnostic |
-| 2026-09-22 | A HITL rejection gets its own `REJECTED` state rather than reusing `FAILED` | The Manager rendered a recorded human decision as a red "Failed" badge | Re-labelling `FAILED` in the UI only — the backend distinction is what audit and API consumers need |
-| 2026-09-22 | Pre-`REJECTED` documents keep `FAILED`; no migration | Nothing stored distinguishes a rejection from a failure, so a migration could only guess | Backfilling from the audit ledger — it is not guaranteed enabled |
-| 2026-09-22 | The debate-verdict note is INFO, not a save-time rejection | For a real DEBATE group the verdict path is the intended behaviour; rejecting would break every existing debate config | A hard error, and a WARN (which would cry wolf on every correct debate) |
-| 2026-09-22 | The expanded group question is height-bounded and scrolls itself | Unbounded expansion pushed its own "Show less" out of an overflow-hidden pane, so it could not be undone without a reload | Making the whole header scroll — it would move the state badge and cost pane height a transcript needs |
-| 2026-09-22 | "New Discussion" is guarded by an explicit-clear ref, not a one-shot restore | Preserves today's auto-select-after-delete behaviour, which a one-shot ref would drop | The Workforce board's one-shot `restoredRef`, which is right for its "restore an ongoing discussion" semantics but not for this page's "select the newest" one |
-| 2026-09-22 | The session log stream is lazy and refcounted rather than removed | The Logs page genuinely needs a live tail; what was wrong was holding it on every page | Keeping the boot connection and raising the tab budget — the six-per-origin cap is Chrome's, not ours |
-| 2026-09-22 | A plain Save toasts "not yet live" with a Deploy action rather than deploying itself | Deploying on every Save would make an ordinary edit a production change; the gap was that nothing said the change was inert | Auto-deploying, and leaving it to documentation |
-| 2026-09-21 | Document the three-sided KB binding instead of making the workflow step optional | Retrieval discovers knowledge bases from the workflow document, which is what makes a KB an agent-level capability rather than a per-task one; inferring a binding from `knowledgeBases[].name` alone would let any task reach any KB in the deployment. The requirement is correct — it was undocumented. |
-| 2026-09-21 | Fix CWE-117 in `NatsConversationCoordinator` at the log call, and also widen `sanitizeSubject` to strip CR, LF and tab | The log call and the subject token answer different questions, so both are fixed. Widening was first rejected as moving the subject namespace; that was wrong — NATS refuses a subject containing those characters outright, so nothing was published under one, and the rejection is an unchecked `IllegalArgumentException` that escapes the publish's `IOException \| JetStreamApiException` handler | Leave CR/LF in `sanitizeSubject` and rely on the log call alone — keeps a latent unchecked-exception path for no gain |
-| 2026-09-21 | Arm an ingestion schedule in its creator, not in `createSchedule` | A cron ingestion source was stored enabled with a null `nextFire`, which no `findDueSchedules` can ever match, so it never ran | Computing `nextFire` inside the stores: `MongoScheduleStore` does not cover `PostgresScheduleStore` (no shared base), and it would make a second copy of the arming policy that already lives once in `RestScheduleStore.computeRearmNextFire` |
-| 2026-09-21 | Repair already-stored unarmed ingestion schedules with a repeatable startup sweep, rather than a migration script or leaving it to the next save | Rows written before the fix are dead for ever and nothing tells the operator to re-save the knowledge base | A one-off migration (needs running, and is skipped on upgrades); re-syncing every knowledge base at startup (delete-then-create races between nodes); a generic sweep over all schedules (wider blast radius than the defect) |
-| 2026-09-21 | Arm a legacy row in the zone the poller will use, rather than in UTC or by widening the store's re-arm to carry one | `armIfUnarmed` writes only `nextFire`, so a legacy row's `timeZone` stays null and the poller re-arms it in the deployment default; arming the first fire in UTC regardless would make exactly one interval the wrong length | Adding a zone to the store's re-arm on both backends (CodeRabbit's suggestion — it would also normalise legacy rows to UTC, at the cost of a third field in a predicate that exists to do one thing), leaving the fixed-UTC arm and the drift with it |
-| 2026-09-21 | Close the two-node repair race with a conditional `armIfUnarmed` on both stores rather than a re-read | A re-read narrows the window to one store round-trip and still reads a snapshot; the predicate is the only place two nodes meet, and ~20 lines per backend is a small price for a write that cannot skip a fire | A re-read before writing (narrows, does not close), a distributed lock for a startup sweep, leaving the inaccurate idempotency claim in place |
-| 2026-09-21 | Changelog entries are per-branch fragment files, collated nightly on main | Every PR inserted at the same point in one file, so every open PR conflicted with every other over a document unrelated to its code | Keep one file and resolve by hand (the conflict returns at the next merge); collate on every push to main (a bot commit per merge, and races between them); let the merge tool own it (no merge driver makes two insertions at one point orderable) |
-| 2026-09-21 | The nightly job opens a PR, and skips entirely while one is open | main requires a PR; and a second PR proposing the already-claimed fragments would conflict with the first — the very failure being fixed | Push to main directly (a hole in the PR requirement); force-push the bot branch (banned by §2 rule 4); a new branch per night (two PRs carrying the same entries) |
-| 2026-09-21 | Fragments live in docs/changelog.d/, one directory below the live file | Puts all changelog material in one place, and makes a fragment exactly as deep as an archive, so the two link transforms are inverses | A repo-root newsfragments/ (avoids the SUMMARY.md carve-out, splits changelog material across two trees); a subdirectory of docs/changelog/ (collides with the archive naming rule) |
-| 2026-09-21 | CI fails a PR that ADDS an entry heading or a dated register row to docs/changelog.md | AGENTS.md prose is what a session follows, but it is not a guard, and 29 PRs were open under the old rule | Detect any change to the file (blocks legitimate header edits and typo fixes in past entries); rely on review to catch it (it is one line at the top of a file nobody reads in a diff) |
-| 2026-09-21 | The collation PR prefers a CHANGELOG_BOT_TOKEN, and says so in the PR body when it has none | GitHub does not fire pull_request workflows for GITHUB_TOKEN events, so the PR is unmergeable against required checks until a human reopens it | Use GITHUB_TOKEN and say nothing (a nightly PR that silently cannot merge); require the secret (the job would not run at all until someone provisions it) |
-| 2026-09-18 | Keep the v5→v6 conversation rewrite a client-side pass; no skip-if-clean pre-check | Staging: 20 of 24 startup minutes in `migrateEnvironments` over 80 MB | A pre-check was built and removed: a nested legacy URI has no filter form, so proving a collection clean costs the same read. Server-side `updateMany` is the real fix, left as follow-up |
-| 2026-09-18 | Default Gemini's `returnThinking`/`sendThinking` to true rather than requiring agent designers to set them | Without both, no Gemini 3.x model can use tools at all — a 400 with no config workaround, not a preference | Leave them opt-in and document it (every Gemini 3.x agent breaks until its author reads the docs); pin them on with no override (removes configurability for no gain) |
-| 2026-09-18 | Leave Anthropic and Bedrock `returnThinking` alone; enable it when extended thinking becomes configurable | Both have the identical signed-thinking echo-back requirement and langchain4j models it, but no config key turns the mode on, so the provider returns no signed blocks and the flag is untestable | Set it now anyway — ships a line no test can reach and implies the mode works |
-| 2026-09-18 | Warn instead of fixing `gemini-vertex` for Gemini 3.x | Neither `langchain4j-vertex-ai-gemini:1.20.0-beta30` nor the `Part` protobuf (`proto-google-cloud-vertexai-v1:1.27.0`) has a `thought_signature` field — an upstream change plus a dependency bump, not an EDDI fix | Hard-fail the model build (breaks Gemini 3.x agents that use no tools and work today); say nothing (operators meet a bare 400 from inside the provider) |
-| 2026-03-05 | Use Astro (not Expo) for website                                      | Static site on GitHub Pages           | Expo would add unnecessary abstraction for a marketing site |
-| 2026-03-05 | Use AI complexity scale (🟢/🟡/🔴/⚫) instead of human time estimates | AI will do all implementation work    | Human hours are meaningless for AI execution                |
-| 2026-03-05 | Docs already published at docs.labs.ai                                | Third-party tool reads `docs/` folder | Could migrate to Astro Content Collections later            |
-| 2026-09-17 | Keep `deny-licenses` in dependency-review, broadened to GPL-2.0, LGPL-2.0/2.1/3.0, SSPL-1.0, BUSL-1.1 and Elastic-2.0 | An allow-list would fail today on the `LicenseRef-bad-non-standard` values GitHub reports for jsoup and classgraph, and would gate nothing extra — unknown licences are informational in both modes | Migrate to `allow-licenses` (needs two permanent per-package exclusions to work around GitHub's normalisation); leave the list at GPL-3.0/AGPL-3.0 (misses the source-available relicensing hazard that actually threatens a project depending on MongoDB and Elasticsearch clients) |
-| 2026-09-17 | Mark secret context on the value (`"secret": true`), scrub every copy when the turn ends | A per-user credential sent as context was stored, echoed and copied into properties; `scope: secret` holds one vault slot per agent | A list of secret keys in the agent configuration — couples every agent to one client's field names |
-| 2026-09-14 | Connection deployment settings are runtime-writable; a set property pins its value (409 on change) | Properties-only meant a restart per change and protected nothing from `eddi-admin`, who already writes the vault and can send any `${vault:}` value anywhere via an httpcall | Keep properties only (restart, no real protection); store without pinning (removes the operator/admin split for deployments that have one); seed the store from properties (a removed property would be silently replaced by its copy) |
-| 2026-09-13 | Block the cloud metadata service on every outbound path, even with `eddi.security.ssrf-protection.enabled=false` | E2E: a config-authored httpcall reached `169.254.169.254` | Flip SSRF protection on by default — breaks every configured internal API |
-| 2026-09-13 | Buffer a turn's audit entries and flush them after the pipeline, redacting a vaulted input | E2E: parser/rules entries carried a `scope: secret` plaintext into the append-only ledger | Redact after submission — impossible, entries are signed and immutable |
-| 2026-09-13 | Exclude stateful tools from the tool cache by reflecting over their `@Tool` classes | E2E: group members share a user, so `listArtifacts()` was served stale | Make caching opt-in per tool — changes every existing cached tool |
-| 2026-09-13 | New group save-time checks (member agentId, negative limits, preset roles, nesting cycles) are hard errors | E2E: all saved fine and failed at run time | Warn only — the invalid configs cannot run as written, and shipped templates pass |
-| 2026-09-20 | Escape record boundaries in the throwable's MESSAGE before the trace is rendered, not in the rendered `%s%e` output | `%e` prints `toString()` as the trace's first line, so a CR/LF in an exception message forged a record past every call-site `sanitize(...)` | Scan the rendered trace and keep the breaks that begin `\tat ` / `Caused by:` / `\t... N more` — an attacker can write all three into a message, so the scan has to guess; or drop the throwable at the ~415 call sites — the stack trace is often the only diagnostic left |
+| 2026-12-28 | Old Decision Log and Regression Notes rows are archived by month; each register keeps at most an eighth of the rotation target | The registers alone had outgrown the target, so rotation could not run | Raising the cap (forbidden); a separate register archive file (the archive directory admits only months) |
+| 2026-12-25 | Override Netty, Vert.x, the MongoDB driver and Jackson 3 ahead of the Quarkus platform | Security releases exist and the newest platform does not carry them | Waiting for the next platform release |
+| 2026-12-25 | A secret's grant lists are believed only with a keyed tag; rows from before are tagged during a 24 h settle period and by a last pass at its end, after which a list without a valid tag is refused until an administrator confirms it | The ciphertext was bound to its row, the grant lists were not | AAD over the grant (needs the DEK and a re-seal on every grant edit; a mixed cluster would make secrets unreadable); one tag over both lists (broken by two concurrent legitimate edits); flipping `accept-unbound-legacy-data` to false (breaks upgrades) |
+| 2026-12-23 | An agent delete with `endAllActiveConversations=true` deletes first and ends the conversations after | Ending first could not be undone when the delete was then refused for a version saved meanwhile (issue 1571) | A cluster-wide lock on the agent for the length of the delete |
+| 2026-12-23 | An alert-rule `PUT` without a `version` keeps replacing the stored rule | API clients written before the field existed send none and must keep working (issue 1743) | Refusing it with `400` or `409`; an `If-Match` header as the model price catalog has: the rule is read and sent back whole, so the field travels with it |
+| 2026-12-23 | `on-contributor-erasure` has no default; the team library does not start without it | Keeping and deleting a leaver's documents are both defensible, and neither can be undone for the other | Defaulting to `keep`: a deployment would hold leavers' documents without anybody having decided it |
+| 2026-12-23 | Review items are found again by the stored pseudonym, not remembered by the participant | Participants are singletons: nothing leaks between concurrent erasures, and a repeated erasure lists the same documents | Collecting the items during the erase |
+| 2026-12-23 | A team counts as gone only when a working user directory that knows other teams knows nobody in it | The only evidence of a team is people's sign-in; an outage or a broken claim mapping must not delete a library | Also counting agents or groups filed in the space as proof that the team exists: they outlive a team |
+| 2026-12-23 | Grants of leavers are withdrawn on the user's own token only | A turn of an approver or a schedule has no teams, which means unknown, not left | Pruning from the user directory's last-seen teams |
+| 2026-12-23 | New agent signing keys default to ML-DSA-65, ahead of the plan's triggers | Generating a key is an explicit admin action, so nobody is moved without asking, and an admin who names no algorithm should not get the weaker one. ML-DSA-65 over 87: about 30 % smaller signatures; CNSA 2.0 users choose 87 per key |
+| 2026-12-22 | A GDPR redaction keeps a dropped agent signature as evidence; only a superseded or unavailable key leaves a row unsigned | A marker is a claim the audit HMAC key holder can write, and a verdict must not rest on a minimum that can be lowered again | Trusting the marker's claim; dropping signatures of below-minimum keys |
+| 2026-12-22 | A personal knowledge base has one server-recorded owner, fixed at creation, instead of a `runAsPrincipal` per source | One owner per knowledge base means whose grant is spent and who may read are the same field, so the two cannot drift apart. The cost is one knowledge base per person |
+| 2026-12-22 | Nothing from an `OWNER` knowledge base is retrieved in a group conversation | An answer there is read by the other members and kept in the transcript, whoever asked. The owner can ask in a conversation of their own |
+| 2026-12-22 | SharePoint folder scope lists the folders on every run instead of keeping a folder index beside `delta` | `delta` covers only a library's root, reports no paths, does not return the files below a renamed folder, and does not say whether it returns those of a moved one. An index would have to repair that in both databases; a listing needs no state and finds every move by absence. The cost is one request per folder per run |
+| 2026-12-21 | The run and day dollar ceilings and Drive's unit ceiling stop a run with Phase F's `BUDGET_EXHAUSTED` and settle at the cost Phase F's charge computes | One stop reason and one figure of spend across every window; a second ledger beside the month's counter could disagree with it | A separate `BUDGET` stop reason with its own tenant charge and price rule |
+| 2026-12-17 | shareWithGroup delivers through the live GroupConversation (memberShares with per-member deliveredTo), schema version 9 | An older pod's re-save would lose pending deliveries and reset the cap count; the bump makes it refuse the document | No bump (fails soft, but loses deliveries); a store write from the tool (clobbered by the loop's next whole-document write) |
+| 2026-12-17 | PDFBox's brute-force repair scan is bounded by a pre-count of the markers it can store | Its marker map sits outside the counting resolver, and an intact file with one dangling reference triggers it after the resolver is gone; a 20 MB file loaded and held 153 MB | Refusing lenient repair above a file size (refuses genuine damaged files, bounds nothing exactly); a regex pre-scan of xref sections (bypassable) |
+| 2026-12-16 | MongoDB client reads from the primary by default; secondary reads only explicit and allow-listed | Three read-your-own-write failures under `nearest()` despite ~30 per-store primary opt-ins; 42 of 69 Mongo classes still had a must-see-own-writes read on `nearest()` | Keep `nearest()` and add more per-store opt-ins (not enforceable by a guard); causally consistent sessions (do not span requests or nodes) |
+| 2026-12-16 | Production image: G1 with GC_TIME_RATIO=12, GC_MIN_HEAP_FREE_RATIO=40, GC_MAX_HEAP_FREE_RATIO=70 | The base image passes ParallelGC-tuned ratios (4/10/20) to G1; local load test on the product image: pause share 3.56 % → 1.21 %, 5.1 → 1.5 collections/s, +80 MB container memory; CPU per turn not established (host contention) | Keeping the base-image ratios; ParallelGC with GC_TIME_RATIO=19 and generational ZGC remain documented options, not measured against this setting |
+| 2026-12-16 | Document, do not guard, the heap-free ratio pair | Overriding only GC_MAX_HEAP_FREE_RATIO below 40 now stops the JVM at start-up | An entrypoint wrapper that reconciles the pair (more moving parts in the start path than the hazard justifies); computing ENV conditionally (Dockerfile cannot) |
+| 2026-12-16 | OIDC token cache max-size 25000, TTL and clean-up interval unchanged | 12,000-user load test: most tokens missed the 1,000-entry cache, about 1.3 ms Keycloak CPU per turn | Lengthening the TTL (widens the revocation window); shortening the clean-up interval to shrink both memory and the window (left for a separate decision) |
+| 2026-12-12 | `eddi.propertyValue` escapes for SmallRye Config 4, and only a value holding `${` | Quarkus 4 (#1583) brought SmallRye Config 4.2, which expands only a value holding `${` and reads every other value as written; the SmallRye 3 escaping left a backslash before every `$`. No spelling reads back the same under both versions, so images up to 6.7.1 keep changing `$$`, `\$` and a backslash next to `${` |
+| 2026-12-08 | One predicate, `ConfigChangeRequestFilter.recordsChange`, decides both where a note is read and which ledger records carry the changeset and note digest | A note accepted for a write whose ledger record did not sign it (sharing) left that class of change without the ledger's independent check; one shared classification cannot drift | Adding the shares path to the audit filter alone; adding it to `isConfigWrite` (would make sharing require a note in `required` mode) |
+| 2026-12-08 | The Helm chart goes from 2.14.4 to 3.0.0, not 2.15.0 | An unchanged values file with OIDC or an Ingress can stop rendering (no `ingress.tls`) or lose agent calls to private addresses (SSRF protection on), and any values file with a pre-escaped PostgreSQL credential fails its logins. 2.15.0 never shipped; Chart.yaml and upgrading-from-6.5.md name the values that fix each break |
+| 2026-12-08 | Publishing credentials and bot PATs are environment secrets; every job that reads one names its environment | A repository secret reaches any branch's copy of a workflow, so in-file conditions cannot protect it. `WorkflowSecretEnvironmentTest` pins the workflow half; the environments and their branch policies are repository settings (release-versioning.md, "Environments") |
+| 2026-12-08 | The installers never decode the stored vault key line; a re-run writes it back verbatim | Compose's .env quoting rules (escapes and `$` expansion in double quotes) decide what the line means. Decoding and re-encoding it changed a passphrase containing `"` on every re-run |
+| 2026-12-08 | Agent Health keeps 403 for a refused caller even when the agent id does not exist | CodeRabbit asked for 404 on unknown agents (#1593 review body) | A 404/403 split, which would reveal which ids exist |
+| 2026-12-07 | Keep refusing (409) a secret create whose grant leaves out a deployed agent, unless eddi.vault.all-nodes-enforce-grants=true and every live cluster member advertises enforce | A warning-only create relies on the resolver's check, which a warn/off node or an earlier version (rollback) does not run, and the vault is shared | Warning-only creates by default: unsafe during a rolling upgrade or after a rollback; presence alone: cannot see stopped nodes or a future rollback |
+| 2026-12-07 | GDPR erasure pseudonymizes change-log rows instead of deleting them | What changed, when and how describes the configuration, not the person; the actor and the note are the personal part | Deleting the rows; leaving them to a later release |
+| 2026-12-07 | Writers no response filter follows move the descriptor themselves through `advanceDescriptor`, and the filter skips a descriptor already moved | One shared step for MCP, imports and non-update endpoints, with no double row on HTTP | Recording from the filter only; a per-request dedup of `UPDATE` rows |
+| 2026-12-07 | A change-log actor with U+0000 or an unpaired surrogate is refused on both backends, not encoded | PostgreSQL's sanitising data source makes such a name collide with another principal's; refusing matches the connection grant and OAuth state stores and keeps both backends' rows equal | An injective encoding of every actor; refusing on PostgreSQL only |
+| 2026-12-07 | A config write that lands during an erasure of its actor scrubs its own row after an `ErasedSubjects` check, failing closed | The approval projector's ordering argument applies unchanged and needs no async-writer drain; a row losing its attribution is the safe side | Registering the recorder as an `AsyncErasureWriter`; failing open on an unreadable check |
+| 2026-12-07 | The post-append erasure check is measured from the write's admission time, carried in `ChangeContext` and the signed loopback header | A slow write admitted before the erasure lands after it; the row's time cannot tell it from a returning user's, the admission can, and the existing record-before-participants ordering proves it | Documenting the window; re-recording the erasure after its participants; scrubbing on any erasure record (would erase a returning user's attribution) |
+| 2026-12-07 | The SUMMARY cache key carries no owner; the lookup is on the document's root, which carries it | WP-3.3, I4 | An owner key in the unitId |
+| 2026-12-07 | maxCostPerUnit bounds a chapter's spend over all attempts, checked after each turn; a paid result is kept and gets no retry or rework | WP-3.3 | Discarding an over-budget result; a mid-turn cost stop |
+| 2026-12-07 | Chapter tasks follow onUnitFailure (retry once elsewhere, then NOTE_GAP or FAIL), not onAgentFailure | WP-3.3 | Letting onAgentFailure: ABORT end a split run on the first chapter failure |
+| 2026-12-06 | The change log is its own append-only store keyed by resource version, not a field on the descriptor | Descriptors are copied forward and rewritten in place, so a missed stamp misattributes the next version and deletes, renames and sharing overwrite it | A `change` object on each descriptor version |
+| 2026-12-06 | `ChangeKind` is a required parameter of every configuration descriptor write | A recorder that writers must remember to call misses the writer nobody remembered; the compiler found two such call sites | An interceptor on the generic storage; a runtime "unbound" check alone |
+| 2026-12-06 | The loopback carries the change context in a header signed with a per-process random key | MCP, cascade, import and agent writes land in an inner request; without a signature any client could claim the `IMPORT` exemption from a required note | Trusting a plain header; a key shared across replicas (the loopback only calls its own process) |
+| 2026-12-06 | The ledger signs a keyed digest of the change note, bound to the changeset, instead of holding the note | The note was the only part of a change no signature covered; text in an immutable signed record could not be erased under GDPR, a keyed digest can stay | The note text in the ledger; an unkeyed SHA-256 (guessable for short notes); signing each change-log row |
+| 2026-12-06 | No `ledgerRef` column; the ledger record and the rows share the `changesetId` | The ledger entry is written by a later response filter, so its id is unknown when the row is appended | Writing the row after the ledger; looking the entry up by timestamp |
+| 2026-12-05 | `documentSplit` is a top-level group field beside `tasks` (a task source; `taskListConfig` governs agent-filed tasks) and a switch: null or not enabled does not run | WP-3.2 | Nesting it under `taskListConfig`; a defaults block that runs when present |
+| 2026-12-05 | More chapters than the team can take are merged into fewer tasks, never refused; refused only when one task would exceed a member's share of `maxUnitsPerMember × maxUnitTokens` | WP-3.2, review SF9 | Refusing over capacity; truncating the tail |
+| 2026-12-05 | The pre-flight estimate refuses by throwing before any task is filed, not through `onCostExceeded` | `SYNTHESIZE_NOW` is itself a model call | Routing the refusal through the cost policy |
+| 2026-12-05 | A signature made with a superseded key, or one below the minimum algorithm, is `AGENT_KEY_LEGACY` in audit verification: counted on its own and compatible with an intact sweep | Moving agents from Ed25519 to ML-DSA must not use revocation, which distrusts everything a key ever signed | Counting it with `agentSignatureUnproven` (every migrated ledger would stay red); reporting it as `VALID` (an auditor could not tell old evidence from new) |
+| 2026-12-05 | An agent save can raise `security.minimumSignatureAlgorithm` and never lowers it; lowering is an admin-only endpoint with the value in its path | `security` is written by every editor's save, imports and syncs, and old ZIPs have no such field | Making `security` engine-owned (it holds two flags editors must set); refusing a lower value with `400` (it would break imports of older exports) |
+| 2026-12-05 | Audit checkpoints select entries by coverage (leaf of no committed checkpoint) inside a settle-delay and look-back window, not by a time watermark alone | The ledger has no global order and rows arrive late, so a watermark would miss them for good | A new insert-order column on `audit_ledger` (a schema change on the append-only table, and still not commit-ordered) |
+| 2026-12-05 | The checkpoint leaf commits to id, conversation, sequence, HMAC and a digest of the agent signature, and not to user id, timestamp or content | The leaf has to survive pseudonymisation and stay recomputable after a GDPR erasure without keeping erased data | Committing to the signature itself (lost on erasure) or to a content hash (a hash of erased personal data) |
+| 2026-12-05 | PQ-4: third-party signature algorithms are reported and floored only where the operator opts in (`emailControl.smime.minimumKey`, `eddi.connections.jwt.min-rsa-bits`); defaults keep today's behaviour | NSA advisory 2026-12-01 and the PQC plan's §3.3 | Refusing P-256/RSA-2048 or Ed25519 DKIM by default (breaks working integrations, drops legitimate mail); a startup JWKS fetch for an OIDC weak-key warning (would need quarkus-oidc internals or a second fetch with different TLS settings) |
+| 2026-12-05 | Hybrid TLS key exchange stays the JDK default, made visible (startup log, gauge) and pinned by an image IT; the strict named-group profile is a documented opt-in | The production image's JDK already offers X25519MLKEM768; the risk is losing it silently, not lacking it | A per-client named-groups setting (dropped in the outbound HTTP work, `planning/http-client-consolidation-plan.md`); making the strict profile the image default before the database and NATS endpoints are checked |
+| 2026-12-04 | `documents.images.mode` resolves to null when absent, and null takes no image; operators turn images on with `eddi.documents.defaults.images.mode=EMBEDDED` | WP-2b.2b's acceptance requires that an absent mode extracts nothing, and the enum has no off value | Defaulting to `EMBEDDED` as the design JSON shows (images on for every agent); adding an `OFF` enum value (a WP-0.1 contract change for no gain) |
+| 2026-12-04 | The repeated-image census runs on the first blocks call with images and is stored in the manifest (`repeatedImages`, unit `imageCount`); null means not counted yet | The manifest key holds only the split, and callers that never take images must not pay for a second pass over every page | Running the census in every `manifest()` call; a `STORED_VERSION` bump (old manifests stay valid as "not counted") |
+| 2026-12-04 | JBIG2 decodes through `jbig2-imageio` 3.0.5, admitted only for generic and refinement regions after `Jbig2Guard` walks the segment headers | The decoder allocates bitmaps from the stream's own headers, which the dictionary check never sees | Admitting all JBIG2 (a dozen header bytes can ask for gigabytes); symbol dictionaries and text regions (their bitmaps are sized inside arithmetic-coded data and cannot be bounded before decoding); shipping without the codec |
+| 2026-12-04 | A configured group task names a discussion file by its index (`tasks[].attachments[].attachmentIndex`), never by storage reference; parts are resolved to pages when the task is created and stored on the task item | WP-3.1 task file parts | A `storageRef` field in the group configuration; resolving the unit on each member turn |
+| 2026-12-03 | RAG ingestion cursors: one opaque cursor per (source, partition), fenced on the owning run including the first insert; advanced only past durably recorded work; absence trusted only when every partition listed in full in one run | Unfenced or early-advanced cursors skip changes a delta feed never resends | Cursor columns on the document rows; storing a cursor only at run end; a partition column on document rows (left to the large-scale plan, phase L) |
+| 2026-12-02 | Keep the exact context expressions a shipped block reads live anywhere in the body, paired per section, instead of migrating recognized old blocks | An upgrade keeps customized instructions, and an edit inside the block cannot be matched exactly; an allow-list of exact expressions has no fuzziness, and pairing keeps a half-live section from breaking the whole render | Migrating exactly recognized older blocks to the current one; a `context\.\w+` pattern |
+| 2026-12-02 | A knowledge base's errors reach a client only as fixed `RagFailures` sentences; `KnowledgeBaseFailureRedactor` serves the server log line only | Redaction by value and by shape cannot know every secret a provider or driver echoes (SQL, hosts, short or rotated credentials) | Returning `main`'s redacted provider text to the caller |
+| 2026-12-02 | Quarkus 4: REST on Jackson 3 pinned to the Jackson 2 wire format by an EDDI customizer; EDDI code stays on Jackson 2 through its own producer | Quarkus 4 serializes REST with Jackson 3, whose defaults and annotation handling differ | Migrating all EDDI code to Jackson 3 in the same change (~600 files); replacing Quarkus' JsonMapper bean outright (would drop other extensions' customizers) |
+| 2026-12-02 | Telemetry keeps gRPC on 4317 and 100% sampling, stated explicitly | Quarkus 4 changed both defaults silently (http/protobuf on 4318, 10%) | Moving to http/protobuf on 4318, which would break every operator endpoint configured for gRPC |
+| 2026-12-01 | A rejected VERIFY label two tasks share fails both; a passed one approves neither | Matching by a stable task id: the VERIFY prompt shows no ids, so adding them changes the prompt contract every verifier model has to follow; failing both only costs a rework | Applying `onUnparseableVerdict` to the pass: under the `PASS` default that turned an explicit rejection into an approval |
+| 2026-12-01 | An ingestion source without an id in an update body is the stored source of the same name and type, and keeps its id | The documented body carries no id, and treating it as new deleted the stored source's vectors and uploaded files on a 200 | Refusing id-less updates (breaks every documented client); requiring ids from archives (does not help the REST case) |
+| 2026-12-01 | A crawl reports incomplete discovery only for an unreadable page an earlier run stored, not for any unreadable non-leaf page | A link that has never answered (a login page that always refuses) would otherwise keep a source from ever reconciling deletions | Marking every unreadable non-leaf page; counting unreachable errors in coveredWholeSource |
+| 2026-12-01 | Rolling summary: the step limit is raised to recentWindowSteps + 1 and a cut is announced, but turns a stalled summarizer leaves behind stay outside the window | Sending them all makes the request unbounded while the summarizer is down; making the recall tool reach them is a larger change left for a decision | Ignoring the step limit past the boundary; extending the recall tool now |
+| 2026-11-30 | Lift langchain4j's MCP transport message cap (maxMessageSize = Integer.MAX_VALUE - 5) | EDDI's eddi.llm.max-response-bytes on BoundedJdkHttpClient stays the single, operator-configurable bound; the library's fixed 20 MiB would silently override it | Keeping the 20 MiB default (silently lowers the configured cap); mirroring the EDDI cap into it (two caps that measure different things) |
+| 2026-11-30 | Pass eddi.nats.tls.verify-hostname to jnats' tlsVerifyHostname | jnats 2.27 verifies host names by default; without it the documented opt-out stopped working | Leaving jnats' default on regardless of the setting |
+| 2026-11-30 | Client `output*` object context is dropped at the client boundary (`ClientContextGuard`), not ignored in `OutputGenerationTask` by `Context.isServerGenerated()` | A client could store text as the agent's reply | Gating on the transient server-generated flag: it is lost on a HITL tool-call resume, so a postResponse reply built before the pause would vanish |
+| 2026-11-30 | Legacy `inputFiles` is refused with 400 and never sent to a model, even from stored turns | Its URLs reached model clients unvalidated; Ollama's fetches inside the JVM | Validating and passing the URL on: the provider client's own fetch follows redirects and re-resolves outside every SSRF check |
+| 2026-11-30 | Cross-turn tool context is an opt-in, deterministic digest of the task's stored traces in the system message (`toolContext`) | Agents lost ids from earlier tool calls and reported created records as not found (planning D6) | Full result replay (25–33 KB per turn), native tool-message replay (undeclared tools under lazy loading; Gemini unverified), an LLM-extracted ledger, summary-only |
+| 2026-11-30 | One `stream_retracted` event for re-asks, guardrail rewrites and fallbacks; streamed text that may be replaced goes only to sinks that declare they can retract | A guardrail retraction is not a re-ask, so `llm_retry` did not fit; the OpenAI `/v1` and A2A clients treat tokens as final | Extending `llm_retry` with a discard flag; streaming to every sink and relying on `done` |
 
 ---
 
@@ -995,6 +1311,25 @@ _Track any regressions introduced during implementation for quick debugging._
 
 | Date | Regression | Cause | Fix | Commit |
 | ---- | ---------- | ----- | --- | ------ |
+| 2026-12-22 | Any member of a Slack channel could add a round to another person's group discussion by replying in its thread; the round ran as the starter | The thread lock makes everyone in the thread a participant, and the continuation did not compare the replying user with the discussion's owner | `continueThreadDiscussion` continues a discussion only for the user it is stored under | (pending) |
+| 2026-12-22 | A Slack approval card that Slack refused (bot not in the approval channel) was never posted again, even after the bot was invited | `postBlocksMessage` returns null for `ok:false`; the record written before the post stayed and suppressed later cards | The record is dropped and the conversation logged when the post returns no `ts` | (pending) |
+| 2026-12-22 | A Slack approval card said "already resolved" or "Approved by" while the conversation still waited for its approval | Every `IllegalStateException` was taken for a decided pause, and the resume was started without a handler, so a dropped one was never heard of | The pause is read again after a failed resume, and `onSkipped` corrects the card | (pending) |
+| 2026-12-22 | An agent or group removed from a Slack integration kept answering in the threads that were locked to it | The lock stores the target itself and every message renews it; nothing compared it with the integration's current targets | `SlackEventHandler` ignores a lock whose target the channel no longer offers | (pending) |
+| 2026-12-22 | The edit-access rule for shared Slack references did not cover every reference | It compared `teamId` and `botToken` of stored integrations only | It covers `platformConfig.signingSecret` and the legacy connectors of deployed agents as well | (pending) |
+| 2026-12-22 | One failed database read made every chat channel unknown for a minute (Slack events answered 403) | `refreshInternal` caught the read failure, swapped in empty maps and the refresh was stamped as done | What cannot be read keeps its previous entry for up to 15 minutes, and an incomplete refresh is repeated after seconds | (pending) |
+| 2026-12-22 | Chat events that arrived while a freshly started instance loaded its channel integrations were refused as unknown | A request that found a refresh running returned at once, also when nothing had ever been loaded | It waits for the first load, 2 seconds at most | (pending) |
+| 2026-12-22 | A decided Slack approval card kept its buttons for good when its integration could not be found at that moment | `finalizeCard` dropped the card's record, the only thing the sweep works from | The record is kept for up to 24 hours while the integration or its bot token is missing | (pending) |
+| 2026-12-22 | A paused Slack-started group discussion, or a conversation paused in a Slack thread, got no approval card after one HTTP 503 | The path that recorded the pause first owned the card but did not retry, and the notifier, which does, had already left as a duplicate | All paths post the card with the same retries (`SlackApprovalCardPoster`) | (pending) |
+| 2026-12-22 | An answer could appear twice in Teams | `TeamsConnectorClient` retried the POST after any `IOException`, also when the request may have been accepted | Only a connection that was never made is retried (`RequestDelivery.mayHaveBeenAccepted`) | (pending) |
+| 2026-12-22 | Teams did not show an agent's text before a pause when it began with an underscore | `TeamsActivityHandler.deliver` took any leading underscore for the no-text placeholder | It compares with the placeholders (`SlackHitlSupport.producedNoText`) | (pending) |
+| 2026-12-22 | A Teams user never got the agent's answer after an approval | No observer delivered `HitlResumeCompletedEvent` to Teams | `TeamsHitlResumeObserver` posts the outcome and the answer | (pending) |
+| 2026-12-22 | A file whose type consists of semicolons only made the trigger check of an observing agent fail for the whole message | `split(";")[0]` on such a string has no element 0 | The split keeps the empty first part, which matches no configured type | (pending) |
+| 2026-12-16 | Live conversations ended with 410 "Conversation has ended"; vault start-up "no metadata store" on fresh MongoDB replica sets | Client-wide `ReadPreference.nearest()`: read-your-own-write paths (`ConversationDescriptorMemo.read`, `MongoSecretPersistence.setMetaValueIfAbsent`) answered by a lagging secondary | Client default `ReadPreference.primary()`, guard test with allow-list | fix/mongo-read-own-writes |
+| 2026-11-22 | A mail-started conversation's write to an agent/workflow/extension store, snippets, variables, triggers, a group config, deploy/undeploy, setup or import, and its config MCP tools, now fail with "unless a person approves that call"; a full PUT of an email integration that empties a non-empty allowlist answers 400 without confirmOpen=true | Security review of the email escalation guard | Gate the tool with hitlConfig.toolApprovals so a person approves the call; add confirmOpen=true to the save | fix/email-guard-review |
+| 2026-11-21 | Saving an email integration now fails (400) when a target agent holds a channel, sender-list or HITL-decision tool by name, or an httpcalls write to a guarded path; on an update only the targets it adds or repoints are inspected | The email v3 §5.3 save-time check | Remove the tool from that agent, or point the target at another agent | feat/email-sender-lists |
+| 2026-11-21 | Saving an email integration also fails (400) when a target agent holds accept_team_handoff or decline_team_handoff, or an httpcalls write to /hitl/samples, /hitl/autonomy, /hitl/analytics/rebuild, /administration/spend-control-changes or a handoff accept/decline path; a request carrying X-Eddi-Turn-Origin: email that writes to a guarded path now answers 403 | The email v3 §5.3 guard lists widened | Remove the tool or httpcall from that agent; send the request from an untainted turn | fix/email-guard-start-paths |
+| 2026-11-18 | Legacy attachment grants (`metadata.grants` / `grants TEXT[]`) must keep authorizing for one release | Grants moved to `attachment_grants`; nodes of the previous release read only the legacy shape | Dual write, union read, catch-up copy on every start; `AttachmentStoreContract` tests both rolling-upgrade directions | feat/doc-grants-table |
+| 2026-11-14 | An agent undeployed while a deployment sweep ran could be deployed again and stay served under an undeployed record (single node) | #1353 made the sweep's tracking follow the registry, and every undeploy left the registry before it flipped the record | Undeploy paths write the record first and restore it if the registry removal fails | fix/undeploy-record-before-registry |
 | 2026-11-11 | `setup-api/sync` HTTP 500 and MCP "latest version" reads refused with "does not define how its version info is authorized" | REST client proxies run `IRestVersionInfo.getCurrentVersion` (a default method) locally, where the fail-closed `requireCurrentVersionAccess` default refuses | `RestInterfaceFactory` routes `getCurrentVersion` to the `/{id}/currentversion` endpoint over HTTP | `fix/setup-api-sync-current-version` |
 | 2026-11-10 | NatsTlsHandshakeTest intermittently CLOSED instead of CONNECTED on CI, failing unrelated PRs; mutual-TLS test quarantined | Test helper shut the manager down in a finally; when jnats' CONNECTED event reached the manager's listener first, shutdown() closed the adopted connection | Managers shut down in @AfterEach; helper waits for the listener to adopt the connection, making the old bug deterministic; mutual-TLS test re-enabled | fix/nats-tls-test-race |
 | 2026-11-09 | Every /v1 request with the shared key got 401 + WWW-Authenticate once OIDC was on | The /v1/* permit permission does not stop proactive authentication: the OIDC bearer mechanism verified the opaque key and failed before the policy was consulted | OpenAiPermitModeAuthMechanism ranks above OIDC and returns the anonymous identity for /v1 in permit mode | fix/v1-shared-key-under-oidc |
