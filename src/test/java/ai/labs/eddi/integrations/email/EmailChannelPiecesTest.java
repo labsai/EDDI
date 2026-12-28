@@ -37,6 +37,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -727,6 +729,39 @@ class EmailChannelPiecesTest {
             @SuppressWarnings("unchecked")
             var bob = (Map<String, Object>) participant.export("bob@x.com");
             return String.valueOf(bob == null ? null : bob.get("threadConversations"));
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = State.class, names = {"SENT", "FAILED"})
+        @DisplayName("export: a recipient stored with a quoted local part is the reply's To, and is not exported one that bounced")
+        void exportsQuotedRecipient(State state) throws Exception {
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            Instant later = now.plus(Duration.ofDays(30));
+            String quoted = "\"alice\"@x.com";
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<m1@x.com>", "conv-t", null, "in:1", quoted,
+                    State.DONE, 1, null, null, null, null, now, now, later));
+            ledger.insertIfAbsent(new LedgerEntry("out-1", "int1", Kind.REPLY, Direction.OUT, "<eddi.1@x.com>", "conv-t", "in-1|reply|0", "reply:1",
+                    quoted, state, 1, null, null, null, state == State.FAILED ? "BOUNCED: 5.1.1" : null, now, now, later));
+            ledger.addReplyRecipients(List.of(new ReplyRecipient("out-1", "int1", "conv-t", quoted, RecipientRole.TO, now, later)));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var memory = new ConversationMemorySnapshot();
+            memory.setUserId(EmailUserIdentity.thread("int1", "<m1@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-t")).thenReturn(memory);
+            IConversationService conversationService = mock(IConversationService.class);
+            var shared = new SimpleConversationMemorySnapshot();
+            shared.getConversationOutputs().add(step("Alice asks", "<m1@x.com>", "Ships Monday."));
+            when(conversationService.readConversation(eq("conv-t"), any(), any(), anyList())).thenReturn(shared);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(mock(GdprComplianceService.class)), mock(EmailIntegrationDirectory.class),
+                    ledger, new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null,
+                    instanceOf(conversationService), null);
+
+            @SuppressWarnings("unchecked")
+            var alice = (Map<String, Object>) participant.export("alice@x.com");
+            String exported = String.valueOf(alice.get("threadConversations"));
+            assertTrue(exported.contains("Alice asks"), exported);
+            assertEquals(state == State.SENT, exported.contains("Ships Monday."), exported);
+            assertEquals(state == State.SENT, exported.contains("role=TO"), exported);
         }
 
         @SuppressWarnings("unchecked")

@@ -123,9 +123,9 @@ public final class AddressNormalizer {
                 lowerCase(given.substring(0, given.lastIndexOf('@'))) + domain).distinct().toList();
     }
 
-    /** Whether a record names {@code normalized}, in whatever spelling. */
-    public static boolean isSame(String stored, String normalized) {
-        return stored != null && tryNormalize(stored).orElse(stored).equals(normalized);
+    /** Whether both name one address, in whatever spelling. */
+    public static boolean isSame(String address, String other) {
+        return address != null && other != null && tryNormalize(address).orElse(address).equals(tryNormalize(other).orElse(other));
     }
 
     /** A quoted local part without quotes and escapes it does not need. */

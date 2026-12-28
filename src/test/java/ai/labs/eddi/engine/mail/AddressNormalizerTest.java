@@ -69,6 +69,19 @@ class AddressNormalizerTest {
     }
 
     @Test
+    @DisplayName("two spellings of one address are the same, whichever comes first")
+    void isSame() {
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "a@example.com"));
+        assertTrue(AddressNormalizer.isSame("a@example.com", "\"a\"@example.com"));
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "\"A\"@Example.com"));
+        assertTrue(AddressNormalizer.isSame("no address", "no address"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", "b@example.com"));
+        assertFalse(AddressNormalizer.isSame(null, "a@example.com"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", null));
+        assertFalse(AddressNormalizer.isSame(null, null));
+    }
+
+    @Test
     @DisplayName("lower-cases every letter of every script, except the two that would become ASCII")
     void lowerCase() {
         List<Integer> kept = new ArrayList<>();
