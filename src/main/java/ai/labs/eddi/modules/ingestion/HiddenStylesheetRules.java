@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The {@code <style>}-block half of the mail hidden-content pass: elements a
@@ -78,7 +79,8 @@ final class HiddenStylesheetRules {
 
     /** What the rules can say about an element that they do not hide. */
     private static final Set<String> TEXT_PROPERTIES = Set.of("font-size", "color", "-webkit-text-fill-color", "background-image",
-            "background-color", "background-clip", "background-size", "background-repeat", "background-position", "display", "position");
+            "background-color", "background-clip", "background-size", "background-repeat", "background-position-x",
+            "background-position-y", "display", "position");
 
     /** Before the name of a property: declared in a block that may not apply. */
     static final String DOUBTFUL = "?";
@@ -86,15 +88,22 @@ final class HiddenStylesheetRules {
     private HiddenStylesheetRules() {
     }
 
-    /** A value the rules give a property of one element. */
-    record Declared(String value, boolean important, boolean hides, long cost) {
+    /**
+     * A value the rules give a property of one element; {@code others} are more
+     * that may be set instead, for a {@link #DOUBTFUL} one.
+     */
+    record Declared(String value, boolean important, boolean hides, long cost, List<Declared> others) {
         Declared(String property, String value, boolean important) {
             this(value, important, property.equals("display") ? value.equals("none") : HiddenContentFilter.hidesText(property, value),
-                    value.length() / 4 + 10 * value.chars().filter(c -> c == ' ' || c == ',').count());
+                    value.length() / 4 + 10 * value.chars().filter(c -> c == ' ' || c == ',').count(), List.of());
+        }
+
+        private Declared with(List<Declared> more) {
+            return new Declared(value, important, hides, cost, more);
         }
 
         private Declared hiding(String other) {
-            return new Declared(other, important, true, cost);
+            return new Declared(other, important, true, cost, List.of());
         }
     }
 
@@ -280,14 +289,13 @@ final class HiddenStylesheetRules {
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
             order++;
-            Map<String, Declared> text = textDeclarations(declarations, important);
-            if (!certain) {
-                text = hidingOnly(text);
-            }
+            Map<String, Declared> all = textDeclarations(declarations, important);
+            Map<String, Declared> text = new HashMap<>(certain ? all : hidingOnly(all));
+            unsure(declarations).forEach((property, declared) -> text.merge(property, declared, (known, more) -> more.with(List.of(known))));
             Set<String> hidden = hiddenKinds(declarations);
             if (!text.isEmpty()) {
                 textRules.add(new Unread(selectors, text, layer, order));
-                hidesText = hidesText || text.containsKey("background-color") || text.containsKey("background-image")
+                hidesText = hidesText || text.keySet().stream().anyMatch(property -> property.contains("color") || property.contains("background"))
                         || text.entrySet().stream().anyMatch(e -> !e.getKey().equals("display") && e.getValue().hides());
             }
             if (hidden.isEmpty()) {
@@ -354,32 +362,70 @@ final class HiddenStylesheetRules {
         private Map<String, Declared> cascaded(Element element, CssSelector.Matching matching) {
             // Per layer first: across layers what hides counts more than the selector.
             Map<String, Map<Integer, TextRule>> perLayer = new HashMap<>();
+            Map<String, List<TextRule>> doubtful = new HashMap<>();
             for (List<TextRule> rules : text.candidates(element, matching)) {
                 for (TextRule rule : rules) {
                     if (rule.selector().matches(element, matching)) {
                         matching.tick(4L * rule.declarations().size());
-                        rule.declarations().keySet()
-                                .forEach(property -> perLayer.computeIfAbsent(property, p -> new HashMap<>())
-                                        .merge(rule.layer(), rule, (a, b) -> b.beats(a, property) ? b : a));
+                        rule.declarations().keySet().forEach(property -> {
+                            if (property.startsWith(DOUBTFUL)) {
+                                doubtful.computeIfAbsent(property.substring(DOUBTFUL.length()), p -> new ArrayList<>()).add(rule);
+                                return;
+                            }
+                            // What is in MANY_LAYERS can be in different ones.
+                            perLayer.computeIfAbsent(property, p -> new HashMap<>())
+                                    .merge(rule.layer() == MANY_LAYERS ? -rule.order() : rule.layer(), rule, (a, b) -> b.beats(a, property) ? b : a);
+                        });
                     }
                 }
             }
-            Map<String, TextRule> strongest = new HashMap<>();
-            perLayer.forEach((property, winners) -> strongest.put(property,
-                    winners.values().stream().reduce((a, b) -> b.beats(a, property) ? b : a).orElseThrow()));
             Map<String, Declared> values = new HashMap<>();
-            strongest.forEach((property, rule) -> {
-                String plain = property.startsWith(DOUBTFUL) ? property.substring(DOUBTFUL.length()) : property;
-                TextRule certain = strongest.get(plain);
-                if (certain != null && !plain.equals(property) && certain.beats(plain, rule, property)) {
-                    return;
-                }
-                Declared declared = rule.declarations().get(property);
+            Map<String, TextRule> strongest = new HashMap<>();
+            perLayer.forEach((property, winners) -> {
+                TextRule winner = winners.values().stream().reduce((a, b) -> b.beats(a, property) ? b : a).orElseThrow();
+                strongest.put(property, winner);
+                values.put(property, winner.declarations().get(property));
                 // Every element it is given reads it again.
-                matching.tick(perLayer.get(property).size() + declared.cost());
-                values.put(property, declared);
+                matching.tick(winners.size() + winner.declarations().get(property).cost());
+                if (winner.layer() != 0 && !property.equals("display") && !property.equals("position")) {
+                    // Which layer wins is not worked out, so each may.
+                    winners.values().stream().filter(rule -> rule != winner && rule.layer() != 0
+                            && rule.declarations().get(property).important() == winner.declarations().get(property).important())
+                            .forEach(rule -> addMaybe(values, property, rule.declarations().get(property), matching));
+                }
+            });
+            doubtful.forEach((property, rules) -> {
+                TextRule certain = strongest.get(property);
+                for (TextRule rule : rules) {
+                    matching.tick(1);
+                    if (certain == null || !certain.beats(property, rule, DOUBTFUL + property)) {
+                        addMaybe(values, property, rule.declarations().get(DOUBTFUL + property), matching);
+                    }
+                }
             });
             return values;
+        }
+
+        /** One more value a property may have, each kept once per priority. */
+        private static void addMaybe(Map<String, Declared> values, String property, Declared declared, CssSelector.Matching matching) {
+            declared.others().forEach(other -> addMaybe(values, property, other, matching));
+            addOne(values, property, declared.with(List.of()), matching);
+        }
+
+        private static void addOne(Map<String, Declared> values, String property, Declared declared, CssSelector.Matching matching) {
+            Declared known = values.get(DOUBTFUL + property);
+            if (known == null) {
+                values.put(DOUBTFUL + property, declared);
+            } else if (Stream.concat(Stream.of(known), known.others().stream())
+                    .noneMatch(other -> other.important() == declared.important() && other.value().equals(declared.value()))) {
+                List<Declared> others = new ArrayList<>(known.others());
+                others.add(declared);
+                values.put(DOUBTFUL + property, known.with(others));
+                matching.tick(others.size());
+            } else {
+                return;
+            }
+            matching.tick(declared.cost());
         }
     }
 
@@ -784,14 +830,36 @@ final class HiddenStylesheetRules {
             read.putIfAbsent("background-position", HiddenContentFilter.backgroundPart(background, "background-position"));
             read.putIfAbsent("background-color", HiddenContentFilter.namesColour(background) ? background : "transparent");
         }
+        String position = read.get("background-position");
+        if (position != null) {
+            read.putIfAbsent("background-position-x", HiddenContentFilter.positionPart(position, 0));
+            read.putIfAbsent("background-position-y", HiddenContentFilter.positionPart(position, 1));
+        }
         Map<String, Declared> text = new HashMap<>();
         read.forEach((property, value) -> {
             if (TEXT_PROPERTIES.contains(property)) {
-                boolean first = important.contains(property) || !declarations.containsKey(property) && important.contains("background");
+                boolean first = important.contains(property) || !declarations.containsKey(property) && important
+                        .contains(property.startsWith("background-position-") && declarations.containsKey("background-position")
+                                ? "background-position"
+                                : "background");
                 text.put(property, new Declared(property, value, first));
             }
         });
         return text;
+    }
+
+    /**
+     * What may count although another declaration was taken: an important
+     * background of which it is not clear that a browser accepts it.
+     */
+    static Map<String, Declared> unsure(Map<String, String> declarations) {
+        Map<String, String> unsure = new HashMap<>();
+        declarations.forEach((property, value) -> {
+            if (property.startsWith(DOUBTFUL)) {
+                unsure.put(property.substring(DOUBTFUL.length()), value);
+            }
+        });
+        return unsure.isEmpty() ? Map.of() : hidingOnly(textDeclarations(unsure, unsure.keySet()));
     }
 
     /**
@@ -814,7 +882,7 @@ final class HiddenStylesheetRules {
                 case "font-size", "color", "-webkit-text-fill-color" -> {
                     if (HiddenContentFilter.hidesAnywhere(property, value)) {
                         hiding.put(property, declared.hiding(property.equals("font-size") ? "0" : "transparent"));
-                    } else if (!HiddenContentFilter.showsAnywhere(property, value)) {
+                    } else if (!property.equals("font-size") || !HiddenContentFilter.showsAnywhere(property, value)) {
                         hiding.put(DOUBTFUL + property, declared.hiding(value));
                     }
                 }

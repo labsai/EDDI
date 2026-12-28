@@ -122,6 +122,8 @@ public final class HiddenContentFilter {
 
     private static final Rgb WHITE = new Rgb(255, 255, 255);
     private static final Rgb BLACK = new Rgb(0, 0, 0);
+    /** What browsers and mail programs give a link. */
+    private static final Rgb LINK = new Rgb(0, 0, 238);
 
     /** Sum of channel differences below which two colours read as one. */
     private static final int SAME_COLOUR_DISTANCE = 24;
@@ -1122,20 +1124,44 @@ public final class HiddenContentFilter {
      * The inherited presentation of an element, as far as inline styles say.
      * {@code fill} is null while the text has the element's own colour;
      * {@code shownThrough} says that an image or a gradient is painted in the shape
-     * of the text, which is why such text is transparent. {@code otherBackground}
-     * is what is behind the text when the background declared for it does not
-     * apply.
+     * of the text, which is why such text is transparent.
+     * <p>
+     * {@code colours} are those the text may have, {@code fills} those a
+     * {@code -webkit-text-fill-color} that may not apply gives it, and
+     * {@code backgrounds} what may be behind it: what counts for certain and what a
+     * block that may not apply sets. A colour that is not known is in none of them,
+     * and {@link #MANY} stands for more than are told apart. {@code beneath} is
+     * each background of the elements around it: a box without a height gives those
+     * none.
      */
-    private record Effective(Rgb colour, boolean transparentText, Fill fill, boolean shownThrough, Rgb background, Double fontSizePx,
-            Rgb otherBackground, boolean invisible, Double rootFontPx) {
+    private record Effective(Set<Rgb> colours, boolean transparentText, Fill fill, Set<Rgb> fills, boolean shownThrough, Set<Rgb> backgrounds,
+            Set<Rgb> beneath, Double fontSizePx, boolean invisible, Double rootFontPx) {
 
         boolean transparent() {
             return !shownThrough && (fill == null ? transparentText : fill.transparent());
         }
 
-        Rgb textColour() {
-            return fill == null ? colour : fill.colour();
+        Set<Rgb> textColours() {
+            return either(fill == null ? colours : known(fill.colour()), fills);
         }
+    }
+
+    /** More colours than this may be set for one text only to make it expensive. */
+    private static final int MAX_POSSIBLE_COLOURS = 16;
+
+    private static final Rgb MANY = new Rgb(-1, -1, -1);
+
+    private static Set<Rgb> known(Rgb colour) {
+        return colour == null ? Set.of() : Set.of(colour);
+    }
+
+    private static Set<Rgb> either(Set<Rgb> one, Set<Rgb> other) {
+        if (one.containsAll(other)) {
+            return one;
+        }
+        Set<Rgb> both = new HashSet<>(one);
+        both.addAll(other);
+        return both.size() > MAX_POSSIBLE_COLOURS ? Set.of(MANY) : both;
     }
 
     /** A {@code -webkit-text-fill-color}; its colour is null when not known. */
@@ -1149,7 +1175,9 @@ public final class HiddenContentFilter {
         // page
         // is not, because script toggles visibility the way it toggles display.
         boolean honourVisibility = mail || mode == Mode.VISIBLE;
-        Effective root = new Effective(mail ? BLACK : null, false, null, false, mail ? WHITE : null, null, null, false, DEFAULT_FONT_PX);
+        Effective root = new Effective(known(mail ? BLACK : null), false, null, Set.of(), false, known(mail ? WHITE : null),
+                known(mail ? WHITE : null), null, false,
+                DEFAULT_FONT_PX);
         List<Node> invisible = new ArrayList<>();
         NodeTraversor.traverse((NodeVisitor) (node, depth) -> {
             if (node instanceof TextNode text && !text.isBlank() && text.parent() instanceof Element parent) {
@@ -1175,8 +1203,10 @@ public final class HiddenContentFilter {
         if (effective.fontSizePx() != null && effective.fontSizePx() <= 1.0) {
             return true;
         }
-        Rgb colour = effective.textColour();
-        return isSame(colour, effective.background()) || isSame(colour, effective.otherBackground());
+        Set<Rgb> colours = effective.textColours();
+        Set<Rgb> backgrounds = effective.backgrounds();
+        return colours.contains(MANY) || backgrounds.contains(MANY)
+                || colours.stream().anyMatch(colour -> backgrounds.stream().anyMatch(behind -> isSame(colour, behind)));
     }
 
     private static boolean isSame(Rgb colour, Rgb behind) {
@@ -1212,19 +1242,17 @@ public final class HiddenContentFilter {
      * the state unknown, because a page's custom properties resolve and dropping
      * text a visitor reads is a real loss.
      * <p>
-     * {@code rules} is what a mail's style rules give the element. They decide its
-     * font size, and whether its text is transparent, but not which colour it has;
-     * a background they set makes the one behind the text unknown.
+     * {@code rules} is what a mail's style rules give the element. One that may not
+     * apply never shows text: what it sets counts beside what is there without it.
      */
     private static Effective apply(Element element, Effective inherited, boolean honourVisibility, boolean mail, Map<String, Declared> rules,
                                    boolean rulesRead) {
-        Rgb colour = inherited.colour();
+        Set<Rgb> colours = inherited.colours();
         boolean transparentText = inherited.transparentText();
         Fill fill = inherited.fill();
+        Set<Rgb> fills = inherited.fills();
         boolean shownThrough = inherited.shownThrough();
-        Rgb background = inherited.background();
-        Rgb otherBackground = inherited.otherBackground();
-        boolean picture = false;
+        Set<Rgb> backgrounds = inherited.backgrounds();
         Double fontSize = inherited.fontSizePx();
         boolean invisible = inherited.invisible();
         // The size rem is resolved against: the document root's own computed font size,
@@ -1236,7 +1264,7 @@ public final class HiddenContentFilter {
         if ("font".equals(element.tagName()) && element.hasAttr("color")) {
             Rgb parsed = colour(element.attr("color"));
             if (parsed != null) {
-                colour = parsed;
+                colours = Set.of(parsed);
                 transparentText = false;
             }
         }
@@ -1245,102 +1273,115 @@ public final class HiddenContentFilter {
         }
         if (WITH_BACKGROUND.contains(element.normalName()) && !element.attr("background").isBlank()) {
             Map<String, String> placed = declarations(element.attr("style"));
+            Set<Rgb> under = backgrounds;
             rules.forEach((property, declared) -> placed.putIfAbsent(property, declared.value()));
             if (!placed.containsKey("background")) {
                 placed.putIfAbsent("background-image", "url(" + normalised(element.attr("background")).replaceAll("[()\"' ]", "_") + ")");
             }
-            if (paintsBackground(placed, background)) {
-                background = null;
-                otherBackground = null;
-                picture = true;
+            if (paintsBackground(placed, under)
+                    && rules.keySet().stream().noneMatch(property -> property.startsWith(HiddenStylesheetRules.DOUBTFUL + "background"))) {
+                backgrounds = Set.of();
             }
         }
         if (element.hasAttr("bgcolor")) {
             Rgb parsed = colour(element.attr("bgcolor"));
             if (parsed != null) {
-                background = parsed;
-                otherBackground = null;
+                backgrounds = Set.of(parsed);
             }
         }
         if (rulesRead && element.nameIs("a") && element.hasAttr("href")) {
             // A link has a colour of its own unless one is set.
             transparentText = false;
+            colours = Set.of(LINK);
         }
         if (element.hasAttr("style") || !rules.isEmpty()) {
             Set<String> important = new HashSet<>();
             Map<String, String> style = declarations(element.attr("style"), important);
             Map<String, String> fromRules = winning(rules, style, important);
-            style.keySet().removeAll(fromRules.keySet());
-            if (fromRules.containsKey("font-size")) {
-                style.put("font-size", fromRules.get("font-size"));
-            }
-            String ruleColour = fromRules.get("color");
-            if (ruleColour != null) {
-                boolean ends = ruleColour.equals("initial")
-                        || !INHERITING_COLOURS.contains(ruleColour) && Boolean.TRUE.equals(validColour(ruleColour));
-                transparentText = isTransparent(ruleColour) || inherited.transparentText() && !ends;
-            }
-            String ruleFill = fromRules.get("-webkit-text-fill-color");
-            if (ruleFill != null) {
-                Fill declared = fill(ruleFill, fill, mail);
-                fill = declared == null || declared.transparent() ? declared : new Fill(null, false);
-            }
+            Map<String, List<String>> doubtful = doubtful(rules, style, important, fromRules);
+            style.putAll(fromRules);
             String declaredColour = style.get("color");
             if (declaredColour != null) {
+                Boolean valid = validColour(declaredColour);
                 if (isTransparent(declaredColour)) {
                     transparentText = true;
+                    colours = Set.of();
                 } else if ("initial".equals(declaredColour)) {
-                    colour = mail ? BLACK : null;
+                    colours = known(mail ? BLACK : null);
                     transparentText = false;
-                } else if (!INHERITING_COLOURS.contains(declaredColour)) {
+                } else if (INHERITING_COLOURS.contains(declaredColour)) {
+                    colours = inherited.colours();
+                    transparentText = inherited.transparentText();
+                } else if (colour(declaredColour) != null || !mail || Boolean.TRUE.equals(valid)) {
                     // A colour of its own ends an inherited one, transparent included: a
                     // darkred span inside a transparent block is read by the person. One
                     // this filter cannot turn into RGB (lab(), a system colour)
                     // is unknown, not the parent's.
-                    Rgb parsed = colour(declaredColour);
-                    if (parsed != null || !mail || Boolean.TRUE.equals(validColour(declaredColour))) {
-                        colour = parsed;
-                        transparentText = false;
-                    }
-                } else {
+                    colours = known(colour(declaredColour));
+                    transparentText = false;
+                } else if (fromRules.containsKey("color")) {
+                    colours = inherited.colours();
                     transparentText = inherited.transparentText();
                 }
             }
-            fill = fill(style.get("-webkit-text-fill-color"), fill, mail);
-            Map<String, String> painted = new HashMap<>(style);
-            painted.putAll(fromRules);
-            Map<String, String> doubtful = doubtfulBackground(fromRules);
-            Map<String, String> worst = new HashMap<>(painted);
-            worst.putAll(doubtful);
-            // Not every rule is read, so with rules what is behind the text is not known.
-            Rgb behind = fromRules.keySet().stream().allMatch(name -> name.startsWith(HiddenStylesheetRules.DOUBTFUL)) ? background : null;
-            shownThrough |= paintsText(painted, behind, mail)
-                    && (doubtful.isEmpty() || !doubtful.containsKey("background-clip") && paintsText(worst, behind, mail));
-            Rgb under = background != null ? background : inherited.background();
-            Rgb declaredBackground = backgroundColour(style);
-            String ruleBackground = fromRules.get("background-color");
-            if (ruleBackground != null && namesColour(ruleBackground)) {
-                // Not every rule is read, so it says only that this is no longer what is
-                // behind the text.
-                if (!isSame(shorthandColour(ruleBackground), background)) {
-                    background = null;
-                    otherBackground = null;
-                }
-            } else if (declaredBackground != null) {
-                background = declaredBackground;
-                otherBackground = null;
-            } else if (paintsBackground(painted, background)) {
-                background = null;
-                otherBackground = null;
-                picture = true;
+            String declaredFill = style.get("-webkit-text-fill-color");
+            if (declaredFill != null) {
+                fill = fill(declaredFill, fill, mail);
+                fills = INHERITING_COLOURS.contains(declaredFill) && !declaredFill.equals("currentcolor") ? fills : Set.of();
             }
-            String doubtfulColourBehind = doubtful.get("background-color");
-            if (doubtfulColourBehind != null
-                    && (!namesColour(doubtfulColourBehind) || isSame(shorthandColour(doubtfulColourBehind), inherited.background()))) {
-                otherBackground = inherited.background();
-            } else if (picture && doubtful.size() > (doubtfulColourBehind == null ? 0 : 1)
-                    && (doubtful.containsKey("background-clip") || !paintsBackground(worst, under))) {
-                otherBackground = under;
+            for (String may : doubtful.getOrDefault("color", List.of())) {
+                Rgb parsed = may.equals("initial") ? BLACK : colour(may);
+                if (parsed == null && (INHERITING_COLOURS.contains(may) || !Boolean.TRUE.equals(validColour(may)))) {
+                    transparentText |= inherited.transparentText();
+                    colours = either(colours, inherited.colours());
+                }
+                colours = either(colours, known(parsed));
+            }
+            for (String may : doubtful.getOrDefault("-webkit-text-fill-color", List.of())) {
+                Fill other = fill(may, inherited.fill(), mail);
+                fill = other == null ? transparentText ? new Fill(null, true) : fill : other.transparent() ? other : fill;
+                fills = either(fills, other == null ? colours : known(other.colour()));
+                if (INHERITING_COLOURS.contains(may)) {
+                    fills = either(fills, inherited.fills());
+                }
+            }
+            Set<Rgb> under = backgrounds;
+            boolean flat = isFlat(element, rules, style);
+            shownThrough |= !flat && paintsText(style, under, mail) && !doubtful.containsKey("background-clip")
+                    && withDoubt(style, doubtful).allMatch(other -> paintsText(other, under, mail));
+            Set<Rgb> layer = isClippedToText(style) ? under : colourLayer(style, under, inherited.backgrounds(), mail);
+            backgrounds = layer;
+            if (paintsBackground(style, layer)) {
+                boolean stays = !doubtful.containsKey("background-clip")
+                        && withDoubt(style, doubtful).allMatch(other -> paintsBackground(other, layer));
+                backgrounds = stays ? Set.of() : layer;
+            }
+            if (doubtful.containsKey("background-clip") || !isClippedToText(style)) {
+                backgrounds = either(backgrounds, gradientColours(style, colours, doubtful.isEmpty()));
+            }
+            if (doubtful.getOrDefault("background-clip", List.of()).contains("text")) {
+                backgrounds = either(backgrounds, under);
+            }
+            for (String may : doubtful.getOrDefault("background-image", List.of())) {
+                backgrounds = either(backgrounds, gradientColours(Map.of("background-image", may), colours, false));
+            }
+            for (String may : doubtful.getOrDefault("background-color", List.of())) {
+                if (namesColour(may)) {
+                    backgrounds = either(backgrounds, over(may, inherited.backgrounds()));
+                } else {
+                    Map<String, String> without = new HashMap<>(style);
+                    without.put("background-color", "transparent");
+                    boolean painted = LONGHANDS.get("background").stream().noneMatch(doubtful::containsKey)
+                            && paintsBackground(without, inherited.backgrounds());
+                    backgrounds = either(backgrounds, painted ? Set.of() : inherited.backgrounds());
+                }
+            }
+            if (Stream.concat(Stream.of(style), withDoubt(style, doubtful)).flatMap(one -> layers(one).stream())
+                    .anyMatch(painted -> painted.blanks(0) || painted.blanks(1))) {
+                backgrounds = Set.of(MANY);
+            }
+            if (flat) {
+                backgrounds = either(backgrounds, inherited.beneath());
             }
             String size = style.get("font-size");
             if (size != null) {
@@ -1351,18 +1392,12 @@ public final class HiddenContentFilter {
                     rootFont = fontSize != null ? fontSize : Double.valueOf(DEFAULT_FONT_PX);
                 }
             }
-            // What may be declared: the text shows when it does either way.
-            String doubtfulColour = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "color");
-            transparentText |= doubtfulColour != null && inherited.transparentText();
-            String doubtfulFill = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "-webkit-text-fill-color");
-            if (doubtfulFill != null && (fill == null || !fill.transparent())) {
-                Fill other = fill(doubtfulFill, inherited.fill(), mail);
-                fill = other == null || other.transparent() ? other : fill;
-            }
-            String doubtfulSize = fromRules.get(HiddenStylesheetRules.DOUBTFUL + "font-size");
-            Double other = doubtfulSize == null ? null : fontSizePx(doubtfulSize, inherited.fontSizePx(), mail, rootFont);
-            if (other != null && (fontSize == null ? other <= 1.0 : other < fontSize)) {
-                fontSize = other;
+            for (String may : doubtful.getOrDefault("font-size", List.of())) {
+                // What may be declared: the text shows when it does either way.
+                Double other = fontSizePx(may, inherited.fontSizePx(), mail, rootFont);
+                if (other != null && (fontSize == null ? other <= 1.0 : other < fontSize)) {
+                    fontSize = other;
+                }
             }
             String visibility = style.get("visibility");
             if (honourVisibility && visibility != null) {
@@ -1377,21 +1412,115 @@ public final class HiddenContentFilter {
                 }
             }
         }
-        return new Effective(colour, transparentText, fill, shownThrough, background, fontSize, otherBackground, invisible, rootFont);
+        return new Effective(colours, transparentText, fill, fills, shownThrough, backgrounds, either(inherited.beneath(), backgrounds), fontSize,
+                invisible,
+                rootFont);
     }
 
-    /** The rules' values that count beside the element's own {@code style}. */
+    /** The rules' values that win over the element's own {@code style}. */
     private static Map<String, String> winning(Map<String, Declared> rules, Map<String, String> style, Set<String> important) {
         Map<String, String> winning = new HashMap<>();
-        rules.forEach((name, declared) -> {
-            String property = name.startsWith(HiddenStylesheetRules.DOUBTFUL) ? name.substring(HiddenStylesheetRules.DOUBTFUL.length()) : name;
-            // The shorthand sets the longhands too.
-            boolean reset = property.startsWith("background-") && style.containsKey("background");
-            if (wins(declared, property, style, important) && !(reset && (!declared.important() || important.contains("background")))) {
-                winning.put(name, declared.value());
+        rules.forEach((property, declared) -> {
+            if (!property.startsWith(HiddenStylesheetRules.DOUBTFUL) && beatsStyle(property, declared, style, important)) {
+                winning.put(property, declared.value());
             }
         });
         return winning;
+    }
+
+    /**
+     * As {@link #winning}, for what may not apply: each other value it may set.
+     */
+    private static Map<String, List<String>> doubtful(Map<String, Declared> rules, Map<String, String> style, Set<String> important,
+                                                      Map<String, String> fromRules) {
+        Map<String, List<String>> doubtful = new HashMap<>();
+        rules.forEach((name, declared) -> {
+            if (name.startsWith(HiddenStylesheetRules.DOUBTFUL)) {
+                String property = name.substring(HiddenStylesheetRules.DOUBTFUL.length());
+                List<String> values = Stream.concat(Stream.of(declared), declared.others().stream())
+                        .filter(one -> beatsStyle(property, one, style, important)).map(Declared::value)
+                        .filter(value -> !value.equals(fromRules.getOrDefault(property, style.get(property)))).toList();
+                if (!values.isEmpty()) {
+                    doubtful.put(property, values);
+                }
+            }
+        });
+        String taken = HiddenStylesheetRules.DOUBTFUL + "background";
+        Map<String, String> other = new HashMap<>(style);
+        other.remove(taken, style.get("background"));
+        HiddenStylesheetRules.unsure(other).forEach((name, declared) -> doubtful.merge(name.substring(HiddenStylesheetRules.DOUBTFUL.length()),
+                List.of(declared.value()), (a, b) -> Stream.concat(a.stream(), b.stream()).toList()));
+        return doubtful;
+    }
+
+    private static boolean beatsStyle(String property, Declared declared, Map<String, String> style, Set<String> important) {
+        // The shorthand sets the longhands too.
+        boolean reset = LONGHANDS.entrySet().stream()
+                .anyMatch(shorthand -> (shorthand.getValue().contains(property)
+                        || shorthand.getKey().equals("background") && property.equals("background-color")) && style.containsKey(shorthand.getKey())
+                        && (!declared.important() || important.contains(shorthand.getKey())));
+        return wins(declared, property, style, important) && !reset;
+    }
+
+    /**
+     * {@code style} with each part of a background that may be set, and with all.
+     */
+    private static Stream<Map<String, String>> withDoubt(Map<String, String> style, Map<String, List<String>> doubtful) {
+        Map<String, String> all = new HashMap<>(style);
+        List<Map<String, String>> changed = new ArrayList<>();
+        changed.add(all);
+        doubtful.forEach((property, values) -> {
+            if (LONGHANDS.get("background").contains(property)) {
+                for (String value : values) {
+                    Map<String, String> one = new HashMap<>(style);
+                    one.put(property, value);
+                    changed.add(one);
+                }
+                all.put(property, values.getFirst());
+            }
+        });
+        return changed.stream();
+    }
+
+    /** What the background colour of an element puts behind its text. */
+    private static Set<Rgb> colourLayer(Map<String, String> style, Set<Rgb> under, Set<Rgb> inherited, boolean mail) {
+        String value = style.getOrDefault("background-color", style.get("background"));
+        if (value == null) {
+            return under;
+        }
+        if (namesColour(value)) {
+            return shorthandColour(value) == null && mail && items(value).stream().noneMatch(item -> Boolean.TRUE.equals(validColour(item)))
+                    ? under
+                    : over(value, inherited);
+        }
+        return inherited;
+    }
+
+    /**
+     * The colour {@code value} names, over what is behind it where it is not
+     * opaque.
+     */
+    private static Set<Rgb> over(String value, Set<Rgb> behind) {
+        String named = items(value).stream().filter(item -> colour(item) != null && !isTransparent(item)).findFirst().orElse(null);
+        if (named == null) {
+            return Set.of();
+        }
+        double opacity = opacity(named);
+        Rgb colour = colour(named);
+        return opacity >= 1 || behind.contains(MANY)
+                ? Set.of(colour)
+                : behind.stream().map(other -> colour.over(other, opacity)).collect(Collectors.toSet());
+    }
+
+    private static double opacity(String colour) {
+        ColourFunction function = colourFunction(colour);
+        if (function != null) {
+            return function.opacity();
+        }
+        String alpha = colour.startsWith("#")
+                ? colour.length() == 5 ? colour.substring(4).repeat(2) : colour.length() == 9 ? colour.substring(7) : "ff"
+                : "ff";
+        return hexPair(alpha.charAt(0), alpha.charAt(1)) / 255.0;
     }
 
     /** Whether text with this value cannot be seen, whatever its parents have. */
@@ -1457,22 +1586,14 @@ public final class HiddenContentFilter {
      * gradient whose colours are all transparent or that of what is behind it shows
      * nothing, and in mail neither does an image, which most clients do not load.
      */
-    private static boolean paintsText(Map<String, String> style, Rgb behind, boolean mail) {
-        String background = style.getOrDefault("background", "none");
-        boolean ownColour = !isTransparent(style.getOrDefault("color", "transparent"));
-        return "text".equals(style.getOrDefault("background-clip", clipOf(background)))
-                && holdsPicture(style, image -> image.contains("-gradient(") ? hasVisibleStop(image, behind, ownColour) : !mail);
+    private static boolean paintsText(Map<String, String> style, Set<Rgb> behind, boolean mail) {
+        boolean ownColour = isSeen(style.getOrDefault("color", "transparent"), behind, false, mail);
+        return isClippedToText(style)
+                && holdsPicture(style, image -> image.contains("-gradient(") ? isSeenAllOver(image, behind, ownColour, mail) : !mail);
     }
 
-    /** What rules that may not apply do to the background, by property. */
-    private static Map<String, String> doubtfulBackground(Map<String, String> fromRules) {
-        Map<String, String> doubtful = new HashMap<>();
-        fromRules.forEach((name, value) -> {
-            if (name.startsWith(HiddenStylesheetRules.DOUBTFUL + "background-")) {
-                doubtful.put(name.substring(HiddenStylesheetRules.DOUBTFUL.length()), value);
-            }
-        });
-        return doubtful;
+    private static boolean isClippedToText(Map<String, String> style) {
+        return "text".equals(style.getOrDefault("background-clip", clipOf(style.getOrDefault("background", "none"))));
     }
 
     /**
@@ -1480,63 +1601,117 @@ public final class HiddenContentFilter {
      * one that takes a picture away most surely, or null when this part cannot.
      */
     static String takesPictureAway(String property, String value) {
-        List<String> items = HiddenStylesheetRules.splitTopLevel(value).stream().flatMap(layer -> items(cssTrim(layer)).stream()).toList();
+        List<List<String>> layers = HiddenStylesheetRules.splitTopLevel(value).stream().map(layer -> items(cssTrim(layer))).toList();
         return switch (property) {
-            case "background-size" -> items.stream().anyMatch(item -> isZero(item) || isDot(item)) ? "0" : null;
-            case "background-repeat" -> items.stream().allMatch(item -> List.of("repeat", "round", "space").contains(item)) ? null : "no-repeat";
-            case "background-position" -> items.stream().anyMatch(HiddenContentFilter::isFar) ? 2 * FAR_BACKGROUND_PX + "px" : null;
-            case "background-image" -> images(value).stream().anyMatch(HiddenContentFilter::isSeenOnAnything) ? null : "none";
+            case "background-size" ->
+                layers.stream().allMatch(size -> covers(size, 0, true, false, "0") && covers(size, 1, true, false, "0"))
+                        ? null
+                        : layers.stream().flatMap(List::stream).map(HiddenContentFilter::pixels).anyMatch(pixels -> pixels != null && pixels < 0.5)
+                                ? "0"
+                                : "0.6px";
+            case "background-repeat" -> layers.stream().allMatch(repeat -> repeats(repeat, 0) && repeats(repeat, 1)) ? null : "no-repeat";
+            case "background-position-x", "background-position-y" ->
+                layers.stream().allMatch(List.of("0")::equals) ? null : "4000px";
             default -> value;
         };
     }
 
     /**
-     * Whether a gradient has two colours that no background is close to both of.
+     * The colours of the gradients behind the text, which can be all there is where
+     * the text lies. Lines, such as one under a link, do not count.
      */
-    private static boolean isSeenOnAnything(String image) {
-        if (!image.contains("-gradient(") || image.startsWith("-webkit-gradient(")) {
-            return false;
+    private static Set<Rgb> gradientColours(Map<String, String> style, Set<Rgb> textColours, boolean certain) {
+        Set<Rgb> colours = new HashSet<>();
+        for (Painted layer : layers(style)) {
+            if (certain && Stream.of(0, 1).anyMatch(layer::isLine)) {
+                continue;
+            }
+            for (String gradient : layer.images().stream().filter(image -> image.contains("-gradient(")).toList()) {
+                for (String item : arguments(gradient).stream().flatMap(stop -> items(cssTrim(stop)).stream()).toList()) {
+                    if (item.equals("currentcolor")) {
+                        colours.addAll(textColours);
+                    } else if (!isTransparent(item) && colour(item) != null) {
+                        colours.add(colour(item));
+                    }
+                }
+            }
         }
-        List<Rgb> colours = arguments(image).stream().flatMap(stop -> items(cssTrim(stop)).stream()).filter(item -> !isTransparent(item))
-                .map(HiddenContentFilter::colour).filter(Objects::nonNull).toList();
-        return colours.stream().anyMatch(colour -> colour.distance(colours.get(0)) > 2 * SAME_COLOUR_DISTANCE);
+        return colours;
+    }
+
+    /** One layer of a background, as its parts are written. */
+    private record Painted(List<String> images, List<String> size, List<String> repeat, List<String> x, List<String> y) {
+
+        boolean covers(int axis, boolean gradient) {
+            return HiddenContentFilter.covers(size, axis, gradient, repeats(repeat, axis), axisPlace(axis == 0 ? x : y));
+        }
+
+        /** Chrome paints nothing at all where a gradient without a size repeats. */
+        boolean blanks(int axis) {
+            Double pixels = size.size() > axis ? pixels(size.get(axis)) : null;
+            return pixels != null && pixels < 0.5 && repeats(repeat, axis) && images.stream().anyMatch(image -> image.contains("-gradient("));
+        }
+
+        boolean isLine(int axis) {
+            Double pixels = size.size() == 2 ? pixels(size.get(axis)) : null;
+            return pixels != null && pixels <= DOT_PX / 2 && !repeats(repeat, axis);
+        }
+    }
+
+    private static List<Painted> layers(Map<String, String> style) {
+        String written = style.getOrDefault("background-image", style.getOrDefault("background", "none"));
+        String position = style.containsKey("background-position")
+                ? style.get("background-position")
+                : backgroundPart(written, "background-position");
+        List<List<String>> parts = Stream
+                .of(style.containsKey("background-size") ? style.get("background-size") : backgroundPart(written, "background-size"),
+                        style.containsKey("background-repeat") ? style.get("background-repeat") : backgroundPart(written, "background-repeat"),
+                        style.containsKey("background-position-x") ? style.get("background-position-x") : positionPart(position, 0),
+                        style.containsKey("background-position-y") ? style.get("background-position-y") : positionPart(position, 1))
+                .map(HiddenStylesheetRules::splitTopLevel).toList();
+        List<Painted> layers = new ArrayList<>();
+        for (String images : HiddenStylesheetRules.splitTopLevel(written)) {
+            int place = layers.size();
+            List<List<String>> of = parts.stream().map(list -> items(cssTrim(list.get(place % list.size())))).toList();
+            layers.add(new Painted(items(cssTrim(images)).stream().filter(HiddenContentFilter::isImage).toList(), of.get(0), of.get(1), of.get(2),
+                    of.get(3)));
+        }
+        return layers;
+    }
+
+    /**
+     * Whether the element's box is set so flat or so narrow that its text runs out
+     * of it, and with that off its background. A table cell grows with its text,
+     * and an inline element has no such size.
+     */
+    private static boolean isFlat(Element element, Map<String, Declared> rules, Map<String, String> style) {
+        return Stream.of("height", "max-height", "width", "max-width").map(style::get).map(HiddenContentFilter::pixels)
+                .anyMatch(size -> size != null && size <= DOT_PX) && displayKind(element, rules).equals("block") && !element.nameIs("table");
     }
 
     /**
      * Whether an image or a gradient lies behind the text. A gradient in the colour
-     * that is there already changes nothing, nor does an image that is not seen.
+     * that is there already changes nothing, nor does an image that is not seen. A
+     * colour set along with an image is what shows while the image is not loaded.
      */
-    private static boolean paintsBackground(Map<String, String> style, Rgb behind) {
-        String background = style.getOrDefault("background", "none");
-        return !"text".equals(style.getOrDefault("background-clip", clipOf(background))) && holdsPicture(style, image -> isSeen(image, behind));
+    private static boolean paintsBackground(Map<String, String> style, Set<Rgb> behind) {
+        return !isClippedToText(style) && holdsPicture(style,
+                image -> (image.contains("-gradient(") || backgroundColour(style) == null) && isSeen(image, behind));
     }
 
     /**
      * Whether a layer of the background is a picture that is seen, and lies there.
      */
     private static boolean holdsPicture(Map<String, String> style, Predicate<String> seen) {
-        String images = style.getOrDefault("background-image", style.getOrDefault("background", "none"));
-        List<String> layers = HiddenStylesheetRules.splitTopLevel(images);
-        List<List<String>> parts = Stream.of("background-size", "background-repeat", "background-position")
-                .map(property -> HiddenStylesheetRules
-                        .splitTopLevel(style.containsKey(property) ? style.get(property) : backgroundPart(images, property)))
-                .toList();
-        for (int i = 0; i < layers.size(); i++) {
-            int place = i;
-            List<List<String>> of = parts.stream().map(list -> items(cssTrim(list.get(place % list.size())))).toList();
-            if (items(cssTrim(layers.get(i))).stream().filter(HiddenContentFilter::isImage).anyMatch(seen)
-                    && coversText(of.get(0), of.get(1), of.get(2))) {
-                return true;
-            }
-        }
-        return false;
+        return layers(style).stream().anyMatch(layer -> layer.images().stream()
+                .anyMatch(image -> seen.test(image) && Stream.of(0, 1).allMatch(axis -> layer.covers(axis, image.contains("-gradient(")))));
     }
 
     private static final Pattern LEADING_QUOTES = Pattern.compile("^[ \"']+");
 
-    private static boolean isSeen(String image, Rgb behind) {
+    private static boolean isSeen(String image, Set<Rgb> behind) {
         if (image.contains("-gradient(")) {
-            return hasVisibleStop(image, behind, true);
+            return isSeenAllOver(image, behind, false, true);
         }
         String address = LEADING_QUOTES.matcher(image.substring(image.indexOf('(') + 1, image.length() - 1)).replaceFirst("");
         return !address.isEmpty() && !address.startsWith("#") && !address.startsWith("about:")
@@ -1546,56 +1721,140 @@ public final class HiddenContentFilter {
     /** An image written in fewer characters is hardly more than one pixel. */
     private static final int MIN_DATA_LENGTH = 150;
 
-    /** A background no wider or no higher than this is a dot or a line. */
+    /** A box no wider or no higher than this does not hold its text. */
     private static final double DOT_PX = 10;
 
-    /** A background moved this far leaves the box. */
-    private static final double FAR_BACKGROUND_PX = 2000;
-
     /**
-     * Whether one layer of a background is large enough, and near enough, to lie
-     * behind text.
+     * Whether a layer of a background certainly lies behind the whole of the box on
+     * one {@code axis} (0: across, 1: down). Only the forms listed here do: a size
+     * of the box or more, at a place within it; or a smaller one, at any place,
+     * that repeats without gaps. How large an image is by itself is not known; one
+     * that says no size counts.
      */
-    private static boolean coversText(List<String> size, List<String> repeat, List<String> position) {
-        boolean repeatsX = !repeat.get(0).equals("no-repeat") && !repeat.get(0).equals("repeat-y");
-        boolean repeatsY = !repeat.get(repeat.size() - 1).equals("no-repeat") && !repeat.get(0).equals("repeat-x");
-        String height = size.size() > 1 ? size.get(1) : "auto";
-        if (isZero(size.get(0)) || isZero(height) || !repeatsX && isDot(size.get(0)) || !repeatsY && isDot(height)) {
+    private static boolean covers(List<String> size, int axis, boolean gradient, boolean repeats, String place) {
+        if (!isPlainSize(size) || place.equals(UNREAD) || !repeats && !place.equals("0")) {
             return false;
         }
-        // Which side a length counts from does not matter this far away.
-        return repeatsX || repeatsY || position.stream().noneMatch(HiddenContentFilter::isFar);
+        String own = size.get(Math.min(axis, size.size() - 1));
+        if (axis == 1 && size.size() == 1 && length(own) != null) {
+            own = "auto";
+        }
+        if (own.equals("cover") || own.equals("contain")) {
+            return true;
+        }
+        if (own.equals("auto")) {
+            // A gradient has no proportions to keep; an image follows its other side.
+            String other = size.get(axis == 1 || size.size() == 1 ? 0 : 1);
+            return gradient || length(other) == null || isFull(other) || repeats && isTile(other);
+        }
+        return isFull(own) || repeats && isTile(own);
     }
 
-    private static boolean isFar(String offset) {
-        Double pixels = pixels(offset);
-        return pixels != null && Math.abs(pixels) >= FAR_BACKGROUND_PX;
-    }
-
-    private static boolean isDot(String size) {
+    private static boolean isFull(String size) {
         Length length = length(size);
-        Double pixels = pixels(size);
-        return length != null && length.unit().equals("%") ? length.amount() <= 1 : pixels != null && pixels <= DOT_PX;
+        return length.unit().equals("%") && length.amount() >= 100;
     }
 
-    /** What the shorthand sets one of its other properties to, per layer. */
-    static String backgroundPart(String background, String property) {
-        return HiddenStylesheetRules.splitTopLevel(background).stream().map(layer -> {
-            // "0 0/1px 1px": the position, a slash, the size.
-            String words = items(cssTrim(layer)).stream().filter(item -> functionName(item) == null).collect(Collectors.joining(" "));
-            int slash = words.indexOf('/');
-            boolean size = property.equals("background-size");
-            String part = size
-                    ? slash < 0 ? "" : words.substring(slash + 1)
-                    : property.equals("background-repeat") || slash < 0 ? words : words.substring(0, slash);
-            String found = items(cssTrim(part)).stream()
-                    .filter(item -> property.equals("background-repeat")
-                            ? REPEAT_KEYWORDS.contains(item)
-                            : length(item) != null || size && SIZE_WORDS.contains(item))
-                    .limit(size ? 2 : 4).collect(Collectors.joining(" "));
-            return !found.isEmpty() ? found : size ? "auto" : property.equals("background-repeat") ? "repeat" : "0";
+    /** Whether an image of this size can be seen when it repeats. */
+    private static boolean isTile(String size) {
+        Length length = length(size);
+        return (length.unit().equals("%") ? length.amount() : pixels(size)) >= 1;
+    }
+
+    /** {@code space} leaves gaps. */
+    private static boolean repeats(List<String> repeat, int axis) {
+        String own = repeat.get(repeat.size() - 1 < axis ? 0 : axis);
+        return isPlainRepeat(repeat) && (own.equals("repeat") || own.equals("round") || own.equals(axis == 0 ? "repeat-x" : "repeat-y"));
+    }
+
+    private static boolean isPlainSize(List<String> size) {
+        return size.size() == 1 && (size.get(0).equals("cover") || size.get(0).equals("contain"))
+                || size.size() <= 2 && size.stream().allMatch(item -> item.equals("auto") || isLength(item) && length(item).amount() >= 0);
+    }
+
+    /** No background has more layers, or more words in one. */
+    private static final int MAX_LAYERS = 64;
+    private static final int MAX_LAYER_ITEMS = 24;
+
+    /** Stands for a part of a background that cannot be read. */
+    private static final String UNREAD = "?";
+
+    /**
+     * Where a {@code background-position} puts each layer on one {@code axis}:
+     * {@code 0} for a place where one that fills the box covers it, and
+     * {@link #UNREAD}.
+     */
+    static String positionPart(String position, int axis) {
+        List<String> layers = HiddenStylesheetRules.splitTopLevel(position);
+        if (layers.size() > MAX_LAYERS) {
+            return UNREAD;
+        }
+        return layers.stream().map(layer -> {
+            List<String> items = items(cssTrim(layer));
+            if (items.size() > 4
+                    || !PLACE.matcher(items.stream().map(item -> length(item) != null ? "0" : item).collect(Collectors.joining(" "))).matches()) {
+                return UNREAD;
+            }
+            if (items.size() > 2) {
+                // "right 10px bottom 0": a length belongs to the side before it.
+                int side = items.stream().map((axis == 0 ? ACROSS : DOWN)::contains).toList().indexOf(true);
+                return side < 0 || side + 1 == items.size() ? "0" : axisPlace(List.of(items.get(side + 1)));
+            }
+            return items.size() <= axis ? "0" : axisPlace(List.of(items.get(axis)));
         }).collect(Collectors.joining(","));
     }
+
+    private static final Set<String> ACROSS = Set.of("left", "right");
+
+    private static final Set<String> DOWN = Set.of("top", "bottom");
+
+    /** As {@link #positionPart}, for the place on one axis alone. */
+    private static String axisPlace(List<String> place) {
+        String at = place.get(0);
+        Length length = length(at);
+        if (place.size() > 1 || length == null && !at.equals("center") && !ACROSS.contains(at) && !DOWN.contains(at)) {
+            return UNREAD;
+        }
+        return length == null || length.amount() == 0 || length.unit().equals("%") && length.amount() > 0 && length.amount() <= 100 ? "0" : at;
+    }
+
+    /**
+     * What the shorthand sets one of its other properties to, per layer; for a
+     * layer with a part that cannot be read, a position that is {@link #UNREAD}.
+     */
+    static String backgroundPart(String background, String property) {
+        List<String> layers = HiddenStylesheetRules.splitTopLevel(background);
+        if (layers.size() > MAX_LAYERS) {
+            return UNREAD;
+        }
+        return layers.stream().map(layer -> {
+            if (items(cssTrim(layer)).size() > MAX_LAYER_ITEMS) {
+                return UNREAD;
+            }
+            // "0 0/1px 1px": the position, a slash, the size.
+            String words = items(cssTrim(layer)).stream().filter(item -> !isImage(item) && !Boolean.TRUE.equals(validColour(item)))
+                    .map(item -> functionName(item) == null ? item : UNREAD).collect(Collectors.joining(" "));
+            int slash = words.indexOf('/');
+            List<String> places = items(cssTrim(slash < 0 ? words : words.substring(0, slash)));
+            List<String> sizes = slash < 0 ? List.of() : items(cssTrim(words.substring(slash + 1)));
+            Predicate<String> isPlace = item -> length(item) != null || item.equals("center") || ACROSS.contains(item) || DOWN.contains(item);
+            Predicate<String> isSize = item -> length(item) != null || SIZE_WORDS.contains(item);
+            boolean read = Stream.concat(places.stream().filter(isPlace.negate()), sizes.stream().filter(isSize.negate()))
+                    .allMatch(item -> item.isEmpty() || REPEAT_KEYWORDS.contains(item) || LAYER_WORDS.contains(item));
+            String found = (property.equals("background-size")
+                    ? sizes.stream().filter(isSize)
+                    : property.equals("background-position")
+                            ? read ? places.stream().filter(isPlace) : Stream.of(UNREAD)
+                            : Stream.concat(places.stream(), sizes.stream()).filter(REPEAT_KEYWORDS::contains))
+                    .collect(Collectors.joining(" "));
+            return !found.isEmpty()
+                    ? found
+                    : property.equals("background-size") ? "auto" : property.equals("background-repeat") ? "repeat" : "0 0";
+        }).collect(Collectors.joining(","));
+    }
+
+    /** What stands in a layer besides its image, colour, place and size. */
+    private static final Set<String> LAYER_WORDS = Set.of("none", "scroll", "fixed", "local", "border-box", "padding-box", "content-box", "text");
 
     private static final Set<String> SIZE_WORDS = Set.of("auto", "cover", "contain");
 
@@ -1611,12 +1870,6 @@ public final class HiddenContentFilter {
         return switch (property) {
             case "background-image" -> items.size() == 1 && (value.equals("none") || isPlainGradient(value)
                     || value.startsWith("url(") && value.endsWith(")"));
-            case "background-size" ->
-                items.size() <= 2 && items.stream().allMatch(item -> item.equals("auto") || Boolean.TRUE.equals(validLength(item, false)))
-                        || value.equals("cover") || value.equals("contain");
-            case "background-repeat" -> isPlainRepeat(items);
-            case "background-position" -> items.size() <= 2 && items.stream().allMatch(item -> item.equals("center") || length(item) != null)
-                    || PLACE.matcher(value).matches();
             case "background" -> value.equals("none") || items.stream().filter(HiddenContentFilter::isPlainGradient).count() == 1
                     && items.stream().filter("text"::equals).count() <= 1
                     && items.stream().filter(item -> Boolean.TRUE.equals(validColour(item))).count() <= 1
@@ -1644,7 +1897,7 @@ public final class HiddenContentFilter {
             stops = stops.subList(1, stops.size());
         }
         return stops.size() > 1 && stops.stream().map(stop -> items(cssTrim(stop))).allMatch(items -> !items.isEmpty() && items.size() <= 3
-                && Boolean.TRUE.equals(validColour(items.get(0))) && items.stream().skip(1).allMatch(item -> length(item) != null));
+                && Boolean.TRUE.equals(validColour(items.get(0))) && items.stream().skip(1).allMatch(HiddenContentFilter::isLength));
     }
 
     /** Whether a background or its colour is one that is seen. */
@@ -1658,40 +1911,91 @@ public final class HiddenContentFilter {
         return items(background).contains("text") ? "text" : "border-box";
     }
 
-    private static boolean hasVisibleStop(String gradient, Rgb behind, boolean ownColour) {
-        if (gradient.startsWith("-webkit-gradient(")) {
-            // Its colours are inside functions of their own.
-            return true;
+    /**
+     * Whether every colour of a gradient is seen on what is {@code behind} it, so
+     * that it is seen wherever the text lies. One written in a way that is not read
+     * here, or as a variable in mail, is not.
+     */
+    private static boolean isSeenAllOver(String gradient, Set<Rgb> behind, boolean ownColour, boolean mail) {
+        List<String> stops = arguments(gradient).stream().map(HiddenContentFilter::cssTrim).toList();
+        boolean old = gradient.startsWith("-webkit-gradient(");
+        if (old || isDirection(items(stops.get(0)))) {
+            stops = stops.subList(1, stops.size());
         }
-        for (String stop : arguments(gradient)) {
-            for (String candidate : items(cssTrim(stop))) {
-                Rgb colour = colour(candidate);
-                if (isTransparent(candidate) || candidate.equals("currentcolor") && !ownColour) {
+        int seen = 0;
+        for (String stop : stops) {
+            List<String> items = items(stop);
+            if (old) {
+                String name = functionName(stop);
+                if (name == null || !OLD_STOPS.contains(name)) {
                     continue;
                 }
-                // One this filter cannot turn into RGB is some colour to the browser.
-                if (colour == null
-                        ? !Boolean.FALSE.equals(validColour(candidate))
-                        : behind == null || colour.distance(behind) > SAME_COLOUR_DISTANCE) {
-                    return true;
-                }
+                List<String> arguments = arguments(stop);
+                items = List.of(cssTrim(arguments.get(arguments.size() - 1)));
             }
+            List<String> colours = items.stream().filter(item -> length(item) == null).toList();
+            if (colours.isEmpty() && items.size() == 1 && seen > 0) {
+                // Where the colours on both sides of it meet.
+                continue;
+            }
+            if (colours.size() != 1 || items.size() > 3 || !isSeen(colours.get(0), behind, ownColour, mail)) {
+                return false;
+            }
+            seen++;
         }
-        return false;
+        return seen > 1;
+    }
+
+    private static final Set<String> OLD_STOPS = Set.of("from", "to", "color-stop");
+
+    private static final Pattern SIDE = Pattern.compile("(?:to )?(?:left|right|top|bottom)(?: (?:left|right|top|bottom))?");
+
+    private static final Set<String> DIRECTION_WORDS = Set.of("circle", "ellipse", "closest-side", "closest-corner", "farthest-side",
+            "farthest-corner", "at", "from", "center", "left", "right", "top", "bottom");
+
+    /** Whether the first argument of a gradient says where it runs. */
+    private static boolean isDirection(List<String> items) {
+        return SIDE.matcher(String.join(" ", items)).matches() || items.size() == 1 && (isZero(items.get(0)) || hasAngleUnit(items.get(0)))
+                || (items.stream().anyMatch(DIRECTION_WORDS::contains))
+                        && items.stream().allMatch(item -> DIRECTION_WORDS.contains(item) || length(item) != null || hasAngleUnit(item));
+    }
+
+    private static boolean isSeen(String candidate, Set<Rgb> behind, boolean ownColour, boolean mail) {
+        if (isTransparent(candidate)) {
+            return false;
+        }
+        if (candidate.equals("currentcolor")) {
+            return ownColour;
+        }
+        Rgb colour = colour(candidate);
+        if (colour != null) {
+            double opacity = opacity(candidate);
+            return behind.stream().noneMatch(other -> isSame(colour.over(other, opacity), other));
+        }
+        // One this filter cannot turn into RGB is some colour to the browser; the name
+        // of one is a colour of the system, which can be that of the page.
+        Boolean valid = validColour(candidate);
+        return functionName(candidate) != null && (valid == null ? !mail : valid);
     }
 
     /** The arguments of one function call, between its own commas. */
     private static List<String> arguments(String call) {
+        if (!call.endsWith(")")) {
+            return List.of("");
+        }
         return HiddenStylesheetRules.splitTopLevel(call.substring(call.indexOf('(') + 1, call.length() - 1));
     }
 
     /**
      * Whether a layer of a background is a gradient with an argument missing, as in
-     * {@code linear-gradient()} and {@code linear-gradient(,red)}.
+     * {@code linear-gradient()} and {@code linear-gradient(,red)}, or one without
+     * its unit.
      */
     private static boolean holdsBrokenGradient(String value) {
         return images(value).stream().filter(image -> image.contains("-gradient("))
-                .anyMatch(gradient -> arguments(gradient).stream().anyMatch(argument -> cssTrim(argument).isEmpty()));
+                .anyMatch(gradient -> arguments(gradient).stream().map(HiddenContentFilter::cssTrim).anyMatch(argument -> argument.isEmpty()
+                        || !gradient.startsWith("-webkit-gradient(") && items(argument).stream().map(HiddenContentFilter::length)
+                                .anyMatch(HiddenContentFilter::lacksUnit)));
     }
 
     /** The images in the layers of a background. */
@@ -1909,6 +2213,8 @@ public final class HiddenContentFilter {
             boolean plain = valid != null || isPlainBackground(property, value);
             if (isImportant && (plain || substituted)) {
                 important.add(property);
+            } else if (isImportant && property.startsWith("background")) {
+                result.put(HiddenStylesheetRules.DOUBTFUL + property, value);
             }
             // margin and padding set their sides at their own place and with their own
             // priority: "margin-left:-9999px;margin:0" moves nothing.
@@ -1944,14 +2250,50 @@ public final class HiddenContentFilter {
                     important.add("background-color");
                 }
             }
-            result.put(property, value);
+            String before = result.put(property, value);
+            if (before != null && valid == null && (property.equals("background") || property.equals("background-image"))
+                    && holdsUnreadGradient(value)) {
+                result.putIfAbsent(HiddenStylesheetRules.DOUBTFUL + property, before);
+            }
+            String noColour = HiddenStylesheetRules.DOUBTFUL + "background-color";
+            if (property.equals("background") && (isImportant || !important.contains("background-color"))) {
+                // One that names no colour, or is not read, can take away the one kept.
+                result.remove(noColour);
+                if (result.containsKey("background-color") || isImportant || mayBeBroken(value, valid)) {
+                    result.put(noColour, "transparent");
+                }
+            } else if (property.equals("background-color") && (isImportant
+                    || !important.contains("background") && !result.containsKey(HiddenStylesheetRules.DOUBTFUL + "background"))) {
+                result.remove(noColour);
+            }
+        }
+        if (!result.containsKey("background-color") && !mayBeBroken(result.get("background"), null)) {
+            result.remove(HiddenStylesheetRules.DOUBTFUL + "background-color", "transparent");
         }
         return result;
     }
 
+    /** Whether a colour stands beside a part that is not read. */
+    private static boolean mayBeBroken(String background, Boolean valid) {
+        return background != null && valid == null && namesColour(background)
+                && (positionPart(backgroundPart(background, "background-position"), 0).contains(UNREAD) || !holdsPlainGradients(background));
+    }
+
+    /** One that a browser may drop, so that what was declared before stands. */
+    private static boolean holdsUnreadGradient(String background) {
+        return background.contains("-gradient(") && (images(background).isEmpty() || images(background).stream()
+                .anyMatch(image -> image.contains("-gradient(") && !isSeenAllOver(image, Set.of(), true, true)));
+    }
+
+    private static boolean holdsPlainGradients(String background) {
+        return images(background).stream().allMatch(image -> !image.contains("-gradient(") || isPlainGradient(image));
+    }
+
     /** What a shorthand resets when it does not name it. */
     private static final Map<String, List<String>> LONGHANDS = Map.of("background",
-            List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position"),
+            List.of("background-image", "background-clip", "background-size", "background-repeat", "background-position", "background-position-x",
+                    "background-position-y"),
+            "background-position", List.of("background-position-x", "background-position-y"),
             "animation", Stream.concat(ANIMATION_LONGHANDS.stream(), Stream.of("animation-timeline")).toList());
 
     /** The properties whose lengths need a unit. */
@@ -1970,7 +2312,7 @@ public final class HiddenContentFilter {
             return false;
         }
         List<Length> bare = items(value).stream().map(HiddenContentFilter::length)
-                .filter(length -> length != null && length.unit().isEmpty() && length.amount() != 0).toList();
+                .filter(HiddenContentFilter::lacksUnit).toList();
         boolean hides = bare.stream()
                 .anyMatch(length -> length.amount() <= OFF_SCREEN_PX || property.equals("font-size") && Math.abs(length.amount()) <= 1);
         return !bare.isEmpty() && (!hides || declared.containsKey(property) || declared.containsKey(property + "-left"));
@@ -2311,6 +2653,15 @@ public final class HiddenContentFilter {
             case "content-visibility" -> validKeyword(value, Set.of("visible", "auto", "hidden"));
             case "background" -> holdsBrokenGradient(value) ? Boolean.FALSE : validBackground(value);
             case "background-image" -> holdsBrokenGradient(value) ? Boolean.FALSE : null;
+            case "background-size" -> validLayers(value, HiddenContentFilter::isPlainSize);
+            case "background-repeat" -> validLayers(value, HiddenContentFilter::isPlainRepeat);
+            // In quirks mode a browser takes a place without a unit.
+            case "background-position" -> validLayers(value, items -> PLACE.matcher(
+                    items.stream().map(item -> isLength(item) ? "0" : item).collect(Collectors.joining(" "))).matches()) == Boolean.TRUE
+                            ? true
+                            : null;
+            case "background-position-x", "background-position-y" ->
+                isLength(value) || value.equals("center") || (property.endsWith("x") ? ACROSS : DOWN).contains(value) ? Boolean.TRUE : null;
             case "overflow", "overflow-x", "overflow-y" -> OVERFLOW_KEYWORDS.contains(value);
             case "position" -> POSITION_KEYWORDS.contains(value);
             case "mso-hide" -> value.equals("all") || value.equals("none");
@@ -2570,9 +2921,18 @@ public final class HiddenContentFilter {
             // No image and a transparent colour: it resets background-color too.
             return Boolean.TRUE;
         }
+        String size = backgroundPart(value, "background-size");
+        if (HiddenStylesheetRules.splitTopLevel(size).stream()
+                .anyMatch(layer -> !layer.contains(UNREAD) && layer.indexOf('(') < 0 && !isPlainSize(items(cssTrim(layer))))) {
+            return Boolean.FALSE;
+        }
         int colours = 0;
         int repeats = 0;
-        for (String token : items(value)) {
+        List<String> tokens = items(value);
+        if (tokens.size() > MAX_LAYER_ITEMS) {
+            return null;
+        }
+        for (String token : tokens) {
             if (Boolean.TRUE.equals(validColour(token))) {
                 colours++;
             } else if (REPEAT_KEYWORDS.contains(token)) {
@@ -2587,7 +2947,26 @@ public final class HiddenContentFilter {
         if (colours > 1 || repeats > 2) {
             return Boolean.FALSE;
         }
-        return colours == 1 ? Boolean.TRUE : null;
+        if (items(value).stream().map(HiddenContentFilter::length).anyMatch(HiddenContentFilter::lacksUnit)) {
+            return Boolean.FALSE;
+        }
+        boolean read = isPlainSize(items(size))
+                && !positionPart(backgroundPart(value, "background-position"), 0).equals(UNREAD)
+                && items(value).stream().filter(HiddenContentFilter::isImage).count() <= 1;
+        return colours == 1 && read && holdsPlainGradients(value) ? Boolean.TRUE : null;
+    }
+
+    private static boolean lacksUnit(Length length) {
+        return length != null && length.unit().isEmpty() && length.amount() != 0;
+    }
+
+    /** Whether each layer of a value is valid; null when one is computed. */
+    private static Boolean validLayers(String value, Predicate<List<String>> valid) {
+        if (HiddenStylesheetRules.splitTopLevel(value).size() > MAX_LAYERS) {
+            return null;
+        }
+        return allValid(HiddenStylesheetRules.splitTopLevel(value),
+                layer -> layer.indexOf('(') >= 0 ? null : Boolean.valueOf(valid.test(items(cssTrim(layer)))));
     }
 
     /** {@code url()}, a gradient or another image function. */
@@ -3249,6 +3628,11 @@ public final class HiddenContentFilter {
 
     /** An sRGB colour. */
     record Rgb(int red, int green, int blue) {
+        Rgb over(Rgb other, double opacity) {
+            return new Rgb((int) (red * opacity + other.red * (1 - opacity)), (int) (green * opacity + other.green * (1 - opacity)),
+                    (int) (blue * opacity + other.blue * (1 - opacity)));
+        }
+
         int distance(Rgb other) {
             return Math.abs(red - other.red) + Math.abs(green - other.green) + Math.abs(blue - other.blue);
         }

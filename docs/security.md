@@ -1201,13 +1201,16 @@ each MIME part's and all parts' together), nesting, part and attachment limits a
 bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, also when a style rule sets that size or colour and nothing on the element or below it sets another,
-elements scaled to nothing, text the colour of its background (only where inline styles or attributes set the colours),
-off-screen positioning, comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks, unless their condition is known not to hold (known are the short terms mail uses, answered as WebKit and Blink do on a desktop, so a block for iOS alone, such as one for `-webkit-touch-callout` or `-webkit-overflow-scrolling`, is ignored; in a block with any other condition, what hides counts and what shows does not), but not those behind a media
+elements scaled to nothing, text the colour of its background (set by inline styles, attributes or style rules; where a block that may not apply sets a colour, each colour the text
+or its background can have counts, and more than 16 of them hide the text),
+off-screen positioning (an offset together with the position in the same declaration block), comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks, unless their condition is known not to hold (known are the short terms mail uses, answered as WebKit and Blink do on a desktop, so a block for iOS alone, such as one for `-webkit-touch-callout` or `-webkit-overflow-scrolling`, is ignored; in a block with any other condition, what hides counts and what shows does not), but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
 or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
 cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
 hiding one counts; an animation never shows hidden text again, as many mail programs run none; over a
-background picture or gradient that can be seen (not an empty address, a dot or one moved off the box) a text colour hides nothing; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
+background picture or gradient that surely lies behind all of the text a text colour hides nothing: its size is `auto`, `cover`, `contain`, 100% or more, or it repeats;
+its place is a keyword, 0 or a percentage from 0 to 100 on each axis on which it does not repeat; every colour of a gradient differs from the background and the text; and
+a colour set along with an image, other than a gradient, counts, as it is what shows until the image is loaded; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and

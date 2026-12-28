@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -534,7 +535,7 @@ class HiddenContentFilterTest {
                 "<td class=lab><p style='color:#fff'>KEPT</p></td>",
                 "<td style='background:url(a.png) 0 0/2px 2px;color:#fff'>KEPT</td>",
                 "<td style='background:url(hero.jpg) no-repeat center/cover;color:#fff'>KEPT</td>",
-                "<td style='background:url(#),url(hero.jpg) no-repeat -300px 0;color:#fff'>KEPT</td>",
+                "<td style='background:url(#),url(hero.jpg) no-repeat center;color:#fff'>KEPT</td>",
                 "<td background=hero.jpg style='background-repeat:no-repeat;background-size:100% auto'><p style='color:#fff'>KEPT</p></td>",
                 "<td class=hero style='background:#fff'><p style='color:#fff'>GONE</p></td><td>KEPT</td>"})
         @DisplayName("white text over an image, a gradient or a colour from a rule")
@@ -713,6 +714,166 @@ class HiddenContentFilterTest {
                     .contains("TEXT"));
             assertEquals(!own.contains("url"), mail(css + "<div style='" + own + "!important" + text).contains("TEXT"),
                     "whether a browser takes a shorthand with an address is not judged");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"background:url(a.png) repeat-x 0 5000px", "background:url(a.png) repeat-y 5000px 0",
+                "background:url(a.png) no-repeat 500px 0/100px", "background:url(a.png) no-repeat 0 0/100px",
+                "background:url(a.png);background-repeat:repeat-x;background-position-y:300px",
+                "background:url(a.png);background-size:10!important;background-size:0",
+                "background:url(a.png);background-size:0!important;background-size:0 0 0!important",
+                "background:url(a.png) no-repeat 5000px 0;background-position:10!important",
+                "background:linear-gradient(red 0 1px,transparent 1px)", "background:linear-gradient(red 0 1px,#fff 1px)",
+                "background:#000;background:linear-gradient(90deg,red 0 1px,transparent 1px)",
+                "background-color:#000;background:linear-gradient(red 0 1px,transparent 1px)",
+                "background:linear-gradient(red 0 1px,transparent 1px)!important;background-color:#000",
+                "background:linear-gradient(currentcolor,currentcolor),#000", "background:#000;height:0", "background:#000;width:1px",
+                "background:linear-gradient(red 0 1,blue)", "background:#000 0 0/-5px", "background:#000 0 0/cover 10px", "background:#000 zzz",
+                "background:#000 0 0 0 0 0", "background:none text!important;background-color:red", "background:#000;background-clip:text",
+                "background:#000 linear-gradient(red,blue);background-size:0 2px", "background:linear-gradient(foo,red,blue) #222",
+                "background:#fff;background:linear-gradient(foo,red,blue) #222",
+                "background-image:linear-gradient(red,#fff);background-image:linear-gradient(foo)",
+                "background:linear-gradient(currentcolor,currentcolor);background-clip:text",
+                "background:none 500px 0!important;background:#000"})
+        @DisplayName("a picture counts only when its size, repetition and place surely bring it, all of it, behind the text")
+        void pictureThatDoesNotCover(String own) {
+            assertFalse(mail("<div style='" + own + ";color:#fff'>TEXT</div><p>KEPT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"background:url(a.png) repeat-x 0 0", "background:url(a.png) repeat-x 500px center",
+                "background:url(a.png) no-repeat center/cover", "background:url(a.png) 50% 20%/100% auto no-repeat",
+                "background:url(a.png) repeat 7px 9px/20px 20px", "background:linear-gradient(90deg,#c00,#00c) 0 0/200% auto",
+                "background-image:linear-gradient(to right,rgba(0,0,0,.6),rgba(0,0,0,.8)),url(a.png);background-size:cover",
+                "background-color:#fff;background-image:linear-gradient(#0066cc,#003366)",
+                "background:#036 linear-gradient(#fff,#fff) no-repeat 0 100%/100% 2px", "background:#123;height:40px;max-width:600px",
+                "background:#222;background:radial-gradient(circle at center,#333,#111)",
+                "background:#123 linear-gradient(red,blue) no-repeat;background-size:0 2px",
+                "background:#222 radial-gradient(circle at center,#333,#111)", "background:#123 url(a.png) no-repeat 10px 5px",
+                "background:url(a.png) no-repeat 10px 5px,url(b.png) repeat-x #123",
+                "background:url(a.png) no-repeat #123;background-position:-20px 0"})
+        @DisplayName("pictures as newsletters set them show white text")
+        void pictureThatCovers(String own) {
+            assertTrue(mail("<div style='" + own + ";color:#fff'>TEXT</div>").contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("a gradient without a size that repeats blanks the box, also when a rule or a block that may not apply sets the size")
+        void gradientWithoutSize() {
+            String text = "<div class=a style='background-color:#222;background-image:linear-gradient(red,blue);color:#fff'>TEXT</div><p>KEPT</p>";
+            assertTrue(mail("<style>.a{background-size:50%}</style>" + text).contains("TEXT"));
+            assertFalse(mail("<style>.a{background-size:0}</style>" + text).contains("TEXT"));
+            assertFalse(mail("<style>@supports (gap:bogus){.a{background-size:0}}</style>" + text).contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("a box without a height gives the ones around it none, so the text in it is on none of their backgrounds")
+        void boxWithoutHeight() {
+            assertFalse(mail("<div style='background:#000'><div style='height:0;color:#fff'>TEXT</div></div><p>KEPT</p>").contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|',
+                   value = {"background:#fff|#000|.w{background-color:#000}", "background:#fff|#000|.w{background-color:#000!important}",
+                           "background:#fff|#000|.w{color:#fff}", "background:#fff|#000|.w{-webkit-text-fill-color:#fff}",
+                           "background:#000|#fff|.w{background-color:#fff!important}@supports (gap:other){.w{background-color:#000!important}}",
+                           "background:#000|#fff|.w{background-color:#000!important}@supports (gap:other){.w{background-color:#fff!important}}",
+                           "background:#fff|#000|.w{color:#fff!important}@supports (gap:other){.w{color:#000!important}}",
+                           "background:#fff|#000|.w{background-image:linear-gradient(#000,#000)}"})
+        @DisplayName("each colour a block that may not apply sets, for the text or behind it, is one the reader can get")
+        void unknownColours(String own, String colour, String unknown) {
+            String text = "' class=w>TEXT</div>";
+            String css = "<style>.w{" + own + ";color:" + colour + "}@supports (gap:bogus){" + unknown + "}</style>";
+            assertFalse(mail(css + "<div style='" + text + "<p>KEPT</p>").contains("TEXT"));
+            String apart = css.replace("#000", "#123456").replace("#fff", "#eeddcc");
+            assertTrue(
+                    mail(css + "<div class=w style='color:#808080!important;-webkit-text-fill-color:#808080!important'>TEXT</div>").contains("TEXT"),
+                    "far from each of them");
+            assertFalse(mail(apart + "<div style='" + text).contains("TEXT"));
+            assertFalse(mail("<style>.i{-webkit-text-fill-color:initial}@supports (gap:x){.i{-webkit-text-fill-color:inherit}"
+                    + ".o{-webkit-text-fill-color:#000}}</style><div class=o style='background:#000;color:#fff'><p class=i>TEXT</p></div>")
+                    .contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("what is around an element stays a possible background, however far up, while its own is not certain")
+        void unknownBackgroundInside() {
+            String css = "<style>@supports (gap:bogus){.w{background:#fff}}</style><div style='background:#000;color:%s'>";
+            for (String colour : List.of("#000", "#fff")) {
+                assertFalse(mail(css.formatted(colour) + "<div class=w>TEXT</div></div><p>KEPT</p>").contains("TEXT"));
+                assertFalse(mail(css.formatted(colour) + "<div class=w><div><span>TEXT</span></div></div></div><p>KEPT</p>").contains("TEXT"));
+                assertTrue(mail(css.formatted(colour) + "<div class=w><div style='background:#777'>TEXT</div></div></div>").contains("TEXT"));
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"background-color:rgba(255,255,255,.5)", "background-clip:text"})
+        @DisplayName("what is around an element shows where such a block takes its own background off the text")
+        void unknownBlockUncoversTheBackground(String unknown) {
+            String text = "<div class=w style='background:#000;color:#fff'>TEXT</div><p>KEPT</p>";
+            assertTrue(mail(text).contains("TEXT"));
+            assertFalse(mail("<style>@supports (gap:bogus){.w{" + unknown + "!important}}</style>" + text).contains("TEXT"));
+        }
+
+        @Test
+        @DisplayName("more colours than are told apart hide the text")
+        void manyUnknownColours() {
+            for (int count : List.of(10, 40)) {
+                StringBuilder css = new StringBuilder("<style>");
+                for (int i = 0; i < count; i++) {
+                    css.append("@supports (gap:x%d){.w{background-color:rgb(%d,0,0)}}".formatted(i, 6 * i));
+                }
+                assertEquals(count == 10, mail(css + "</style><div class=w style='color:#0f0'>TEXT</div>").contains("TEXT"));
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {".t{color:#000}|<div style='background:#fff;color:#fff'><p class=t>TEXT</p></div>",
+                ".t{color:#333}|<div style='background:#222;color:#fff'><div style='background:#fff'><p class=t>TEXT</p></div></div>",
+                "p{color:#222}|<div style='background:#222;color:#fff'><div style='background:#fff'><p>TEXT</p></div></div>",
+                "td{color:#333}|<div style='background:#222;color:#fff'><table><tr><td style='background:#fff'>TEXT</td></tr></table></div>",
+                "td{color:#333}|<div style='background:#222;color:#fff'><table><tr><td bgcolor=#ffffff>TEXT</td></tr></table></div>",
+                "a{color:#0066cc}|<div style='background:#222;color:#fff'><div style='background:#fff'><a href=x>TEXT</a></div></div>",
+                ".h{background-color:#222}.t{color:#fff}|<div class=h><p class=t>TEXT</p></div>"})
+        @DisplayName("the colour a rule gives a text is the one it has, not that of what is around it")
+        void colourByRule(String mail) {
+            String[] parts = mail.split("\\|");
+            assertTrue(mail("<style>" + parts[0] + "</style>" + parts[1]).contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"@supports (gap:bogus){.t{color:#000}}", "@media (min-width:1px){.t{color:#000}}", "@media print{.t{color:#000}}",
+                ".t:hover{color:#000}", ".t{color:#000}#i{color:#fff}", ".t{color:#fff!important}.t{color:#000}", ".u{color:#000}",
+                "@layer a{.t{color:#000}}@layer b{.t{color:#fff}}", "@layer b{.t{color:#fff}}@layer a{.t{color:#000}}",
+                "@layer a{.t{color:#000}}.t{color:#fff}", ".t{color:#000}@layer a{.t{color:#fff!important}}", ".t{color:bogus}",
+                ".t{color:inherit}", ".t{color:#fff}"})
+        @DisplayName("a rule that may not apply, is not read or does not win shows no text")
+        void colourByRuleThatDoesNotCount(String rules) {
+            assertFalse(mail("<style>" + rules + "</style><div style='background:#fff;color:#fff'><p class=t id=i>TEXT</p></div><p>KEPT</p>")
+                    .contains("TEXT"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"linear-gradient(", "linear-gradient( ) red", "linear-gradient()", "linear-gradient(,", "url(", "url(\\", "rgb(", "#",
+                "-webkit-gradient(", "-webkit-gradient(linear,", "-webkit-gradient(linear,x,y,from(", "radial-gradient(red", ")", "/", "0 0/", ",",
+                "image-set(", "linear-gradient(red,blue"})
+        @DisplayName("a background that is broken off, in any place and any mode, is read to its end")
+        void brokenBackground(String value) {
+            for (String property : List.of("background", "background-image", "background-color", "background-size", "background-position",
+                    "background-position-x", "background-repeat", "background-clip", "color", "-webkit-text-fill-color")) {
+                for (String end : List.of("", ";color:red", "!important", ") red", ",")) {
+                    String declared = property + ":" + value + end;
+                    String text = "<p>KEPT</p><div class=a>x</div><div style='" + declared + "'>x</div>";
+                    for (String css : List.of(".a{" + declared + "}", "@supports (gap:x){.a{" + declared + "}}", ".a{" + declared)) {
+                        assertTrue(mail("<style>" + css + "</style>" + text).contains("KEPT"), declared);
+                        for (HiddenContentFilter.Mode mode : HiddenContentFilter.Mode.values()) {
+                            Document doc = Jsoup.parse("<style>" + css + "</style>" + text);
+                            HiddenContentFilter.removeHidden(doc, mode);
+                            assertTrue(doc.text().contains("KEPT"), declared);
+                        }
+                    }
+                }
+            }
         }
 
         @Test
@@ -1079,7 +1240,7 @@ class HiddenContentFilterTest {
                 "<h1 style=\"background:linear-gradient(red, blue) text;color:transparent\">KEPT</h1>",
                 "<h1 style=\"background-image:linear-gradient(red,blue);background-image:linear-gradient(,red);background-clip:text;"
                         + "color:transparent\">KEPT</h1>",
-                "<h1 style=\"background-image:url(a.png),linear-gradient(red,rgb(0,0,calc(200 + 5)));background-clip:text;"
+                "<h1 style=\"background-image:url(a.png),linear-gradient(red,rgb(0,0,205));background-clip:text;"
                         + "color:transparent\">KEPT</h1>",
                 "<h1 style=\"color:transparent;background:red!important;background-image:linear-gradient(red,blue)!important;"
                         + "background-clip:text!important\">KEPT</h1>",

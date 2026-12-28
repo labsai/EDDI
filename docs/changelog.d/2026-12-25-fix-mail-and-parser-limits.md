@@ -37,6 +37,9 @@
 - **A reply is submitted once.** The claim on it is checked and renewed right before each submission. A reply the
   mail server may have, but whose outcome could not be recorded, is not sent again: it ends `FAILED` with
   `OUTCOME_UNKNOWN`, and the owners get the notice `reply_unconfirmed`.
+- **A send-out whose recipient's stop cannot be read is not given up for good**: the list is read again, and a repeated call tries
+  the mail again, three attempts at most.
+- **Records under a quoted spelling of an address count as that sender's**: a waiting reply is sent and a conversation is answered.
 - **A send-out reads the recipient's stop again right before it is submitted.** An address stopped meanwhile gets no
   mail, and neither does anybody while that list cannot be read; the row says why. The requester's stop is read again too,
   right before the copy goes out; the mail itself does not depend on it, at the check before the approval either.
@@ -98,6 +101,10 @@
   frame, under its exact name, when that frame stays or the animation runs for ten seconds or without end, unless the hiding
   declaration is important or the animation follows scrolling; a time or count only the browser can compute keeps the text. A background picture that cannot be
   seen (an empty address, a dot, one moved off the box) leaves the colour behind the text as it is.
+- **A background picture shows text only when it surely lies behind all of it**: size, repetition and place are checked on each axis, and
+  every colour of a gradient has to differ from the background and the text.
+- **Colours set by style rules count in mail**, for the text and behind it: a dark text in a white card inside a dark wrapper is
+  kept. Where a block that may not apply sets colours, the text is hidden when it can be close to one it may stand on.
 - **Markdown written from HTML** stays within about twice the length asked for before it is cut, markup included.
 - **Limits hold for more files.** A sitemap's charset is decided once, before its tags are counted, and one that is not compatible with ASCII is
   refused with a reason (UTF-16 and UTF-32 with a byte-order mark are read). A PDF whose page tree is nested too deeply, and an Office file with more than 20,000 relationships, are
