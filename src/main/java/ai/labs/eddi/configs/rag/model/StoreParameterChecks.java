@@ -143,6 +143,7 @@ public final class StoreParameterChecks {
             "tool_quota_counters",
             "user_conversations",
             "user_directory", "usermemories",
+            "watch_items", "watch_notices", "watch_source_state", "watch_usage",
             "workspace_notifications", "workspace_settings");
 
     /** The pgvector store's default database, which is EDDI's own. */

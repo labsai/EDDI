@@ -179,6 +179,12 @@ import ai.labs.eddi.integrations.email.ledger.MongoEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.PostgresEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.PostgresEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.ledger.PostgresEmailMessageLedger;
+import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
+import ai.labs.eddi.integrations.watch.ledger.IWatchStateStore;
+import ai.labs.eddi.integrations.watch.ledger.MongoWatchItemLedger;
+import ai.labs.eddi.integrations.watch.ledger.MongoWatchStateStore;
+import ai.labs.eddi.integrations.watch.ledger.PostgresWatchItemLedger;
+import ai.labs.eddi.integrations.watch.ledger.PostgresWatchStateStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.MongoSlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.PostgresSlackApprovalRecordStore;
@@ -659,6 +665,18 @@ public class DataStoreProducers {
     @ApplicationScoped
     public IEmailSuppressionStore emailSuppressionStore(Instance<MongoEmailSuppressionStore> mongo,
                                                         Instance<PostgresEmailSuppressionStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IWatchStateStore watchStateStore(Instance<MongoWatchStateStore> mongo, Instance<PostgresWatchStateStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public IWatchItemLedger watchItemLedger(Instance<MongoWatchItemLedger> mongo, Instance<PostgresWatchItemLedger> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 
