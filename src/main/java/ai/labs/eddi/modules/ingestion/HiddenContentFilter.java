@@ -1506,11 +1506,11 @@ public final class HiddenContentFilter {
         if (element.attr(attribute).isEmpty() || name.equals("transparent")) {
             return null;
         }
-        if (NAMED_COLOURS.containsKey(name) || value.length() == 4 && HEX.matcher(value).matches()) {
-            return colour(value);
+        if (NAMED_COLOURS.containsKey(name) || name.length() == 4 && HEX.matcher(name).matches()) {
+            return colour(name);
         }
         String digits = value.substring(0, Math.min(value.length(), 128));
-        digits = (digits.startsWith("#") ? digits.substring(1) : digits).replaceAll("[^0-9a-fA-F]", "0");
+        digits = (digits.startsWith("#") ? digits.substring(1) : digits).replaceAll("[\\x{10000}-\\x{10FFFF}]", "00").replaceAll("[^0-9a-fA-F]", "0");
         digits += "0".repeat(digits.isEmpty() ? 3 : (3 - digits.length() % 3) % 3);
         // Three parts, of which the last eight digits count, and of these the first two
         // after the zeros all three begin with.
@@ -2123,15 +2123,59 @@ public final class HiddenContentFilter {
 
     /**
      * Whether a layer of a background is a gradient with an argument missing, as in
-     * {@code linear-gradient()} and {@code linear-gradient(,red)}, or one without
-     * its unit.
+     * {@code linear-gradient()} and {@code linear-gradient(,red)}, one without its
+     * unit, or one that is neither a direction nor a colour stop.
      */
     private static boolean holdsBrokenGradient(String value) {
         return images(value).stream().filter(image -> image.contains("-gradient("))
                 .anyMatch(gradient -> arguments(gradient).stream().map(HiddenContentFilter::cssTrim).anyMatch(argument -> argument.isEmpty()
                         || !gradient.startsWith("-webkit-gradient(") && items(argument).stream().map(HiddenContentFilter::length)
-                                .anyMatch(HiddenContentFilter::lacksUnit)));
+                                .anyMatch(HiddenContentFilter::lacksUnit))
+                        || hasInvalidArgument(gradient));
     }
+
+    /** What comes first in a gradient, as {@link #gradientPart} writes it. */
+    private static final Map<String, Pattern> GRADIENT_STARTS = Map.of(
+            "linear", Pattern.compile("[0a]|to (?:left|right)(?: (?:top|bottom))?|to (?:top|bottom)(?: (?:left|right))?"),
+            "radial", Pattern.compile("(?:(?:circle|ellipse)(?: (?:SIZE|[0l](?: [0l])?))?|(?:SIZE|[0l](?: [0l])?)(?: (?:circle|ellipse))?)?AT"
+                    .replace("SIZE", "(?:closest|farthest)-(?:side|corner)").replace("AT", "(?:(?:^| )at (?<place>.+))?")),
+            "conic", Pattern.compile("(?:from [0a])?(?:(?:^| )at (?<place>.+))?"));
+    private static final Pattern COLOUR_STOP = Pattern.compile("c(?: [0la]){0,2}|[0la](?: [0la])? c|[0la]");
+    private static final Pattern GRADIENT = Pattern.compile("(?:repeating-)?(linear|radial|conic)-gradient\\(.*");
+
+    /** Whether a browser drops a gradient for one of its arguments. */
+    private static boolean hasInvalidArgument(String gradient) {
+        Matcher name = GRADIENT.matcher(gradient);
+        if (!name.matches()) {
+            return false;
+        }
+        List<String> parts = arguments(gradient).stream()
+                .map(argument -> items(cssTrim(argument)).stream().map(HiddenContentFilter::gradientPart).collect(Collectors.joining(" "))).toList();
+        if (parts.stream().anyMatch(part -> part.contains("?"))) {
+            return false;
+        }
+        Matcher start = GRADIENT_STARTS.get(name.group(1)).matcher(parts.getFirst());
+        boolean directed = start.matches() && (name.group(1).equals("linear") || start.group("place") == null
+                || PLACE.matcher(start.group("place").replaceAll("\\bl\\b", "0")).matches());
+        return parts.stream().skip(directed ? 1 : 0).anyMatch(part -> !COLOUR_STOP.matcher(part).matches());
+    }
+
+    /**
+     * A colour as {@code c}, an angle as {@code a}, a length as {@code l}, zero as
+     * {@code 0} and a word as it is; {@code ?} for what is not judged, such as a
+     * computed one or the colour space after {@code in}.
+     */
+    private static String gradientPart(String item) {
+        if (Boolean.TRUE.equals(validColour(item))) {
+            return "c";
+        }
+        if (length(item) != null) {
+            return isZero(item) ? "0" : "l";
+        }
+        return hasAngleUnit(item) ? "a" : GRADIENT_WORD.matcher(item).matches() ? item : "?";
+    }
+
+    private static final Pattern GRADIENT_WORD = Pattern.compile("(?!in$)[a-z][-a-z]*+|#[^(]*+");
 
     /** The images in the layers of a background. */
     private static List<String> images(String value) {

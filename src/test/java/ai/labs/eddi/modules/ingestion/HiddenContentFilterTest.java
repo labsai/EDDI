@@ -871,7 +871,7 @@ class HiddenContentFilterTest {
                 "<style>:root{--brandColor:#000}.Hero--Large{margin:0}.sm\\:flex{display:flex}.x{width:1px\\9}</style>"
                         + "<p style='background:#fff;color:var(--brandColor)'>TEXT</p>",
                 "<style>:root{--ink:#111}.w-1\\/2{width:50%}.bg-\\[var\\(--ink\\)\\]{margin:0}</style><p style='color:var(--ink)'>TEXT</p>",
-                "<style>:root{--Ink:#111;--ink:#222}</style><p style='color:var(--ink)'>TEXT</p>",
+                "<style>:root{--inkDark:#111}p{--inkDark:#222;color:var(--inkDark)}</style><p style='color:var( --inkDark)'>TEXT</p>",
                 "<style>.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity))}"
                         + ".text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity))}"
                         + ".md\\:p-4{padding:4px}</style><div class='bg-slate-900 text-white'>TEXT</div>",
@@ -914,6 +914,8 @@ class HiddenContentFilterTest {
                 "<style>p{--\\43:#fff}</style><p style='color:var(--C,#000)'>TEXT</p>",
                 "<style>p{\\2d-c:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
                 "<style>@pr\\6fperty --c{syntax:\"*\";inherits:false;initial-value:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<style>:root{--C:#fff;--c:#000}</style><p style='color:var(--C)'>TEXT</p>",
+                "<style>:root{--C:#fff}</style><div style='--c:#000'><p style='color:VAR( --C)'>TEXT</p></div>",
                 "<style>:root{--c:#000}p{--c/**/:;}</style><p style='color:var(--c)'>TEXT</p>",
                 "<p style='color-scheme:dark;color:light-dark(#000,#fff)'>TEXT</p>",
                 "<p style='color:rgb(255,255,255'>TEXT</p>", "<p style='color:#fff;background:#000;background:lab(100 0 0'>TEXT</p>",
@@ -944,6 +946,50 @@ class HiddenContentFilterTest {
         @DisplayName("mail: a background in the colour of the text, and a translucent colour over what is behind it")
         void mixedColours(String body) {
             assertFalse(mail(body).contains("TEXT"), body);
+        }
+
+        @ParameterizedTest
+        @CsvSource(ignoreLeadingAndTrailingWhitespace = false, value = {"#FFF;#fff", "#FfF;#fff", "#fff;#fff", "#FFFFFF;#fff", "White;#fff",
+                "Red;#f00", " #FFF ;#fff", "FFF;#0f0f0f", "\uD83D\uDE00fffffff;#00ffff", "\uD83D\uDE00ff;#00ff00"}, delimiter = ';')
+        @DisplayName("mail: the colour of an attribute is read in any case")
+        void legacyColours(String colour, String same) {
+            String other = same.equals("#fff") ? "#000" : "#fff";
+            for (String body : List.of("<div style='background:%2$s'><font color='%1$s'>TEXT</font></div>",
+                    "<table><tr><td bgcolor='%1$s'><p style='color:%2$s'>TEXT</p></td></tr></table>",
+                    "<body style='background:%2$s' text='%1$s'><p>TEXT</p></body>",
+                    "<body style='background:%2$s' link='%1$s'><a href=x>TEXT</a></body>")) {
+                assertFalse(mail(body.formatted(colour, same)).contains("TEXT"), body);
+                assertTrue(mail(body.formatted(colour, other)).contains("TEXT"), body);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"linear-gradient(to nowhere,#fff,#fff)", "linear-gradient(foo,red,blue)", "linear-gradient(to left right,red,blue)",
+                "linear-gradient(to,red,blue)", "linear-gradient(left,red,blue)", "linear-gradient(red foo,blue)", "linear-gradient(red,#ggg)",
+                "linear-gradient(red,blue,foo)",
+                "linear-gradient(circle,red,blue)", "radial-gradient(to left,red,blue)", "radial-gradient(circle at,red,blue)",
+                "radial-gradient(circle circle,red,blue)", "conic-gradient(from left,red,blue)", "conic-gradient(at foo,red,blue)"})
+        @DisplayName("a gradient a browser drops leaves the background of the rule")
+        void droppedGradient(String gradient) {
+            for (String property : List.of("background", "background-image")) {
+                String html = "<style>.c{background:#fff}</style><div style='background:#000'><div class=c style='color:#fff;" + property + ":"
+                        + gradient + "'>TEXT</div></div>";
+                assertFalse(mail(html).contains("TEXT"), html);
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"linear-gradient(to left,red,blue)", "linear-gradient(to top right,red,blue)", "linear-gradient(45deg,red,blue)",
+                "linear-gradient(0,red 10%,blue 20% 30%)", "linear-gradient(.25turn,red,50%,blue)", "repeating-linear-gradient(red,blue 20px)",
+                "radial-gradient(circle,red,blue)", "radial-gradient(closest-side ellipse at 10px 20%,red,blue)",
+                "radial-gradient(at top,red,blue)", "radial-gradient(10px 20px at center,red,blue)",
+                "conic-gradient(from 45deg at left top,red,blue)",
+                "conic-gradient(at 0 0,red,blue)", "-webkit-linear-gradient(left,red,blue)",
+                "linear-gradient(10vmax red,blue)"})
+        @DisplayName("a gradient a browser draws is one that lies behind the text")
+        void drawnGradient(String gradient) {
+            String html = "<style>.c{background:#fff}</style><div class=c style='color:#fff;background:" + gradient + "'>TEXT</div>";
+            assertTrue(mail(html).contains("TEXT"), html);
         }
 
         @ParameterizedTest

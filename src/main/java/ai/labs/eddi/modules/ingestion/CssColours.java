@@ -41,7 +41,8 @@ final class CssColours {
     private static final String SET = "SET";
 
     private static final Pattern OWN_CALL = Pattern.compile("var\\( ?(--[^ ,()\\\\$]*+) ?\\)");
-    private static final Pattern NAME = Pattern.compile("(?<![-\\w\\\\!\\x80-\\uFFFF])(--[-\\w\\x80-\\uFFFF]*+)(\\\\[-\\w\\x80-\\uFFFF])?");
+    private static final Pattern NAME = Pattern
+            .compile("((?i:var)\\(\\s*+)?(?<![-\\w\\\\!\\x80-\\uFFFF])(--[-\\w\\x80-\\uFFFF]*+)(\\\\[-\\w\\x80-\\uFFFF])?");
     /** What declares a variable in other ways, and hyphens written as escapes. */
     private static final Pattern UNREAD = Pattern.compile("@(?:property|[-\\w]*+\\\\)|\\\\(?:-|0{0,4}2d)", Pattern.CASE_INSENSITIVE);
     /** Around what a function is split at. */
@@ -69,6 +70,9 @@ final class CssColours {
      */
     private final Map<String, String> spellings = new HashMap<>();
     private final Set<String> mixed = new HashSet<>();
+    /** The spelling each is given a value in, and those with more than one. */
+    private final Map<String, String> declared = new HashMap<>();
+    private final Set<String> several = new HashSet<>();
     private int written;
     /** Whether a custom property may have a value that is not known. */
     private boolean unclear;
@@ -83,11 +87,14 @@ final class CssColours {
         unclear |= css.length() > HiddenContentFilter.MAX_VALUE_LENGTH || UNREAD.matcher(css).find();
         Matcher name = NAME.matcher(css);
         while (name.find()) {
-            unclear |= name.group(2) != null;
-            String known = HiddenContentFilter.normalised(name.group(1));
-            spellings.putIfAbsent(known, name.group(1));
-            if (!name.group(1).equals(spellings.get(known))) {
+            unclear |= name.group(3) != null;
+            String written = name.group(2);
+            String known = HiddenContentFilter.normalised(written);
+            if (!written.equals(spellings.computeIfAbsent(known, first -> written))) {
                 mixed.add(known);
+            }
+            if (name.group(1) == null && !written.equals(declared.computeIfAbsent(known, first -> written))) {
+                several.add(known);
             }
         }
     }
@@ -274,7 +281,7 @@ final class CssColours {
     private List<String> values(List<String> arguments) {
         String name = arguments.getFirst();
         Definition definition = definitions.getOrDefault(name, new Definition(Set.of(), false));
-        if (unclear || !name.startsWith("--") || name.indexOf('\\') >= 0 || definition.values().size() > MAX_POSSIBLE) {
+        if (unclear || several.contains(name) || !name.startsWith("--") || name.indexOf('\\') >= 0 || definition.values().size() > MAX_POSSIBLE) {
             return null;
         }
         List<String> values = new ArrayList<>(definition.values());
