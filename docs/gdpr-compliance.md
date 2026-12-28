@@ -69,9 +69,20 @@ the cascade actually finished:
 > | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
 > | `userDirectory: kept on purpose …` | Repeat the erasure once the other items are done. The entry says which mail address the account was verified for; without it, a repeated erasure would take a user id that looks like an address for that address, and erase mail data nobody verified as this person's |
 >
-> The other removals happen without repeating the erasure. **Repeat it once they
-> are made: only that removes the directory entry and completes the erasure.** Until
-> then a repeated erasure names what is left. Report it as fulfilled only when all of this holds:
+> **Repeat the erasure once the other removals are made: only that removes the
+> directory entry and completes the erasure.** Until then a repeated erasure names
+> what is left.
+>
+> A removal whose vector store or vault secret no longer exists stays outstanding, and
+> the directory entry with it. The record keeps the store parameters it was made
+> with, so make them work again: create the secret under the same name, open to every
+> agent (while grants are checked, a missing secret is reported as a grant that does
+> not allow the removal), restore a global variable they use, and let a store answer
+> at that address. A pgvector database without the table is enough: nothing is left
+> to remove there. EDDI then finishes on its next retry, or with the permanent delete
+> where the item asks for it. No API call drops such a record without reaching the store.
+>
+> Report the erasure as fulfilled only when all of this holds:
 >
 > - `complete` is `true` (then `outstanding` is empty too);
 > - somebody has gone through `reviewItems`, retained team documents included, and
@@ -96,9 +107,10 @@ the cascade actually finished:
 > store for entries tagged with that id.
 >
 > **During a rolling upgrade**, and after a rollback: a server of the version before
-> `outstanding` does not look at these records. While removals are on record, send
-> erasure requests only to upgraded servers, or repeat the erasure once all servers
-> are upgraded; a `complete` from a server of the earlier version does not cover them.
+> `outstanding` does not look at these records, and it removes the person's user
+> directory entry although removals are outstanding. Start an erasure, or repeat one,
+> only once every server runs the new version; a `complete` from a server of the
+> earlier version does not cover these removals.
 >
 > This answer is not that of a knowledge-base delete, which keeps its status and says
 > what it left in `warnings` with the code `VECTORS_LEFT_BEHIND` (see [rag.md](rag.md)).
