@@ -37,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -436,6 +436,46 @@ class MimeMessageParserWorkTest {
     }
 
     @Nested
+    @DisplayName("HTML with a costly style block")
+    class CostlyHtml {
+
+        private static String part(String type, String content) {
+            return "Content-Type: " + type + "\n\n" + content + "\n";
+        }
+
+        private static String costly() {
+            String rules = IntStream.range(0, 200).mapToObj(i -> "i:not(.n" + i + "){color:red;font-size:9px}").collect(Collectors.joining());
+            return part("text/html", "<style>" + rules + ".a{font-size:0}</style>\n" + "<i>x</i>\n".repeat(8000));
+        }
+
+        private static byte[] mail(int alternatives) {
+            String one = part("multipart/alternative; boundary=\"i\"", "--i\n" + part("text/plain", "x") + "--i\n" + costly() + "--i--");
+            return ("From: a@example.com\n" + part("multipart/mixed; boundary=\"o\"", ("--o\n" + one + "\n").repeat(alternatives) + "--o--"))
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Test
+        @DisplayName("all HTML parts of a mail share one limit, which refuses it as too complex")
+        void sharedByAllParts() throws Exception {
+            assertTrue(parser().parse(mail(1), MailLimits.defaults(), false).text().startsWith("x"));
+            var refused = assertThrows(MailParseException.class, () -> parser().parse(mail(8), MailLimits.defaults(), false));
+            assertEquals(MailParseException.Reason.TOO_COMPLEX, refused.getReason());
+        }
+
+        @Test
+        @DisplayName("the header alone is read without converting anything, and says the same about the sender")
+        void headersOnly() throws Exception {
+            var converter = mock(HtmlToMarkdownConverter.class);
+            byte[] raw = mail(8);
+            InboundMail headers = new MimeMessageParser(converter).parseHeaders(raw, MailLimits.defaults());
+            verifyNoInteractions(converter);
+            assertEquals("a@example.com", headers.fromAddress());
+            assertEquals(raw.length, headers.rawSize());
+            assertEquals("", headers.text());
+        }
+    }
+
+    @Nested
     @DisplayName("delivery reports")
     class DeliveryReports {
 
@@ -491,8 +531,7 @@ class MimeMessageParserWorkTest {
 
         private static MimeMessageParser failingWith(Throwable failure) {
             HtmlToMarkdownConverter converter = mock(HtmlToMarkdownConverter.class);
-            when(converter.convertMail(any(Document.class), anyInt())).thenThrow(failure);
-            when(converter.convertMail(anyString(), anyInt())).thenThrow(failure);
+            when(converter.convertMail(any(Document.class), anyInt(), any())).thenThrow(failure);
             return new MimeMessageParser(converter);
         }
 

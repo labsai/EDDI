@@ -92,6 +92,21 @@ public class EmailOwnerNotifier {
                                                                                         + "linked, unlinked, or rejected by the provider), so it "
                                                                                         + "cannot be read; an administrator must link it again under "
                                                                                         + "Connections → Mailbox grants"),
+        /**
+         * A reply was handed to the mail server and no outcome was recorded.
+         */
+        REPLY_UNCONFIRMED("reply_unconfirmed", "a reply was handed to the mail server, but whether it took it was never recorded, so that "
+                + "reply may or may not have gone out, and it is not sent again; check the email ledger rows of kind REPLY in state FAILED with "
+                + "reason OUTCOME_UNKNOWN, and ask the recipient or look in the mail server's log"),
+        /** Processing a mail keeps ending in an unexpected error. */
+        FAILED("failed", "processing a mail failed several times with an unexpected error; it is refused if other mail gets through "
+                + "meanwhile, and otherwise after three days, in case a setting is broken. Mail whose turn cannot start because a service does "
+                + "not answer is kept and tried again every hour. Check the server log and the email ledger rows in state REFUSED whose reason "
+                + "starts with failed:"),
+        /** {@code maxTurnsPerDay} is reached. */
+        DAILY_TURNS("daily_limit", "it started as many turns as its maxTurnsPerDay allows for all senders together; new mail waits in the "
+                + "mailbox until the next UTC day, and none of it is lost. If this is normal use, raise maxTurnsPerDay on the integration; if "
+                + "not, limit who may write with senderAllowlist"),
         /** The S/MIME signing certificate expires within 30 days (v3 phase C2). */
         CERTIFICATE_EXPIRING("certificate_expiring", "its S/MIME signing certificate (emailControl.smime.connection) expires within 30 "
                 + "days; renew it and update the SMIME_SIGNING connection before it does"),
@@ -139,7 +154,7 @@ public class EmailOwnerNotifier {
 
         /** A reply was held back; mail intake goes on. */
         boolean isReplyProblem() {
-            return this == REPLY_FAILED || this == THREAD_THROTTLED || this == SMIME_HOLD_EXPIRED;
+            return this == REPLY_FAILED || this == REPLY_UNCONFIRMED || this == THREAD_THROTTLED || this == SMIME_HOLD_EXPIRED;
         }
 
         /** About the S/MIME certificate; mail intake goes on. */
@@ -213,8 +228,9 @@ public class EmailOwnerNotifier {
         }
         LOGGER.warnf(
                 reason.isReplyProblem() || reason.isSigningProblem() || reason.isReviewProblem() || reason.isSendOutProblem()
-                        ? "Email integration %s: %s."
-                        : "Email integration %s stopped taking mail: %s.",
+                        || reason == Reason.FAILED
+                                ? "Email integration %s: %s."
+                                : "Email integration %s stopped taking mail: %s.",
                 sanitize(integrationId),
                 reason.text);
         if (mailer == null || !mailer.isEnabled() || settings == null || settings.ownerNotifyAddresses().isEmpty()) {
@@ -372,6 +388,11 @@ public class EmailOwnerNotifier {
                 .append(") on ").append(dayStart.atZone(ZoneOffset.UTC).toLocalDate())
                 .append(" (UTC; the day EDDI fetched it, not when it was delivered), by outcome:\n\n");
         new TreeMap<>(counts).forEach((outcome, n) -> text.append("  ").append(outcome).append(": ").append(n).append('\n'));
+        if (counts.containsKey("refused:" + EmailInboundProcessor.REASON_BOUNCE_UNVERIFIED)) {
+            text.append("\nbounce_unverified: a delivery report says that a reply could not be delivered, but nothing proves who wrote it, so "
+                    + "mail to that address goes on. If the report is right, open the reply in the mail log and choose \"Stop mail to this "
+                    + "address\".\n");
+        }
         text.append("\n  total: ").append(total).append("\n\nWhy each mail was or was not acted on: ");
         if (link != null) {
             text.append(link).append(" (sign-in required).");
@@ -414,6 +435,10 @@ public class EmailOwnerNotifier {
             subject = "[EDDI] Email integration review queue full: " + name;
             text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
                     + ".\n\nNo content of any mail is included here.\n";
+        } else if (reason == Reason.FAILED) {
+            subject = "[EDDI] Email integration could not process a mail: " + name;
+            text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
+                    + ".\n\nOther mail keeps being processed. No address or content is included here.\n";
         } else if (reason.isSendOutProblem()) {
             subject = "[EDDI] Email integration send-out unconfirmed: " + name;
             text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text

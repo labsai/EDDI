@@ -119,6 +119,16 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
                                                      @DefaultValue("100") Integer limit);
 
     @POST
+    @Path("/{id}/email-suppressions")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "Stop mail from an email integration to one address. The body is {\"address\": \"...\"}, with \"logRowId\" to "
+            + "confirm what an unproven delivery report says about that recipient of a reply in the mail log (its undelivered list). Answers "
+            + "the entry of the suppression list; 404, and nothing is stopped, when that row waits for no decision about that address. "
+            + "Undone with email-suppressions/clear. Needs edit access.")
+    EmailSuppressionView suppressEmailAddress(@PathParam("id") String id, EmailSuppressionView.SuppressRequest request);
+
+    @POST
     @Path("/{id}/email-suppressions/clear")
     @Consumes(MediaType.APPLICATION_JSON)
     @Operation(description = "Clear one suppressed address of an email integration, so replies to it are sent again. The body is "

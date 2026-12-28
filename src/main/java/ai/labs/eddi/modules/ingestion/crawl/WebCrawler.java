@@ -19,8 +19,10 @@ import org.jsoup.nodes.Element;
 
 import org.jsoup.parser.Parser;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -135,6 +137,14 @@ public class WebCrawler {
      * body can expand to.
      */
     static final int MAX_DECOMPRESSED_SITEMAP_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * How much of an XML sitemap is parsed, in tags and in attributes: the parser
+     * keeps an object for each, many times the size of a short tag. Several times
+     * what {@link #MAX_SITEMAP_URLS} entries take, extensions included.
+     */
+    static final int MAX_SITEMAP_TAGS = 250_000;
+    static final int MAX_SITEMAP_ATTRIBUTES = 1_000_000;
 
     /**
      * U+FEFF, as a number: the formatter turns a unicode escape into the raw
@@ -876,16 +886,20 @@ public class WebCrawler {
     static Sitemap parseSitemap(byte[] body, String declaredCharset, String sitemapUrl) throws IOException {
         boolean gzipped = isGzip(body);
         byte[] bytes = gzipped ? gunzip(body) : body;
+        // A charset from the HTTP header describes the compressed bytes, not what is
+        // inside them.
+        String declared = gzipped ? null : declaredCharset;
         // Reaching a cap means the sitemap may list more than was read.
         boolean decompressionCapped = gzipped && bytes.length >= MAX_DECOMPRESSED_SITEMAP_BYTES;
         if (!looksLikeXml(bytes)) {
-            List<String> lines = textSitemapUrls(bytes, bytes == body ? declaredCharset : null);
+            List<String> lines = textSitemapUrls(bytes, declared);
             return new Sitemap(lines, List.of(), !decompressionCapped && lines.size() < MAX_SITEMAP_URLS);
         }
-        // A charset from the HTTP header describes the compressed bytes, not what is
-        // inside them; the XML declaration is authoritative for those.
-        Document xml = Jsoup.parse(new ByteArrayInputStream(bytes), bytes == body ? declaredCharset : null,
-                sitemapUrl, Parser.xmlParser());
+        // Decided once: the tags are counted in the charset the parser reads.
+        XmlCharset charset = XmlCharset.of(bytes, declared);
+        int parsed = parsedLength(bytes, charset);
+        Document xml = Parser.xmlParser().parseInput(
+                new InputStreamReader(new ByteArrayInputStream(bytes, charset.start(), parsed - charset.start()), charset.charset()), sitemapUrl);
         Set<String> found = new LinkedHashSet<>();
         String root = rootName(xml);
         switch (root) {
@@ -903,9 +917,21 @@ public class WebCrawler {
             default -> collectText(xml, "loc", "url", found);
         }
         List<String> urls = List.copyOf(found);
-        boolean complete = !decompressionCapped && urls.size() < MAX_SITEMAP_URLS
-                && (!SITEMAP_ROOTS.contains(root) || endsWithClosingRoot(bytes, xml.charset(), root));
+        // What was not parsed may list more pages: only a sitemap read to its end
+        // may say which pages are gone.
+        boolean complete = !decompressionCapped && parsed == bytes.length && urls.size() < MAX_SITEMAP_URLS
+                && (!SITEMAP_ROOTS.contains(root) || endsWithClosingRoot(bytes, charset.charset(), root));
         return "sitemapindex".equals(root) ? new Sitemap(List.of(), urls, complete) : new Sitemap(urls, List.of(), complete);
+    }
+
+    /**
+     * How many bytes of an XML body are parsed: all of them, or those before the
+     * tag that goes past {@link #MAX_SITEMAP_TAGS} or
+     * {@link #MAX_SITEMAP_ATTRIBUTES}. Counted on the bytes, so nothing is built
+     * before the limit is known.
+     */
+    static int parsedLength(byte[] bytes, XmlCharset charset) {
+        return XmlStructure.count(bytes, charset, MAX_SITEMAP_TAGS, MAX_SITEMAP_ATTRIBUTES).length();
     }
 
     /** The document elements of the forms read as sitemaps. */
@@ -1027,34 +1053,54 @@ public class WebCrawler {
     private static boolean looksLikeXml(byte[] bytes) {
         for (byte value : bytes) {
             int b = value & 0xff;
-            // Skip a UTF-8 byte-order mark and leading whitespace.
-            if (b == 0xef || b == 0xbb || b == 0xbf || b == ' ' || b == '\t' || b == '\r' || b == '\n') {
+            // Skip a byte-order mark, the zero bytes of UTF-16 and UTF-32, and whitespace.
+            if (b == 0xef || b == 0xbb || b == 0xbf || b == 0xfe || b == 0xff || b == 0 || b == ' ' || b == '\t' || b == '\r' || b == '\n') {
                 continue;
             }
-            // '<', or the first byte of a UTF-16 byte-order mark.
-            return b == '<' || b == 0xfe || b == 0xff;
+            return b == '<';
         }
         return false;
     }
 
-    private static List<String> textSitemapUrls(byte[] bytes, String declaredCharset) {
-        Charset charset = StandardCharsets.UTF_8;
-        if (declaredCharset != null) {
+    private static List<String> textSitemapUrls(byte[] bytes, String declaredCharset) throws IOException {
+        XmlCharset marked = XmlCharset.marked(bytes);
+        Charset charset = marked == null ? StandardCharsets.UTF_8 : marked.charset();
+        if (marked == null && declaredCharset != null) {
             try {
                 charset = Charset.forName(declaredCharset);
             } catch (RuntimeException e) {
                 // An unknown label is the site's mistake; UTF-8 is what the protocol requires.
             }
         }
-        String text = new String(bytes, charset);
-        if (!text.isEmpty() && text.charAt(0) == BYTE_ORDER_MARK) {
-            text = text.substring(1);
-        }
         Set<String> found = new LinkedHashSet<>();
-        for (String line : text.split("\\R")) {
-            addIfHttp(line, found);
+        // Line by line, and no further than the URLs that are taken: a list of all
+        // lines of a large file takes far more memory than the file.
+        try (var characters = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(bytes), charset))) {
+            StringBuilder line = new StringBuilder();
+            boolean first = true;
+            int c;
+            do {
+                c = characters.read();
+                if (c >= 0 && !endsLine(c)) {
+                    if (!first || c != BYTE_ORDER_MARK) {
+                        line.append((char) c);
+                    }
+                } else {
+                    addIfHttp(line.toString(), found);
+                    line.setLength(0);
+                }
+                first = false;
+            } while (c >= 0 && found.size() < MAX_SITEMAP_URLS);
         }
         return List.copyOf(found);
+    }
+
+    /**
+     * The characters the regular expression {@code \R} takes as a line's end. The
+     * two of a CRLF count one by one, which only adds an empty line.
+     */
+    private static boolean endsLine(int c) {
+        return c >= '\n' && c <= '\r' || c == 0x85 || c == 0x2028 || c == 0x2029;
     }
 
     private static String resolve(String base, String reference) {

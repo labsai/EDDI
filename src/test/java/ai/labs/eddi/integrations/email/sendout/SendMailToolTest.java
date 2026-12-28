@@ -17,6 +17,9 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
+import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
+import ai.labs.eddi.integrations.email.ledger.InMemoryEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutService.Need;
 import ai.labs.eddi.modules.llm.tools.spi.ApprovalBoundToolExecutor;
 import ai.labs.eddi.modules.llm.tools.spi.ToolCallRefusedException;
@@ -30,11 +33,15 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Map;
 
@@ -49,12 +56,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -96,6 +105,16 @@ class SendMailToolTest {
 
     String fingerprintOf(ToolExecutionRequest request) throws Exception {
         return tool.resolver().resolve(request).fingerprint();
+    }
+
+    /** As {@link #asApproved}, with {@code meanwhile} between pause and run. */
+    String approvedAfter(ToolExecutionRequest request, Runnable meanwhile) throws Exception {
+        var preview = tool.resolver().resolve(request);
+        meanwhile.run();
+        var binding = new ApprovedCallScope.ApprovedCall("sendMail", request.id(), request.arguments(), preview.fingerprint(), false,
+                preview.headers());
+        return ApprovedCallScope.run(null, CONVERSATION, null, binding, true, () -> ApprovedCallScope.inConversation(CONVERSATION,
+                () -> tool.execute(request, null)));
     }
 
     void neverSent() throws Exception {
@@ -156,7 +175,24 @@ class SendMailToolTest {
 
             support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, 5, null, null, null), List.of());
             support.suppressions.suppress(INTEGRATION, JANE, "bounced", Instant.now());
-            assertEquals(Need.REFUSED, support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(), "suppressed");
+            var bounced = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            assertEquals(Need.REFUSED, bounced.need(), "suppressed");
+            assertTrue(bounced.refusal().contains("an earlier mail bounced"), bounced.refusal());
+        }
+
+        @Test
+        @DisplayName("an address stopped by hand is refused with who can lift that and where, not as a bounce")
+        void stoppedByHand() {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, 5, null, null, null), List.of());
+            support.suppressions.suppress("another-integration", JANE, "bounce:5.1.1", Instant.now());
+            support.suppressions.suppress(INTEGRATION, JANE, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+
+            var stopped = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+
+            assertEquals(Need.REFUSED, stopped.need());
+            assertTrue(stopped.refusal().contains("stopped by hand"), stopped.refusal());
+            assertTrue(stopped.refusal().contains("/channelstore/channels/" + INTEGRATION + "/email-suppressions/clear"), stopped.refusal());
+            assertFalse(stopped.refusal().contains("bounced"), stopped.refusal());
         }
 
         @Test
@@ -501,6 +537,62 @@ class SendMailToolTest {
             assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
         }
 
+        private void sentToJaneAlone() throws Exception {
+            ArgumentCaptor<byte[]> mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            verify(support.transport, never()).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("a requester no mail goes to gets no copy: the approver is shown none, the mail goes out, the result says why")
+        void copyToAStoppedRequester() throws Exception {
+            support.suppressions.suppress(INTEGRATION, REQUESTER, "bounce:5.1.1", Instant.now());
+            var request = call("c1", args(JANE, "Offer", "Body"));
+            assertFalse(tool.resolver().resolve(request).headers().containsValue(REQUESTER));
+
+            String result = approvedAfter(request, () -> {
+            });
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertTrue(result.contains("without the requester's copy: ") && result.contains("an earlier mail bounced"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("a requester stopped by hand while the approval waits gets no copy, and the result says the approver was shown one")
+        void copyStoppedWhileTheApprovalWaits() throws Exception {
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")),
+                    () -> support.suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now()));
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertTrue(result.contains("without the requester's copy that the approver was shown: ") && result.contains("stopped by hand")
+                    && result.contains("/email-suppressions/clear"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("copies switched off while the approval waits: the result says so as well")
+        void copySwitchedOffWhileTheApprovalWaits() throws Exception {
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")), () -> support
+                    .sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of()));
+
+            assertTrue(result.contains("that the approver was shown: ") && result.contains("switched off"), result);
+            sentToJaneAlone();
+        }
+
+        @Test
+        @DisplayName("stopped for another integration only: the copy goes out")
+        void copyStoppedElsewhere() throws Exception {
+            support.suppressions.suppress("another-integration", REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+
+            String result = approvedAfter(call("c1", args(JANE, "Offer", "Body")), () -> {
+            });
+
+            assertTrue(result.contains("the requester got a copy"), result);
+            verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+        }
+
         @Test
         @DisplayName("an amendment never changes the recipient, even of a send that needs no approval of its own")
         void amendmentOnDirectSend() {
@@ -511,6 +603,215 @@ class SendMailToolTest {
             String result = asApproved(approved, "f".repeat(64), true, call("c1", args("carol@company.com", "Hi", "Body")));
 
             assertTrue(result.contains("NOT_APPROVED"), result);
+        }
+
+        /** A ledger that runs {@code reserved} once a send-out's row is written. */
+        private InMemoryEmailMessageLedger ledgerThen(Runnable reserved) {
+            return new InMemoryEmailMessageLedger() {
+                @Override
+                public synchronized boolean insertIfAbsent(LedgerEntry entry) {
+                    boolean inserted = super.insertIfAbsent(entry);
+                    reserved.run();
+                    return inserted;
+                }
+            };
+        }
+
+        private String sendWith(InMemoryEmailSuppressionStore suppressions, InMemoryEmailMessageLedger ledger) {
+            var service = new EmailSendOutService(support.directory, ledger, suppressions, support.transport, Duration.ofDays(30),
+                    Clock.systemUTC());
+            service.stopPause = () -> {
+            };
+            var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            return service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, "c1", decision);
+        }
+
+        @Test
+        @DisplayName("a recipient stopped after the row was reserved gets no mail; the row and the result say why")
+        void recipientStoppedRightBeforeTheSubmission() throws Exception {
+            for (String reason : List.of(IEmailSuppressionStore.REASON_MANUAL, "bounce:5.1.1")) {
+                var suppressions = new InMemoryEmailSuppressionStore();
+                var ledger = ledgerThen(() -> suppressions.suppress(INTEGRATION, JANE, reason, Instant.now()));
+
+                String result = sendWith(suppressions, ledger);
+
+                boolean byHand = reason.equals(IEmailSuppressionStore.REASON_MANUAL);
+                assertTrue(result.contains("\"REFUSED\"") && result.contains(byHand ? "stopped by hand" : "an earlier mail bounced"), result);
+                assertEquals(byHand, result.contains("/email-suppressions/clear"), result);
+                LedgerEntry row = ledger.all().get(0);
+                assertEquals(State.SUPPRESSED, row.state());
+                assertEquals(byHand ? EmailSendOutService.RECIPIENT_STOPPED : EmailSendOutService.RECIPIENT_BOUNCED, row.lastError());
+            }
+            neverSent();
+        }
+
+        @Test
+        @DisplayName("a requester stopped after the row was reserved gets no copy and is not named in the mail, which goes out")
+        void requesterStoppedRightBeforeTheSubmission() throws Exception {
+            var suppressions = new InMemoryEmailSuppressionStore();
+            var ledger = ledgerThen(() -> suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now()));
+
+            String result = sendWith(suppressions, ledger);
+
+            assertTrue(result.contains("\"SENT\"") && result.contains("without the requester's copy") && result.contains("stopped by hand"), result);
+            assertEquals(State.SENT, ledger.all().get(0).state());
+            var mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+            verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("a requester stopped while the mail is submitted gets no copy, nor when the list cannot be read by then")
+        void requesterStoppedDuringTheSubmission() throws Exception {
+            for (boolean unreadable : List.of(false, true)) {
+                clearInvocations(support.transport);
+                var submitted = new AtomicBoolean();
+                var suppressions = new InMemoryEmailSuppressionStore() {
+                    @Override
+                    public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                        if (unreadable && submitted.get()) {
+                            throw new IllegalStateException("db down");
+                        }
+                        return super.isSuppressed(integrationId, normalizedAddress);
+                    }
+                };
+                when(support.transport.send(eq(INTEGRATION), any(), any(), eq(JANE))).thenAnswer(call -> {
+                    submitted.set(true);
+                    if (!unreadable) {
+                        suppressions.suppress(INTEGRATION, REQUESTER, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+                    }
+                    return "250 OK";
+                });
+
+                String result = sendWith(suppressions, new InMemoryEmailMessageLedger());
+
+                assertTrue(result.contains("\"SENT\"") && result.contains("without the requester's copy")
+                        && result.contains(unreadable ? "could not be checked" : "stopped by hand"), result);
+                verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
+            }
+        }
+
+        @Test
+        @DisplayName("a requester whose stop cannot be read gets no copy; the mail itself goes on")
+        void requesterStopUnreadableAtTheCheck() throws Exception {
+            var suppressions = new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (normalizedAddress.equals(REQUESTER)) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+            var service = new EmailSendOutService(support.directory, new InMemoryEmailMessageLedger(), suppressions, support.transport,
+                    Duration.ofDays(30), Clock.systemUTC());
+            service.stopPause = () -> {
+            };
+
+            var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+
+            assertNotEquals(Need.REFUSED, decision.need(), decision.refusal());
+            assertFalse(decision.copyRequester());
+            assertTrue(sendWith(suppressions, new InMemoryEmailMessageLedger()).contains("\"SENT\""));
+            verify(support.transport, never()).send(any(), any(), any(), eq(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("a suppression list that cannot be read right before the submission stops the mail")
+        void suppressionListUnreadableBeforeTheSubmission() throws Exception {
+            var down = new AtomicBoolean();
+            var ledger = ledgerThen(() -> down.set(true));
+            var suppressions = new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (down.get()) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+
+            String result = sendWith(suppressions, ledger);
+
+            assertTrue(result.contains("\"REFUSED\"") && result.contains("could not be checked"), result);
+            assertEquals(EmailSendOutService.STOP_UNREADABLE, ledger.all().get(0).lastError());
+            neverSent();
+        }
+
+        /** A list that cannot be read the next {@code failures} times. */
+        private InMemoryEmailSuppressionStore unreadableFor(AtomicInteger failures) {
+            return new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (failures.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+        }
+
+        @Test
+        @DisplayName("a suppression list that can be read again a moment later does not stop the mail")
+        void suppressionListReadAgain() throws Exception {
+            var failures = new AtomicInteger();
+            var ledger = ledgerThen(() -> failures.set(2));
+
+            String result = sendWith(unreadableFor(failures), ledger);
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertEquals(1, ledger.all().size());
+            verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(JANE));
+        }
+
+        @Test
+        @DisplayName("a call whose recipient's stop could not be read is tried again, three times at most, and is sent once")
+        void unreadableStopIsNotFinal() throws Exception {
+            for (int down : List.of(1, 2, 3)) {
+                clearInvocations(support.transport);
+                var failures = new AtomicInteger();
+                var runs = new AtomicInteger();
+                var ledger = ledgerThen(() -> failures.set(runs.incrementAndGet() <= down ? 1_000 : 0));
+                var suppressions = unreadableFor(failures);
+
+                String result = "";
+                for (int i = 0; i < 5; i++) {
+                    failures.set(0);
+                    result = sendWith(suppressions, ledger);
+                }
+
+                if (down < 3) {
+                    assertTrue(result.contains("already sent"), result);
+                    verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(JANE));
+                } else {
+                    assertTrue(result.contains("NOT_SENT"), result);
+                    neverSent();
+                }
+                assertEquals(Math.min(3, down + 1), ledger.all().size());
+            }
+        }
+
+        @Test
+        @DisplayName("a real stop found on the second try stays final")
+        void realStopAfterAnUnreadableOne() throws Exception {
+            var failures = new AtomicInteger();
+            var runs = new AtomicInteger();
+            var suppressions = unreadableFor(failures);
+            var ledger = ledgerThen(() -> {
+                if (runs.incrementAndGet() == 1) {
+                    failures.set(1_000);
+                } else {
+                    suppressions.suppress(INTEGRATION, JANE, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+                }
+            });
+            sendWith(suppressions, ledger);
+            failures.set(0);
+            assertTrue(sendWith(suppressions, ledger).contains("stopped by hand"));
+            suppressions.remove(INTEGRATION, JANE);
+
+            assertTrue(sendWith(suppressions, ledger).contains("NOT_SENT"));
+            neverSent();
         }
 
         @Test

@@ -187,7 +187,7 @@ public final class RenderExecutor {
                 value = future.get(Math.max(0, queueWait.toNanos()), TimeUnit.NANOSECONDS);
             } catch (TimeoutException waited) {
                 if (state.compareAndSet(QUEUED, WITHDRAWN)) {
-                    future.cancel(false);
+                    withdraw(future);
                     return new Busy<>(); // every thread was busy for the whole wait
                 }
                 // Running: it gets its whole timeout from the moment it started.
@@ -214,9 +214,25 @@ public final class RenderExecutor {
         return Duration.ofNanos(startedAt.get() - submittedAt);
     }
 
-    private static void abandon(AtomicBoolean cancelled, Future<?> future) {
+    private void abandon(AtomicBoolean cancelled, Future<?> future) {
         cancelled.set(true);
         future.cancel(true);
+        removeFromQueue(future); // interrupted while it still waited
+    }
+
+    private void withdraw(Future<?> future) {
+        future.cancel(false);
+        removeFromQueue(future);
+    }
+
+    /**
+     * A cancelled task otherwise keeps its place in the queue until a thread takes
+     * it, and the next render is refused although nothing is waiting.
+     */
+    private void removeFromQueue(Future<?> future) {
+        if (future instanceof Runnable queued) {
+            executor.remove(queued);
+        }
     }
 
     /** Renders waiting for a thread now, for tests. */

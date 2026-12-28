@@ -1013,8 +1013,10 @@ Every form the [sitemap protocol](https://www.sitemaps.org/protocol.html) allows
 | Plain text | one URL per line |
 | gzip | any of the above compressed (`.xml.gz`), recognised by its content rather than its name or Content-Type |
 
-Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark and
-UTF-16 are all handled; only absolute `http(s)` URLs are taken. What a sitemap lists is held to the
+Namespace prefixes (`<sm:urlset>`), entities, CDATA, surrounding whitespace, a byte-order mark,
+UTF-16 and UTF-32 are all handled. The charset is the byte-order mark's, else the server's, else the one the XML declaration
+names, else UTF-8; an XML sitemap in one that is neither compatible with ASCII nor UTF-16 or UTF-32 (EBCDIC) is not read, and the
+run says so. Only absolute `http(s)` URLs are taken. What a sitemap lists is held to the
 same scope as a linked page — `pathPrefix`, `sameSiteOnly` and `excludePatterns` all apply — because a
 sitemap is written by the site, not by the operator.
 
@@ -1437,14 +1439,21 @@ every prompt that retrieves it. So an **uploaded** file is read the way a person
 
 | Format | Left out |
 | --- | --- |
-| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less). A paragraph whose *mark* is hidden keeps its text |
+| Word | runs marked hidden (`w:vanish` or `w:webHidden`, unless switched off; `w:specVanish` alone hides nothing, as in Word) and runs set at one point or smaller (`w:sz` 2 or less) — also when a paragraph, character or table style or the document defaults say so and the run itself does not (the conditional formats of a table style, such as its first row, are not read). A paragraph whose *mark* is hidden keeps its text |
 | Excel | sheets marked `hidden` or `veryHidden`, rows and columns hidden by hand (columns are kept as empty cells, so the others stay aligned). **Kept:** a hidden row that lies inside the sheet's `autoFilter` range (a filter can be the reason), and rows or columns collapsed by grouping (`outlineLevel`) — also when they are explicitly hidden as well, because a collapsed group is not the author hiding text. **Dropped:** a row or column hidden by hand that is neither grouped nor inside a filter's range; a row without a row number (`r`) is the one after the previous row, and a cell without a reference (`r`) the one after the previous cell. A workbook whose every sheet is hidden is refused at upload with a message saying so ("only hidden sheets"), not "unreadable" |
-| PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it |
-| HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background) |
+| PowerPoint | slides marked "hide slide" (`show="0"`) and any shape marked hidden — text boxes, pictures, groups (with everything in them), connectors and any other shape kind; a hidden shape ends where it ends and never takes the next one's text with it. Text runs set at one point or smaller (`sz` 100 or less) are left out too |
+| HTML | elements the markup hides outright — the `hidden` attribute, `display:none`, zero `opacity`, off-screen or zero-size elements (a zero scale included), a `clip-path` that leaves nothing, `filter:opacity(0)`, `content-visibility:hidden` — on top of what the page converter always drops (comments, one-pixel text, transparent text, text the same colour as an explicitly set background; `-webkit-text-fill-color` counts before `color`, and text a gradient or picture shows through is kept; the content of `video`, `audio` and `object`, which a browser shows only when it cannot show the element itself). The list is fixed: where only a browser can tell, the text stays |
+
+**Which parts are read.** The parts of an Office file are found through its relationships, as Word, Excel and
+PowerPoint find them, whatever they are called: the slides the presentation lists, the sheets the workbook lists, and the
+styles the document names. Parts nothing refers to are not read. Only a file without that relationship part, as some
+generators write it, is read by the usual part names. Of alternative content (`mc:AlternateContent`) one version is
+read, so the text of a text box appears once, and an element the file marks as ignorable is left out unless EDDI
+knows its namespace. This holds with `visibleTextOnly` off as well.
 
 **Not covered, and why.** White-on-white and tiny-but-not-one-point text in Word cannot be told from
 legitimate styling without rendering the page (white text on a dark table cell is everywhere), and
-character styles that carry `vanish` are not resolved (only the run's own properties are read), and a row hidden by a filter is dropped like a hand-hidden one if the sheet's `autoFilter` element lies beyond the rows that are read (the row limit). **A PDF is not filtered**: its invisible text
+a row hidden by a filter is dropped like a hand-hidden one if the sheet's `autoFilter` element lies beyond the rows that are read (the row limit). **A PDF is not filtered**: its invisible text
 (render mode 3) is also the only text layer of an OCR'd scan, so dropping it would empty every
 searchable scan; a PDF is therefore only as trustworthy as whoever made it. HTML stylesheet rules
 (`<style>` blocks) are not read for an upload, as they are for an e-mail body.
@@ -2845,7 +2854,10 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
 JPEG three. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
-about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). An
+about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). A
+progressive JPEG needs its full-size data in memory while it is read: up to about 40 megapixels
+as cameras and phones store colour, fewer when colour is stored at full resolution. A larger one is refused with
+the way out — save it as a standard (baseline) JPEG or make it smaller. An
 image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG. At
 most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s for a slot is
 released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG

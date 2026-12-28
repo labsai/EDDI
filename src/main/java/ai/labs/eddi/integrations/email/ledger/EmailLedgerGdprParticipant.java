@@ -18,6 +18,7 @@ import jakarta.inject.Inject;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -99,6 +100,8 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
     @Override
     public Object export(String userId) {
         List<Map<String, Object>> rows = new ArrayList<>();
+        // One row can name the person twice, in two spellings.
+        Set<String> exported = new HashSet<>();
         for (String address : addressesOf(userId)) {
             // A reply the address was copied on (email v2 plan §9.5): which reply, when.
             for (var copy : ledger.findReplyRecipientsByAddress(address)) {
@@ -120,12 +123,15 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
                 rows.add(row);
             }
             for (LedgerEntry entry : ledger.findByRecipient(address)) {
+                if (!exported.add(entry.id())) {
+                    continue;
+                }
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("recipient", entry.recipient());
                 row.put("kind", entry.kind().name());
                 row.put("direction", entry.direction().name());
                 row.put("state", entry.state().name());
-                row.put("messageId", entry.messageId());
+                row.put("messageId", entry.wireMessageId());
                 row.put("conversationId", entry.conversationId());
                 row.put("attempts", entry.attempts());
                 row.put("createdAt", text(entry.createdAt()));
@@ -141,9 +147,12 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
         return instant == null ? null : instant.toString();
     }
 
-    /** The normalised addresses that identify {@code userId}. */
+    /**
+     * The addresses that identify {@code userId}, in every spelling a record of
+     * them can be stored under ({@link AddressNormalizer#storedSpellings}).
+     */
     Set<String> addressesOf(String userId) {
-        return resolve(userId).addresses().keySet();
+        return resolve(userId).spellings();
     }
 
     /**
@@ -269,24 +278,32 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
      */
     Resolution resolve(String userId) {
         Map<String, String> addresses = new LinkedHashMap<>();
+        Set<String> spellings = new LinkedHashSet<>();
         if (userId == null || userId.isBlank()) {
-            return new Resolution(addresses, false, false);
+            return new Resolution(addresses, spellings, false, false);
         }
         Optional<String> userIdAddress = AddressNormalizer.tryNormalize(userId);
         Optional<DirectoryUser> entry = directory != null && directory.isResolvable() ? directory.get().find(userId) : Optional.empty();
         if (entry.isEmpty()) {
             // No account under this id: the operator named an address.
             userIdAddress.ifPresent(address -> addresses.putIfAbsent(address, SOURCE_USER_ID));
+            userIdAddress.ifPresent(address -> spellings.addAll(AddressNormalizer.storedSpellings(userId)));
         }
         // An email channel identity (email:<integrationId>:<address>) names its
         // address.
-        EmailUserIdentity.addressOf(userId).flatMap(AddressNormalizer::tryNormalize)
-                .ifPresent(address -> addresses.putIfAbsent(address, SOURCE_EMAIL_IDENTITY));
+        EmailUserIdentity.addressOf(userId).ifPresent(named -> AddressNormalizer.tryNormalize(named).ifPresent(address -> {
+            addresses.putIfAbsent(address, SOURCE_EMAIL_IDENTITY);
+            spellings.addAll(AddressNormalizer.storedSpellings(named));
+        }));
         boolean unverifiedSkipped = false;
         Optional<String> recorded = entry.map(DirectoryUser::email).flatMap(AddressNormalizer::tryNormalize);
         if (recorded.isPresent()) {
             if (entry.get().emailVerified()) {
                 addresses.putIfAbsent(recorded.get(), SOURCE_DIRECTORY_VERIFIED);
+                spellings.addAll(AddressNormalizer.storedSpellings(entry.get().email()));
+                if (recorded.equals(userIdAddress)) {
+                    spellings.addAll(AddressNormalizer.storedSpellings(userId));
+                }
             } else {
                 // The same address as the user id is reported once, as the user id's.
                 unverifiedSkipped = !addresses.containsKey(recorded.get()) && !recorded.equals(userIdAddress);
@@ -294,17 +311,18 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
         }
         // An account under an address-shaped id that is not verified for that address.
         boolean userIdAddressSkipped = userIdAddress.isPresent() && !addresses.containsKey(userIdAddress.get());
-        return new Resolution(addresses, unverifiedSkipped, userIdAddressSkipped);
+        return new Resolution(addresses, spellings, unverifiedSkipped, userIdAddressSkipped);
     }
 
     /**
      * Every address this person owns, by the rule of {@link #resolve}: the user id
      * itself when it is an address no other account holds, an email identity's
      * address, and the directory's address when the identity provider verified it.
-     * The thread conversations of all of them belong to one erasure or export.
+     * The thread conversations of all of them belong to one erasure or export. In
+     * every spelling a record can be stored under, as {@link #addressesOf}.
      */
     public Set<String> ownedAddresses(String userId) {
-        return new LinkedHashSet<>(resolve(userId).addresses().keySet());
+        return new LinkedHashSet<>(resolve(userId).spellings());
     }
 
     /**
@@ -323,6 +341,8 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
     /**
      * @param addresses
      *            normalised address to its source, in resolution order
+     * @param spellings
+     *            what records of these addresses can be stored under
      * @param unverifiedDirectoryEmailSkipped
      *            the directory recorded an address not otherwise named, and it was
      *            not verified
@@ -330,7 +350,8 @@ public class EmailLedgerGdprParticipant implements IGdprParticipant {
      *            the user id is an address, a user account has that id, and its
      *            directory entry does not record that address as verified
      */
-    record Resolution(Map<String, String> addresses, boolean unverifiedDirectoryEmailSkipped, boolean unverifiedUserIdAddressSkipped) {
+    record Resolution(Map<String, String> addresses, Set<String> spellings, boolean unverifiedDirectoryEmailSkipped,
+            boolean unverifiedUserIdAddressSkipped) {
     }
 
     @Override

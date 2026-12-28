@@ -130,7 +130,7 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     private LedgerEntry row(EmailTestMail mail) {
-        return ledger.findByMessage(INTEGRATION, Direction.IN, mail.messageId()).orElseThrow();
+        return ledger.mail(INTEGRATION, mail.messageId()).orElseThrow();
     }
 
     @SuppressWarnings("unchecked")

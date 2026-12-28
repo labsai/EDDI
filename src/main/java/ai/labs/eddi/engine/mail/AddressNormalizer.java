@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Turns the addresses a message carries into the one form EDDI compares.
@@ -28,6 +29,9 @@ import java.util.regex.Pattern;
  * {@code xn--bcher-kva.example} are one domain.</li>
  * <li><b>No dot or {@code +tag} folding.</b> That is Gmail's rule, not the
  * internet's; applied everywhere it merges people who are distinct.</li>
+ * <li><b>One spelling of a quoted local part.</b> The quotes are not part of
+ * the name (RFC 5322 §3.2.4): {@code "alice"@} is {@code alice@}, and a name
+ * that needs them has only the escapes it needs.</li>
  * <li><b>Refuse what is not an addr-spec</b> instead of repairing it: no domain
  * literals ({@code [192.0.2.1]}), no single-label or numeric-TLD domains, no
  * control characters, no unbalanced quotes. An address that is only "probably"
@@ -96,7 +100,44 @@ public final class AddressNormalizer {
         if (!DOT_ATOM.matcher(local).matches() && !QUOTED_LOCAL.matcher(local).matches()) {
             throw new IllegalArgumentException("local part is not a dot-atom or a quoted string");
         }
-        return lowerCase(local) + "@" + normalizeDomain(domain);
+        return lowerCase(unquoted(local)) + "@" + normalizeDomain(domain);
+    }
+
+    /**
+     * The spellings a record of this address can be stored under: the normalised
+     * one first, the same with a quoted local part, and the one given. Earlier
+     * versions kept quotes and escapes as a mail had them. Not among them: a
+     * spelling with other needless escapes, of which there are too many to try.
+     */
+    public static List<String> storedSpellings(String addrSpec) {
+        Optional<String> normalized = tryNormalize(addrSpec);
+        if (normalized.isEmpty()) {
+            return List.of(addrSpec);
+        }
+        String address = normalized.get();
+        int at = address.lastIndexOf('@');
+        String local = address.substring(0, at);
+        String domain = address.substring(at);
+        String given = addrSpec.strip();
+        return Stream.of(address, local.startsWith("\"") ? address : '"' + local + '"' + domain,
+                lowerCase(given.substring(0, given.lastIndexOf('@'))) + domain).distinct().toList();
+    }
+
+    /** Whether both name one address, in whatever spelling. */
+    public static boolean isSame(String address, String other) {
+        return address != null && other != null && tryNormalize(address).orElse(address).equals(tryNormalize(other).orElse(other));
+    }
+
+    /** A quoted local part without quotes and escapes it does not need. */
+    private static String unquoted(String local) {
+        if (local.charAt(0) != '"') {
+            return local;
+        }
+        StringBuilder name = new StringBuilder();
+        for (int i = 1; i < local.length() - 1; i++) {
+            name.append(local.charAt(local.charAt(i) == '\\' ? ++i : i));
+        }
+        return DOT_ATOM.matcher(name).matches() ? name.toString() : '"' + name.toString().replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     /**

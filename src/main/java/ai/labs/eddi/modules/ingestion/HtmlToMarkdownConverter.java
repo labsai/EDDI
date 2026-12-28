@@ -119,6 +119,13 @@ public class HtmlToMarkdownConverter {
             ".cookie-banner", ".cookie-consent", ".skip-link");
 
     /**
+     * Elements whose content a browser shows only when it cannot show the element
+     * itself. Pages only: many mail clients play no media and show that content. An
+     * {@code object} without data shows its content everywhere.
+     */
+    private static final String MEDIA_SELECTOR = "video, audio, object[data~=\\S]";
+
+    /**
      * Page-level header only. {@code body > header} catches the site banner while
      * leaving {@code article > header} — which usually holds the title — intact.
      *
@@ -184,14 +191,15 @@ public class HtmlToMarkdownConverter {
      * Converts the HTML body of an e-mail.
      *
      * <p>
-     * The same walk as {@link #convert(String, String, int)}, with three
-     * differences that follow from mail being written by a stranger rather than
-     * published as a page: the hidden-content pass runs in its strict
+     * The same walk as {@link #convert(String, String, int)}, with four differences
+     * that follow from mail being written by a stranger rather than published as a
+     * page: the hidden-content pass runs in its strict
      * {@link HiddenContentFilter.Mode#MAIL} mode — mail runs no script, so
      * {@code display:none} and the like are never revealed, and the white
      * background and black text every mail client renders on are assumed; the walk
      * is not scoped to {@code main}/{@code article}, since a mail template's
-     * "content" wrapper does not make the greeting above it chrome; and the
+     * "content" wrapper does not make the greeting above it chrome; the content of
+     * {@code video}, {@code audio} and {@code object} stays; and the
      * {@code <title>}, which mail clients never show, is not emitted.
      *
      * @param html
@@ -204,15 +212,18 @@ public class HtmlToMarkdownConverter {
         if (html == null || html.isBlank()) {
             return "";
         }
-        return convertMail(Jsoup.parse(html), maxLength);
+        return convertMail(Jsoup.parse(html), maxLength, new HtmlWork());
     }
 
     /**
      * {@link #convertMail(String, int)} on an already parsed document, which it
      * modifies.
+     *
+     * @param work
+     *            what is left for all HTML of the mail together
      */
-    public String convertMail(Document doc, int maxLength) {
-        HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.MAIL);
+    public String convertMail(Document doc, int maxLength, HtmlWork work) {
+        HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.MAIL, work);
         return convertDocument(doc, null, maxLength, false);
     }
 
@@ -221,6 +232,9 @@ public class HtmlToMarkdownConverter {
 
         List<Element> noise = new ArrayList<>(doc.select(PAGE_HEADER_SELECTOR));
         noise.addAll(doc.select(NOISE_SELECTOR));
+        if (page) {
+            noise.addAll(doc.select(MEDIA_SELECTOR));
+        }
         noise.addAll(PageForms.removable(doc.body(), noise));
         HtmlNodes.removeAll(noise);
 
@@ -242,7 +256,7 @@ public class HtmlToMarkdownConverter {
             markdown.append("# ").append(escapeMarkdown(title)).append("\n\n");
         }
 
-        convertElement(root, markdown, new Walk(baseUrl, cap), 0);
+        markdown.append(render(root, baseUrl, cap));
 
         String result = collapseBlankLines(markdown.toString()).trim();
         if (result.length() > cap) {
@@ -262,6 +276,16 @@ public class HtmlToMarkdownConverter {
             result = result.substring(0, end) + (roomForNotice ? notice : "");
         }
         return result;
+    }
+
+    /**
+     * The content of {@code root}, not yet cut to {@code cap}: at most about twice
+     * as long, see {@link Walk}.
+     */
+    StringBuilder render(Element root, String baseUrl, int cap) {
+        StringBuilder markdown = new StringBuilder();
+        convertElement(root, markdown, new Walk(baseUrl, cap), 0);
+        return markdown;
     }
 
     /** Converts with the default length cap. */
@@ -333,8 +357,15 @@ public class HtmlToMarkdownConverter {
             case "table" -> appendTable(output, element, walk, depth);
             case "details" -> appendDetails(output, element, walk, depth);
             case "figure" -> appendFigure(output, element, walk, depth);
-            case "hr" -> output.append("\n---\n\n");
-            case "br" -> output.append("\n");
+            case "hr" -> {
+                output.append("\n---\n\n");
+                walk.chargeMarkup(6);
+                walk.chargeLines(1);
+            }
+            case "br" -> {
+                output.append("\n");
+                walk.chargeLines(1);
+            }
             // Block containers: a separator is required, otherwise adjacent blocks
             // run together and "<div>Hello</div><div>World</div>" embeds as
             // "HelloWorld" — a real defect for div-soup pages.
@@ -345,7 +376,7 @@ public class HtmlToMarkdownConverter {
             case "img" -> appendImage(output, element, walk);
             case "strong", "b" -> appendInlineFormatted(output, element, walk, "**", depth);
             case "em", "i" -> appendInlineFormatted(output, element, walk, "*", depth);
-            case "code" -> appendInlineCode(output, walk.charge(element.text()));
+            case "code" -> appendInlineCode(output, walk.charge(element.text()), walk);
             case "del", "s", "strike" -> appendInlineFormatted(output, element, walk, "~~", depth);
             case "sub" -> appendInlineFormatted(output, element, walk, "~", depth);
             case "sup" -> appendInlineFormatted(output, element, walk, "^", depth);
@@ -370,6 +401,7 @@ public class HtmlToMarkdownConverter {
             output.append("\n");
         }
         output.append(content);
+        walk.chargeLines(1);
         if (!endsWithNewline(output)) {
             output.append("\n");
         }
@@ -391,30 +423,40 @@ public class HtmlToMarkdownConverter {
 
     private void appendHeading(StringBuilder output, Element element, int level, Walk walk, int depth) {
         output.append("\n").append("#".repeat(level)).append(" ");
+        walk.chargeMarkup(level + 4);
+        walk.chargeLines(1);
         appendInline(output, element, walk, depth + 1);
         output.append("\n\n");
     }
 
     private void appendParagraph(StringBuilder output, Element element, Walk walk, int depth) {
         output.append("\n");
+        walk.chargeLines(1);
         appendInline(output, element, walk, depth + 1);
         output.append("\n\n");
     }
 
+    /** A longer name after {@code language-} is no language. */
+    private static final int MAX_LANGUAGE_LENGTH = 50;
+
     private void appendPreBlock(StringBuilder output, Element element, Walk walk) {
         output.append("\n```");
+        walk.chargeMarkup(11);
 
         Element code = element.selectFirst("code");
         Element source = code != null ? code : element;
         if (code != null) {
             String lang = extractLanguage(code.className());
-            if (!lang.isBlank()) {
+            if (!lang.isBlank() && lang.length() <= MAX_LANGUAGE_LENGTH) {
+                walk.chargeMarkup(lang.length());
                 output.append(lang);
             }
         }
         // wholeText preserves the newlines inside a code block; text() collapses
         // them, which turned every multi-line sample into one unreadable line.
-        output.append("\n").append(stripTrailingNewline(walk.charge(source.wholeText())));
+        String text = stripTrailingNewline(walk.charge(source.wholeText()));
+        walk.chargeLines(3 + text.chars().filter(c -> c == '\n').count());
+        output.append("\n").append(text);
         output.append("\n```\n\n");
     }
 
@@ -457,9 +499,9 @@ public class HtmlToMarkdownConverter {
             return;
         }
         StringBuilder inner = new StringBuilder();
-        walk.prefixNesting++;
+        walk.enterPrefix("> ".length());
         appendChildren(inner, element, walk, depth + 1);
-        walk.prefixNesting--;
+        walk.leavePrefix("> ".length());
 
         output.append("\n");
         for (String line : inner.toString().split("\\r?\\n")) {
@@ -527,10 +569,11 @@ public class HtmlToMarkdownConverter {
                 // thing that needs re-indenting. A list nested through another element
                 // (li > div > ul) is part of it, hence the cap.
                 StringBuilder itemContent = new StringBuilder();
-                walk.prefixNesting++;
+                String prefix = indent + "    ";
+                walk.enterPrefix(prefix.length());
                 appendItemContent(itemContent, item, nestedLists, walk, depth);
-                walk.prefixNesting--;
-                output.append(itemContent.toString().trim().replace("\n", "\n" + indent + "    ")).append("\n");
+                walk.leavePrefix(prefix.length());
+                output.append(itemContent.toString().trim().replace("\n", "\n" + prefix)).append("\n");
             } else {
                 appendItemContent(output, item, nestedLists, walk, depth);
                 if (!endsWithNewline(output)) {
@@ -626,6 +669,8 @@ public class HtmlToMarkdownConverter {
             if (text.isEmpty()) {
                 continue;
             }
+            walk.chargeMarkup(5);
+            walk.chargeLines(1);
             if (tag.equals("dt")) {
                 output.append("**").append(text).append("**\n");
             } else if (tag.equals("dd")) {
@@ -647,6 +692,7 @@ public class HtmlToMarkdownConverter {
             String labelText = label.toString().trim();
             if (!labelText.isEmpty()) {
                 output.append("**").append(labelText).append("**\n\n");
+                walk.chargeMarkup(6);
             }
         }
         for (Node child : element.childNodes()) {
@@ -679,6 +725,7 @@ public class HtmlToMarkdownConverter {
                     output.append("\n");
                 }
                 output.append("*").append(text).append("*\n");
+                walk.chargeMarkup(3);
             }
         }
         output.append("\n");
@@ -723,11 +770,10 @@ public class HtmlToMarkdownConverter {
             List<Element> headers = cellsOf(headerRow);
             if (!headers.isEmpty()) {
                 appendRow(output, headers, walk, depth);
-                output.append("| ");
-                for (int i = 0; i < headers.size(); i++) {
-                    output.append("--- | ");
+                if (!walk.exhausted()) {
+                    walk.chargeMarkup(6L * headers.size());
+                    output.append("| ").append("--- | ".repeat(headers.size())).append("\n");
                 }
-                output.append("\n");
             }
         }
 
@@ -773,8 +819,13 @@ public class HtmlToMarkdownConverter {
      * let nested tables escape {@link #MAX_DEPTH}.
      */
     private void appendRow(StringBuilder output, List<Element> cells, Walk walk, int depth) {
+        walk.chargeLines(1);
         output.append("| ");
         for (Element cell : cells) {
+            if (walk.exhausted()) {
+                break;
+            }
+            walk.chargeMarkup(3);
             StringBuilder rendered = new StringBuilder();
             appendInline(rendered, cell, walk, depth + 2);
             // escapeTableCell still runs over the result: it collapses the newlines
@@ -815,6 +866,7 @@ public class HtmlToMarkdownConverter {
             output.append(escapeMarkdown(text));
             return;
         }
+        walk.chargeMarkup(href.length() + 4);
         if (text.equals(href)) {
             output.append("<").append(href.replace("<", "%3C").replace(">", "%3E")).append(">");
         } else {
@@ -873,6 +925,7 @@ public class HtmlToMarkdownConverter {
         if (src.isBlank() || alt.isBlank()) {
             return;
         }
+        walk.chargeMarkup(alt.length());
         String destination = resolveUrl(src, walk.baseUrl);
         if (destination == null) {
             // The alt text is what an image contributes; an unusable source adds nothing.
@@ -881,6 +934,7 @@ public class HtmlToMarkdownConverter {
         }
         // Through asDestination like a link's: a ')' in a raw src closed the image
         // early and spilled the rest of the attribute into the chunk as text.
+        walk.chargeMarkup(destination.length() + 5);
         output.append("![").append(escapeMarkdown(alt.trim())).append("](").append(asDestination(destination)).append(")");
     }
 
@@ -903,6 +957,7 @@ public class HtmlToMarkdownConverter {
             return;
         }
         output.append(wrapper).append(text.trim()).append(wrapper);
+        walk.chargeMarkup(2L * wrapper.length());
     }
 
     /**
@@ -1030,10 +1085,11 @@ public class HtmlToMarkdownConverter {
      * and to pad with a space when the content starts or ends with a backtick so
      * the fence and the content do not run together.
      */
-    private void appendInlineCode(StringBuilder output, String text) {
+    private void appendInlineCode(StringBuilder output, String text, Walk walk) {
         String code = text == null ? "" : text;
         String fence = "`".repeat(longestBacktickRun(code) + 1);
         boolean pad = code.startsWith("`") || code.endsWith("`");
+        walk.chargeMarkup(2L * fence.length());
         output.append(fence);
         if (pad) {
             output.append(' ');
@@ -1085,10 +1141,10 @@ public class HtmlToMarkdownConverter {
      * its output:
      * <ul>
      * <li>{@link #MAX_ELEMENTS} elements visited, however they are reached;</li>
-     * <li>text written, bounded by a multiple of the caller's character cap. Once
-     * the output is certain to be truncated anyway, rendering the rest of a 5 MB
-     * page only to discard it is wasted work. The margin covers whitespace and
-     * markup the final pass trims away.</li>
+     * <li>text and markup written, bounded by a multiple of the caller's character
+     * cap. Once the output is certain to be truncated anyway, rendering the rest of
+     * a 5 MB page only to discard it is wasted work. The margin covers whitespace
+     * and markup the final pass trims away.</li>
      * </ul>
      * When either runs out, the walk stops adding to the output and unwinds; what
      * has been written so far is kept and truncated as usual.
@@ -1103,6 +1159,8 @@ public class HtmlToMarkdownConverter {
          * Prefixing containers currently open; see {@link #MAX_PREFIXED_NESTING}.
          */
         private int prefixNesting;
+        /** How long their prefixes are together: what each new line costs. */
+        private int prefixLength;
 
         Walk(String baseUrl, int cap) {
             this.baseUrl = baseUrl;
@@ -1144,10 +1202,10 @@ public class HtmlToMarkdownConverter {
         }
 
         /**
-         * Charges characters of markup the walk writes itself (a list item's indent and
-         * marker), which {@link #charge} never sees.
+         * Charges characters of markup the walk writes itself (a prefix, a table's
+         * bars, a link's destination), which {@link #charge} never sees.
          */
-        void chargeMarkup(int chars) {
+        void chargeMarkup(long chars) {
             if (exhausted) {
                 return;
             }
@@ -1155,6 +1213,26 @@ public class HtmlToMarkdownConverter {
             if (textChars > maxTextChars) {
                 exhausted = true;
             }
+        }
+
+        /**
+         * Charges the prefixes of lines before the open containers copy the lines out:
+         * a short line can have a long one.
+         */
+        void chargeLines(long lines) {
+            if (prefixLength > 0) {
+                chargeMarkup(lines * prefixLength);
+            }
+        }
+
+        void enterPrefix(int length) {
+            prefixNesting++;
+            prefixLength += length;
+        }
+
+        void leavePrefix(int length) {
+            prefixNesting--;
+            prefixLength -= length;
         }
 
         boolean exhausted() {

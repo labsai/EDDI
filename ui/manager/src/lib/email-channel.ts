@@ -243,6 +243,10 @@ export type EmailProblem =
   | "maxMessageBytes"
   | "inputTemplateTooLong"
   | "maxTurnsPerSenderPerDay"
+  | "maxTurnsPerDay"
+  | "acceptedRecipientsInvalid"
+  | "trustedBounceDomainsInvalid"
+  | "signedRecipientNeedsAuthentication"
   | "dailyCostBudgetUsd"
   | "ownerNotifyTooMany"
   | "ownerNotifyInvalid"
@@ -319,6 +323,18 @@ export function emailConfigProblems(pc: Record<string, string>): EmailProblem[] 
   if (!intInRange(pc.maxMessageBytes, 1024, 52428800)) problems.push("maxMessageBytes");
   if ((pc.inputTemplate ?? "").length > EMAIL_MAX_TEMPLATE_CHARS) problems.push("inputTemplateTooLong");
   if (!intInRange(pc.maxTurnsPerSenderPerDay, 0, 100000)) problems.push("maxTurnsPerSenderPerDay");
+  if (!intInRange(pc.maxTurnsPerDay, 0, 1000000)) problems.push("maxTurnsPerDay");
+  const accepted = splitList(pc.acceptedRecipients);
+  if (accepted.length > 50 || !accepted.every((a) => !a.includes("*") && EMAIL_RE.test(a))) problems.push("acceptedRecipientsInvalid");
+  const bounceDomains = splitList(pc.trustedBounceDomains);
+  if (bounceDomains.length > 20 || !bounceDomains.every((d) => HOST_RE.test(d))) problems.push("trustedBounceDomainsInvalid");
+  if (
+    emailMode(pc) === "trigger" &&
+    (pc.requireSignedRecipient ?? "").trim().toLowerCase() === "true" &&
+    (pc.requireAuthentication ?? "true").trim().toLowerCase() === "false"
+  ) {
+    problems.push("signedRecipientNeedsAuthentication");
+  }
 
   const budget = (pc.dailyCostBudgetUsd ?? "").trim();
   if (budget !== "" && !(/^\d+(\.\d+)?$/.test(budget) && Number(budget) > 0)) problems.push("dailyCostBudgetUsd");

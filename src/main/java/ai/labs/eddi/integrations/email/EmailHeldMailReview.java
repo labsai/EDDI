@@ -138,7 +138,7 @@ public class EmailHeldMailReview {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
         byte[] raw;
         try (MailTransport.MailboxSession session = transport.open(integrationId, settings)) {
-            Optional<MailTransport.FoundMessage> found = session.findByMessageId(row.messageId(), settings, settings.maxMessageBytes(),
+            Optional<MailTransport.FoundMessage> found = session.findByMessageId(row.wireMessageId(), settings, settings.maxMessageBytes(),
                     row.sourceRef(),
                     row.contentHash());
             if (found.isEmpty() || row.contentHash() == null || !row.contentHash().equalsIgnoreCase(found.get().sha256())) {

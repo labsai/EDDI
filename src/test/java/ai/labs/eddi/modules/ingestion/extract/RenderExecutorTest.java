@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,11 +73,7 @@ class RenderExecutorTest {
             return null;
         }, Duration.ofMillis(200));
         assertInstanceOf(RenderExecutor.TimedOut.class, outcome);
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (executor.active() > 0 && System.nanoTime() < until) {
-            Thread.sleep(10);
-        }
-        assertEquals(0, executor.active());
+        awaitIdle(executor);
         assertTrue(sawStop.get());
     }
 
@@ -143,12 +140,63 @@ class RenderExecutorTest {
             release.countDown();
             joinQuietly(holder);
         }
-        // Once it has a thread, a render keeps its whole timeout.
+        awaitIdle(executor);
+        // Once it has a thread, a render keeps its whole timeout, also past the queue
+        // wait.
         var done = executor.run((stop, waited) -> {
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(400));
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2_500);
+            while (System.nanoTime() < until) {
+                LockSupport.parkNanos(until - System.nanoTime()); // may return early
+            }
             return "ran";
-        }, waited -> Duration.ofSeconds(8), Duration.ofMillis(100));
+        }, waited -> Duration.ofSeconds(30), Duration.ofSeconds(2));
         assertInstanceOf(RenderExecutor.Done.class, done);
+    }
+
+    @Test
+    @DisplayName("a render its caller gave up on leaves the queue at once: the next one can wait in its place")
+    void withdrawnRenderFreesItsPlace() throws Exception {
+        var executor = new RenderExecutor(1, 1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch holding = new CountDownLatch(1);
+        Thread holder = Thread.ofPlatform().start(() -> executor.run(stop -> {
+            holding.countDown();
+            awaitQuietly(release);
+            return null;
+        }, Duration.ofSeconds(30)));
+        Thread next = null;
+        try {
+            assertTrue(holding.await(5, TimeUnit.SECONDS), "the holder never started");
+
+            // Given up after its wait.
+            assertInstanceOf(RenderExecutor.Busy.class,
+                    executor.run((stop, waited) -> "ran", waited -> Duration.ofSeconds(8), Duration.ofMillis(50)));
+            assertEquals(0, executor.queued(), "withdrawn");
+
+            // Given up because its caller was interrupted.
+            Thread.currentThread().interrupt();
+            var interrupted = executor.run(stop -> "ran", Duration.ofSeconds(8));
+            assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+            assertInstanceOf(RenderExecutor.Failed.class, interrupted);
+            assertEquals(0, executor.queued(), "interrupted");
+
+            AtomicReference<RenderExecutor.Outcome<String>> outcome = new AtomicReference<>();
+            next = Thread.ofPlatform().start(() -> outcome.set(executor.run(stop -> "ran", Duration.ofSeconds(30))));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (executor.queued() < 1 && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            assertEquals(1, executor.queued(), "the next render waits");
+            release.countDown();
+            joinQuietly(next);
+            assertInstanceOf(RenderExecutor.Done.class, outcome.get());
+        } finally {
+            release.countDown();
+            joinQuietly(holder);
+            if (next != null) {
+                joinQuietly(next);
+            }
+        }
     }
 
     @Test
@@ -171,7 +219,7 @@ class RenderExecutorTest {
             while (caller.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) {
                 Thread.onSpinWait();
             }
-            long held = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+            long held = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
             while (System.nanoTime() < held) {
                 LockSupport.parkNanos(held - System.nanoTime()); // may return early
             }
@@ -198,7 +246,8 @@ class RenderExecutorTest {
         }
         Duration waited = assertInstanceOf(RenderExecutor.TimedOut.class, outcome).waited();
         assertTrue(waited.toMillis() >= 300 && waited.compareTo(total) < 0, "waited " + waited);
-        assertTrue(took < total.plusMillis(500).toNanos(), "waiting and working together: " + took / 1_000_000 + " ms");
+        // Well under a whole timeout after the wait, with room for a loaded machine.
+        assertTrue(took < total.plusMillis(900).toNanos(), "waiting and working together: " + took / 1_000_000 + " ms");
     }
 
     @Test
@@ -239,6 +288,15 @@ class RenderExecutorTest {
             release.countDown();
             joinQuietly(holder);
         }
+    }
+
+    /** A caller has its answer before the thread is free for the next render. */
+    private static void awaitIdle(RenderExecutor executor) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (executor.active() > 0 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertEquals(0, executor.active());
     }
 
     private static void awaitQuietly(CountDownLatch latch) {

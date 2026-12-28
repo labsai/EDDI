@@ -45,6 +45,25 @@ describe("EmailPlatformFields", () => {
     expect(screen.getByTestId("email-problem-addressRequired")).toBeInTheDocument();
   });
 
+  it("writes the recipient, delivery-report and daily-limit settings, off by default", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderWithProviders(<Harness initial={{}} onChange={onChange} />);
+    expect(screen.getByTestId("email-require-signed-recipient")).not.toBeChecked();
+
+    await user.type(screen.getByTestId("email-max-turns-per-day"), "200");
+    await user.click(screen.getByTestId("email-require-signed-recipient"));
+    fireEvent.change(screen.getByTestId("email-accepted-recipients"), { target: { value: "team@lists.example" } });
+    fireEvent.change(screen.getByTestId("email-trusted-bounce-domains"), { target: { value: "relay.example" } });
+
+    expect(onChange).toHaveBeenLastCalledWith({
+      maxTurnsPerDay: "200",
+      requireSignedRecipient: "true",
+      acceptedRecipients: "team@lists.example",
+      trustedBounceDomains: "relay.example",
+    });
+  });
+
   it("writes only the keys the user set, and removes a cleared one", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

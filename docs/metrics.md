@@ -1104,7 +1104,7 @@ eddi_autonomy_suspension_gated_total        # Calls the suspension overlay gated
 **Email notifications** ([hitl.md → Email notifications](hitl.md#email-notifications)):
 
 ```text
-eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|cc_bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
+eddi_email_outbound_total                   # Mail EDDI sends, by outcome; tags: kind (notify|notice|reply|self_test), outcome (sent|retry|failed|suppressed|not_allowed|rate_limited; for reply also throttled|refused|bounced|bounce_unverified|cc_bounced|no_output|held), signed (true only for a message that left S/MIME-signed)
 eddi_email_ledger_pending                   # Email ledger rows not yet sent, failed or suppressed (gauge)
 ```
 
@@ -1182,12 +1182,13 @@ mail whose conversation was started but whose own turn never ran — it is found
 `outcome="reply_rebuilt"` is a conversation-mode reply the dead node had not queued, rebuilt from the conversation.
 
 Conversation-mode replies are `eddi_email_outbound_total{kind="reply"}`: `retry` a deferred attempt, `failed` a reply
-given up on (the owners get the `reply_failed` notice), `suppressed` a reply to an address on the suppression list
+given up on (the owners get the `reply_failed` notice, or `reply_unconfirmed` when no outcome of its submission was recorded), `suppressed` a reply to an address on the suppression list
 (or a pause decided before its notice went out), `throttled` a conversation over `maxRepliesPerThreadPerHour` — a
 sustained rise is usually a mail loop — `refused` a reply the recipient rules did not allow (for example an
-integration switched to trigger mode while a retry was pending), `bounced` a sent reply a delivery report failed, and
-`no_output` a turn that had nothing to say. `eddi_email_suppressions_total` rises with every permanent bounce; the
-list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
+integration switched to trigger mode while a retry was pending), `bounced` a sent reply a proven delivery report failed,
+`bounce_unverified` a recipient that a report nothing proves calls undeliverable (counted once per reply and recipient), and
+`no_output` a turn that had nothing to say. `eddi_email_suppressions_total` counts the addresses put on the suppression
+list: by a proven permanent bounce at once, for an unproven report only when an administrator confirms it. The list is read and cleared through `GET`/`POST /channelstore/channels/{id}/email-suppressions[/clear]`.
 
 **Microsoft Graph** (the shared Graph client: every call it makes, whichever feature makes it):
 

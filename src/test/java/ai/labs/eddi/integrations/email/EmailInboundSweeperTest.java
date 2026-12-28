@@ -252,6 +252,8 @@ class EmailInboundSweeperTest {
         when(conversations.readConversation("c-started", true, false, List.of())).thenReturn(conversation());
         when(conversations.readConversation("c-ran", true, false, List.of())).thenReturn(conversation("<ran@x.com>"));
         when(conversations.readConversation("c-ended", true, false, List.of())).thenReturn(conversation());
+        ledger.setNotice("lost-turn", "role_withheld:owner", now);
+        ledger.setNotice("ran", "role_withheld:owner", now);
 
         assertEquals(3, sweeper.resolveStranded(now));
 
@@ -259,6 +261,8 @@ class EmailInboundSweeperTest {
         assertEquals(State.RECEIVED, handedBack.state());
         assertEquals("c-started", handedBack.conversationId(), "it runs in the conversation that was started for it");
         assertEquals(EmailInboundSweeper.RESUBMIT, handedBack.lastError());
+        assertNull(handedBack.notice(), "it has not run");
+        assertEquals("role_withheld:owner", ledger.findById("ran").orElseThrow().notice());
         assertEquals(State.DONE, ledger.findById("ran").orElseThrow().state(), "its step is there: it ran");
         assertEquals(State.DONE, ledger.findById("ended").orElseThrow().state(), "an ended conversation is not resubmitted into");
         assertEquals(0, sweeper.resolveStranded(now.plusSeconds(1)), "a second sweep finds nothing to do");

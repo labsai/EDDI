@@ -1203,16 +1203,32 @@ The mail core it serves (`engine/mail`) treats every message as untrusted: size,
 each MIME part's and all parts' together), nesting, part and attachment limits are enforced before the work they
 bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
 archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
-transparent text, text the colour of its background, off-screen positioning, comments, and `<style>` hiding
-rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
-feature such as `(max-width:600px)`, where responsive mail hides its alternate copy — `HiddenContentFilter` in
+transparent text, a mask of transparent gradients, also when a style rule sets that size or colour and nothing on the element or below it sets another,
+elements scaled to nothing, a box whose `height`, `width`, `block-size` or `inline-size`, or maximum of these, is zero and that cuts off its text (any `overflow` but `visible`, `contain` with paint containment, or a `clip-path`; size containment without a height counts as zero, and a height in `%`, `em` or `calc()` is left out there; a table and its parts grow with their text, and only `overflow:hidden` counts for them), unless a `min-height` or `min-width` of more than 10px in `px` or another absolute unit makes room and no rule sets another one for the element (a minimum in `%`, `em`, `vw` or by the content does not count), text the colour of its background (set by inline styles, attributes or style rules; where a block that may not apply sets a colour, each colour the text
+or its background can have counts, and more than 16 of them hide the text; the colours of style rules are read in mail mode only; `lab()`, `lch()`,
+`oklab()`, `oklch()`, `hwb()`, `color()` in sRGB and Display P3, the light colours of the system such as `Canvas` and `WindowText`, `light-dark()`, and `var()` by every value the
+message gives the variable and its fallback, also inside a colour function, are worked out; any other computed colour, such as `color-mix()` or `rgb(from …)`, can be any colour, so the text is hidden.
+The values of a variable are collected for the whole message: where a class chooses between two themes, each value counts for every element that uses the variable. A `var()` can be any colour
+when the message uses `@property`, writes a backslash in the name of a variable, sets it in two spellings that differ only in case, gives it more than 16 values, or leads to more than 16 combinations in one colour;
+a translucent colour counts mixed with what is behind it, and `color`, `bgcolor` and the `text`, `link` and `vlink` of `<body>` are read by HTML's rules for legacy colours),
+off-screen positioning (an offset together with the position in the same declaration block), comments, and `<style>` hiding rules, including those inside `@layer`, screen-wide `@media` blocks and `@supports` blocks, unless their condition is known not to hold (known are the short terms mail uses, answered as WebKit and Blink do on a desktop, so a block for iOS alone, such as one for `-webkit-touch-callout` or `-webkit-overflow-scrolling`, is ignored; in a block with any other condition, what hides counts and what shows does not), but not those behind a media
+feature such as `(max-width:600px)`, where responsive mail hides its alternate copy; a rule whose selector cannot be judged, such as `:has()`,
+or that stands in a nested rule, `@container` or `@scope`, applies to nothing, so that visible text is not lost; `display` follows the
+cascade, so a stronger rule shows an element again, also one with the `hidden` attribute, but of two rules in different cascade layers the
+hiding one counts; an animation never shows hidden text again, as many mail programs run none; limits of the size check: a flex
+pane that starts at zero and grows (`flex:1;height:0;overflow:auto`) is left out, also in an uploaded page, a logical size of zero counts for both
+sides, `overflow-clip-margin` is not read, nor is a mask that hides by its brightness (`luminance`) with opaque colours; over a
+background picture or gradient that surely lies behind all of the text a text colour hides nothing: its size is `auto`, `cover`, 100% or more, or it repeats (an image set to `contain` has to repeat, a gradient fills the box);
+its place is a keyword, 0 or a percentage from 0 to 100 on each axis on which it does not repeat; every colour of a gradient differs from the background and the text; and
+a colour set along with an image, other than a gradient, counts, as it is what shows until the image is loaded; a background of more than 64 layers is not read, and hides the text; class names and ids are compared with regard to case, as a browser does but in quirks mode — `HiddenContentFilter` in
 mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and
 the plain-text renderer refuses any header value containing a line break. Every one of these passes is linear in
 the input — style blocks are read by a single forward scan, never by a backtracking regular expression, folded
 headers are unfolded in one pass, Outlook's quoted header block is found by one scan for its labels, hidden elements
-are removed together, and a long address list is read in one pass with the entries the mail library finds in a short
+are removed together, matching style rules and reading backgrounds, gradients by their colour stops, is counted in steps with one limit for all HTML parts of a message (over it the message is
+refused as `TOO_COMPLEX`, the same way on every machine; a page or file over the same limit fails with a reason), and a long address list is read in one pass with the entries the mail library finds in a short
 one, up to 2,000 for `To`, 2,000 for `Cc` and 50 for `Reply-To` (each on its own, so one header cannot use up what
 another needs); a message with more is flagged `ADDRESS_LIST_TRUNCATED`. Plain text is cut at
 `eddi.email.max-plain-characters` (a million; all text parts together, flagged `TEXT_TRUNCATED`) before it is split
@@ -1263,6 +1279,9 @@ authenticated.**
 - **Forwarded and mailing-list mail** usually breaks or replaces the original signature: a list that rewrites the
   subject or adds a footer gives `FAIL`, one that re-signs as itself gives `PASS_UNALIGNED`. **ARC is not
   evaluated**, so such mail is not authenticated.
+- It does not say **whom the mail was written to**: a signed mail stays valid wherever it is delivered. An email
+  integration gives a mail whose signed `To`/`Cc` does not name it no extra rights of a sender role, and
+  `requireSignedRecipient` refuses it ([Mail written to somebody else](email-integration.md#mail-written-to-somebody-else)).
 - `temporary=true` means a DNS failure or the lookup budget prevented a check; trying the same message again later
   may authenticate it.
 

@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.mail;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -49,6 +50,35 @@ class AddressNormalizerTest {
     @DisplayName("keeps a quoted local part and a trailing domain dot is dropped")
     void quotedAndTrailingDot() {
         assertEquals("\"john doe\"@example.com", AddressNormalizer.normalize("\"John Doe\"@example.com."));
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', textBlock = """
+            "alice"@example.com                    , alice@example.com
+            "Al\\ice.\\B"@example.com              , alice.b@example.com
+            "alice+x"@example.com                  , alice+x@example.com
+            "john\\ doe"@example.com               , "john doe"@example.com
+            "a..b"@example.com                     , "a..b"@example.com
+            "\\"a\\\\"@example.com                 , "\\"a\\\\"@example.com
+            ""@example.com                         , ""@example.com
+            """)
+    @DisplayName("a quoted local part has one spelling: without quotes and escapes it does not need")
+    void quotedSpellings(String address, String normalized) {
+        assertEquals(normalized, AddressNormalizer.normalize(address));
+        assertEquals(normalized, AddressNormalizer.normalize(normalized));
+    }
+
+    @Test
+    @DisplayName("two spellings of one address are the same, whichever comes first")
+    void isSame() {
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "a@example.com"));
+        assertTrue(AddressNormalizer.isSame("a@example.com", "\"a\"@example.com"));
+        assertTrue(AddressNormalizer.isSame("\"a\"@example.com", "\"A\"@Example.com"));
+        assertTrue(AddressNormalizer.isSame("no address", "no address"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", "b@example.com"));
+        assertFalse(AddressNormalizer.isSame(null, "a@example.com"));
+        assertFalse(AddressNormalizer.isSame("a@example.com", null));
+        assertFalse(AddressNormalizer.isSame(null, null));
     }
 
     @Test

@@ -6,18 +6,22 @@ package ai.labs.eddi.modules.ingestion.extract;
 
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.filter.DecodeOptions;
 import org.apache.pdfbox.filter.DecodeResult;
 import org.apache.pdfbox.filter.Filter;
 import org.apache.pdfbox.filter.FilterFactory;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayInputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.lang.reflect.Field;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A hard cap on what PDFBox may decode while one document is read, whatever the
@@ -43,8 +47,9 @@ import java.util.Map;
  * {@link Budget#exceeded()} stays true.
  *
  * <p>
- * What text extraction never decodes — image data — is never counted, because
- * it is never written.
+ * The image filters build their raster before they write anything, so what a
+ * JPEG or JBIG2 stream declares is checked first, whatever kind of stream it
+ * is. Image data that is never decoded is never counted.
  */
 public final class PdfDecodeBudget {
 
@@ -61,6 +66,10 @@ public final class PdfDecodeBudget {
 
     /** PDFBox's CCITT filter, which is package-private. */
     private static final String CCITT_FILTER_CLASS = "org.apache.pdfbox.filter.CCITTFaxFilter";
+
+    /** PDFBox's image filters, which are package-private too. */
+    private static final String JPEG_FILTER_CLASS = "org.apache.pdfbox.filter.DCTFilter";
+    private static final String JBIG2_FILTER_CLASS = "org.apache.pdfbox.filter.JBIG2Filter";
 
     /** {@code CCITTFaxFilter}'s default {@code /Columns}. */
     private static final int CCITT_DEFAULT_COLUMNS = 1728;
@@ -200,7 +209,7 @@ public final class PdfDecodeBudget {
                 throws IOException {
             requireSensiblePredictor(parameters, index);
             requireCcittBufferWithinBudget(parameters, index);
-            return delegate.decode(encoded, counting(decoded), parameters, index);
+            return delegate.decode(imageWithinBudget(encoded, parameters, index, 1, 1), counting(decoded), parameters, index);
         }
 
         @Override
@@ -209,7 +218,67 @@ public final class PdfDecodeBudget {
                 throws IOException {
             requireSensiblePredictor(parameters, index);
             requireCcittBufferWithinBudget(parameters, index);
-            return delegate.decode(encoded, counting(decoded), parameters, index, options);
+            InputStream image = options == null
+                    ? imageWithinBudget(encoded, parameters, index, 1, 1)
+                    : imageWithinBudget(encoded, parameters, index, options.getSubsamplingX(), options.getSubsamplingY());
+            return delegate.decode(image, counting(decoded), parameters, index, options);
+        }
+
+        /**
+         * Refuses a JPEG or JBIG2 stage whose raster is more than the budget has left,
+         * before its decoder allocates it from the image's own header. Any stream may
+         * name these filters, page content too, not only an image that was checked
+         * before.
+         */
+        private InputStream imageWithinBudget(InputStream encoded, COSDictionary parameters, int index, int subsamplingX, int subsamplingY)
+                throws IOException {
+            boolean jpeg = JPEG_FILTER_CLASS.equals(delegate.getClass().getName());
+            long remaining = remaining();
+            if (remaining < 0 || !jpeg && !JBIG2_FILTER_CLASS.equals(delegate.getClass().getName())) {
+                return encoded;
+            }
+            byte[] data = encoded.readAllBytes();
+            if (jpeg) {
+                requireJpegWithin(data, remaining, Math.max(1, subsamplingX), Math.max(1, subsamplingY));
+            } else {
+                requireJbig2Within(data, parameters, index, remaining);
+            }
+            return new ByteArrayInputStream(data);
+        }
+
+        private static void requireJpegWithin(byte[] jpeg, long remaining, int subsamplingX, int subsamplingY) throws IOException {
+            var header = ImageNormalizer.JpegHeader.read(jpeg);
+            if (header == null) {
+                throw new IOException("A JPEG stream without a readable frame header");
+            }
+            long columns = Math.ceilDiv(header.width(), subsamplingX);
+            long rows = Math.ceilDiv(header.height(), subsamplingY);
+            if (columns * rows * header.components() > remaining) {
+                charge(remaining + 1);
+            }
+            if (JpegCoefficients.bytes(jpeg, header.width(), header.height()) > JpegCoefficients.MAX_BYTES) {
+                throw new IOException("A JPEG stream needs too much memory to decode");
+            }
+        }
+
+        private void requireJbig2Within(byte[] data, COSDictionary parameters, int index, long remaining) throws IOException {
+            COSDictionary decodeParams = parameters == null ? null : getDecodeParams(parameters, index);
+            COSStream globals = decodeParams == null ? null : decodeParams.getCOSStream(COSName.JBIG2_GLOBALS);
+            long width = parameters == null ? -1 : parameters.getInt(COSName.WIDTH, COSName.W, -1);
+            long height = parameters == null ? -1 : parameters.getInt(COSName.HEIGHT, COSName.H, -1);
+            Optional<ImageNormalizer.Reason> refusal;
+            // As the filter feeds its decoder: the globals decoded, then the data
+            try (InputStream all = globals == null
+                    ? new ByteArrayInputStream(data)
+                    : new SequenceInputStream(globals.createInputStream(), new ByteArrayInputStream(data))) {
+                refusal = Jbig2Guard.check(all, width, height, Long.MAX_VALUE, remaining);
+            }
+            if (refusal.isPresent()) {
+                if (refusal.get() == ImageNormalizer.Reason.OVER_BUDGET) {
+                    charge(remaining + 1);
+                }
+                throw new IOException("A JBIG2 stream that is not read: " + refusal.get());
+            }
         }
 
         /**

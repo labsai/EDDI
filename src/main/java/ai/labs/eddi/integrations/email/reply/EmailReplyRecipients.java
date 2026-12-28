@@ -151,7 +151,7 @@ public final class EmailReplyRecipients {
         if (!isAuthenticatedIdentity(conversationUserId, integrationId)) {
             return Decision.refuse("unauthenticated_identity");
         }
-        if (stepMail == null || !inbound.messageId().equals(stepMail.get("messageId"))) {
+        if (!EmailReplyThread.isMail(stepMail, inbound.messageId())) {
             return Decision.refuse("mail_step_missing");
         }
         if (!ALIGNED_PASS.equals(stepMail.get("authentication"))) {
@@ -164,7 +164,7 @@ public final class EmailReplyRecipients {
         if (settings.identityMode() == EmailChannelSettings.IdentityMode.PER_SENDER
                 && settings.threadParticipants() == EmailChannelSettings.ThreadParticipants.ORIGINAL_SENDER_ONLY
                 && !EmailUserIdentity.isThreadIdentityOf(conversationUserId, integrationId)
-                && !EmailUserIdentity.perSender(integrationId, sender).equals(conversationUserId)) {
+                && !EmailUserIdentity.isPerSender(conversationUserId, integrationId, sender)) {
             return Decision.refuse("identity_mismatch");
         }
         String recipient = recipientOf(settings, sender, stepMail);

@@ -713,9 +713,9 @@ class EmailChannelSupportTest {
     @Test
     @DisplayName("clearing a suppression takes a plain address; deleting the integration drops its list")
     void suppressions() {
-        when(suppressions.remove("int-1", "alice@example.com")).thenReturn(true);
+        when(suppressions.remove("int-1", "Alice@Example.com")).thenReturn(true);
 
-        assertTrue(support.clearSuppression("int-1", "Alice@Example.com"));
+        assertTrue(support.clearSuppression("int-1", "Alice@Example.com"), "the store gets the spelling of the request");
         assertFalse(support.clearSuppression("int-1", "bob@example.com"));
         assertThrows(BadRequestException.class, () -> support.clearSuppression("int-1", "not an address"));
         support.afterDelete("int-1");
