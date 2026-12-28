@@ -7,6 +7,7 @@ import ai.labs.eddi.secrets.ISecretProvider.GrantConflictException;
 import ai.labs.eddi.secrets.ISecretProvider.GrantIntegrityException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretNotFoundException;
 import ai.labs.eddi.secrets.ISecretProvider.SecretProviderException;
+import ai.labs.eddi.secrets.ISecretProvider.WriteOutcomeUnknownException;
 import ai.labs.eddi.secrets.crypto.EnvelopeCrypto;
 import ai.labs.eddi.secrets.crypto.VaultChecksum;
 import ai.labs.eddi.secrets.crypto.VaultSaltManager;
@@ -115,6 +116,86 @@ class VaultSecretProviderGrantTest {
         assertEquals(readsBefore, persistence.findSecretCalls);
     }
 
+    // ─── What a write says about itself ───
+
+    @Test
+    @DisplayName("a write names the lists it replaced and stored, also when another editor's write landed after its read")
+    void aWriteNamesWhatItReplacedAndStored() throws Exception {
+        provider.store(REF, PLAINTEXT, "d", List.of("agent-one"), List.of("a.example.com"));
+
+        persistence.afterNextFind = () -> persistence.updateSecretAllowedHosts(TENANT_ID, KEY_NAME, List.of("b.example.com"), "g1:x");
+        var grant = provider.updateGrant(REF, List.of("agent-two"), null);
+        assertEquals(List.of("agent-one"), grant.before().allowedAgents());
+        assertEquals(List.of("agent-two"), grant.after().allowedAgents());
+        assertEquals(List.of("b.example.com"), grant.before().allowedHosts());
+        assertEquals(List.of("b.example.com"), grant.after().allowedHosts());
+
+        persistence.afterNextFind = () -> persistence.updateSecretGrant(TENANT_ID, KEY_NAME, List.of("agent-three"), "d", "g1:x");
+        var stored = provider.store(REF, "v2", null, null, List.of("c.example.com"));
+        assertEquals(List.of("agent-three"), stored.before().allowedAgents());
+        assertEquals(List.of("agent-three"), stored.after().allowedAgents());
+        assertEquals(List.of("b.example.com"), stored.before().allowedHosts());
+        assertEquals(List.of("c.example.com"), stored.after().allowedHosts());
+        assertEquals("d", stored.after().description());
+
+        var hosts = provider.updateAllowedHosts(REF, List.of());
+        assertEquals(List.of("agent-three"), hosts.after().allowedAgents());
+        assertEquals(List.of("c.example.com"), hosts.before().allowedHosts());
+        assertEquals(List.of(), hosts.after().allowedHosts());
+    }
+
+    @Test
+    @DisplayName("a create replaces nothing; one that lost the race for the name says what it replaced")
+    void aCreateSaysWhetherItReplacedSomething() throws Exception {
+        assertNull(provider.store(REF, PLAINTEXT, null, List.of("agent-one")).before());
+
+        SecretReference raced = new SecretReference(TENANT_ID, "raced");
+        persistence.afterNextFind = () -> {
+            try {
+                provider.storeIfAbsent(raced, "winner", null, List.of("agent-winner"));
+            } catch (SecretProviderException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        var write = provider.store(raced, PLAINTEXT, null, List.of("agent-one"));
+
+        assertEquals(List.of("agent-winner"), write.before().allowedAgents());
+        assertEquals(List.of("agent-one"), write.after().allowedAgents());
+        assertEquals(PLAINTEXT, provider.resolve(raced));
+
+        // The same race, and the acknowledgement of the update is lost.
+        SecretReference again = new SecretReference(TENANT_ID, "raced-again");
+        persistence.afterNextFind = () -> {
+            try {
+                provider.storeIfAbsent(again, "winner", null, List.of("agent-winner"));
+            } catch (SecretProviderException e) {
+                throw new IllegalStateException(e);
+            }
+            persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
+        };
+        assertTrue(assertThrows(WriteOutcomeUnknownException.class, () -> provider.store(again, PLAINTEXT, null, List.of("agent-one"))).isUpdate());
+    }
+
+    @Test
+    @DisplayName("only a failure of the write itself leaves the outcome open; a failure before it does not")
+    void onlyAFailedWriteLeavesTheOutcomeOpen() throws Exception {
+        storeSecret(List.of("agent-one"));
+
+        persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
+        assertThrows(WriteOutcomeUnknownException.class, () -> provider.updateGrant(REF, List.of("agent-two"), null));
+        assertEquals(List.of("agent-two"), provider.getStoredMetadata(REF).allowedAgents());
+        persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
+        assertThrows(WriteOutcomeUnknownException.class, () -> provider.updateAllowedHosts(REF, List.of("a.example.com")));
+        persistence.loseNextAcknowledgement = new PersistenceException("acknowledgement lost");
+        assertTrue(assertThrows(WriteOutcomeUnknownException.class, () -> provider.store(REF, "v2", null, List.of("agent-two"))).isUpdate());
+
+        persistence.afterNextFind = () -> {
+            throw new PersistenceException("store unreachable");
+        };
+        var failedRead = assertThrows(SecretProviderException.class, () -> provider.updateGrant(REF, List.of("agent-two"), null));
+        assertFalse(failedRead instanceof WriteOutcomeUnknownException);
+    }
+
     // ─── Widening ───
 
     @Test
@@ -124,7 +205,7 @@ class VaultSecretProviderGrantTest {
 
         // The operational case this exists for: a third agent is deployed and
         // references the same key. Nothing here supplies a value.
-        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one", "agent-two", "agent-three"), null);
+        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one", "agent-two", "agent-three"), null).after();
 
         assertEquals(List.of("agent-one", "agent-two", "agent-three"), updated.allowedAgents());
         assertEquals(List.of("agent-one", "agent-two", "agent-three"), provider.getMetadata(REF).allowedAgents());
@@ -135,7 +216,7 @@ class VaultSecretProviderGrantTest {
     void widenGrantKeepsDescription() throws Exception {
         storeSecret(List.of("agent-one"));
 
-        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one", "agent-two"), null);
+        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one", "agent-two"), null).after();
 
         assertEquals("LLM provider key", updated.description());
         assertEquals("LLM provider key", provider.getMetadata(REF).description());
@@ -168,7 +249,7 @@ class VaultSecretProviderGrantTest {
     void tightenGrant() throws Exception {
         storeSecret(List.of("agent-one", "agent-two", "agent-three"));
 
-        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one"), null);
+        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one"), null).after();
 
         assertEquals(List.of("agent-one"), updated.allowedAgents());
         assertEquals(List.of("agent-one"), provider.getMetadata(REF).allowedAgents());
@@ -185,7 +266,7 @@ class VaultSecretProviderGrantTest {
     void setWildcard() throws Exception {
         storeSecret(List.of("agent-one"));
 
-        SecretMetadata updated = provider.updateGrant(REF, List.of("*"), null);
+        SecretMetadata updated = provider.updateGrant(REF, List.of("*"), null).after();
 
         assertEquals(List.of("*"), updated.allowedAgents());
         assertTrue(SecretMetadata.grantsAllAgents(provider.getMetadata(REF).allowedAgents()));
@@ -196,7 +277,7 @@ class VaultSecretProviderGrantTest {
     void clearWildcard() throws Exception {
         storeSecret(List.of("*"));
 
-        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one"), null);
+        SecretMetadata updated = provider.updateGrant(REF, List.of("agent-one"), null).after();
 
         assertEquals(List.of("agent-one"), updated.allowedAgents());
         assertEquals(List.of("agent-one"), provider.getMetadata(REF).allowedAgents());
@@ -213,13 +294,13 @@ class VaultSecretProviderGrantTest {
         // narrow-looking list would behave as an open one. Passed raw, so the
         // canonicalisation being tested is the provider's and not the test's.
         storeSecret(List.of("agent-one"));
-        assertEquals(List.of("*"), provider.updateGrant(REF, null, null).allowedAgents());
+        assertEquals(List.of("*"), provider.updateGrant(REF, null, null).after().allowedAgents());
 
         provider.updateGrant(REF, List.of("agent-one"), null);
-        assertEquals(List.of("*"), provider.updateGrant(REF, List.of(), null).allowedAgents());
+        assertEquals(List.of("*"), provider.updateGrant(REF, List.of(), null).after().allowedAgents());
 
         provider.updateGrant(REF, List.of("agent-one"), null);
-        assertEquals(List.of("*"), provider.updateGrant(REF, List.of("*", "agent-one"), null).allowedAgents());
+        assertEquals(List.of("*"), provider.updateGrant(REF, List.of("*", "agent-one"), null).after().allowedAgents());
         assertEquals(List.of("*"), provider.getMetadata(REF).allowedAgents());
     }
 
@@ -270,7 +351,7 @@ class VaultSecretProviderGrantTest {
         // and a grant edit must not be what finally sets it.
         assertNull(before.lastRotatedAt());
 
-        SecretMetadata after = provider.updateGrant(REF, List.of("agent-one", "agent-two"), null);
+        SecretMetadata after = provider.updateGrant(REF, List.of("agent-one", "agent-two"), null).after();
 
         assertEquals(before.createdAt(), after.createdAt());
         assertNull(after.lastRotatedAt());
@@ -319,14 +400,14 @@ class VaultSecretProviderGrantTest {
     void conditionalEditApplies() throws Exception {
         storeSecret(List.of("agent-one", "agent-two"));
 
-        SecretMetadata after = provider.updateGrant(REF, List.of("agent-one"), null, List.of("agent-two", "agent-one"));
+        SecretMetadata after = provider.updateGrant(REF, List.of("agent-one"), null, List.of("agent-two", "agent-one")).after();
 
         assertEquals(List.of("agent-one"), after.allowedAgents());
         assertEquals(List.of("agent-one"), provider.getMetadata(REF).allowedAgents());
 
         // [] and ["*"] both mean every agent, so either spelling matches the other.
         provider.updateGrant(REF, List.of("*"), null);
-        assertEquals(List.of("agent-two"), provider.updateGrant(REF, List.of("agent-two"), null, List.of()).allowedAgents());
+        assertEquals(List.of("agent-two"), provider.updateGrant(REF, List.of("agent-two"), null, List.of()).after().allowedAgents());
     }
 
     /**

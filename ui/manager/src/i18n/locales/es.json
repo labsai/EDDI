@@ -2567,6 +2567,8 @@
     "grantValueUntouched": "El valor del secreto no se modifica y no hace falta volver a introducirlo. Solo cambia quién puede usarlo y a dónde puede enviarse.",
     "allowedHostsTightened": "Esto restringe a dónde puede enviarse el secreto. Un agente desplegado, una base de conocimiento o una configuración MCP/A2A que lo envíe a otro host dejará de funcionar en su próxima llamada; no se comprueba de antemano.",
     "allowedHostsAcknowledge": "He comprobado que todo lo que usa este secreto solo lo envía a estos hosts.",
+    "allowedHostsLeftOut": "Algunos destinos guardados no se pudieron leer y se han omitido. Añada los hosts a los que se puede enviar este secreto.",
+    "allowedHostsAnyChosen": "Sin restricción: este secreto se puede enviar a cualquier host.",
     "grantOnlyTheseAgents": "Solo estos agentes",
     "grantAllHint": "Todos los agentes de este tenant pueden referenciar este secreto. Restríngelo para limitar el alcance de una sola configuración filtrada.",
     "grantAddAgent": "Añadir un agente",

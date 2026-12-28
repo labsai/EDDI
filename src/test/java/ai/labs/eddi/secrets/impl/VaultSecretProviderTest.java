@@ -281,7 +281,7 @@ class VaultSecretProviderTest {
     // ─── 10. store — happy path (new secret) ───
 
     @Test
-    void store_newSecret_encryptsAndUpserts() throws Exception {
+    void store_newSecret_encryptsAndInserts() throws Exception {
         VaultSecretProvider provider = createAvailableProvider();
 
         String plaintext = "new-api-key-value";
@@ -290,11 +290,12 @@ class VaultSecretProviderTest {
 
         when(persistence.findDek(TENANT_ID)).thenReturn(Optional.of(encDek));
         when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
+        when(persistence.insertSecretIfAbsent(any())).thenReturn(true);
 
         provider.store(new SecretReference(TENANT_ID, KEY_NAME), plaintext, "Test API Key", List.of("agent-1"));
 
         ArgumentCaptor<EncryptedSecret> captor = ArgumentCaptor.forClass(EncryptedSecret.class);
-        verify(persistence).upsertSecret(captor.capture());
+        verify(persistence).insertSecretIfAbsent(captor.capture());
         EncryptedSecret stored = captor.getValue();
 
         assertEquals(TENANT_ID, stored.getTenantId());
@@ -326,7 +327,7 @@ class VaultSecretProviderTest {
 
         when(persistence.findDek(TENANT_ID)).thenReturn(Optional.of(encDek));
         when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.of(existing));
-        when(persistence.updateSecretIfPresent(any())).thenReturn(true);
+        when(persistence.updateSecretIfPresent(any())).thenReturn(Optional.of(existing));
 
         provider.store(new SecretReference(TENANT_ID, KEY_NAME), plaintext, "Updated", null);
 
@@ -351,7 +352,7 @@ class VaultSecretProviderTest {
         when(persistence.findDek(TENANT_ID)).thenReturn(Optional.of(encDek));
         when(persistence.findSecret(TENANT_ID, KEY_NAME)).thenReturn(Optional.empty());
         doThrow(new PersistenceException("Write failed"))
-                .when(persistence).upsertSecret(any(EncryptedSecret.class));
+                .when(persistence).insertSecretIfAbsent(any(EncryptedSecret.class));
 
         SecretProviderException ex = assertThrows(SecretProviderException.class,
                 () -> provider.store(new SecretReference(TENANT_ID, KEY_NAME), "value", null, List.of("*")));

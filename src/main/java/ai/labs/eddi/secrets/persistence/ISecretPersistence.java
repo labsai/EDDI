@@ -154,21 +154,13 @@ public interface ISecretPersistence {
      * As an upsert, a rotation racing a delete re-created the row with the insert
      * defaults, the wildcard grant among them. The caller learns the row is gone
      * and treats the write as the create it has become.
-     * <p>
-     * The default reads and then writes, which is only as atomic as that; the
-     * production stores override it with one conditional statement.
      *
-     * @return whether a row was updated
+     * @return the row exactly as this write replaced it, from the same statement;
+     *         empty when there is none, in which case nothing was written
      * @throws PersistenceException
      *             if the write fails
      */
-    default boolean updateSecretIfPresent(EncryptedSecret secret) {
-        if (findSecret(secret.getTenantId(), secret.getKeyName()).isEmpty()) {
-            return false;
-        }
-        upsertSecret(secret);
-        return true;
-    }
+    Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret);
 
     /**
      * Rewrites one secret's {@code allowedAgents} and {@code description}, and
@@ -194,12 +186,14 @@ public interface ISecretPersistence {
      *            the keyed tag of {@code allowedAgents}
      *            ({@link VaultGrantBinding}), written in the same statement as the
      *            list so the two can never be seen apart
-     * @return false if no such {@code (tenantId, keyName)} row exists, in which
+     * @return the row exactly as this write replaced it, from the same statement;
+     *         empty if no such {@code (tenantId, keyName)} row exists, in which
      *         case nothing was written
      * @throws PersistenceException
      *             if the write fails
      */
-    boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description, String allowedAgentsTag);
+    Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                String allowedAgentsTag);
 
     /**
      * {@link #updateSecretGrant} guarded on the grant the caller last saw.
@@ -219,13 +213,14 @@ public interface ISecretPersistence {
      *            stored description untouched in the same atomic write, so a
      *            description edit that lands after the caller's read is not
      *            reverted
-     * @return false if the row does not exist <em>or</em> its grant is no longer
-     *         {@code expectedAllowedAgents}; the caller re-reads to tell which
+     * @return the row as this write replaced it; empty if the row does not exist
+     *         <em>or</em> its grant is no longer {@code expectedAllowedAgents}; the
+     *         caller re-reads to tell which
      * @throws PersistenceException
      *             if the write fails
      */
-    boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                         String description, String allowedAgentsTag);
+    Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                           List<String> allowedAgents, String description, String allowedAgentsTag);
 
     /**
      * Rewrites one secret's {@code allowedHosts} and nothing else — the destination
@@ -240,12 +235,13 @@ public interface ISecretPersistence {
      * @param allowedHostsTag
      *            the keyed tag of {@code allowedHosts}, written in the same
      *            statement as the list
-     * @return false if no such {@code (tenantId, keyName)} row exists, in which
+     * @return the row exactly as this write replaced it, from the same statement;
+     *         empty if no such {@code (tenantId, keyName)} row exists, in which
      *         case nothing was written
      * @throws PersistenceException
      *             if the write fails
      */
-    boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag);
+    Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag);
 
     /**
      * Gives one of a secret's two grant lists its keyed tag without changing the
@@ -297,13 +293,14 @@ public interface ISecretPersistence {
      * {@link #updateSecretGrantIfUnchanged}. An editor that sends back the list it
      * loaded must not put back a host somebody removed meanwhile.
      *
-     * @return false if the row does not exist or its host list is no longer
-     *         {@code expectedAllowedHosts}; nothing was written
+     * @return the row as this write replaced it; empty if the row does not exist or
+     *         its host list is no longer {@code expectedAllowedHosts}, and nothing
+     *         was written
      * @throws PersistenceException
      *             if the write fails
      */
-    boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts, List<String> allowedHosts,
-                                                String allowedHostsTag);
+    Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                  List<String> allowedHosts, String allowedHostsTag);
 
     /**
      * Records that a secret was just resolved, writing {@code lastAccessedAt} and
@@ -418,6 +415,13 @@ public interface ISecretPersistence {
     // ─── Metadata ───
 
     /**
+     * Whether this store keeps metadata at all. A property of the implementation,
+     * never concluded from what a read returned: on a store that does, a missing or
+     * damaged entry is a finding, and grants are not believed without a check.
+     */
+    boolean keepsMetadata();
+
+    /**
      * Read a vault infrastructure metadata value by key. Used for per-deployment
      * configuration like the KEK salt.
      *
@@ -426,6 +430,9 @@ public interface ISecretPersistence {
      * @return the value, or null if not found
      * @throws PersistenceException
      *             if the read fails
+     * @throws DamagedMetadataException
+     *             if the entry exists but holds no text; an entry that exists is
+     *             never answered with null
      */
     default String getMetaValue(String key) {
         return null; // Default = no metadata store available
