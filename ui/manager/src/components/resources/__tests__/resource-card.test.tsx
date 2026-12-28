@@ -185,7 +185,7 @@ describe("ResourceCard", () => {
     expect(container.querySelector("svg.lucide-package")).not.toBeNull();
   });
 
-  it("shows Just now for very recent items", () => {
+  it("shows "now" for very recent items", () => {
     const recentItem = { ...baseItem, lastModifiedOn: Date.now() - 5000 };
     renderWithProviders(
       <ResourceCard
@@ -195,6 +195,6 @@ describe("ResourceCard", () => {
         onDelete={vi.fn()}
       />
     );
-    expect(screen.getByText("Just now")).toBeInTheDocument();
+    expect(screen.getByText("now")).toBeInTheDocument();
   });
 });

@@ -15,3 +15,8 @@
   actions into one column; "Acknowledge everything here" and the approvals
   refresh button stay on screen; the approvals queue is laid out as cards below
   1280px instead of scrolling sideways to Review and Cancel.
+- **Shared:** "5h ago" is written in the app's language
+  (`Intl.RelativeTimeFormat`; under a minute now reads "now"); a message takes
+  its direction from its own text (`dir="auto"`) while code and formulas stay
+  left-to-right; inline code loses the literal backticks the typography plugin
+  added.

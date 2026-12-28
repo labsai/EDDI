@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
+import i18n from "i18next";
 import { cn, formatRelativeTime, statusConfig, hashColor, getInitials, isValidUrl, formatDuration } from "@eddi/app-kit/lib/utils";
 
 describe("cn", () => {
@@ -30,8 +31,20 @@ describe("formatRelativeTime", () => {
     vi.restoreAllMocks();
   });
 
-  it("returns 'just now' for recent timestamps", () => {
-    expect(formatRelativeTime(Date.now() - 5000)).toBe("just now");
+  it("returns 'now' for recent timestamps", () => {
+    expect(formatRelativeTime(Date.now() - 5000)).toBe("now");
+  });
+
+  it("follows the app's language", async () => {
+    const { language } = i18n;
+    try {
+      await i18n.changeLanguage("de");
+      expect(formatRelativeTime(Date.now() - 2 * 60 * 60 * 1000)).toBe("vor 2 Std.");
+      await i18n.changeLanguage("ar");
+      expect(formatRelativeTime(Date.now() - 3 * 24 * 60 * 60 * 1000)).not.toContain("ago");
+    } finally {
+      await i18n.changeLanguage(language ?? "en");
+    }
   });
 
   it("returns minutes ago", () => {
@@ -50,7 +63,7 @@ describe("formatRelativeTime", () => {
   });
 
   it("returns 'just now' for current time", () => {
-    expect(formatRelativeTime(Date.now())).toBe("just now");
+    expect(formatRelativeTime(Date.now())).toBe("now");
   });
 
   it("returns '1m ago' for exactly 60 seconds", () => {

@@ -6,7 +6,7 @@ import {
   MoreVertical,
   ExternalLink,
 } from "lucide-react";
-import { cn } from "@eddi/app-kit/lib/utils";
+import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import type { AgentDescriptor } from "@eddi/app-kit/lib/api/agents";
 import { useState } from "react";
 import { accessFor } from "@/lib/access";
@@ -25,7 +25,7 @@ export function WorkflowCard({ workflow, onDuplicate, onDelete }: WorkflowCardPr
   // pass it and silently get the unrestricted menu back.
   const access = accessFor(workflow.callerLevel);
 
-  const timeAgo = formatTimeAgo(workflow.lastModifiedOn);
+  const timeAgo = formatRelativeTime(workflow.lastModifiedOn, 30);
 
   return (
     <div
@@ -134,18 +134,4 @@ export function WorkflowCard({ workflow, onDuplicate, onDelete }: WorkflowCardPr
       </div>
     </div>
   );
-}
-
-function formatTimeAgo(timestamp: number): string {
-  const now = Date.now();
-  const diff = now - timestamp;
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 30) return `${days}d ago`;
-  return new Date(timestamp).toLocaleDateString();
 }
