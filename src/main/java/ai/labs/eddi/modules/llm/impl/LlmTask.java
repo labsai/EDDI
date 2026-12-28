@@ -812,7 +812,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Kept for a near-copy check only: the tool-call screen and a resumed turn
         // compare with it too, and neither retrieves again.
         if (!retrievedContext.isEmpty() && TurnSourceCollector.configured(task)) {
-            currentStep.storeData(new Data<>(TurnSourceCollector.retrievedKey(task), retrievedContext.toString()));
+            currentStep.storeData(new Data<>(TurnSourceCollector.retrievedKey(task),
+                    TurnSourceCollector.keptRetrieved(retrievedContext.toString())));
         }
 
         // === Behavioral Counterweight & Identity Masking (Wave 1) ===
@@ -4087,6 +4088,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
 
     /** The tool trace this turn's run of the task stored, or null. */
     private static List<Map<String, Object>> storedToolTrace(IConversationStep step, Task task) {
+        if (!TurnSourceCollector.configured(task)) {
+            return null;
+        }
         IData<List<Map<String, Object>>> data = step.getData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId());
         return data != null ? data.getResult() : null;
     }

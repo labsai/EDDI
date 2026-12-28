@@ -411,7 +411,7 @@ For a task with a `near-copy` guardrail the turn's retrieved context is kept in 
 - It finds **copying**. It does not find a paraphrase, a translation, or text copied from anything that was not a source of this turn.
 - It is an editorial aid, **not legal clearance**. A passage that is quoted correctly may still be more than you may reproduce, and a quoted passage is not checked for attribution. Several short quotations in a row are all exempt.
 - A source is compared one by one; a run is never counted across two sources. A very long run's reported length can join overlapping pieces.
-- Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
+- Inputs are capped: 200,000 characters of screened text, 1,000,000 characters and 128 entries of source text. Of the retrieved context, the first 200,000 characters are kept in the turn's step data (`guardrail:sources:retrieved:<task id>`, also returned by `returnDetailed=true`), and only when the type is configured; reaching that length counts as cut. When a cap cuts something and nothing was found in what was read, the guardrail **could not decide** (`near_copy_text_too_large`, `near_copy_sources_too_large`) and `failMode` applies.
 - What a human approver edits in a tool call is screened again after approval (a finding refuses the call). An edited **answer** is screened only when the task's review settings ask for it. Text a person writes after that is not checked.
 
 ## Where guardrails run

@@ -50,6 +50,11 @@ public class TurnSourceCollector {
 
     static final int MAX_SOURCES = 128;
     static final int MAX_TOTAL_CHARS = 1_000_000;
+    /**
+     * What is kept of the retrieved context in step data. Stored text of this
+     * length counts as cut.
+     */
+    static final int MAX_RETRIEVED_CHARS = 200_000;
 
     private final List<TurnSourceContributor> contributors;
 
@@ -74,6 +79,11 @@ public class TurnSourceCollector {
     /** The step data key of a task's retrieved context. */
     static String retrievedKey(LlmConfiguration.Task task) {
         return RETRIEVED_KEY_PREFIX + task.getId();
+    }
+
+    /** The retrieved context as far as it is kept in step data. */
+    static String keptRetrieved(String context) {
+        return context.length() > MAX_RETRIEVED_CHARS ? context.substring(0, MAX_RETRIEVED_CHARS) : context;
     }
 
     /**
@@ -107,6 +117,9 @@ public class TurnSourceCollector {
         String retrieved = retrieved(memory.getCurrentStep(), task);
         if (retrieved != null) {
             out.add(SourceText.KIND_RETRIEVED, "", retrieved);
+            if (retrieved.length() >= MAX_RETRIEVED_CHARS) {
+                out.cut.add(SourceText.KIND_RETRIEVED);
+            }
         }
         Set<String> callIds = new HashSet<>();
         if (trace != null) {

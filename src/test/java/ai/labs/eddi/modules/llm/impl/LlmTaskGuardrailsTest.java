@@ -874,6 +874,15 @@ class LlmTaskGuardrailsTest {
         assertEquals("Response withheld by guardrail 'near-copy'.", outputItem().getText());
     }
 
+    @Test
+    @DisplayName("near-copy: the retrieved context kept in step data is bounded")
+    void nearCopy_keptRetrievedIsBounded() {
+        String longContext = "x".repeat(TurnSourceCollector.MAX_RETRIEVED_CHARS + 1);
+
+        assertEquals(TurnSourceCollector.MAX_RETRIEVED_CHARS, TurnSourceCollector.keptRetrieved(longContext).length());
+        assertEquals("short", TurnSourceCollector.keptRetrieved("short"));
+    }
+
     // === the text beside a call that waits for approval ===
 
     private static final String NARRATION = "I'll write to jane@example.org now";
