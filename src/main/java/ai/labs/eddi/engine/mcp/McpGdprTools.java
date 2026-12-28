@@ -99,7 +99,7 @@ public class McpGdprTools {
             + "status='partially_completed' with a non-empty 'failedSteps' means "
             + "some of the user's data still exists and the erasure must NOT be "
             + "reported to the data subject as fulfilled. The same status with a non-empty 'outstanding' means every step ran, "
-            + "but data named there is still stored: EDDI removes it by itself once what each entry names is done; repeat the erasure then to complete it. A non-empty 'notices' names data "
+            + "but data named there is still stored: each entry names what has to be done; do that, then repeat the erasure to complete it. A non-empty 'notices' names data "
             + "a step deliberately did not erase and the remedy; act on it before reporting. A non-empty "
             + "'reviewItems' lists what was kept and can still contain the person's data (documents they added to a "
             + "team's library): a human has to look at each one.")

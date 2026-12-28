@@ -4,10 +4,13 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -16,6 +19,7 @@ import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
@@ -63,6 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -163,6 +168,141 @@ class KnowledgeBaseErasureGrantTest {
         assertFalse(whole.knowledgeBase().contains("alice"), "the record outlives the knowledge base and names nobody");
         assertFalse(whole.knowledgeBase().contains("mine"), "nor does it keep the name the owner gave the knowledge base");
         assertEquals(List.of(KB), service.knowledgeBasesOwedARemoval());
+    }
+
+    @Test
+    @DisplayName("a grant that could not be checked: the removal is on record all the same, and waits for the retry, not for the grant")
+    void uncheckedGrantIsOwedARetry() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        var unread = new SecretResolver.SecretChangingException("the grant of store-key could not be read");
+        doThrow(unread).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+        doThrow(unread).when(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+
+        assertEquals(Set.of(OwedAt.UNKNOWN), service.eraseContent(KB, personal(crawl())));
+
+        assertEquals(2, stateStore.pendingCleanups(KB).size());
+        assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+        assertEquals(Set.of(WaitsFor.RETRY), service.owedRemovalsWaitFor(KB));
+        assertEquals(Set.of(OwedAt.UNKNOWN), service.removeSchedules(KB, personal(crawl())));
+
+        // What is owed by hand at the same store is settled by that retry.
+        oweByHand(personal());
+        assertEquals(List.of(), service.settleOwedByHand(KB, target -> true));
+
+        grantRefuses();
+        assertEquals(Set.of(WaitsFor.GRANT), service.owedRemovalsWaitFor(KB));
+        assertEquals(Set.of(OwedAt.ITS_STORE), service.eraseContent(KB, personal(crawl())));
+
+        grantAllows();
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(mock(EmbeddingStore.class));
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB).stream().allMatch(PendingCleanup::isByHand));
+    }
+
+    /** Stores told apart by their host, as the real factory does. */
+    private static RagConfiguration at(String host) {
+        RagConfiguration config = personal();
+        config.setStoreParameters(Map.of("host", host, "password", "${vault:store-key}"));
+        return config;
+    }
+
+    private void bindingsAreTheParameters() {
+        doAnswer(inv -> inv.<RagConfiguration>getArgument(0).getStoreParameters()).when(stores).credentialBinding(any());
+    }
+
+    @Test
+    @DisplayName("a removal owed by hand that fails does not keep the one at another store from being made; only the failed one stays")
+    void oneFailureDoesNotStopTheOthersOwedByHand() {
+        tokens();
+        int round = 0;
+        for (String cause : List.of("store down", "grant unchecked", "store not determined")) {
+            for (String failing : List.of("a.example", "b.example")) {
+                String id = KB.substring(1) + round++;
+                bindingsAreTheParameters();
+                grantAllows();
+                for (String host : List.of("a.example", "b.example")) {
+                    service.oweRemovalByHand(id, at(host), service.pinStore(id, at(host)));
+                }
+                assertEquals(2, stateStore.pendingCleanups(id).size());
+                Map<String, String> binding = at(failing).getStoreParameters();
+                switch (cause) {
+                    case "store down" -> doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(anyString(), any(),
+                            eq(binding));
+                    case "grant unchecked" -> doThrow(new SecretResolver.SecretChangingException("unread")).when(stores)
+                            .requireGranted(any(RagConfiguration.class), eq(binding), any());
+                    default -> doAnswer(inv -> {
+                        Map<String, String> parameters = inv.<RagConfiguration>getArgument(0).getStoreParameters();
+                        if (parameters.equals(binding)) {
+                            throw new IllegalStateException("variable missing");
+                        }
+                        return parameters;
+                    }).when(stores).credentialBinding(any());
+                }
+
+                assertThrows(IllegalStateException.class, () -> service.settleOwedByHand(id, target -> true));
+
+                List<PendingCleanup> kept = stateStore.pendingCleanups(id);
+                assertEquals(1, kept.size(), cause + " at " + failing);
+                assertTrue(kept.get(0).knowledgeBase().contains(failing), cause + " at " + failing);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("each reason the removals of one knowledge base wait for is told, as it is now")
+    void everyReasonIsTold() {
+        bindingsAreTheParameters();
+        grantRefuses();
+        service.eraseContent(KB, at("a.example"));
+        doThrow(new SecretResolver.SecretChangingException("unread")).when(stores).requireGranted(any(RagConfiguration.class),
+                eq(at("b.example").getStoreParameters()), any());
+        service.eraseContent(KB, at("b.example"));
+        assertEquals(Set.of(WaitsFor.GRANT, WaitsFor.RETRY), service.owedRemovalsWaitFor(KB));
+
+        grantAllows();
+        doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+        service.retryAllPendingCleanups();
+        assertEquals(Set.of(WaitsFor.RETRY), service.owedRemovalsWaitFor(KB), "the grant is open, the store is not reachable");
+
+        grantAllows();
+        service.retryAllPendingCleanups();
+        assertEquals(Set.of(), service.owedRemovalsWaitFor(KB));
+    }
+
+    @Test
+    @DisplayName("a permanent delete repeated while the grant cannot be checked says that a retry is still to come, and not to open the grant")
+    void repeatedDeleteWithAnUncheckedGrantNamesTheRetry() throws Exception {
+        tokens();
+        oweByHand(personal());
+        var unread = new SecretResolver.SecretChangingException("unread");
+        doThrow(unread).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+        doThrow(unread).when(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+        service.eraseContent(KB, personal());
+        when(ragStore.read(eq(KB), anyInt())).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        var rest = new RestRagStore(ragStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class),
+                mock(ResourceAccessGuard.class), service, stores);
+
+        var response = rest.deleteRag(KB, 1, true, true);
+
+        assertEquals(200, response.getStatus());
+        String said = String.valueOf(response.getEntity());
+        assertTrue(said.contains("still on record") && said.contains("retries it by itself"), said);
+        assertFalse(said.contains("allowedAgents"), said);
+        assertEquals(2, stateStore.pendingCleanups(KB).size(), "nothing is dropped");
+    }
+
+    @Test
+    @DisplayName("a permitted caller's removal that nothing retries fails while the grant cannot be checked, and stays on record")
+    void owedByHandWithAnUncheckedGrantFails() {
+        tokens();
+        oweByHand(personal());
+        doThrow(new SecretResolver.SecretChangingException("unread")).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.settleOwedByHand(KB, target -> true));
+
+        assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
     }
 
     @Test

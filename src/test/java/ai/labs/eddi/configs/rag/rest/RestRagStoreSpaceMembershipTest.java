@@ -437,6 +437,26 @@ class RestRagStoreSpaceMembershipTest {
         }
 
         @Test
+        @DisplayName("a grant that could not be checked is said once, without the advice to open it, for either delete")
+        void uncheckedGrantIsNotAnsweredAsARefusal() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:agent-only}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            doThrow(new SecretResolver.SecretChangingException("unread")).when(stores).removeKnowledgeBaseVectors(KB, stored, PINNED.binding());
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.UNKNOWN));
+            when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(), Set.of(OwedAt.UNKNOWN));
+
+            for (boolean permanent : List.of(false, true)) {
+                List<String> warnings = warnings(rest.deleteRag(KB, 1, permanent, true));
+                assertEquals(1, warnings.size(), warnings.toString());
+                assertTrue(warnings.get(0).contains("access list") && warnings.get(0).contains("retried"), warnings.get(0));
+                assertFalse(warnings.get(0).contains("allowedAgents"), warnings.get(0));
+            }
+        }
+
+        @Test
         @DisplayName("a deletion that cannot tell whether vectors are left says so")
         void whatCannotBeToldIsSaid() throws Exception {
             RagConfiguration stored = pgVector("${vault:db-pass}");

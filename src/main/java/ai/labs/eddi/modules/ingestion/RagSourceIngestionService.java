@@ -80,6 +80,13 @@ public class RagSourceIngestionService {
     private static final Logger LOGGER = Logger.getLogger(RagSourceIngestionService.class);
 
     /**
+     * For a removal whose cause may be a grant that could not be checked: then
+     * nobody is asked to open it.
+     */
+    public static final String CHECK_ACCESS_LIST = " If the server log says that the vault, or the access list of the store's secret, "
+            + "could not be checked, and it stays so, an administrator looks at that secret's access list.";
+
+    /**
      * Follows every sentence that asks to open a store secret's grant: maintenance
      * runs for no agent, so only a grant open to every agent covers it.
      */
@@ -1862,7 +1869,7 @@ public class RagSourceIngestionService {
                 Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source, pinned);
                 if (discarded.refusedAt() != null) {
                     refused.add(pendingCleanupKey(ragConfigId, knowledgeBase, source, discarded.refusedAt()));
-                    owedAt.add(placeOf(discarded.refusedAt(), here));
+                    owedAt.add(discarded.grantUnchecked() ? OwedAt.UNKNOWN : placeOf(discarded.refusedAt(), here));
                 } else if (!discarded.vectors() || !discarded.files()) {
                     owedAt.add(OwedAt.UNKNOWN);
                 }
@@ -1909,8 +1916,8 @@ public class RagSourceIngestionService {
         ANOTHER_STORE,
         /**
          * It could not be told whether anything is left: a removal failed for another
-         * reason than the grant, or the removals on record could not be read. The
-         * server log has the reason.
+         * reason than the grant, the grant could not be checked, or the removals on
+         * record could not be read. The server log has the reason.
          */
         UNKNOWN
     }
@@ -1933,11 +1940,12 @@ public class RagSourceIngestionService {
      *
      * <p>
      * One case does not throw: the vault grant of the store's secret refuses
-     * knowledge-base work. Nothing connects then, the removal is recorded (per
-     * source, and once for the knowledge base as a whole, which also covers what
-     * was ingested directly) and retried like any owed one, and the answer says
-     * where the vectors are, so that the deletion or erasure this is part of can
-     * finish and say what is left. A store that is merely unreachable still throws.
+     * knowledge-base work, or it could not be checked. Nothing connects then, the
+     * removal is recorded (per source, and once for the knowledge base as a whole,
+     * which also covers what was ingested directly) and retried like any owed one,
+     * and the answer says where the vectors are, so that the deletion or erasure
+     * this is part of can finish and say what is left. A store that is merely
+     * unreachable still throws.
      *
      * <p>
      * Only for a knowledge base that can no longer be written to: deleted, or held
@@ -1945,7 +1953,8 @@ public class RagSourceIngestionService {
      * under the knowledge base's tag whenever it is made.
      *
      * @return empty when everything is gone; otherwise where the vectors are whose
-     *         removal waits for the vault grant, never {@link OwedAt#UNKNOWN}
+     *         removal waits for the vault grant; {@link OwedAt#UNKNOWN} when that
+     *         grant could not be checked
      */
     public Set<OwedAt> eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
         return eraseContent(ragConfigId, knowledgeBase, null);
@@ -1993,12 +2002,16 @@ public class RagSourceIngestionService {
         // One owed by hand at another destination is not this removal's to make: it is
         // reported from its record.
         List<PendingCleanup> left = stateStore.pendingCleanups(ragConfigId).stream().filter(cleanup -> !cleanup.isByHand()).toList();
-        if (complete && left.stream().allMatch(this::waitsForGrantOnly)) {
-            Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
-            left.forEach(owed -> owedAt.add(placeOf(owed.destination(), pinned.destination())));
-            return owedAt;
+        Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
+        for (PendingCleanup owed : left) {
+            Optional<SecretResolver.SecretNotGrantedException> refusal = grantRefusal(owed);
+            complete &= refusal.isPresent();
+            refusal.ifPresent(e -> owedAt.add(grantUnchecked(e) ? OwedAt.UNKNOWN : placeOf(owed.destination(), pinned.destination())));
         }
-        throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        if (!complete) {
+            throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        }
+        return owedAt;
     }
 
     /**
@@ -2049,6 +2062,16 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What the removals the knowledge base is owed wait for, those left aside that
+     * only a permitted caller settles; empty when none is on record any more.
+     */
+    public Set<WaitsFor> owedRemovalsWaitFor(String ragConfigId) {
+        Set<WaitsFor> reasons = EnumSet.noneOf(WaitsFor.class);
+        stateStore.pendingCleanups(ragConfigId).stream().filter(owed -> !owed.isByHand()).forEach(owed -> reasons.add(waitsFor(owed)));
+        return reasons;
+    }
+
+    /**
      * The knowledge bases whose vectors wait for somebody who may open their store
      * ({@link #oweRemovalByHand}). Ids only.
      */
@@ -2095,56 +2118,74 @@ public class RagSourceIngestionService {
      * Makes the removals {@link #oweRemovalByHand} recorded, for a request whose
      * caller may open the store concerned, and drops each record once its removal
      * succeeded. Entries somebody already deleted in the store are no obstacle: the
-     * removal then finds none.
+     * removal then finds none. One that fails does not keep the others from being
+     * tried.
      *
      * @param mayOpenStore
      *            whether the caller may open the store of a recorded knowledge
      *            base; asked before anything connects, of the parameters as
      *            recorded and as expanded for the removal
      * @throws IllegalStateException
-     *             when a permitted removal failed; it stays on record
+     *             when a permitted removal failed, once every other one was tried;
+     *             it stays on record
      */
     public List<StillByHand> settleOwedByHand(String ragConfigId, Predicate<RagConfiguration> mayOpenStore) {
         List<StillByHand> left = new ArrayList<>();
+        RuntimeException failed = null;
         for (PendingCleanup owed : stateStore.pendingCleanups(ragConfigId)) {
             if (!owed.isByHand()) {
                 continue;
             }
-            RagConfiguration target = readTargetOrNull(owed);
-            if (target != null && !mayOpenStore.test(target)) {
-                left.add(new StillByHand(target, false, false));
-                continue;
+            try {
+                settleOneOwedByHand(owed, mayOpenStore).ifPresent(left::add);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("A removal owed by hand for knowledge base %s failed (%s); it stays owed", LogSanitizer.sanitize(ragConfigId),
+                        e.getClass().getSimpleName());
+                failed = failed == null ? e : failed;
             }
-            IngestionPipeline.PinnedDestination pinned = null;
-            if (target != null) {
-                try {
-                    pinned = pipeline.pinDestination(ragConfigId, target);
-                } catch (RuntimeException e) {
-                    noteAttempt(owed);
-                    throw new IllegalStateException("The store of what knowledge base " + ragConfigId + " left could not be determined", e);
-                }
-                // The very binding the removal uses: a variable may have been changed
-                // since the parameters were judged as recorded.
-                RagConfiguration bound = readTargetOrNull(owed);
-                bound.setStoreParameters(pinned.binding());
-                if (!mayOpenStore.test(bound)) {
-                    left.add(new StillByHand(target, false, false));
-                    continue;
-                }
-            }
-            settleWholeKnowledgeBase(owed, pinned);
-            if (stillRecorded(owed).isEmpty()) {
-                continue;
-            }
-            if (!waitsForGrantOnly(owed)) {
-                throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
-            }
-            boolean retried = stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isWholeKnowledgeBase)
-                    .anyMatch(whole -> IngestionPipeline.compareDestinations(whole.destination(),
-                            owed.destination()) == IngestionPipeline.DestinationMatch.SAME);
-            left.add(new StillByHand(target, true, retried));
+        }
+        if (failed != null) {
+            throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " left in its stores could be removed", failed);
         }
         return left;
+    }
+
+    /** @return what could not be removed; empty when nothing is left to say */
+    private Optional<StillByHand> settleOneOwedByHand(PendingCleanup owed, Predicate<RagConfiguration> mayOpenStore) {
+        String ragConfigId = owed.ragConfigId();
+        RagConfiguration target = readTargetOrNull(owed);
+        if (target != null && !mayOpenStore.test(target)) {
+            return Optional.of(new StillByHand(target, false, false));
+        }
+        IngestionPipeline.PinnedDestination pinned = null;
+        if (target != null) {
+            try {
+                pinned = pipeline.pinDestination(ragConfigId, target);
+            } catch (RuntimeException e) {
+                noteAttempt(owed);
+                throw new IllegalStateException("The store of what knowledge base " + ragConfigId + " left could not be determined", e);
+            }
+            // The very binding the removal uses: a variable may have been changed
+            // since the parameters were judged as recorded.
+            RagConfiguration bound = readTargetOrNull(owed);
+            bound.setStoreParameters(pinned.binding());
+            if (!mayOpenStore.test(bound)) {
+                return Optional.of(new StillByHand(target, false, false));
+            }
+        }
+        settleWholeKnowledgeBase(owed, pinned);
+        if (stillRecorded(owed).isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<SecretResolver.SecretNotGrantedException> refusal = grantRefusal(owed);
+        boolean retried = stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isWholeKnowledgeBase)
+                .anyMatch(whole -> IngestionPipeline.compareDestinations(whole.destination(),
+                        owed.destination()) == IngestionPipeline.DestinationMatch.SAME);
+        boolean unchecked = refusal.filter(RagSourceIngestionService::grantUnchecked).isPresent();
+        if (refusal.isEmpty() || unchecked && !retried) {
+            throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
+        }
+        return unchecked ? Optional.empty() : Optional.of(new StillByHand(target, true, retried));
     }
 
     /** Drops what is owed by hand at a destination that has just been emptied. */
@@ -2298,11 +2339,14 @@ public class RagSourceIngestionService {
         Map<String, Set<WaitsFor>> owed = new TreeMap<>();
         for (String id : stateStore.knowledgeBasesOwedToErasure(erasureTokenOf(userId))) {
             for (PendingCleanup cleanup : stateStore.pendingCleanups(id)) {
-                WaitsFor reason = cleanup.isByHand() ? WaitsFor.PERMITTED_CALLER : waitsForGrantOnly(cleanup) ? WaitsFor.GRANT : WaitsFor.RETRY;
-                owed.computeIfAbsent(id, key -> EnumSet.noneOf(WaitsFor.class)).add(reason);
+                owed.computeIfAbsent(id, key -> EnumSet.noneOf(WaitsFor.class)).add(waitsFor(cleanup));
             }
         }
         return owed;
+    }
+
+    private WaitsFor waitsFor(PendingCleanup owed) {
+        return owed.isByHand() ? WaitsFor.PERMITTED_CALLER : waitsForGrantOnly(owed) ? WaitsFor.GRANT : WaitsFor.RETRY;
     }
 
     /** See {@link PendingCleanup#WHOLE_KNOWLEDGE_BASE}. */
@@ -2346,25 +2390,43 @@ public class RagSourceIngestionService {
      * of the grant only: nothing is opened.
      */
     private boolean waitsForGrantOnly(PendingCleanup cleanup) {
+        return grantRefusal(cleanup).filter(e -> !grantUnchecked(e)).isPresent();
+    }
+
+    /**
+     * Whether {@code refusal} says that the grant could not be checked (the vault
+     * did not answer, or the stored grant is not believed) and so nothing about
+     * what it allows: opening the grant is then not the remedy.
+     */
+    public static boolean grantUnchecked(SecretResolver.SecretNotGrantedException refusal) {
+        return refusal instanceof SecretResolver.SecretChangingException
+                || refusal.getCause() instanceof SecretResolver.SecretChangingException;
+    }
+
+    /**
+     * Why the store's secret is withheld from the removal {@code cleanup} owes;
+     * empty when it is not, or the removal waits for something else.
+     */
+    private Optional<SecretResolver.SecretNotGrantedException> grantRefusal(PendingCleanup cleanup) {
         if (cleanup.vectorsRemoved()) {
-            return false;
+            return Optional.empty();
         }
         try {
             RagConfiguration target = jsonSerialization.deserialize(cleanup.knowledgeBase(), RagConfiguration.class);
             if (target == null) {
-                return false;
+                return Optional.empty();
             }
             IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(cleanup.ragConfigId(), target);
             if (cleanup.destination() != null && IngestionPipeline.compareDestinations(cleanup.destination(),
                     pinned.destination()) != IngestionPipeline.DestinationMatch.SAME) {
-                return false;
+                return Optional.empty();
             }
             pipeline.requireCanForget(target, pinned);
-            return false;
+            return Optional.empty();
         } catch (SecretResolver.SecretNotGrantedException e) {
-            return true;
+            return Optional.of(e);
         } catch (IOException | RuntimeException e) {
-            return false;
+            return Optional.empty();
         }
     }
 
@@ -2975,11 +3037,12 @@ public class RagSourceIngestionService {
      * What a removal got rid of: the source's vectors, and its uploaded files (true
      * when it has none). {@code refusedAt}: nothing was removed because the vault
      * grant refused it, and the removal is on record for a retry at this
-     * destination; {@code null} otherwise.
+     * destination; {@code null} otherwise. {@code grantUnchecked}: that grant could
+     * not be checked.
      */
-    private record Discarded(boolean vectors, boolean files, String refusedAt) {
+    private record Discarded(boolean vectors, boolean files, String refusedAt, boolean grantUnchecked) {
         Discarded(boolean vectors, boolean files) {
-            this(vectors, files, null);
+            this(vectors, files, null, false);
         }
     }
 
@@ -3037,7 +3100,7 @@ public class RagSourceIngestionService {
                             ? "until the removal succeeds: it is retried on the knowledge base's next update or ingestion "
                                     + "run, and at startup, once the grant allows it."
                             : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
-            return new Discarded(false, false, owed ? refusedAt : null);
+            return new Discarded(false, false, owed ? refusedAt : null, grantUnchecked(e));
         } catch (RuntimeException e) {
             removalFailed = true;
             // Where the failed removal addressed, not a fresh expansion: a variable
