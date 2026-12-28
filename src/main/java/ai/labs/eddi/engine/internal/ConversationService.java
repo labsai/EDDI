@@ -2810,6 +2810,12 @@ public class ConversationService implements IConversationService, UserErasurePar
             // expected answer to the caller, not a fault.
             releaseTurn(admittedTurn);
             throw e;
+        } catch (RejectedExecutionException e) {
+            // A full turn queue, a coordinator at capacity or a node shutting down: an
+            // expected refusal (503), not a fault, so one line and no stack trace.
+            LOGGER.warnf("Turn refused: %s", sanitize(e.getMessage()));
+            releaseTurn(admittedTurn);
+            throw e;
         } catch (Exception e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             releaseTurn(admittedTurn);
