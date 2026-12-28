@@ -342,6 +342,7 @@ final class HiddenStylesheetRules {
             Boolean displayed = null;
             for (List<HidingRule> rules : candidates) {
                 for (HidingRule rule : rules) {
+                    matching.tick();
                     if (kind != null && !rule.displayKinds().contains(kind) || !rule.selector().matches(element, matching)) {
                         continue;
                     }
@@ -425,6 +426,8 @@ final class HiddenStylesheetRules {
 
         private static void addOne(Map<String, Declared> values, String property, Declared declared, CssSelector.Matching matching) {
             Declared known = values.get(DOUBTFUL + property);
+            // Compared with each value that is there.
+            matching.tick(known == null ? 0 : (1L + known.others().size()) * (1 + declared.value().length() / 32));
             if (known == null) {
                 values.put(DOUBTFUL + property, declared);
             } else if (Stream.concat(Stream.of(known), known.others().stream())
@@ -432,7 +435,6 @@ final class HiddenStylesheetRules {
                 List<Declared> others = new ArrayList<>(known.others());
                 others.add(declared);
                 values.put(DOUBTFUL + property, known.with(others));
-                matching.tick(others.size());
             } else {
                 return;
             }

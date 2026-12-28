@@ -80,11 +80,16 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
     record Compound(String tag, String id, Set<String> classes, List<Condition> conditions) {
 
         boolean matches(Element element, Matching matching) {
-            matching.tick();
-            matching.tick(id == null ? 0 : element.id().length() / 16);
-            if (tag != null && !tag.equals(element.normalName()) || id != null && !id.equals(matching.id(element))
-                    || !classes.isEmpty() && !matching.classes(element).containsAll(classes)) {
+            matching.tick(1 + (tag == null ? 0 : tag.length() / 16));
+            if (tag != null && !tag.equals(element.normalName()) || id != null && !id.equals(matching.id(element))) {
                 return false;
+            }
+            for (String name : classes) {
+                matching.tick(name.length() / 16);
+                if (!matching.classes(element).contains(name)) {
+                    return false;
+                }
+                matching.tick(3);
             }
             for (Condition condition : conditions) {
                 matching.tick();
@@ -108,19 +113,19 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
     record Attribute(String name, char operator, String value, boolean ignoreCase) implements Condition {
         @Override
         public boolean matches(Element element, Matching matching) {
-            if (operator == 0 || !element.hasAttr(name)) {
-                return element.hasAttr(name);
+            String written = matching.attribute(element, name);
+            if (operator == 0 || written == null) {
+                return written != null;
             }
-            String actual = inCase(element.attr(name), ignoreCase);
-            matching.tick(actual.length() / 16);
+            matching.tick((written.length() + (long) Math.min(value.length(), written.length())) / (operator == '*' ? 3 : 8));
+            String actual = inCase(written, ignoreCase);
             return switch (operator) {
                 case '=' -> actual.equals(value);
-                case '|' -> actual.equals(value) || actual.startsWith(value + "-");
-                case '~' -> !value.isEmpty() && !SPACES.matcher(value).find()
-                        && (" " + SPACES.matcher(actual).replaceAll(" ") + " ").contains(" " + value + " ");
+                case '|' -> isOrBeginsWith(actual, value);
+                case '~' -> !value.isEmpty() && holdsWord(actual, value);
                 case '^' -> !value.isEmpty() && actual.startsWith(value);
                 case '$' -> !value.isEmpty() && actual.endsWith(value);
-                default -> !value.isEmpty() && actual.contains(value);
+                default -> !value.isEmpty() && holds(actual, value);
             };
         }
     }
@@ -153,10 +158,11 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         public boolean matches(Element element, Matching matching) {
             for (Element at = element; at != null; at = parent(at)) {
                 matching.tick();
-                if (at.hasAttr(attribute)) {
-                    String actual = at.attr(attribute).toLowerCase(Locale.ROOT);
-                    matching.tick(actual.length() / 16);
-                    return actual.equals(value) || attribute.equals("lang") && actual.startsWith(value + "-");
+                String written = matching.attribute(at, attribute);
+                if (written != null) {
+                    matching.tick(written.length() / 8);
+                    String actual = written.toLowerCase(Locale.ROOT);
+                    return attribute.equals("lang") ? isOrBeginsWith(actual, value) : actual.equals(value);
                 }
             }
             return attribute.equals("dir") && value.equals("ltr");
@@ -186,25 +192,27 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         LINK {
             @Override
             public boolean matches(Element element, Matching matching) {
-                return element.hasAttr("href") && (element.nameIs("a") || element.nameIs("area"));
+                return (element.nameIs("a") || element.nameIs("area")) && matching.attribute(element, "href") != null;
             }
         },
         CHECKED {
             @Override
             public boolean matches(Element element, Matching matching) {
-                return element.nameIs("input") && element.hasAttr("checked") || element.nameIs("option") && element.hasAttr("selected");
+                return element.nameIs("input") && matching.attribute(element, "checked") != null
+                        || element.nameIs("option") && matching.attribute(element, "selected") != null;
             }
         },
         DEFINED {
             @Override
             public boolean matches(Element element, Matching matching) {
+                matching.tick(element.normalName().length() / 16);
                 return element.normalName().indexOf('-') < 0;
             }
         },
         READ_ONLY {
             @Override
             public boolean matches(Element element, Matching matching) {
-                return !element.nameIs("input") && !element.nameIs("textarea") && !element.hasAttr("contenteditable");
+                return !element.nameIs("input") && !element.nameIs("textarea") && matching.attribute(element, "contenteditable") == null;
             }
         }
     }
@@ -243,7 +251,20 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
         }
 
         String id(Element element) {
-            return inCase(element.id(), quirks);
+            String id = attribute(element, "id");
+            tick(id == null ? 0 : id.length() / 16);
+            return id == null ? "" : inCase(id, quirks);
+        }
+
+        /**
+         * The value of an attribute, or null. All attributes of the element are looked
+         * through for it, so that is what it costs.
+         */
+        String attribute(Element element, String name) {
+            int count = element.attributesSize();
+            tick((long) count * (name.length() + 2) / 8);
+            String value = count == 0 ? "" : element.attributes().getIgnoreCase(name);
+            return count > 0 && (!value.isEmpty() || element.attributes().hasKeyIgnoreCase(name)) ? value : null;
         }
 
         Place place(Element element) {
@@ -319,6 +340,61 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             lower.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
         }
         return lower.toString();
+    }
+
+    /** Whether {@code text} is {@code start}, alone or before a hyphen. */
+    private static boolean isOrBeginsWith(String text, String start) {
+        return text.startsWith(start) && (text.length() == start.length() || text.charAt(start.length()) == '-');
+    }
+
+    /** Whether one of the words of {@code text} is {@code word}. */
+    private static boolean holdsWord(String text, String word) {
+        int start = 0;
+        for (int i = 0; i <= text.length(); i++) {
+            if (i == text.length() || isSpace(text.charAt(i))) {
+                if (i - start == word.length() && text.startsWith(word, start)) {
+                    return true;
+                }
+                start = i + 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSpace(char c) {
+        return c == ' ' || c >= '\t' && c <= '\r';
+    }
+
+    /**
+     * {@link String#contains} in one pass over both, however much they repeat
+     * themselves (Knuth, Morris and Pratt).
+     */
+    private static boolean holds(String text, String part) {
+        if (part.length() > text.length()) {
+            return false;
+        }
+        // For each place in part: how much of its beginning ends there.
+        int[] borders = new int[part.length()];
+        for (int i = 1, same = 0; i < part.length(); i++) {
+            same = extended(part, borders, same, part.charAt(i));
+            borders[i] = same;
+        }
+        int same = 0;
+        for (int i = 0; i < text.length(); i++) {
+            same = extended(part, borders, same, text.charAt(i));
+            if (same == part.length()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int extended(String part, int[] borders, int same, char next) {
+        int length = same;
+        while (length > 0 && part.charAt(length) != next) {
+            length = borders[length - 1];
+        }
+        return part.charAt(length) == next ? length + 1 : length;
     }
 
     /**
@@ -453,9 +529,12 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             }
             String id = null;
             Set<String> classes = new LinkedHashSet<>();
-            // A set: a condition written twice is one condition.
-            Set<Condition> conditions = new LinkedHashSet<>();
+            List<Condition> conditions = new ArrayList<>();
+            // A condition written twice is one condition.
+            Set<String> written = new HashSet<>();
             while (at < text.length() && !Character.isWhitespace(text.charAt(at)) && ">+~".indexOf(text.charAt(at)) < 0) {
+                int from = at;
+                List<Condition> read = new ArrayList<>();
                 char c = text.charAt(at++);
                 if (c == '.' || c == '#') {
                     String name = identifier();
@@ -479,12 +558,15 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
                     if (attribute == null) {
                         return null;
                     }
-                    conditions.add(attribute);
-                } else if (c != ':' || !pseudoClass(conditions)) {
+                    read.add(attribute);
+                } else if (c != ':' || !pseudoClass(read)) {
                     return null;
                 }
+                if (!read.isEmpty() && written.add(text.substring(from, at))) {
+                    conditions.addAll(read);
+                }
             }
-            return at == start ? null : new Compound(tag, id, Set.copyOf(classes), List.copyOf(conditions));
+            return at == start ? null : new Compound(tag, id, Collections.unmodifiableSet(classes), List.copyOf(conditions));
         }
 
         /** The filter whose {@code [} was just read. */
@@ -524,11 +606,15 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             if (value == null || at < text.length() && text.charAt(at++) != ']') {
                 return null;
             }
+            if (operator == '~' && value.chars().anyMatch(c -> isSpace((char) c))) {
+                // No word holds a space, and none is empty.
+                value = "";
+            }
             return new Attribute(name, operator, inCase(value, ignoreCase), ignoreCase);
         }
 
         /** Reads what follows a colon; false when the selector is of no use. */
-        private boolean pseudoClass(Set<Condition> conditions) {
+        private boolean pseudoClass(List<Condition> conditions) {
             boolean element = isAt(':');
             String name = element ? null : name();
             String argument = null;
@@ -569,7 +655,7 @@ record CssSelector(List<Part> parts, int specificity, Verdict verdict) {
             return true;
         }
 
-        private boolean function(String name, String argument, Set<Condition> conditions) {
+        private boolean function(String name, String argument, List<Condition> conditions) {
             Condition condition = switch (name) {
                 case "nth-child" -> nth(false, false, argument);
                 case "nth-last-child" -> nth(false, true, argument);

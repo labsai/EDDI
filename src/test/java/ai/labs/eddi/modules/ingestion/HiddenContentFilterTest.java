@@ -10,8 +10,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
@@ -19,6 +21,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /**
  * The hidden-content pass: in mail, text a reader never sees never reaches the
@@ -1706,6 +1712,94 @@ class HiddenContentFilterTest {
             }
             var sheet = HiddenStylesheetRules.read(Jsoup.parse(frame + "}}</style>"));
             assertEquals(Map.of("f", Map.of("opacity", "1")), sheet.keyframes(false).lastFrames());
+        }
+
+        /**
+         * Conditions with a long operand, each looked at for every paragraph: the
+         * selector, and the start tag of the one element around them.
+         */
+        static Stream<Arguments> longOperands() {
+            String half = "a".repeat(5_000);
+            String title = "<div title='" + "a".repeat(20_000) + "'>";
+            String names = IntStream.range(0, 5_000).mapToObj(i -> "c" + i).collect(Collectors.joining(" "));
+            String many = IntStream.range(0, 400).mapToObj(i -> "x" + i).collect(Collectors.joining(" "));
+            return Stream.of(arguments("div[title*='" + half + "b" + half + "']", title),
+                    arguments("div[title~='" + half + "b" + half + "']", title),
+                    arguments("div[title~='" + half + " " + half + "']", title),
+                    arguments("div[title^='" + half + half + "b']", title),
+                    arguments("div[title$='b" + half + half + "']", title),
+                    arguments("div[title='" + half + half + half + "aaaab" + half.substring(5) + "']", title),
+                    arguments("div[title|='" + half + half + half + half + "b']", title),
+                    arguments("div[lang|='" + half + half + half + half + "b']", "<div lang=a>"),
+                    arguments("div:lang(" + half + half + half + half + "b)", "<div lang=a>"),
+                    arguments("div:lang(" + half + half + "b)", "<div lang='" + half + half + "'>"),
+                    arguments("div." + names.replace(" ", ".") + ".last", "<div class='" + names + "'>"),
+                    arguments("div#" + half + half + "b", "<div id='" + half + half + "c'>"),
+                    arguments("div[" + half + "b]", "<div " + many + " " + half + "c>"),
+                    arguments(half + half + "b", "<" + half + half + "c>"));
+        }
+
+        @ParameterizedTest
+        @MethodSource("longOperands")
+        @DisplayName("a condition that is slow to compare is paid for by its length, for every element it is asked for")
+        void longOperandsAreQuick(String condition, String around) {
+            String html = "<style>" + condition + " p{display:none}</style>" + around + "<p>TEXT</p>".repeat(20_000);
+            var doc = Jsoup.parse(html);
+            var work = new HtmlWork();
+            // Compared as they are written, the slowest of these take minutes.
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                try {
+                    HiddenContentFilter.removeHidden(doc, HiddenContentFilter.Mode.MAIL, work);
+                    assertTrue(doc.text().contains("TEXT"));
+                } catch (HiddenContentUndecidedException e) {
+                    assertTrue(work.left() < 0);
+                }
+            });
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"=", "|=", "~=", "^=", "$=", "*="})
+        @DisplayName("what an attribute condition takes grows with the attribute, not with the product of both")
+        void attributeWork(String operator) {
+            List<Long> spent = new ArrayList<>();
+            for (int length : List.of(8_000, 16_000)) {
+                spent.add(spent(
+                        "<style>div[title" + operator + "'" + "a".repeat(length / 4) + "b" + "a".repeat(length / 4) + "'] p{display:none}</style>"
+                                + "<div title='" + "a".repeat(length) + "'>" + "<p>x</p>".repeat(100),
+                        HiddenContentFilter.Mode.MAIL));
+            }
+            assertTrue(spent.get(0) > 100 * 8_000 / 16, spent.toString());
+            assertEquals(2, spent.get(1) / (double) spent.get(0), 0.1);
+        }
+
+        @Test
+        @DisplayName("names and conditions with the same hash code are read as quickly as others")
+        void sameHashes() {
+            // "Aa" and "BB" have the same one, and so have all words made of them.
+            List<String> words = IntStream.range(0, 1 << 15).mapToObj(i -> IntStream.range(0, 15)
+                    .mapToObj(bit -> (i >> bit & 1) == 0 ? "Aa" : "BB").collect(Collectors.joining())).toList();
+            for (String css : List.of("." + String.join(".", words), "[" + String.join("][", words) + "]")) {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> CssSelector.readList(css, false), css.substring(0, 40));
+            }
+        }
+
+        @Test
+        @DisplayName("values a block may set are paid for by their length each time they are compared")
+        void comparedValues() {
+            StringBuilder css = new StringBuilder("<style>");
+            for (int i = 0; i < 60; i++) {
+                css.append("@supports (gap:x").append(i).append("){p{color:rgb(").append("0".repeat(5_000)).append(i + 100).append(",0,0)}}");
+            }
+            String last = "@supports (gap:y){" + "p,".repeat(2_000) + "p{color:rgb(" + "0".repeat(5_000) + "159,0,0)}}</style><p>x</p>";
+            assertTrue(spent(css + last, HiddenContentFilter.Mode.MAIL) > 2_000L * 60 * 5_000 / 32);
+        }
+
+        @ParameterizedTest
+        @CsvSource({"aabaabaaab,aabaaab,true", "aabaabaaab,aabaaaab,false", "abcabcabd,abcabd,true", "abab,ababa,false", "xab,ab,true", "a,b,false",
+                "aaaa,aa,true"})
+        @DisplayName("a part of an attribute is found wherever it starts")
+        void partOfAttribute(String title, String part, boolean found) {
+            assertEquals(!found, mail("<style>[title*='" + part + "']{display:none}</style><p title='" + title + "'>TEXT</p>").contains("TEXT"));
         }
 
         /** What {@code html} takes in one mode. */
