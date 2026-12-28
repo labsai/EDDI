@@ -25,3 +25,7 @@
   empty chat with an agent already chosen no longer says "Select an agent";
   truncated sidebar names have a tooltip; the phone's floating button no longer
   covers the last card once scrolled to the end.
+- **Requests without a version** (answered with 400): a human turn's group on the
+  approvals page and the agent details panel now wait until the version is known.
+- **Placeholder:** the conversation search ends in an ellipsis where the German
+  text does not fit.

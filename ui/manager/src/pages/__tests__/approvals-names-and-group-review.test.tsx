@@ -219,3 +219,18 @@ describe("ApprovalsPage — reviewing a group pause", () => {
     expect(within(row).getByTestId("reject-button")).not.toBeDisabled();
   });
 });
+
+describe("ApprovalsPage — a human turn's group", () => {
+  it("is never asked for without a version, which the server refuses", async () => {
+    const reads: string[] = [];
+    server.events.on("request:start", ({ request }) => {
+      const url = new URL(request.url);
+      if (/\/groupstore\/groups\/grp1$/.test(url.pathname)) reads.push(url.search);
+    });
+    serve({ groups: [{ ...base, conversationId: "gc-1", groupId: "grp1", pauseType: "HUMAN_TURN", pendingMemberId: "agent-a" }] });
+    renderWithProviders(<ApprovalsPage />);
+    await waitFor(() => expect(reads).toContain("?version=2"));
+    expect(reads).not.toContain("");
+    server.events.removeAllListeners("request:start");
+  });
+});

@@ -153,7 +153,8 @@ function ApprovalQueueRow({
   // A HUMAN turn names its member by id; the group's roster has the name a
   // person would recognise. Only fetched for those rows.
   const { data: turnGroup } = useGroup(
-    isHumanTurn && item.groupId ? item.groupId : "",
+    // Only with its version: the server answers a read without one with 400.
+    isHumanTurn && item.groupId && groupVersion != null ? item.groupId : "",
     groupVersion ?? undefined,
   );
   const turnMemberName =
