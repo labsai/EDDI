@@ -187,6 +187,16 @@ class ConversationServiceTurnRefusalLogTest {
     }
 
     @Test
+    @DisplayName("a refusal nobody has logged is one WARN line without a stack trace")
+    void anyOtherRefusalIsOneWarnLine() throws Exception {
+        var logged = logsOfARefusedSay(new RejectedExecutionException("the account is being erased"));
+
+        assertEquals(1, logged.size(), logged.toString());
+        assertEquals("WARN", logged.getFirst().getLevel().getName());
+        assertNull(logged.getFirst().getThrown());
+    }
+
+    @Test
     @DisplayName("any other failure to submit stays an ERROR with its stack trace")
     void arealFailureStaysAnError() throws Exception {
         var logged = logsOfARefusedSay(new IllegalStateException("broken"));

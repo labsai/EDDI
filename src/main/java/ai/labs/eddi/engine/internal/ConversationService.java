@@ -2816,6 +2816,11 @@ public class ConversationService implements IConversationService, UserErasurePar
             // not a fault. The coordinator has logged it, so no second line here.
             releaseTurn(admittedTurn);
             throw e;
+        } catch (RejectedExecutionException e) {
+            // Any other refusal: nothing has logged it yet. One line, no stack trace.
+            LOGGER.warnf("Turn refused: %s", sanitize(e.getMessage()));
+            releaseTurn(admittedTurn);
+            throw e;
         } catch (Exception e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             releaseTurn(admittedTurn);

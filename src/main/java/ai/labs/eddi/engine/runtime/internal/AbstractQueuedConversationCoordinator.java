@@ -236,6 +236,10 @@ public abstract class AbstractQueuedConversationCoordinator implements IConversa
                         }
                         log.warnf("Submission failed for conversationId=%s — rolled the task back off the queue "
                                 + "so the conversation stays usable", safeConversationId);
+                        if (e instanceof RejectedExecutionException) {
+                            // A refusal like the ones above, and the line above is its one line.
+                            throw new ConversationQueueRefusedException(e.getMessage(), e);
+                        }
                         throw e;
                     }
                 }

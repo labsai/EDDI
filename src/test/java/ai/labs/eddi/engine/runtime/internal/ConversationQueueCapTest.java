@@ -104,6 +104,20 @@ class ConversationQueueCapTest {
     }
 
     @Test
+    @DisplayName("a submission the executor refuses is the same typed refusal, and the next turn runs")
+    void aRefusedSubmissionIsTyped() {
+        var runtime = mock(IRuntime.class);
+        var refusal = new RejectedExecutionException("executor shut down");
+        doThrow(refusal).when(runtime).submitCallable(any(), any(), any());
+        var refusing = new InMemoryConversationCoordinator(runtime, new SimpleMeterRegistry(), 10000, 1000);
+
+        var refused = assertThrows(ConversationQueueRefusedException.class, () -> refusing.submitInOrder("conv-a", turn()));
+
+        assertSame(refusal, refused.getCause());
+        assertFalse(refusing.getQueueDepths().containsKey("conv-a"), "the turn is rolled back off the queue");
+    }
+
+    @Test
     @DisplayName("the cap is per conversation")
     void perConversation() {
         for (int i = 0; i < 3; i++) {

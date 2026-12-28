@@ -8,7 +8,8 @@ import java.util.concurrent.RejectedExecutionException;
 
 /**
  * The {@link IConversationCoordinator} would not take a turn: the
- * conversation's queue is full, or the coordinator is at capacity.
+ * conversation's queue is full, the coordinator is at capacity, or the executor
+ * refused the submission.
  * <p>
  * The coordinator logs the refusal as one WARN line where it throws this, so
  * every caller has that line and a caller answering it (a REST 503) logs it at
@@ -19,5 +20,10 @@ public class ConversationQueueRefusedException extends RejectedExecutionExceptio
 
     public ConversationQueueRefusedException(String message) {
         super(message);
+    }
+
+    public ConversationQueueRefusedException(String message, Throwable cause) {
+        super(message);
+        initCause(cause);
     }
 }

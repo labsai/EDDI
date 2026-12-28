@@ -7,7 +7,7 @@
 - **Org fallback log.** `[SECURITY] org data accessed without an org binding` is logged at DEBUG, not WARN. Only single
   mode reaches that line (multi mode throws instead), and nothing is wrong with such a deployment. The metric
   `eddi.org.context.fallback` and its observer are unchanged.
-- **Full turn queue.** A turn the coordinator refuses (full per-conversation queue, coordinator capacity) is one WARN
+- **Full turn queue.** A turn the coordinator refuses (full per-conversation queue, coordinator capacity, a refused submission) is one WARN
   line without a stack trace, written by the coordinator (`ConversationQueueRefusedException`); it was an ERROR with a
   trace and, over REST, a second WARN. A queue-full refusal moved from DEBUG to WARN at the coordinator. Other failures
   to submit stay ERROR.
