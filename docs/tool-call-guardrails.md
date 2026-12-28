@@ -58,7 +58,7 @@ MCP tools are registered under the server's own tool name, without a server pref
 
 ## Types and actions
 
-Every built-in type runs on tool-call arguments: `regex-filter`, `pii-redaction`, `max-length`, `prompt-injection` (catches an injection payload echoed into a post), `judge`, `classifier`, `expression`, `json-object`, and `disclosure`. In the judge's and the classifier's `promptTemplate`, `{output}` is the screened field and `{input}` the user's last message; put the tool's name in the prompt text yourself. Without a `promptTemplate` the classifier receives the same pair as a conversation — the user's last message, then the screened field as the assistant's turn — exactly as in the output phase.
+Every built-in type runs on tool-call arguments: `regex-filter`, `pii-redaction`, `max-length`, `prompt-injection` (catches an injection payload echoed into a post), `judge`, `classifier`, `expression`, `json-object`, `near-copy`, and `disclosure`. In the judge's and the classifier's `promptTemplate`, `{output}` is the screened field and `{input}` the user's last message; put the tool's name in the prompt text yourself. Without a `promptTemplate` the classifier receives the same pair as a conversation — the user's last message, then the screened field as the assistant's turn — exactly as in the output phase.
 
 | Action | On the live path |
 | --- | --- |
@@ -160,6 +160,19 @@ Every finding is recorded like any other guardrail outcome, with phase `tool_cal
 - a `tool_call_guardrail` step in the tool trace.
 
 Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` counts `allowed`, `rewritten`, `blocked`, `reprompted`, `approval_required` and `undecided` — `stage="live"` counts every screened call before the approval gate, gated or not, and `stage="resume"` counts approved calls as they are re-screened, edited or not (an unchanged one with the deterministic types only). So `live/blocked` also includes calls that would never have needed approval, and `resume/blocked` can include an approved call whose arguments were not changed. The labels do not tell those cases apart. No tool tag: tool names are unbounded.
+
+## Copied text: `near-copy`
+
+[`near-copy`](guardrails.md#the-near-copy-type-text-that-repeats-its-sources) stops a call that would store or post text copied from a page or retrieved document of the turn, for example a draft saved as an artifact. Name the fields that hold the prose:
+
+```json
+{ "tools": ["createArtifact", "proposeArtifactUpdate"], "fields": ["/content"], "type": "near-copy",
+  "action": "require_approval", "parameters": { "excludeTools": "readArtifact" } }
+```
+
+Without `excludeTools` an agent that reads a draft with `readArtifact` and proposes a new version of it is flagged for repeating that draft.
+
+`redact` fails the deploy. It finds copying, not paraphrase or translation.
 
 ## Tool results
 

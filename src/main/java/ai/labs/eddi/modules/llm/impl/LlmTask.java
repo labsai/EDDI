@@ -34,6 +34,7 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.exceptions.WorkflowConfigurationException;
 import ai.labs.eddi.engine.memory.*;
+import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
@@ -70,6 +71,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
 import ai.labs.eddi.engine.lifecycle.model.ReviewerEditRequest;
 import ai.labs.eddi.engine.lifecycle.IAnswerEditingTask;
 import ai.labs.eddi.engine.hitl.audit.HitlApprovalAudit;
+import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -239,6 +241,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     @Inject
     GuardrailService guardrailService;
+
+    /**
+     * The turn's source texts for a {@code near-copy} guardrail; returns nothing
+     * for a task without one.
+     */
+    @Inject
+    TurnSourceCollector turnSourceCollector = new TurnSourceCollector(List.of());
 
     /**
      * Re-gates suspended earned-autonomy categories (a runtime overlay on the
@@ -493,7 +502,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             }
             IWritableConversationStep currentStep = memory.getCurrentStep();
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), narration, null,
-                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory)),
+                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory))
+                            .withSources(turnSourceCollector.collect(memory, task, batch.getTraceSoFar(), null)),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             accumulateCost(currentStep, screened.costUsd());
             batch.setInterimText(screened.isBlocked() ? null : ToolApprovalGateSupport.cappedNarration(screened.text()));
@@ -797,6 +807,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             } catch (Exception e) {
                 LOGGER.warnf(e, "RAG context retrieval failed for task '%s': %s", taskId, e.getMessage());
             }
+        }
+
+        // Kept for a near-copy check only: the tool-call screen and a resumed turn
+        // compare with it too, and neither retrieves again.
+        if (!retrievedContext.isEmpty() && TurnSourceCollector.configured(task)) {
+            currentStep.storeData(new Data<>(TurnSourceCollector.retrievedKey(task), retrievedContext.toString()));
         }
 
         // === Behavioral Counterweight & Identity Masking (Wave 1) ===
@@ -1441,7 +1457,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     String unscreened = responseContent;
                     var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, outputReprompter,
-                            guardrailContext(memory, task, requestMessages, retrievedContextText).withSpend(outputSpend),
+                            guardrailContext(memory, task, requestMessages, retrievedContextText).withSpend(outputSpend)
+                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace, null)),
                             outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());
@@ -2959,7 +2976,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     String unscreened = responseContent;
                     var changedBy = new AtomicReference<String>();
                     var screened = guardrailService.runOutput(task.getOutputGuardrails(), responseContent, reprompter,
-                            guardrailContext(memory, task, result != null ? result.resumeTranscript() : List.of()).withSpend(outputSpend),
+                            guardrailContext(memory, task, result != null ? result.resumeTranscript() : List.of()).withSpend(outputSpend)
+                                    .withSources(turnSourceCollector.collect(memory, task, toolTrace, null)),
                             outcome -> recordGuardrailOutcome(memory, currentStep, task, noteTextChange(outcome, changedBy)));
                     responseMetadata = foldRepromptUsage(responseMetadata, screened.reprompts());
                     accumulateCost(currentStep, screened.costUsd());
@@ -3337,7 +3355,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         String text = request.editedText();
         if (request.screen() && guardrailService != null && !isNullOrEmpty(task.getOutputGuardrails())) {
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), text, null,
-                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory)),
+                    guardrailContext(memory, task, List.of()).withSpend(TaskSpend.of(spendGate, memory))
+                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task), null)),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             accumulateCost(currentStep, screened.costUsd());
             if (screened.isBlocked()) {
@@ -3456,7 +3475,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             TaskSpend outputSpend = TaskSpend.of(spendGate, memory);
             outputSpend.add(pricedCost(metadata, task));
             var screened = guardrailService.runOutput(task.getOutputGuardrails(), content, reprompter,
-                    guardrailContext(memory, task, request).withSpend(outputSpend),
+                    guardrailContext(memory, task, request).withSpend(outputSpend)
+                            .withSources(turnSourceCollector.collect(memory, task, storedToolTrace(currentStep, task), null)),
                     outcome -> recordGuardrailOutcome(memory, currentStep, task, outcome));
             metadata = foldRepromptUsage(metadata, screened.reprompts());
             accumulateCost(currentStep, screened.costUsd());
@@ -4064,6 +4084,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     // === Guardrails (WS4) ===
+
+    /** The tool trace this turn's run of the task stored, or null. */
+    private static List<Map<String, Object>> storedToolTrace(IConversationStep step, Task task) {
+        IData<List<Map<String, Object>>> data = step.getData(LANGCHAIN_TRACE_PREFIX + task.getType() + ":" + task.getId());
+        return data != null ? data.getResult() : null;
+    }
 
     private static GuardrailContext guardrailContext(IConversationMemory memory, Task task, List<ChatMessage> messages) {
         return guardrailContext(memory, task, messages, null);
