@@ -800,7 +800,7 @@ public class RestAgentEngine implements IRestAgentEngine {
         try {
             conversationService.say(conversationId, returnDetailed, returnCurrentStepOnly, returningFields, inputData, rerunOnly, responseHandler);
         } catch (AgentMismatchException e) {
-            LOGGER.warn("Agent mismatch for conversation " + conversationId + ": " + e.getMessage());
+            LOGGER.warn("Agent mismatch for conversation " + sanitize(conversationId) + ": " + sanitize(e.getMessage()));
             response.resume(Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity("Agent version mismatch").build());
         } catch (AgentDeploymentFailedException e) {
             // Before its superclass: a deployment that failed on the server is a server
@@ -809,7 +809,7 @@ public class RestAgentEngine implements IRestAgentEngine {
             response.resume(Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON)
                     .entity(Map.of("error", AGENT_DEPLOYMENT_FAILED, "message", "The agent's deployment failed on the server")).build());
         } catch (AgentNotReadyException e) {
-            LOGGER.warn("Agent not ready for conversation " + conversationId + ": " + e.getMessage());
+            LOGGER.warn("Agent not ready for conversation " + sanitize(conversationId) + ": " + sanitize(e.getMessage()));
             response.resume(new NotFoundException("Agent is not deployed or not ready"));
         } catch (InputTooLargeException e) {
             // Resumed through the AsyncResponse, so InputTooLargeExceptionMapper never

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.integrations.slack.SlackUserIdentity;
 import ai.labs.eddi.integrations.slack.SlackWorkspaceVerifier;
+import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.PageBounds;
 import io.quarkus.security.identity.SecurityIdentity;
 import org.jboss.logging.Logger;
@@ -310,7 +311,7 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
         } catch (NotFoundException e) {
             throw e;
         } catch (IResourceStore.ResourceStoreException e) {
-            LOGGER.error("Failed to delete memory entry: " + entryId, e);
+            LOGGER.error("Failed to delete memory entry: " + LogSanitizer.sanitize(entryId), e);
             throw new InternalServerErrorException(e.getLocalizedMessage());
         }
     }
