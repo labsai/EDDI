@@ -34,8 +34,12 @@ archive of the month each row is dated, under a heading of the same name at the
 bottom of that file. Rows that stay, and rows that move, keep their relative
 order. Only a complete single-line table row that leads with a real date is ever
 moved: anything else in a register — undated rows, rows broken over several
-lines, prose — stays exactly where it is. Entries then get whatever the target
-leaves.
+lines, rows with a same-page `#anchor` link, prose — stays exactly where it is.
+Entries then get whatever the target leaves.
+
+The archives are written before the live file. If a run by hand is interrupted,
+restore docs/ from git before running it again: a rerun on the half-written
+files would archive the same text twice.
 
 The Archive table in docs/changelog.md is regenerated from what is on disk, so
 it cannot drift from the files it points at.
@@ -177,6 +181,10 @@ def split_register(body):
         # a blank or the closing rule; moving the row alone would orphan it.
         after = lines[i + 1].strip() if i + 1 < len(lines) else ""
         if after and after != "---" and not after.startswith("|"):
+            continue
+        # A same-page link points at a heading of the live file and would resolve
+        # against the archive after the move.
+        if "](#" in lines[i]:
             continue
         movable[i] = row.group(1)
 

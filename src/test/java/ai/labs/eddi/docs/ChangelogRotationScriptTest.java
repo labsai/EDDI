@@ -50,6 +50,7 @@ class ChangelogRotationScriptTest {
     private static final int TARGET_BYTES = 200 * 1024;
     private static final int REGISTER_SHARE_BYTES = TARGET_BYTES / 8;
 
+    private static final String ANCHOR_ROW = "| 2025-02-02 | see [the notes](#regression-notes) | why | alternative |";
     private static final String UNDATED_ROW = "| unknown | an undated decision | why | alternative |";
     private static final String BROKEN_ROW = "| 2025-01-01 | a row broken over";
     private static final String BROKEN_ROW_REST = "two lines | why | alternative |";
@@ -63,9 +64,8 @@ class ChangelogRotationScriptTest {
     static void findPython() {
         for (String candidate : List.of("python3", "python")) {
             try {
-                Process p = new ProcessBuilder(candidate, "--version").redirectErrorStream(true).start();
-                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                if (p.waitFor(30, TimeUnit.SECONDS) && p.exitValue() == 0 && out.startsWith("Python 3")) {
+                Run version = finish(new ProcessBuilder(candidate, "--version"), 30);
+                if (version.exit == 0 && version.output.startsWith("Python 3")) {
                     python = candidate;
                     return;
                 }
@@ -142,12 +142,13 @@ class ChangelogRotationScriptTest {
     }
 
     @Test
-    @DisplayName("undated and multi-line rows stay where they are")
+    @DisplayName("undated rows, multi-line rows and rows with a same-page link stay where they are")
     void odditiesAreNeverMoved() throws Exception {
         List<String> decisions = decisionRows(240);
         decisions.add(UNDATED_ROW);
         decisions.add(BROKEN_ROW);
         decisions.add(BROKEN_ROW_REST);
+        decisions.add(ANCHOR_ROW);
         fixture(entries(30), decisions, regressionRows(3));
 
         Run run = run(ROTATE);
@@ -155,6 +156,7 @@ class ChangelogRotationScriptTest {
         assertEquals(0, run.exit, run.output);
         String live = read("docs/changelog.md");
         assertTrue(live.contains(UNDATED_ROW), live);
+        assertTrue(live.contains(ANCHOR_ROW), live);
         assertTrue(live.contains(BROKEN_ROW + "\n" + BROKEN_ROW_REST), live);
     }
 
@@ -299,15 +301,31 @@ class ChangelogRotationScriptTest {
     }
 
     private Run run(Path script) throws IOException, InterruptedException {
-        ProcessBuilder builder = new ProcessBuilder(python, script.toString()).redirectErrorStream(true).directory(repo.toFile());
+        ProcessBuilder builder = new ProcessBuilder(python, script.toString()).directory(repo.toFile());
         builder.environment().put("PYTHONUTF8", "1");
-        Process process = builder.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!process.waitFor(1, TimeUnit.MINUTES)) {
-            process.destroyForcibly();
-            throw new AssertionError(script.getFileName() + " did not finish:\n" + output);
+        return finish(builder, 60);
+    }
+
+    /**
+     * Output goes to a file, not a pipe: reading a pipe to its end first would wait
+     * for a hung process without ever reaching the timeout.
+     */
+    private static Run finish(ProcessBuilder builder, int seconds) throws IOException, InterruptedException {
+        Path log = Files.createTempFile("changelog-script", ".log");
+        try {
+            Process process = builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            boolean finished = process.waitFor(seconds, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+            }
+            String output = Files.readString(log, StandardCharsets.UTF_8);
+            if (!finished) {
+                throw new AssertionError(builder.command() + " did not finish:\n" + output);
+            }
+            return new Run(process.exitValue(), output);
+        } finally {
+            Files.deleteIfExists(log);
         }
-        return new Run(process.exitValue(), output);
     }
 
     private void write(String relative, String content) throws IOException {
