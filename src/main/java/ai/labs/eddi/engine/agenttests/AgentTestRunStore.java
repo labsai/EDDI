@@ -324,7 +324,7 @@ public class AgentTestRunStore implements IAgentTestRunStore {
                 return false;
             }
             Map<String, String> expected = new HashMap<>();
-            expected.put(FIELD_STATUS, run.status().name());
+            expected.put(FIELD_STATUS, run.status() != null ? run.status().name() : null);
             expected.put(FIELD_CONVERSATION_CLEANUP, null);
             return storage.removeIfFieldsEqual(runId, expected);
         } catch (IResourceStore.ResourceStoreException | RuntimeException e) {

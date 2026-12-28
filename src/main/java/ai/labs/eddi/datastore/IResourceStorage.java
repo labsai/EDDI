@@ -140,6 +140,8 @@ public interface IResourceStorage<T> {
      * {@link #storeIfFieldsEqual}. History rows are not touched.
      *
      * @return whether the row was removed
+     * @throws IllegalArgumentException
+     *             when {@code expectedFields} is null or empty
      */
     default boolean removeIfFieldsEqual(String id, Map<String, String> expectedFields) {
         throw new UnsupportedOperationException("removeIfFieldsEqual is not implemented by " + getClass().getName());

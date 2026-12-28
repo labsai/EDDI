@@ -231,6 +231,25 @@ class AgentTestRunStoreTest {
     }
 
     @Test
+    @DisplayName("pruning removes a run without a status, as long as it still has none")
+    void pruneRemovesARunWithoutAStatus() throws Exception {
+        var id = mock(IResourceStore.IResourceId.class);
+        when(id.getId()).thenReturn(RUN_ID);
+        when(storage.findResources(any(), eq("startedAt"), eq(5), anyInt())).thenReturn(List.of(id));
+        var withoutStatus = resource(RUN_ID, new AgentTestRun(null, null, null, null, AGENT_ID, null, null, null, 1000L, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null));
+        when(storage.read(RUN_ID, 1)).thenReturn(withoutStatus);
+        when(storage.removeIfFieldsEqual(anyString(), anyMap())).thenReturn(true);
+
+        assertEquals(1, store.pruneOlderRuns(AGENT_ID, 5));
+
+        Map<String, String> expected = new HashMap<>();
+        expected.put("status", null);
+        expected.put("conversationCleanup", null);
+        verify(storage).removeIfFieldsEqual(RUN_ID, expected);
+    }
+
+    @Test
     @DisplayName("pruning keeps a run whose record cannot be read, and goes on with the others")
     void pruneKeepsAnUnreadableRun() throws Exception {
         String undecodable = "cccccccccccccccccccccccc";

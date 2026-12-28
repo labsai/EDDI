@@ -556,14 +556,17 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     @Override
     public boolean removeIfFieldsEqual(String id, Map<String, String> expectedFields) {
+        checkNotNull(expectedFields, "expectedFields");
+        if (expectedFields.isEmpty()) {
+            throw new IllegalArgumentException("expectedFields must name at least one field");
+        }
         if (!PostgresIds.isStorableId(id)) {
             return false;
         }
         List<String> params = new ArrayList<>();
         String predicate = fieldsEqual(expectedFields, params);
         OrgSql.Predicate org = OrgSql.predicate();
-        String sql = "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ?" + (predicate.isEmpty() ? "" : " AND " + predicate)
-                + org.sql();
+        String sql = "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ? AND " + predicate + org.sql();
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, id);
             ps.setString(2, collectionName);

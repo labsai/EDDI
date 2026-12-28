@@ -1003,6 +1003,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     @Override
     public boolean removeIfFieldsEqual(String id, Map<String, String> expectedFields) {
+        checkNotNull(expectedFields, "expectedFields");
+        if (expectedFields.isEmpty()) {
+            throw new IllegalArgumentException("expectedFields must name at least one field");
+        }
         if (!isStorableId(id)) {
             return false;
         }
