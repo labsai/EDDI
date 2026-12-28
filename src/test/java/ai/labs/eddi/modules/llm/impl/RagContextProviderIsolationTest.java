@@ -471,6 +471,29 @@ class RagContextProviderIsolationTest {
     }
 
     @Test
+    @DisplayName("what one task found is still known when another task of the turn has the same id")
+    void twoTasksWithOneId() throws Exception {
+        RagConfiguration personal = alices();
+        when(dataFactory.createData(anyString(), any())).thenAnswer(call -> new Data<>(call.getArgument(0), call.getArgument(1)));
+        var live = new ConversationMemory("conversation", "agent-iso", 1, "alice");
+        live.setResolutionProvenance(ResolutionPrincipal.Provenance.VERIFIED);
+        memory = live;
+        live.getCurrentStep().storeData(new Data<>("rag:trace:default", "not a list"));
+        retrieve(personal);
+        Object first = live.getCurrentStep().getData("rag:trace:default").getResult();
+        WorkflowTraversal.clearCache();
+        RagConfiguration ordinary = alpha("id");
+        ordinary.setName("ordinary");
+        retrieve(ordinary);
+
+        assertEquals(1, ((List<?>) first).size());
+        assertEquals(List.of(), provider.noLongerApproved(live, Map.of()));
+        when(provider.approvals.isStillApproved(ALPHA_ID, "alice", "agent-iso", GIVEN)).thenReturn(false);
+        assertEquals(List.of("alpha"), provider.noLongerApproved(live, Map.of()));
+        assertEquals(2, ((List<?>) live.getCurrentStep().getData("rag:trace:default").getResult()).size());
+    }
+
+    @Test
     @DisplayName("every trace entry says whether the knowledge base is a personal one")
     void everyEntrySaysWhetherItIsPersonal() throws Exception {
         var stored = keepingTraces();

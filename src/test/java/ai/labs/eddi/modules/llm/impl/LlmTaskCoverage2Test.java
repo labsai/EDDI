@@ -351,6 +351,8 @@ class LlmTaskCoverage2Test {
         // no ceiling: as before
         scoped.execute(memory, new LlmConfiguration(List.of(t)));
         verify(executor, times(2)).execute(any(), any(), any(), any());
+        verify(dataFactory, times(2)).createData(eq("rag:httpcall:trace:taskA"),
+                argThat(trace -> trace instanceof Map<?, ?> entry && Boolean.FALSE.equals(entry.get("personal"))));
     }
 
     // ============================================================

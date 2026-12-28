@@ -438,7 +438,13 @@ public class RagContextProvider {
 
         // Step 6: Store audit trace in memory
         if (!traceEntries.isEmpty()) {
-            var ragTraceData = dataFactory.createData(TRACE_PREFIX + taskId, traceEntries);
+            // Another task of this turn may have the same id, or none as well: what it
+            // found is in the turn still.
+            String key = TRACE_PREFIX + taskId;
+            IData<Object> before = currentStep.getData(key);
+            List<Object> entries = before != null && before.getResult() instanceof List<?> stored ? new ArrayList<>(stored) : new ArrayList<>();
+            entries.addAll(traceEntries);
+            var ragTraceData = dataFactory.createData(key, entries);
             currentStep.storeData(ragTraceData);
         }
 
