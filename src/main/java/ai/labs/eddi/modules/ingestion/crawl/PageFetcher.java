@@ -79,6 +79,10 @@ public interface PageFetcher {
      *            sniff the document's own declaration
      * @param truncated
      *            whether the body hit {@code maxBytes} and was cut short
+     * @param retryAfter
+     *            the raw {@code Retry-After} header, or null
+     * @param tdmReservation
+     *            the raw {@code tdm-reservation} header, or null
      */
     record FetchedPage(
             int statusCode,
@@ -88,7 +92,15 @@ public interface PageFetcher {
             byte[] body,
             String etag,
             String lastModified,
-            boolean truncated) {
+            boolean truncated,
+            String retryAfter,
+            String tdmReservation) {
+
+        /** A page with neither {@code Retry-After} nor {@code tdm-reservation}. */
+        public FetchedPage(int statusCode, String finalUrl, String contentType, String declaredCharset, byte[] body, String etag,
+                String lastModified, boolean truncated) {
+            this(statusCode, finalUrl, contentType, declaredCharset, body, etag, lastModified, truncated, null, null);
+        }
 
         public boolean isOk() {
             return statusCode == 200;
