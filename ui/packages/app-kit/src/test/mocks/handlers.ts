@@ -6264,6 +6264,118 @@ export const backupSyncHandlers = [
     });
   }),
 
+  // ── Source watch (channelType "watch"), field names as in `WatchViews` ──
+  http.post("*/channelstore/watch/preview", async ({ request }) => {
+    const settings = (await request.json()) as { sources?: { id: string; url: string; label?: string }[] };
+    return HttpResponse.json({
+      sources: (settings.sources ?? []).map((source) => ({
+        id: source.id,
+        label: source.label || source.id,
+        error: null,
+        tdmReservation: "UNKNOWN",
+        warnings: [],
+        totalItems: 2,
+        items: [
+          {
+            title: "Council approves new tram line",
+            url: "https://council.example.org/news/tram",
+            summary: "The council voted 12 to 3.",
+            publishedAt: "2026-12-20T09:00:00Z",
+            categories: [],
+            wouldDeliver: true,
+            filteredBy: null,
+          },
+          {
+            title: "Weekly horoscope",
+            url: "javascript:alert(1)",
+            summary: null,
+            publishedAt: null,
+            categories: [],
+            wouldDeliver: false,
+            filteredBy: "exclude",
+          },
+        ],
+      })),
+    });
+  }),
+
+  http.get("*/channelstore/channels/:id/watch/status", ({ params }) =>
+    HttpResponse.json({
+      integrationId: params.id,
+      pollSeconds: 900,
+      nextPollAt: "2026-12-29T10:15:00Z",
+      lastPollAt: "2026-12-29T10:00:00Z",
+      pendingItems: 2,
+      today: { day: "2026-12-29", deliveries: 4, maxDeliveries: 100, spentUsd: 0.5, budgetUsd: 5 },
+      sources: [
+        {
+          id: "council",
+          label: "City council",
+          url: "https://council.example.org/rss",
+          lastPolledAt: "2026-12-29T10:00:00Z",
+          lastListedAt: "2026-12-29T10:00:00Z",
+          baselinedAt: "2026-12-01T10:00:00Z",
+          failures: 0,
+          backoffUntil: null,
+          lastError: null,
+          stopped: false,
+          possibleGapAt: null,
+          tdmReservation: "UNKNOWN",
+        },
+        {
+          id: "police",
+          label: "police",
+          url: "https://police.example.org/atom.xml",
+          lastPolledAt: "2026-12-29T10:00:00Z",
+          lastListedAt: null,
+          baselinedAt: null,
+          failures: 3,
+          backoffUntil: null,
+          lastError: "HTTP 410",
+          stopped: true,
+          possibleGapAt: "2026-12-28T10:00:00Z",
+          tdmReservation: "RESERVED",
+        },
+      ],
+    }),
+  ),
+
+  http.get("*/channelstore/channels/:id/watch/items", ({ request }) => {
+    const after = new URL(request.url).searchParams.get("after");
+    const row = (itemKey: string, state: string, extra: Record<string, unknown> = {}) => ({
+      sourceId: "council",
+      itemKey,
+      change: "NEW",
+      state,
+      title: itemKey,
+      url: `https://council.example.org/${itemKey}`,
+      publishedAt: "2026-12-29T08:00:00Z",
+      firstSeenAt: "2026-12-29T09:00:00Z",
+      lastSeenAt: "2026-12-29T10:00:00Z",
+      deliveryId: null,
+      conversationId: null,
+      groupConversationId: null,
+      attempts: 0,
+      nextAttemptAt: null,
+      lastError: null,
+      ...extra,
+    });
+    return HttpResponse.json(
+      after
+        ? { items: [row("older-item", "BASELINE")], nextCursor: null }
+        : {
+            items: [
+              row("tram-line", "DELIVERED", { deliveryId: "d1", conversationId: "conv-1", attempts: 1 }),
+              row("budget", "FAILED", { lastError: "agent not found", url: "data:text/html,x" }),
+            ],
+            nextCursor: "page-2",
+          },
+    );
+  }),
+
+  http.post("*/channelstore/channels/:id/watch/poll", () => new HttpResponse(null, { status: 202 })),
+  http.post("*/channelstore/channels/:id/watch/items/:itemKey/redeliver", () => new HttpResponse(null, { status: 202 })),
+
   http.get("*/channelstore/channels/:id", ({ params }) => {
     const channelId = params.id as string;
     const configs: Record<string, object> = {
@@ -6294,6 +6406,23 @@ export const backupSyncHandlers = [
           },
         ],
         defaultTargetName: "default",
+      },
+      // Reachable by URL only, like "ch-email" below.
+      "ch-watch": {
+        name: "Newsroom wire",
+        channelType: "watch",
+        platformConfig: {},
+        watch: {
+          sources: [
+            { id: "council", url: "https://council.example.org/rss", label: "City council", tags: ["primary"] },
+            { id: "police", url: "https://police.example.org/atom.xml" },
+          ],
+          filter: { excludeAny: ["horoscope"], maxAgeHours: 48 },
+          events: ["NEW"],
+          pollSeconds: 900,
+        },
+        targets: [{ name: "desk", type: "AGENT", targetId: "agent1", triggers: ["desk"], observeMode: false, observeConfig: null }],
+        defaultTargetName: "desk",
       },
       // Reachable by URL only (not in the descriptor list), so the channel
       // list's counts stay as they are; its page shows the Mail log.
