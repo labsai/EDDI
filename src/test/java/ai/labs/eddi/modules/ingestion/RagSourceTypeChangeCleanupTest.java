@@ -385,6 +385,14 @@ class RagSourceTypeChangeCleanupTest {
         assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "kept while its row vouches for it");
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
+        assertEquals(List.of("run:" + oldRun), recordIds(), "recorded for a retry");
+
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
+        service.retryAllPendingCleanups();
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty(), "removed by the retry");
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the new source's own");
+        assertEquals(List.of(), recordIds());
     }
 
     @Test
