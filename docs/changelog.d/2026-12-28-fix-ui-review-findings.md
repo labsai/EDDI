@@ -26,9 +26,11 @@
 - **Conversation view:** long unbroken text ran out of both bubbles; it wraps
   now.
 - **Chat panel at 375px:** the header buttons shrank to 16px and ran off the
-  edge, and the message field was squeezed between the composer buttons. The
-  agent selector and the field each take their own line on a phone, and a long
-  placeholder ends in an ellipsis.
+  edge, and the message field was squeezed between the composer buttons. In a
+  narrow panel (under 448px of its own width, so also beside an open details
+  column on a desktop) the agent selector and the field each take their own line,
+  and a long placeholder ends in an ellipsis. The embedded Studio panel keeps its
+  composer layout.
 - **Chat widget, light theme:** the default white EDDI logo is inverted. A
   configured or branded logo, and a header whose colour the embedder set, are
   left alone.

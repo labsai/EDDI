@@ -34,7 +34,7 @@ import {
   type PendingAttachment,
 } from "../../hooks/use-attachment-staging";
 import { AttachByLink } from "./attach-by-link";
-import { WRAPPING_COMPOSER_ROW } from "../../lib/composer-row";
+import { WRAPPING_COMPOSER_ROW, composerRowClasses } from "../../lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
@@ -819,10 +819,13 @@ export function ChatPanel({
       {/* Main chat area — also the file drop zone */}
       <div className="relative flex flex-1 flex-col min-w-0 min-h-0" {...dropHandlers}>
         {isDragOver && <FileDropOverlay />}
-        {/* Top bar */}
+        {/* Top bar. Its own query container, so it wraps by the panel's width (a
+            details column narrows it on a desktop too), stacked above the
+            transcript for the agent selector's dropdown. */}
+        <div className="@container relative z-20">
         <div className={cn(
           "flex items-center border-b border-border",
-          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5 max-sm:flex-wrap"
+          embedded ? "gap-1 px-2 py-1.5" : "gap-2 px-4 py-2.5 @max-md:flex-wrap"
         )}>
           {/* History toggle — hidden in embedded mode */}
           {!embedded && (
@@ -842,9 +845,9 @@ export function ChatPanel({
           )}
 
           {/* Agent selector */}
-          {/* On a phone the selector takes the first line: between the buttons it
+          {/* In a narrow panel the selector takes the first line: between the buttons it
               was left too narrow to show which agent this is. */}
-          <div ref={agentSelectorRef} className={cn("relative min-w-0 flex-1", !embedded && "max-sm:order-first max-sm:basis-full")}>
+          <div ref={agentSelectorRef} className={cn("relative min-w-0 flex-1", !embedded && "@max-md:order-first @max-md:basis-full")}>
             <button
               ref={agentTriggerRef}
               onClick={() =>
@@ -1055,6 +1058,7 @@ export function ChatPanel({
               </button>
             </>
           )}
+        </div>
         </div>
 
         {/* Conversation context header */}
@@ -1508,9 +1512,13 @@ function ChatInputWithSecretToggle({
   mention?: ChatMentionConfig;
 }) {
   const { t } = useTranslation();
-  // This panel's message field gets its own line on a narrow row with or without
-  // the link button: beside the other buttons alone it was squeezed just as hard.
-  const rowClasses = WRAPPING_COMPOSER_ROW;
+  // The full chat panel gives the message field its own line on a narrow row with
+  // or without the link button: beside the other buttons alone it was squeezed
+  // just as hard. An embedded panel (the Studio's side column, narrow on a
+  // desktop too) wraps only for the link button, as before.
+  const rowClasses = embedded
+    ? composerRowClasses({ canAddByLink: allowAttachments && !!attachByLink?.canAddByLink })
+    : WRAPPING_COMPOSER_ROW;
   /** The text draft. It survives a trip into secret mode and back. */
   const [value, setValue] = useState("");
   /**
@@ -1919,7 +1927,7 @@ ${unsent}` : draft.text));
             className={cn(
               "flex-1 min-w-0 resize-none rounded-xl border border-input bg-card px-4 py-3 text-sm",
               // One line, ending in an ellipsis: a long hint was cut off mid-letter.
-              "placeholder:truncate placeholder:text-muted-foreground",
+              "text-ellipsis placeholder:truncate placeholder:text-muted-foreground",
               "focus:outline-none focus:ring-2 focus:ring-ring",
               "disabled:cursor-not-allowed disabled:opacity-50",
               "max-h-40 min-h-[44px]",
