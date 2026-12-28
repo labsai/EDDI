@@ -123,8 +123,7 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         return switch (reason) {
             case GRANT -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
                     + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
-                    + "(allowedAgents [\"*\"]) and EDDI removes them by itself, from the store they were in when the removal was "
-                    + "recorded." + RagSourceIngestionService.NARROW_GRANT_AGAIN + THEN_REPEAT;
+                    + "(allowedAgents [\"*\"]) and EDDI removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN + THEN_REPEAT;
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
                     + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + THEN_REPEAT;
             case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "

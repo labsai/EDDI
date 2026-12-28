@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +52,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -417,6 +419,85 @@ class RestRagStoreSpaceMembershipTest {
 
             assertEquals(1, warnings.size());
             assertTrue(warnings.get(0).contains("could not be checked") && warnings.get(0).contains("permanent=true"), warnings.get(0));
+        }
+
+        @Test
+        @DisplayName("what could not be checked is said beside what waits for the grant, once")
+        void notCheckedIsSaidBesideTheGrant() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:agent-only}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE));
+            when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.UNKNOWN));
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, true, true));
+
+            assertEquals(2, warnings.size(), warnings.toString());
+            assertTrue(warnings.get(0).contains("allowedAgents"), warnings.get(0));
+            assertTrue(warnings.get(1).contains("could not be checked"), warnings.get(1));
+        }
+
+        @Test
+        @DisplayName("a caller who may not open the store learns that an earlier removal is on record, without a store named")
+        void earlierRemovalIsSaidToANonMember() throws Exception {
+            RagConfiguration stored = pgVector("${vault:" + FOREIGN_TENANT + "/db-pass}");
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names(FOREIGN_TENANT);
+            gone();
+            when(sources.owesARemoval(KB)).thenReturn(true).thenThrow(new IllegalStateException("database down"));
+
+            List<String> onRecord = warnings(rest.deleteRag(KB, 1, false, false));
+            List<String> unreadable = warnings(rest.deleteRag(KB, 1, false, false));
+
+            assertEquals(1, onRecord.size());
+            assertTrue(onRecord.get(0).contains("on record") && !onRecord.get(0).contains("pgvector"), onRecord.get(0));
+            assertEquals(1, unreadable.size());
+            assertTrue(unreadable.get(0).contains("could not be checked"), unreadable.get(0));
+        }
+
+        @Test
+        @DisplayName("a permanent delete of one that is already deleted names a removal that is still on record")
+        void repeatedDeleteNamesWhatIsOnRecord() throws Exception {
+            when(ragStore.read(eq(KB), anyInt())).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+            gone();
+            when(sources.owesARemoval(KB)).thenReturn(true);
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, true, true));
+
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains("on record"), warnings.get(0));
+        }
+
+        @ParameterizedTest(name = "permanent: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("a knowledge base that could not be read before it was deleted is not answered as if its content were gone")
+        void unreadableConfigurationIsSaid(boolean permanent) throws Exception {
+            when(ragStore.read(eq(KB), anyInt())).thenThrow(new IllegalStateException("not readable"));
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(pgVector("${vault:db-pass}"));
+            var current = mock(IResourceStore.IResourceId.class);
+            when(current.getVersion()).thenReturn(1);
+            var deleted = new AtomicBoolean();
+            when(ragStore.getCurrentResourceId(KB)).thenAnswer(inv -> {
+                if (deleted.get()) {
+                    throw new IResourceStore.ResourceNotFoundException("gone");
+                }
+                return current;
+            });
+            doAnswer(inv -> {
+                deleted.set(true);
+                return null;
+            }).when(ragStore).delete(KB, 1);
+            doAnswer(inv -> {
+                deleted.set(true);
+                return null;
+            }).when(ragStore).deleteAllPermanently(KB);
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, permanent, true));
+
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains("could not be checked"), warnings.get(0));
         }
 
         @Test
