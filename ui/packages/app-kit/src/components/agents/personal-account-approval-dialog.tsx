@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Copy, Loader2, Rocket, ShieldCheck } from "lucide-react";
@@ -127,6 +127,13 @@ function PersonalAccountBody({
   // role stands in while there is none (loading, an error, an older EDDI).
   const mayApprove = use.data?.mayApprove ?? isAdmin;
 
+  // The button that was pressed goes with the question; without this the focus
+  // would leave the dialog.
+  const deployApproved = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (approvedVersion !== null) deployApproved.current?.focus();
+  }, [approvedVersion]);
+
   /** Only answer the request this body was opened for; a newer one must not inherit the answer. */
   const finish = (decision: PersonalAccountDecision) => {
     if (usePersonalAccountDialogStore.getState().pending !== request) return;
@@ -203,6 +210,7 @@ function PersonalAccountBody({
             {t("common.cancel", "Cancel")}
           </Button>
           <Button
+            ref={deployApproved}
             onClick={() => finish({ kind: "approved", approvedVersion })}
             data-testid="personal-account-deploy-approved"
           >
@@ -237,9 +245,30 @@ function PersonalAccountBody({
           </p>
         )}
         {use.isError && (
-          <p className="text-muted-foreground" data-testid="personal-account-fallback">
-            {request.message}
-          </p>
+          <>
+            <p className="text-muted-foreground" data-testid="personal-account-fallback">
+              {request.message}
+            </p>
+            <div className="flex flex-wrap items-center gap-2" role="alert" data-testid="personal-account-not-read">
+              {mayApprove && (
+                <p className="text-destructive">
+                  {t(
+                    "personalAccounts.notRead",
+                    "What you would approve could not be loaded, so you cannot approve it yet.",
+                  )}
+                </p>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void use.refetch()}
+                disabled={busy || use.isFetching}
+                data-testid="personal-account-retry"
+              >
+                {t("common.retry", "Retry")}
+              </Button>
+            </div>
+          </>
         )}
         {use.data && (
           <>
@@ -315,7 +344,8 @@ function PersonalAccountBody({
           {t("personalAccounts.deployUnapproved", "Deploy without approval")}
         </Button>
         {mayApprove && (
-          <Button onClick={handleApprove} disabled={busy || use.isLoading} data-testid="personal-account-approve">
+          // Nobody approves what they were not shown.
+          <Button onClick={handleApprove} disabled={busy || !use.isSuccess} data-testid="personal-account-approve">
             {busy ? (
               <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (

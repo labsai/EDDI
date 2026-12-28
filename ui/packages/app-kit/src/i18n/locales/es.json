@@ -1578,6 +1578,7 @@
     "signInToken": "Este agente también reenvía el token de inicio de sesión de quien conversa con él. La misma aprobación libera ese token, así que compruebe adónde lo envía cada una de esas llamadas.",
     "nonAdmin": "Solo un administrador puede aprobar esto. Pídaselo a uno y luego despliegue la versión aprobada. Puede desplegarlo ya para sus propias pruebas.",
     "deployUnapproved": "Desplegar sin aprobación",
-    "approve": "Aprobar esta versión"
+    "approve": "Aprobar esta versión",
+    "notRead": "No se pudo cargar lo que aprobaría, por lo que todavía no puede aprobarlo."
   }
 }
