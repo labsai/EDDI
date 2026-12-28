@@ -881,9 +881,10 @@ class HiddenContentFilterTest {
                 "<p style='color-scheme:dark;color:canvastext'>TEXT</p>", "<p style='color-scheme:dark;color:light-dark(#000,#fff)'>TEXT</p>",
                 "<p style='color:rgb(255,255,255'>TEXT</p>", "<p style='color:#fff;background:#000;background:lab(100 0 0'>TEXT</p>",
                 "<p style='background:url(hero.jpg),#000;color:#000'>TEXT</p>",
-                "<p style='color:#fff;background-color:#000;background:var(--none,#fff)'>TEXT</p>",
+                "<div style='background:#000'><p style='color:#fff;--a:currentcolor;background-color:rgba(0,0,0,.05);"
+                        + "background:var(--a)'>TEXT</p></div>",
                 "<style>p{background:#fff!important}</style><div style='background:#000'><p style='background:var(--c)!important'>TEXT</p></div>",
-                "<p style='background:linear-gradient(#010101,hsl(0 0% 0%/none))'>TEXT</p>",
+                "<p style='background:linear-gradient(oklab(0.23 -0.21 0.32),hsl(0 0% 0%/none))'>TEXT</p>",
                 "<style>div{-webkit-text-fill-color:var(--c)}p{--c:#000}</style><div><p style='color:#fff'>TEXT</p></div>"})
         @DisplayName("mail: each value a variable can have counts, and a function the end closes")
         void variables(String body) {
