@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
 
 import java.net.URI;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -163,6 +164,20 @@ class PersonalKnowledgeBaseGdprParticipantTest {
             assertEquals(1, said.size());
             assertTrue(said.get(0).contains(ALICES) && said.get(0).contains("an administrator repeats the permanent delete")
                     && !said.get(0).contains("alice"), said.get(0));
+        }
+    }
+
+    @Test
+    @DisplayName("whatever a removal waits for, the item asks to repeat the erasure afterwards")
+    void everyItemAsksToRepeatTheErasure() throws Exception {
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, EnumSet.allOf(WaitsFor.class)));
+
+        List<String> outstanding = participant.eraseReporting("alice").outstanding();
+
+        assertEquals(WaitsFor.values().length, outstanding.size());
+        for (String item : outstanding) {
+            assertTrue(item.endsWith("this item is done; then repeat the erasure to complete it."), item);
+            assertFalse(item.contains("need not be repeated"), item);
         }
     }
 

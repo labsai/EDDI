@@ -1781,11 +1781,11 @@ public class RagSourceIngestionService {
      * everything its sources put into it — called once the knowledge base itself
      * has no readable version left.
      *
-     * @return whether content is still there because the vault grant refused its
+     * @return where content is still there because the vault grant refused its
      *         removal, now or for a source removed earlier; the removal is then on
      *         record and made once the grant allows it
      */
-    public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase) {
+    public Set<OwedAt> removeSchedules(String ragConfigId, RagConfiguration knowledgeBase) {
         return removeSchedules(ragConfigId, knowledgeBase, null);
     }
 
@@ -1802,7 +1802,7 @@ public class RagSourceIngestionService {
      * {@code pinned} names ({@link #pinStore}); {@code null} expands the store
      * parameters when they are needed.
      */
-    public boolean removeSchedules(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
+    public Set<OwedAt> removeSchedules(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
         // The knowledge base is gone: every owed cleanup is due.
         retryPendingCleanups(ragConfigId);
         boolean owedForGrant = false;
@@ -1812,21 +1812,47 @@ public class RagSourceIngestionService {
                 owedForGrant |= discardSourceContent(ragConfigId, knowledgeBase, source, pinned).owedForGrant();
             }
         }
-        return owedForGrant || owesRemovalUntilGranted(ragConfigId);
+        Set<OwedAt> owedAt = owedUntilGranted(ragConfigId, knowledgeBase, pinned);
+        if (owedForGrant) {
+            owedAt.add(OwedAt.ITS_STORE);
+        }
+        return owedAt;
+    }
+
+    /** Where content is whose removal waits for the vault grant. */
+    public enum OwedAt {
+        /** The store the given configuration names. */
+        ITS_STORE,
+        /** Another one, which the knowledge base used earlier. */
+        ANOTHER_STORE
     }
 
     /**
-     * Whether a removal on record waits for the vault grant, also one of a source
-     * the knowledge base no longer lists.
+     * Where the removals on record are due that wait for the vault grant, also
+     * those of sources the knowledge base no longer lists: at the store
+     * {@code pinned} names ({@code null} expands the parameters of
+     * {@code knowledgeBase}), or at another one. One that cannot be told to be the
+     * same counts as another.
      */
-    private boolean owesRemovalUntilGranted(String ragConfigId) {
+    public Set<OwedAt> owedUntilGranted(String ragConfigId, RagConfiguration knowledgeBase, IngestionPipeline.PinnedDestination pinned) {
+        Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
         try {
-            return stateStore.pendingCleanups(ragConfigId).stream().anyMatch(owed -> !owed.isByHand() && waitsForGrantOnly(owed));
+            List<PendingCleanup> waiting = stateStore.pendingCleanups(ragConfigId).stream()
+                    .filter(owed -> !owed.isByHand() && waitsForGrantOnly(owed)).toList();
+            if (waiting.isEmpty()) {
+                return owedAt;
+            }
+            String here = pinned != null ? pinned.destination() : destinationOrNull(ragConfigId, knowledgeBase);
+            for (PendingCleanup owed : waiting) {
+                owedAt.add(IngestionPipeline.compareDestinations(owed.destination(), here) == IngestionPipeline.DestinationMatch.SAME
+                        ? OwedAt.ITS_STORE
+                        : OwedAt.ANOTHER_STORE);
+            }
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not read the cleanups knowledge base %s is owed, so its deletion cannot say what is left",
                     LogSanitizer.sanitize(ragConfigId));
-            return false;
         }
+        return owedAt;
     }
 
     /** How an erasure of a knowledge base's content ended. */

@@ -56,6 +56,9 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             + "/ragstore/rags/{id}?version=1&permanent=true with that id), which removes them and drops this item, also when they were "
             + "already deleted in the store.";
 
+    /** The user directory entry waits for every one of these removals. */
+    private static final String THEN_REPEAT = " Once the removal is made, this item is done; then repeat the erasure to complete it.";
+
     private final IRagStore ragStore;
     private final IDocumentDescriptorStore descriptorStore;
     private final RagSourceIngestionService sources;
@@ -121,12 +124,12 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             case GRANT -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
                     + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
                     + "(allowedAgents [\"*\"]) and EDDI removes them by itself, from the store they were in when the removal was "
-                    + "recorded; the erasure need not be repeated.";
+                    + "recorded." + THEN_REPEAT;
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
-                    + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + " The erasure need not be repeated.";
+                    + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + THEN_REPEAT;
             case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
                     + "store failed. The removal is on record and EDDI retries it by itself; the server log says why it failed. If "
-                    + "the store's parameters lead to another store by now, restore them first.";
+                    + "the store's parameters lead to another store by now, restore them first." + THEN_REPEAT;
         };
     }
 

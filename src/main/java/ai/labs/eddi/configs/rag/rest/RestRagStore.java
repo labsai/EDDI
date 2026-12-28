@@ -30,6 +30,7 @@ import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -1183,10 +1184,10 @@ public class RestRagStore implements IRestRagStore {
             // says what is left there.
             StoreAccess access = storeAccessOf(id, deleted);
             boolean mayOpenStore = access.allowed();
-            boolean owed = false;
+            Set<OwedAt> owedAt = Set.of();
             try {
                 if (mayOpenStore) {
-                    owed = sourceIngestionService.removeSchedules(id, deleted, access.pinned());
+                    owedAt = sourceIngestionService.removeSchedules(id, deleted, access.pinned());
                 } else {
                     // What is EDDI's own (schedules, state, uploaded files) goes all the same.
                     sourceIngestionService.eraseContentWithoutStore(id, deleted);
@@ -1205,14 +1206,18 @@ public class RestRagStore implements IRestRagStore {
                 }
             } else if (leftBehind.isEmpty()) {
                 // Not after a permanent delete that already answered for the content.
+                boolean owedHere = owedAt.contains(OwedAt.ITS_STORE);
                 if (personal) {
                     // Its sources' content went with the schedules; this is what was
                     // ingested directly. One person's documents must not outlive the
                     // knowledge base.
-                    owed |= !removeVectorsQuietly(id, deleted, access.pinned());
+                    owedHere |= !removeVectorsQuietly(id, deleted, access.pinned());
                 }
-                if (owed) {
+                if (owedHere) {
                     leftBehind.add(owedUntilGranted(id, deleted, personal));
+                }
+                if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
+                    leftBehind.add(OWED_AT_ANOTHER_STORE);
                 }
             }
             // Same rule as the schedules: deleting an old version of a knowledge base
@@ -1286,6 +1291,16 @@ public class RestRagStore implements IRestRagStore {
                                 + "then a data erasure of the owner names them as outstanding")
                 + "; this is also written to the server log and the audit ledger.";
     }
+
+    /**
+     * The sentence for a removal that waits for the vault grant at a store the
+     * deleted configuration does not name. It names no place: that is on a record
+     * the caller cannot read.
+     */
+    private static final String OWED_AT_ANOTHER_STORE = "The knowledge base is deleted, but vectors of content that was removed from it "
+            + "earlier are still in a vector store it used before: the vault secret of that store is granted to particular agents only, "
+            + "which does not cover knowledge-base maintenance. The server log names the secret. Ask an administrator to open its grant "
+            + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything.";
 
     /**
      * The sentence for vectors whose removal waits for the vault grant.
@@ -1385,7 +1400,13 @@ public class RestRagStore implements IRestRagStore {
                 }
             } else if (sourceIngestionService.eraseContent(id, newest, access.pinned()) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
                 linkOwedToOwner(id, newest);
-                leftBehind.add(owedUntilGranted(id, newest));
+                Set<OwedAt> owedAt = sourceIngestionService.owedUntilGranted(id, newest, access.pinned());
+                if (!owedAt.equals(Set.of(OwedAt.ANOTHER_STORE))) {
+                    leftBehind.add(owedUntilGranted(id, newest));
+                }
+                if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
+                    leftBehind.add(OWED_AT_ANOTHER_STORE);
+                }
             } else {
                 settleOwedByHand(id, version, leftBehind);
             }

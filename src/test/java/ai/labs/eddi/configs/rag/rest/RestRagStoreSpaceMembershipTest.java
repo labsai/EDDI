@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.secrets.SecretResolver;
@@ -41,6 +42,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -320,6 +322,38 @@ class RestRagStoreSpaceMembershipTest {
             assertEquals(1, warnings.size());
             assertTrue(warnings.get(0).contains("allowedAgents") && warnings.get(0).contains("by itself"), warnings.get(0));
             verifyNoInteractions(adminActions);
+        }
+
+        @ParameterizedTest(name = "permanent: {0}")
+        @ValueSource(booleans = {false, true})
+        @DisplayName("content left in a store the knowledge base used earlier is reported without naming the store of the deleted version")
+        void contentInAnEarlierStoreIsNotPlacedInTheCurrentOne(boolean permanent) throws Exception {
+            RagConfiguration stored = pgVector("${vault:open}");
+            if (permanent) {
+                personal(stored);
+            }
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
+            when(sources.owedUntilGranted(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ANOTHER_STORE));
+            when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ANOTHER_STORE));
+
+            List<String> elsewhere = warnings(rest.deleteRag(KB, 1, permanent, true));
+
+            assertEquals(1, elsewhere.size(), elsewhere.toString());
+            assertTrue(elsewhere.get(0).contains("used before") && elsewhere.get(0).contains("allowedAgents"), elsewhere.get(0));
+            assertFalse(elsewhere.get(0).contains("pgvector") || elsewhere.get(0).contains(KB), elsewhere.get(0));
+
+            when(sources.owedUntilGranted(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
+            when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
+
+            List<String> both = warnings(rest.deleteRag(KB, 1, permanent, true));
+
+            assertEquals(2, both.size(), both.toString());
+            assertTrue(both.get(0).contains("pgvector"), both.get(0));
+            assertEquals(elsewhere.get(0), both.get(1));
         }
 
         @Test

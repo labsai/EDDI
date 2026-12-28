@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
@@ -3011,14 +3012,38 @@ class RagSourceIngestionServiceTest {
             var withoutSources = new RagConfiguration();
             withoutSources.setSources(null);
 
-            assertTrue(service.removeSchedules(KB_ID, knowledgeBase()), "no longer listed");
-            assertTrue(service.removeSchedules(KB_ID, withoutSources), "no source list at all");
+            assertEquals(Set.of(OwedAt.ITS_STORE), service.removeSchedules(KB_ID, knowledgeBase()), "no longer listed");
+            assertEquals(Set.of(OwedAt.ITS_STORE), service.removeSchedules(KB_ID, withoutSources), "no source list at all");
 
             // Granted again: made now, so there is nothing to report.
             doNothing().when(pipeline).requireCanForget(any(), any());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
-            assertFalse(service.removeSchedules(KB_ID, withoutSources));
+            assertEquals(Set.of(), service.removeSchedules(KB_ID, withoutSources));
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
+        @DisplayName("a removal owed at a store the knowledge base used earlier is told apart from one at its store")
+        void owedAtTheStoreItWasRecordedFor() throws Exception {
+            when(pipeline.destinationOf(anyString(), any())).thenAnswer(inv -> {
+                Map<String, String> parameters = inv.<RagConfiguration>getArgument(1).getStoreParameters();
+                return "dest:" + (parameters == null ? "none" : parameters.get("table"));
+            });
+            when(pipeline.forgetSource(eq(KB_ID), any(), any()))
+                    .thenThrow(new SecretResolver.SecretNotGrantedException("refused"));
+            service.discardRemovedSources(KB_ID, at("first", crawlSource("src-old")), at("first"), List.of());
+            currentIsGone();
+            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(pipeline).requireCanForget(any(), any());
+
+            assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, at("second")));
+            assertEquals(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, at("second", crawlSource("src-new"))));
+            assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.owedUntilGranted(KB_ID, null, null), "a store that cannot be told");
+        }
+
+        private RagConfiguration at(String table, IngestionSource... sources) {
+            RagConfiguration config = knowledgeBase(sources);
+            config.setStoreParameters(Map.of("table", table));
+            return config;
         }
 
         @Test
