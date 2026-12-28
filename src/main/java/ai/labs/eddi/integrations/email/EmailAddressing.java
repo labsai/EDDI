@@ -155,8 +155,8 @@ public final class EmailAddressing {
     /** Whether {@code reply} went to {@code sender}, directly or as a copy. */
     private static boolean wasSentTo(LedgerEntry reply, MailAddress sender, IEmailMessageLedger ledger) {
         String address = sender == null ? null : AddressNormalizer.tryNormalize(sender.address()).orElse(null);
-        return address != null && (address.equals(reply.recipient()) || ledger.findReplyRecipients(reply.id()).stream()
-                .anyMatch(copy -> address.equals(copy.address()) && copy.role() != RecipientRole.BOUNCED));
+        return address != null && (AddressNormalizer.isSame(reply.recipient(), address) || ledger.findReplyRecipients(reply.id()).stream()
+                .anyMatch(copy -> AddressNormalizer.isSame(copy.address(), address) && copy.role() != RecipientRole.BOUNCED));
     }
 
     /**

@@ -156,6 +156,15 @@ public class EmailSendOutService {
 
     RacePause racePause = () -> Thread.sleep(100);
 
+    /** How often, and how long, a stop that cannot be read is read again. */
+    private static final int STOP_READS = 4;
+    private static final Duration STOP_READ_TIME = Duration.ofSeconds(10);
+
+    RacePause stopPause = () -> Thread.sleep(1_000);
+
+    /** How often a call whose recipient's stop was not readable is tried. */
+    private static final int MAX_UNREADABLE = 3;
+
     /** The parsed arguments of one call. */
     record Request(String recipient, String subject, String body) {
     }
@@ -274,6 +283,25 @@ public class EmailSendOutService {
     }
 
     private Stop stopOf(String integrationId, String address) {
+        long start = System.nanoTime();
+        for (int reads = 1;; reads++) {
+            try {
+                return readStop(integrationId, address);
+            } catch (RuntimeException e) {
+                if (reads >= STOP_READS || System.nanoTime() - start > STOP_READ_TIME.toNanos()) {
+                    throw e;
+                }
+            }
+            try {
+                stopPause.pause();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while a stop was read", e);
+            }
+        }
+    }
+
+    private Stop readStop(String integrationId, String address) {
         if (!suppressions.isSuppressed(integrationId, address)) {
             return Stop.NONE;
         }
@@ -438,15 +466,16 @@ public class EmailSendOutService {
         if (ownKey) {
             // The other run's row does not count. One of this run, or one that names no
             // run (written by an older release), does.
-            earlier = ledger.findByIdempotencyKey(keyOf(callName, decision))
+            earlier = attemptOf(callName, decision).earlier()
                     .filter(row -> source.equals(row.sourceRef()) || row.sourceRef() == null
                             || !row.sourceRef().contains(IEmailMessageLedger.sendOutMail(grant.mailRowId())));
             callName += "\nrun=" + grant.run();
         }
         String call = digest(callName);
-        String key = keyOf(callName, decision);
+        Attempt attempt = attemptOf(callName, decision);
+        String key = attempt.key();
         if (earlier.isEmpty()) {
-            earlier = ledger.findByIdempotencyKey(key);
+            earlier = attempt.earlier();
         }
         if (earlier.isPresent()) {
             return switch (earlier.get().state()) {
@@ -579,8 +608,25 @@ public class EmailSendOutService {
                 decision.subject(), decision.body(), messageId, null, List.of(), OutboundMail.Kind.AUTO_GENERATED, null));
     }
 
-    private static String keyOf(String callName, Decision decision) {
-        return IEmailMessageLedger.sendOutKey(digest(callName), digest(callName + "\n" + decision.hash()));
+    /** The row's key, and the row that stands against a send, if there is one. */
+    private record Attempt(String key, Optional<LedgerEntry> earlier) {
+    }
+
+    /**
+     * The attempt a call is at. One dropped because the recipient's stop could not
+     * be read never reached the mail server, so it does not stand against another,
+     * {@link #MAX_UNREADABLE} times at most.
+     */
+    private Attempt attemptOf(String callName, Decision decision) {
+        String mail = callName + "\n" + decision.hash();
+        for (int unreadable = 1;; unreadable++) {
+            String key = IEmailMessageLedger.sendOutKey(digest(callName), digest(unreadable == 1 ? mail : mail + "\nattempt=" + unreadable));
+            Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
+            if (unreadable >= MAX_UNREADABLE
+                    || earlier.filter(row -> row.state() == State.SUPPRESSED && STOP_UNREADABLE.equals(row.lastError())).isEmpty()) {
+                return new Attempt(key, earlier);
+            }
+        }
     }
 
     /**

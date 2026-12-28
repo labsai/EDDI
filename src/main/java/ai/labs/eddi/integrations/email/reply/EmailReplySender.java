@@ -1284,7 +1284,8 @@ public class EmailReplySender {
         if (root == null || root.isBlank()) {
             return null;
         }
-        String sender = request.inbound().recipient();
+        String stored = request.inbound().recipient();
+        String sender = stored == null ? null : AddressNormalizer.tryNormalize(stored).orElse(stored);
         // A mail that starts a thread is its root, unless its row is not keyed on the
         // id it names: then that id may be another mail's.
         boolean ownRoot = EmailThreads.startsThread(request.stepMail()) && root.equals(request.inbound().messageId());
@@ -1321,19 +1322,23 @@ public class EmailReplySender {
         }
         List<LedgerEntry> claiming = naming.stream()
                 .filter(row -> row.state() == State.DONE || row.state() == State.TURN_SUBMITTED).toList();
-        return claiming.stream().map(LedgerEntry::recipient).distinct().count() == 1 && claiming.stream().anyMatch(row -> takesPartIn(row, sender));
+        return claiming.stream().map(LedgerEntry::recipient)
+                .map(address -> AddressNormalizer.tryNormalize(address).orElse(address)).distinct().count() == 1
+                && claiming.stream().anyMatch(row -> takesPartIn(row, sender));
     }
 
     /** How many mails naming one thread root as their own id are looked at. */
     private static final int MAX_CLAIMED_ROOTS = 20;
 
     private boolean takesPartIn(LedgerEntry root, String sender) {
-        if (sender.equals(root.recipient())) {
+        if (AddressNormalizer.isSame(root.recipient(), sender)) {
             return true;
         }
         String conversationId = root.conversationId();
-        return conversationId != null && (ledger.hasSentReply(conversationId, sender)
-                || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient).filter(sender::equals).isPresent());
+        return conversationId != null
+                && (AddressNormalizer.storedSpellings(sender).stream().anyMatch(spelling -> ledger.hasSentReply(conversationId, spelling))
+                        || ledger.findInboundTurn(conversationId, false).map(LedgerEntry::recipient)
+                                .filter(stored -> AddressNormalizer.isSame(stored, sender)).isPresent());
     }
 
     /**
@@ -1472,7 +1477,7 @@ public class EmailReplySender {
         if (integration.isPresent() && integration.get().settings().replies()) {
             EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), integration.get().settings(), request.inbound(),
                     request.stepMail(), request.userId(), EmailReplyAudience.readEveryReply(ledger, row.conversationId(), request.inbound().id()));
-            if (decision.allowed() && row.recipient().equals(decision.recipient())) {
+            if (decision.allowed() && AddressNormalizer.isSame(row.recipient(), decision.recipient())) {
                 allowed = decision.cc();
             }
         }
@@ -1667,7 +1672,7 @@ public class EmailReplySender {
         List<String> copies = new ArrayList<>();
         for (String rejected : refused.getRejectedRecipients()) {
             String address = AddressNormalizer.tryNormalize(rejected).orElse(rejected);
-            if (address.equals(row.recipient()) || !prepared.cc().contains(address)) {
+            if (AddressNormalizer.isSame(row.recipient(), address) || !prepared.cc().contains(address)) {
                 return List.of();
             }
             copies.add(address);
@@ -1972,7 +1977,7 @@ public class EmailReplySender {
             EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), settings, request.inbound(),
                     request.stepMail(), request.userId(),
                     EmailReplyAudience.readEveryReply(ledger, row.conversationId(), request.inbound().id()));
-            if (!decision.allowed() || !decision.recipient().equals(row.recipient())) {
+            if (!decision.allowed() || !AddressNormalizer.isSame(row.recipient(), decision.recipient())) {
                 terminal(row, State.SUPPRESSED, RECIPIENT_REFUSED + (decision.allowed() ? "recipient_changed" : decision.refusal()), "refused", now);
                 return;
             }
@@ -2023,7 +2028,7 @@ public class EmailReplySender {
         EmailReplyRecipients.Decision decision = EmailReplyRecipients.decide(row.integrationId(), settings, inbound.get(), request.get().stepMail(),
                 request.get().userId(),
                 EmailReplyAudience.readEveryReply(ledger, row.conversationId(), request.get().inbound().id()));
-        if (!decision.allowed() || !decision.recipient().equals(row.recipient())) {
+        if (!decision.allowed() || !AddressNormalizer.isSame(row.recipient(), decision.recipient())) {
             // The rules are applied again on every attempt: what was allowed when the row
             // was written may not be now (the settings changed).
             terminal(row, State.SUPPRESSED, RECIPIENT_REFUSED + (decision.allowed() ? "recipient_changed" : decision.refusal()), "refused", now);
@@ -2110,7 +2115,7 @@ public class EmailReplySender {
             if (address == null) {
                 continue;
             }
-            boolean isTo = address.equals(row.recipient());
+            boolean isTo = AddressNormalizer.isSame(row.recipient(), address);
             if (!isTo) {
                 if (copies == null) {
                     copies = storedCopies(row);
@@ -2174,7 +2179,8 @@ public class EmailReplySender {
      */
     private void noteUnproven(String integrationId, LedgerEntry row, String address, String status) {
         boolean noted = ledger.notePendingBounce(row.id(), address, status);
-        if (!noted && address.equals(row.recipient()) && ledger.findReplyRecipients(row.id()).stream().noneMatch(r -> address.equals(r.address()))) {
+        if (!noted && AddressNormalizer.isSame(row.recipient(), address)
+                && ledger.findReplyRecipients(row.id()).stream().noneMatch(r -> address.equals(r.address()))) {
             // A reply queued by a node that died before it recorded the recipients.
             ledger.addReplyRecipients(recipientsOf(row, List.of()));
             noted = ledger.notePendingBounce(row.id(), address, status);
@@ -2296,12 +2302,12 @@ public class EmailReplySender {
         if (suppressions.suppress(integrationId, address, "confirmed:" + status, now)) {
             metrics.suppressed("confirmed");
         }
-        if (address.equals(row.recipient())) {
+        if (AddressNormalizer.isSame(row.recipient(), address)) {
             ledger.transition(row.id(), State.SENT, State.FAILED, null, null, "BOUNCED: " + status, false, now);
         } else {
             ledger.markReplyRecipientBounced(row.id(), address);
         }
-        decided(row, address, address.equals(row.recipient()) ? null : COPY_BOUNCED + status, now);
+        decided(row, address, AddressNormalizer.isSame(row.recipient(), address) ? null : COPY_BOUNCED + status, now);
         audit(row, "bounced", null, "BOUNCED: " + status);
         LOGGER.infof("Email integration %s: an administrator stopped mail to %s after an unproven delivery report on reply %s",
                 sanitize(integrationId), recipientPseudonym(address), row.id());
@@ -2341,7 +2347,7 @@ public class EmailReplySender {
         }
         for (DeliveryReport.Recipient block : report.recipients()) {
             String address = block.finalRecipient() == null ? null : AddressNormalizer.tryNormalize(block.finalRecipient()).orElse(null);
-            if (address != null && (address.equals(sent.get().recipient()) || storedCopies(sent.get()).contains(address))) {
+            if (address != null && (AddressNormalizer.isSame(sent.get().recipient(), address) || storedCopies(sent.get()).contains(address))) {
                 return true;
             }
         }

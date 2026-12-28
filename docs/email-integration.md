@@ -1448,7 +1448,8 @@ the pause pins a SHA-256 over recipient, subject and body. The requester's copy 
 showed it and `copyRequester` is still on when the mail is submitted, so a change while the approval waits can drop the copy but never add one, and
 never stops the mail. Whether the recipient is stopped is read once more right before the mail is submitted: if it is, or if
 the list cannot be read, nothing is sent, the row ends `SUPPRESSED` with the reason (`sendout:recipient_stopped`,
-`sendout:recipient_bounced` or `sendout:stop_unreadable`), and the model is told. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
+`sendout:recipient_bounced` or `sendout:stop_unreadable`), and the model is told. A list that cannot be read is read up to four times, a second apart. When it still
+cannot be read, that is not final: the same call can send the mail when it runs again, three attempts at most, while a real stop ends it. No copy goes to a requester on the integration's [suppression list](#bounces-and-the-suppression-list),
 whether after a bounce or because somebody stopped the address by hand: this is checked at the call, so the approver is shown none, and
 again right before the copy goes out. The mail itself still goes out, and the result says that the copy was left out, why, and whether the
 approver had been shown one. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
@@ -1909,7 +1910,9 @@ Integrations row.
   without memory — and never gets a reply.
 - Mail already in the folder when the integration is created is not processed.
 - Replies are `text/plain` only; there is no quick-reply parsing.
-- A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID. When a
+- A mail resubmitted after a crash needs the mail still in the polled or move folder, with a real Message-ID. With
+  `transport: graph` the recorded id finds the mail in whatever folder it was moved to, so moving a mail does not prevent
+  its turn. When a
   search limit ends the search for it, it is looked for again after 2 minutes, then after twice as long each time, up to
   an hour; mail after it goes first, and this does not count as an attempt.
 - A poll lists up to `eddi.email.poll.max-messages-per-poll × 20` envelopes at a time and goes on past waiting mail for

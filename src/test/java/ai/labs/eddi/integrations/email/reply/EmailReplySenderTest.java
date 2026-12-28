@@ -108,6 +108,8 @@ class EmailReplySenderTest {
 
     InMemoryEmailMessageLedger ledger;
     boolean failNextRecipientWrite;
+    /** Whether rows name their recipient as an earlier version stored it. */
+    boolean storeQuoted;
     /** How many of the next writes that record a reply as sent fail. */
     int failSentWrites;
     /** Runs once, after the given number of writes about a waiting bounce. */
@@ -185,9 +187,22 @@ class EmailReplySenderTest {
     @SuppressWarnings("unchecked")
     void setUp() throws Exception {
         failNextRecipientWrite = false;
+        storeQuoted = false;
         failSentWrites = 0;
         meanwhile = null;
         ledger = new InMemoryEmailMessageLedger() {
+            @Override
+            public synchronized boolean insertIfAbsent(LedgerEntry row) {
+                String[] address = row.recipient().split("@");
+                return super.insertIfAbsent(!storeQuoted
+                        ? row
+                        : new LedgerEntry(row.id(), row.integrationId(), row.kind(), row.direction(), row.messageId(), row.conversationId(),
+                                row.sourceRef(), row.idempotencyKey(), '"' + address[0] + "\"@" + address[1], row.state(), row.attempts(),
+                                row.nextAttemptAt(), row.claimToken(), row.providerId(), row.lastError(), row.createdAt(), row.updatedAt(),
+                                row.expiresAt(), row.threadKey(), row.approvalState(), row.contentHash(), row.signed(), row.authVerdict(),
+                                row.review(), row.heldAt()));
+            }
+
             @Override
             public synchronized boolean complete(String id, String claimToken, State terminal, String providerId, String lastError, Boolean signed,
                                                  Instant now) {
@@ -1164,6 +1179,24 @@ class EmailReplySenderTest {
             assertEquals(List.of(SENDER), transport.recipients);
             assertEquals(row.messageId(), parse(transport.messages.get(0)).getMessageID());
             assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+        }
+
+        @Test
+        @DisplayName("a reply waiting under a quoted spelling of its recipient is sent, and a bounce finds it")
+        void retryOfAQuotedRecipient() throws Exception {
+            LedgerEntry inbound = storedInbound(State.DONE);
+            storeQuoted = true;
+            transport.failures.add(new MailSendException(MailSendException.Category.CONNECT, false, "down", null));
+            var row = sender.onTurnCompleted(INTEGRATION, settings(), inbound, CONVERSATION, answered("Ships Monday."), NOW).orElseThrow();
+            LedgerEntry pending = ledger.findById(row.id()).orElseThrow();
+            assertTrue(pending.recipient().startsWith("\""), pending.recipient());
+            when(conversations.readConversation(CONVERSATION, true, false, List.of())).thenReturn(answered("Ships Monday."));
+
+            sender.sweep(pending.nextAttemptAt().plusSeconds(1));
+
+            assertEquals(State.SENT, ledger.findById(row.id()).orElseThrow().state());
+            assertTrue(sender.namesSentReply(INTEGRATION, new DeliveryReport("delivery-status", null, row.messageId(),
+                    List.of(new DeliveryReport.Recipient(SENDER, "failed", "5.1.1", null)))));
         }
 
         @Test

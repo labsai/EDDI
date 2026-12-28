@@ -41,6 +41,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Map;
 
@@ -619,6 +620,8 @@ class SendMailToolTest {
         private String sendWith(InMemoryEmailSuppressionStore suppressions, InMemoryEmailMessageLedger ledger) {
             var service = new EmailSendOutService(support.directory, ledger, suppressions, support.transport, Duration.ofDays(30),
                     Clock.systemUTC());
+            service.stopPause = () -> {
+            };
             var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
             return service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, "c1", decision);
         }
@@ -703,6 +706,8 @@ class SendMailToolTest {
             };
             var service = new EmailSendOutService(support.directory, new InMemoryEmailMessageLedger(), suppressions, support.transport,
                     Duration.ofDays(30), Clock.systemUTC());
+            service.stopPause = () -> {
+            };
 
             var decision = service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
 
@@ -731,6 +736,81 @@ class SendMailToolTest {
 
             assertTrue(result.contains("\"REFUSED\"") && result.contains("could not be checked"), result);
             assertEquals(EmailSendOutService.STOP_UNREADABLE, ledger.all().get(0).lastError());
+            neverSent();
+        }
+
+        /** A list that cannot be read the next {@code failures} times. */
+        private InMemoryEmailSuppressionStore unreadableFor(AtomicInteger failures) {
+            return new InMemoryEmailSuppressionStore() {
+                @Override
+                public synchronized boolean isSuppressed(String integrationId, String normalizedAddress) {
+                    if (failures.getAndUpdate(left -> Math.max(0, left - 1)) > 0) {
+                        throw new IllegalStateException("db down");
+                    }
+                    return super.isSuppressed(integrationId, normalizedAddress);
+                }
+            };
+        }
+
+        @Test
+        @DisplayName("a suppression list that can be read again a moment later does not stop the mail")
+        void suppressionListReadAgain() throws Exception {
+            var failures = new AtomicInteger();
+            var ledger = ledgerThen(() -> failures.set(2));
+
+            String result = sendWith(unreadableFor(failures), ledger);
+
+            assertTrue(result.contains("\"SENT\""), result);
+            assertEquals(1, ledger.all().size());
+            verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(JANE));
+        }
+
+        @Test
+        @DisplayName("a call whose recipient's stop could not be read is tried again, three times at most, and is sent once")
+        void unreadableStopIsNotFinal() throws Exception {
+            for (int down : List.of(1, 2, 3)) {
+                clearInvocations(support.transport);
+                var failures = new AtomicInteger();
+                var runs = new AtomicInteger();
+                var ledger = ledgerThen(() -> failures.set(runs.incrementAndGet() <= down ? 1_000 : 0));
+                var suppressions = unreadableFor(failures);
+
+                String result = "";
+                for (int i = 0; i < 5; i++) {
+                    failures.set(0);
+                    result = sendWith(suppressions, ledger);
+                }
+
+                if (down < 3) {
+                    assertTrue(result.contains("already sent"), result);
+                    verify(support.transport).send(eq(INTEGRATION), any(), any(), eq(JANE));
+                } else {
+                    assertTrue(result.contains("NOT_SENT"), result);
+                    neverSent();
+                }
+                assertEquals(Math.min(3, down + 1), ledger.all().size());
+            }
+        }
+
+        @Test
+        @DisplayName("a real stop found on the second try stays final")
+        void realStopAfterAnUnreadableOne() throws Exception {
+            var failures = new AtomicInteger();
+            var runs = new AtomicInteger();
+            var suppressions = unreadableFor(failures);
+            var ledger = ledgerThen(() -> {
+                if (runs.incrementAndGet() == 1) {
+                    failures.set(1_000);
+                } else {
+                    suppressions.suppress(INTEGRATION, JANE, IEmailSuppressionStore.REASON_MANUAL, Instant.now());
+                }
+            });
+            sendWith(suppressions, ledger);
+            failures.set(0);
+            assertTrue(sendWith(suppressions, ledger).contains("stopped by hand"));
+            suppressions.remove(INTEGRATION, JANE);
+
+            assertTrue(sendWith(suppressions, ledger).contains("NOT_SENT"));
             neverSent();
         }
 

@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -310,7 +311,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             ledger.findById(rowId).filter(row -> deliveredTo(row, address) && stillCopied(row, address)).ifPresent(row -> {
                 Map<String, Object> reply = new LinkedHashMap<>();
                 reply.put("messageId", row.messageId());
-                reply.put("role", address.equals(row.recipient()) ? "TO" : "CC");
+                reply.put("role", AddressNormalizer.isSame(row.recipient(), address) ? "TO" : "CC");
                 reply.put("sentAt", row.updatedAt() == null ? null : row.updatedAt().toString());
                 reply.put("text", replyText(outputs, row.sourceRef()));
                 replies.add(reply);
@@ -331,7 +332,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
      * and then the reply must not be exported for it.
      */
     private boolean stillCopied(LedgerEntry row, String address) {
-        return address.equals(row.recipient()) || ledger.findReplyRecipients(row.id()).stream()
+        return AddressNormalizer.isSame(row.recipient(), address) || ledger.findReplyRecipients(row.id()).stream()
                 .anyMatch(r -> address.equals(r.address()) && r.role() != IEmailMessageLedger.RecipientRole.BOUNCED);
     }
 
@@ -347,7 +348,7 @@ public class EmailIdentityGdprParticipant implements IGdprParticipant {
             return true;
         }
         return row.state() == IEmailMessageLedger.State.FAILED && row.lastError() != null && row.lastError().startsWith("BOUNCED:")
-                && !address.equals(row.recipient());
+                && !AddressNormalizer.isSame(row.recipient(), address);
     }
 
     /**

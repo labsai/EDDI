@@ -2653,7 +2653,8 @@ public class EmailInboundProcessor {
         // whatever the setting is now: switching replyAudience back to sender must not
         // let someone who missed a reply continue it and read it through the agent.
         if (!settings.repliesToThread() && !(anyParticipant && runsAsThreadIdentity(conversationId, first))) {
-            return firstSender || anyParticipant && ledger.hasSentReply(conversationId, sender);
+            return firstSender || anyParticipant
+                    && AddressNormalizer.storedSpellings(sender).stream().anyMatch(spelling -> ledger.hasSentReply(conversationId, spelling));
         }
         // Under a thread audience a continuing sender reads the conversation's history
         // through the agent, so being copied once is not enough (email v2 plan §9.4):
