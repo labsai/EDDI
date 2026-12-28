@@ -3708,7 +3708,20 @@
     "discardEditsConfirm": "Verwerfen",
     "keepEditing": "Weiter bearbeiten",
     "streamInterrupted": "Die Live-Verbindung wurde unterbrochen. Angezeigt wird die gespeicherte Diskussion, die sich weiter aktualisiert, solange sie läuft.",
-    "inputDisabledNoMembers": "Fügen Sie dieser Gruppe mindestens ein Mitglied hinzu, um eine Diskussion zu starten"
+    "inputDisabledNoMembers": "Fügen Sie dieser Gruppe mindestens ein Mitglied hinzu, um eine Diskussion zu starten",
+    "evidence": {
+      "label": "Beleglisten",
+      "hint": "Mitglieder halten Behauptungen mit ihren Quellen fest; die Listen bleiben nach der Diskussion erhalten. Bei den Agenten müssen zudem die integrierten Werkzeuge aktiviert sein.",
+      "sharedWith": "Geteilt mit",
+      "sharedWithHint": "Diese Teams dürfen die Listen dieses Teams lesen, wenn sie ihrerseits dieses Team eintragen.",
+      "readFrom": "Lesen von",
+      "readFromHint": "Dieses Team möchte die Listen dieser Teams lesen; jedes davon muss auch mit ihm teilen.",
+      "addTeam": "Team hinzufügen",
+      "removeTeam": "Team {{number}} aus „{{list}}“ entfernen",
+      "tooMany": "Höchstens 20 Teams pro Liste.",
+      "twice": "Ein Team ist doppelt eingetragen.",
+      "badId": "Wählen Sie in jeder Zeile ein Team."
+    }
   },
   "groupWizard": {
     "groupMemberHint": "Diese Gruppe nimmt als verschachtelte Untergruppe an der Diskussion teil.",
@@ -6453,7 +6466,8 @@
     "reasonPlaceholder": "Grund (optional), z. B. out_of_scope",
     "taskDeleted": "Aufgabe gelöscht",
     "triggerDecision": "Entscheidungsregel",
-    "triggerTool": "Tool-Aufruf"
+    "triggerTool": "Tool-Aufruf",
+    "triggerCorrection": "korrigierter Beleg"
   },
   "testSuiteEditor": {
     "actionsContain": "Ausgelöste Aktionen (alle von)",
@@ -7810,5 +7824,18 @@
     "itemsTitle": "Einträge",
     "createHint": "Fügen Sie die zu lesenden Feeds hinzu. Zeitplan, Filter und Zustellung können nach dem Anlegen geändert werden.",
     "defaultTargetHint": "Das Standardziel verarbeitet jede Zustellung, zu der kein Ereignistyp eines anderen Ziels passt. Weitere Ziele können nach dem Anlegen hinzugefügt werden."
+  },
+  "evidence": {
+    "title": "Beleglisten",
+    "note": "Eine genannte Quelle ist keine geprüfte: Die Engine überprüft nicht, was eine Quelle aussagt.",
+    "claimCount": "Behauptungen: {{claims}}",
+    "closed": "Geschlossen",
+    "unverified": "Ungeprüft",
+    "confirmed": "Bestätigt",
+    "disputed": "Strittig",
+    "retracted": "Zurückgezogen",
+    "claimNote": "Anmerkung: {{note}}",
+    "usedBy": "Erfasste Verwendungen: {{uses}}",
+    "unnamedSource": "(unbenannte Quelle)"
   }
 }

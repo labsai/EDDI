@@ -3738,7 +3738,20 @@
     "discardEditsConfirm": "Abandonner",
     "keepEditing": "Continuer la modification",
     "streamInterrupted": "La connexion en direct a été perdue. Affichage de la discussion enregistrée, qui continue de se mettre à jour tant qu'elle est en cours.",
-    "inputDisabledNoMembers": "Ajoutez au moins un membre à ce groupe pour démarrer une discussion"
+    "inputDisabledNoMembers": "Ajoutez au moins un membre à ce groupe pour démarrer une discussion",
+    "evidence": {
+      "label": "Fiches de preuves",
+      "hint": "Les membres consignent des affirmations avec leurs sources ; les fiches subsistent après la discussion. Les outils intégrés doivent aussi être activés pour les agents.",
+      "sharedWith": "Partagées avec",
+      "sharedWithHint": "Ces équipes peuvent lire les fiches de cette équipe si elles l'indiquent aussi.",
+      "readFrom": "Lire depuis",
+      "readFromHint": "Cette équipe souhaite lire les fiches de ces équipes ; chacune doit aussi les partager avec elle.",
+      "addTeam": "Ajouter une équipe",
+      "removeTeam": "Retirer l'équipe {{number}} de « {{list}} »",
+      "tooMany": "20 équipes au maximum par liste.",
+      "twice": "Une équipe figure deux fois.",
+      "badId": "Choisissez une équipe sur chaque ligne."
+    }
   },
   "memories": {
     "title": "Mémoire utilisateur",
@@ -6509,7 +6522,8 @@
     "reasonPlaceholder": "Motif (facultatif), p. ex. out_of_scope",
     "taskDeleted": "Tâche supprimée",
     "triggerDecision": "règle de décision",
-    "triggerTool": "appel d'outil"
+    "triggerTool": "appel d'outil",
+    "triggerCorrection": "preuve corrigée"
   },
   "testSuiteEditor": {
     "actionsContain": "Actions déclenchées (toutes)",
@@ -7866,5 +7880,18 @@
     "itemsTitle": "Éléments",
     "createHint": "Ajoutez les flux à lire. La planification, le filtre et la livraison se modifient après la création.",
     "defaultTargetHint": "La cible par défaut traite chaque livraison dont le type d'événement ne correspond à aucune autre cible. D'autres cibles peuvent être ajoutées après la création."
+  },
+  "evidence": {
+    "title": "Fiches de preuves",
+    "note": "Une source citée n'est pas une source vérifiée : le moteur ne contrôle pas ce qu'elle dit.",
+    "claimCount": "Affirmations : {{claims}}",
+    "closed": "Fermée",
+    "unverified": "Non vérifiée",
+    "confirmed": "Confirmée",
+    "disputed": "Contestée",
+    "retracted": "Rétractée",
+    "claimNote": "Remarque : {{note}}",
+    "usedBy": "Utilisations enregistrées : {{uses}}",
+    "unnamedSource": "(source sans nom)"
   }
 }

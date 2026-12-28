@@ -3,11 +3,11 @@ import {
   newWatchSettings,
   nextSourceId,
   patchBlock,
-  safeHttpUrl,
   watchProblems,
   watchUrlProblem,
   type WatchSettings,
 } from "@/lib/watch-channel";
+import { safeHttpUrl } from "@/lib/safe-url";
 
 const valid: WatchSettings = { sources: [{ id: "a", url: "https://example.org/feed" }] };
 

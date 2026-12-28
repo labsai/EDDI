@@ -3708,7 +3708,20 @@
     "discardEditsConfirm": "破棄",
     "keepEditing": "編集を続ける",
     "streamInterrupted": "ライブ接続が切断されました。保存済みのディスカッションを表示しています。実行中は引き続き更新されます。",
-    "inputDisabledNoMembers": "ディスカッションを始めるには、このグループにメンバーを 1 人以上追加してください"
+    "inputDisabledNoMembers": "ディスカッションを始めるには、このグループにメンバーを 1 人以上追加してください",
+    "evidence": {
+      "label": "エビデンスシート",
+      "hint": "メンバーは主張を出典とともに記録します。シートは議論の後も残ります。エージェント側で組み込みツールを有効にする必要もあります。",
+      "sharedWith": "共有先",
+      "sharedWithHint": "相手もこのチームを指定している場合、これらのチームはこのチームのシートを閲覧できます。",
+      "readFrom": "読み取り元",
+      "readFromHint": "このチームが閲覧したいチームです。各チーム側でもこのチームへの共有が必要です。",
+      "addTeam": "チームを追加",
+      "removeTeam": "「{{list}}」からチーム {{number}} を削除",
+      "tooMany": "各リストに指定できるのは 20 チームまでです。",
+      "twice": "同じチームが重複しています。",
+      "badId": "すべての行でチームを選択してください。"
+    }
   },
   "memories": {
     "title": "ユーザーメモリ",
@@ -6453,7 +6466,8 @@
     "reasonPlaceholder": "理由（任意）、例: out_of_scope",
     "taskDeleted": "タスクを削除しました",
     "triggerDecision": "決定ルール",
-    "triggerTool": "ツール呼び出し"
+    "triggerTool": "ツール呼び出し",
+    "triggerCorrection": "訂正されたエビデンス"
   },
   "testSuiteEditor": {
     "actionsContain": "発火したアクション（すべて含む）",
@@ -7810,5 +7824,18 @@
     "itemsTitle": "項目",
     "createHint": "読み取るフィードを追加します。スケジュール、フィルター、配信は作成後に変更できます。",
     "defaultTargetHint": "他のターゲットのイベントタイプに一致しない配信はすべて既定のターゲットが処理します。作成後にターゲットを追加できます。"
+  },
+  "evidence": {
+    "title": "エビデンスシート",
+    "note": "出典が記載されていても確認済みではありません。エンジンは出典の内容を検証しません。",
+    "claimCount": "主張: {{claims}}",
+    "closed": "終了",
+    "unverified": "未検証",
+    "confirmed": "確認済み",
+    "disputed": "異議あり",
+    "retracted": "撤回済み",
+    "claimNote": "メモ: {{note}}",
+    "usedBy": "記録された利用: {{uses}}",
+    "unnamedSource": "（名称のない出典）"
   }
 }

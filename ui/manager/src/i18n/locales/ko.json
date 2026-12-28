@@ -3708,7 +3708,20 @@
     "discardEditsConfirm": "버리기",
     "keepEditing": "계속 편집",
     "streamInterrupted": "실시간 연결이 끊어졌습니다. 저장된 토론을 표시하며, 진행 중에는 계속 업데이트됩니다.",
-    "inputDisabledNoMembers": "토론을 시작하려면 이 그룹에 멤버를 한 명 이상 추가하세요"
+    "inputDisabledNoMembers": "토론을 시작하려면 이 그룹에 멤버를 한 명 이상 추가하세요",
+    "evidence": {
+      "label": "근거 시트",
+      "hint": "구성원이 주장과 출처를 기록하며, 시트는 토론 후에도 남습니다. 에이전트에는 내장 도구도 활성화해야 합니다.",
+      "sharedWith": "공유 대상",
+      "sharedWithHint": "상대 팀도 이 팀을 지정하면 이 팀의 시트를 읽을 수 있습니다.",
+      "readFrom": "읽어 올 팀",
+      "readFromHint": "이 팀이 읽고 싶은 팀입니다. 각 팀도 이 팀에 공유해야 합니다.",
+      "addTeam": "팀 추가",
+      "removeTeam": "{{list}}에서 팀 {{number}} 제거",
+      "tooMany": "목록당 최대 20개 팀입니다.",
+      "twice": "같은 팀이 두 번 지정되었습니다.",
+      "badId": "모든 행에서 팀을 선택하세요."
+    }
   },
   "memories": {
     "title": "사용자 메모리",
@@ -6453,7 +6466,8 @@
     "reasonPlaceholder": "사유(선택), 예: out_of_scope",
     "taskDeleted": "작업을 삭제했습니다",
     "triggerDecision": "결정 규칙",
-    "triggerTool": "도구 호출"
+    "triggerTool": "도구 호출",
+    "triggerCorrection": "정정된 근거"
   },
   "testSuiteEditor": {
     "actionsContain": "발생한 액션(모두 포함)",
@@ -7810,5 +7824,18 @@
     "itemsTitle": "항목",
     "createHint": "읽을 피드를 추가하세요. 일정, 필터, 전달 설정은 생성 후 변경할 수 있습니다.",
     "defaultTargetHint": "다른 대상의 이벤트 유형과 일치하지 않는 전달은 모두 기본 대상이 처리합니다. 생성 후 대상을 더 추가할 수 있습니다."
+  },
+  "evidence": {
+    "title": "근거 시트",
+    "note": "출처가 적혀 있다고 검증된 것은 아닙니다. 엔진은 출처의 내용을 확인하지 않습니다.",
+    "claimCount": "주장: {{claims}}",
+    "closed": "닫힘",
+    "unverified": "미확인",
+    "confirmed": "확인됨",
+    "disputed": "이의 있음",
+    "retracted": "철회됨",
+    "claimNote": "메모: {{note}}",
+    "usedBy": "기록된 사용: {{uses}}",
+    "unnamedSource": "(이름 없는 출처)"
   }
 }

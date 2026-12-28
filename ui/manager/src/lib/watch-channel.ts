@@ -80,21 +80,6 @@ export function deliversChanges(watch: WatchSettings): boolean {
   return watch.events?.some((e) => e.toUpperCase() === "CHANGED") ?? false;
 }
 
-/**
- * The href for a URL taken from a feed or typed by someone else: only absolute
- * `http`/`https` addresses. Anything else (`javascript:`, `data:`, relative) is
- * not linked at all.
- */
-export function safeHttpUrl(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Query parameters the backend refuses because they carry a credential. */
 const CREDENTIAL_PARAMETERS = new Set([
   "access_token", "api_key", "apikey", "auth", "auth_token", "client_secret", "password", "passwd", "secret", "token",

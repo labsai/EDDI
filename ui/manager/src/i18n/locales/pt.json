@@ -3738,7 +3738,20 @@
     "discardEditsConfirm": "Descartar",
     "keepEditing": "Continuar a editar",
     "streamInterrupted": "A ligação em direto perdeu-se. A mostrar a discussão guardada, que continua a atualizar enquanto decorre.",
-    "inputDisabledNoMembers": "Adicione pelo menos um membro a este grupo para iniciar uma discussão"
+    "inputDisabledNoMembers": "Adicione pelo menos um membro a este grupo para iniciar uma discussão",
+    "evidence": {
+      "label": "Fichas de evidências",
+      "hint": "Os membros registam afirmações com as respetivas fontes; as fichas permanecem após a discussão. Os agentes também precisam das ferramentas integradas ativadas.",
+      "sharedWith": "Partilhadas com",
+      "sharedWithHint": "Estas equipas podem ler as fichas desta equipa, se também a indicarem.",
+      "readFrom": "Ler de",
+      "readFromHint": "Esta equipa quer ler as fichas destas equipas; cada uma tem também de as partilhar com ela.",
+      "addTeam": "Adicionar equipa",
+      "removeTeam": "Remover a equipa {{number}} de «{{list}}»",
+      "tooMany": "No máximo 20 equipas por lista.",
+      "twice": "Uma equipa aparece duas vezes.",
+      "badId": "Escolha uma equipa em cada linha."
+    }
   },
   "memories": {
     "title": "Memória do utilizador",
@@ -6509,7 +6522,8 @@
     "reasonPlaceholder": "Motivo (opcional), p. ex. out_of_scope",
     "taskDeleted": "Tarefa excluída",
     "triggerDecision": "regra de decisão",
-    "triggerTool": "chamada de ferramenta"
+    "triggerTool": "chamada de ferramenta",
+    "triggerCorrection": "evidência corrigida"
   },
   "testSuiteEditor": {
     "actionsContain": "Ações disparadas (todas)",
@@ -7866,5 +7880,18 @@
     "itemsTitle": "Itens",
     "createHint": "Adicione os feeds a ler. O agendamento, o filtro e a entrega podem ser alterados após a criação.",
     "defaultTargetHint": "O destino padrão trata cada entrega cujo tipo de evento não corresponda a outro destino. É possível adicionar mais destinos após a criação."
+  },
+  "evidence": {
+    "title": "Fichas de evidências",
+    "note": "Uma fonte indicada não é uma fonte verificada: o motor não confirma o que a fonte diz.",
+    "claimCount": "Afirmações: {{claims}}",
+    "closed": "Fechada",
+    "unverified": "Não verificada",
+    "confirmed": "Confirmada",
+    "disputed": "Contestada",
+    "retracted": "Retirada",
+    "claimNote": "Nota: {{note}}",
+    "usedBy": "Utilizações registadas: {{uses}}",
+    "unnamedSource": "(fonte sem nome)"
   }
 }

@@ -9,6 +9,7 @@ import { useAgentDescriptors, groupAgentsByName } from "../../hooks/use-agents";
 import { LLM_PROVIDERS } from "../../lib/api/agent-setup";
 import { ProviderSelect } from "../shared/provider-select";
 import { HandoffConfigSection } from "./handoff-config-section";
+import { GroupEvidenceSection, evidenceProblem } from "./group-evidence-section";
 import { GroupDocumentSplitSection, GroupMemberSharingSection } from "./group-document-split-editor";
 import { GroupNegotiationSection } from "./group-negotiation-section";
 import { groupNegotiates, negotiationHasProblems } from "../../lib/group-negotiation";
@@ -140,6 +141,10 @@ export function GroupAdvancedEditor({
     config.artifactConfig?.maxArtifactsPerDiscussion ?? ARTIFACT_DEFAULT_MAX_PER_DISCUSSION,
   );
 
+  // --- evidence sheets --- held as the stored object and replaced only by an
+  // edit, so a block authored elsewhere is written back as it was loaded.
+  const [evidence, setEvidence] = useState(config.evidenceConfig);
+
   // --- I12 facilitator ---
   const [facilitatorEnabled, setFacilitatorEnabled] = useState(!!config.facilitator?.enabled);
   const [facilitatorAgentId, setFacilitatorAgentId] = useState(config.facilitator?.agentId ?? "");
@@ -226,6 +231,7 @@ export function GroupAdvancedEditor({
     noMoveSelected ||
     tooManyMoves ||
     handoffProblems(handoffConfig).length > 0 ||
+    evidenceProblem(evidence) !== null ||
     documentSplitProblems(documentSplit, config).length > 0 ||
     memberSharingProblems(attachmentConfig).length > 0 ||
     negotiationHasProblems(negotiationConfig);
@@ -284,6 +290,7 @@ export function GroupAdvancedEditor({
             validators: config.artifactConfig?.validators ?? [],
           }
         : undefined,
+      evidenceConfig: evidence ?? undefined,
       facilitator: facilitatorEnabled
         ? {
             enabled: true,
@@ -544,6 +551,9 @@ export function GroupAdvancedEditor({
           </div>
         )}
       </section>
+
+      {/* ---- evidence sheets ---- */}
+      <GroupEvidenceSection value={evidence} onChange={setEvidence} selfGroupId={groupId} />
 
       {/* ---- I12 facilitator ---- */}
       <section className="space-y-1.5 border-t border-border pt-2.5">
