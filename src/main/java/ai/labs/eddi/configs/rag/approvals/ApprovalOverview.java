@@ -46,7 +46,8 @@ public record ApprovalOverview(List<AgentApproval> agents, int notShown, boolean
      * @param current
      *            whether it is the agent's newest version
      * @param approvedVersion
-     *            the version approved last; null when none is
+     *            the version approved last; null when none is, and for an approved
+     *            one that is not among the approvals read for the list
      * @param changes
      *            what differs from {@code approvedVersion}, for {@code CHANGED}
      * @param changedValues

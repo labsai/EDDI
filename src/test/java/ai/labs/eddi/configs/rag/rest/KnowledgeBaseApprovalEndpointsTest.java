@@ -17,7 +17,9 @@ import ai.labs.eddi.configs.rag.approvals.ChainFixture;
 import ai.labs.eddi.configs.rag.approvals.ChainPart;
 import ai.labs.eddi.configs.rag.approvals.ChainUnreadableException;
 import ai.labs.eddi.configs.rag.approvals.InMemoryKnowledgeBaseApprovalStore;
+import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApproval;
 import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -35,6 +37,7 @@ import jakarta.ws.rs.ClientErrorException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ServiceUnavailableException;
+import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -42,6 +45,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.security.Principal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -602,6 +606,138 @@ class KnowledgeBaseApprovalEndpointsTest {
         }).when(ragStore).deleteAllPermanently(KB);
         rest.deleteRag(KB, 1, true, false);
         assertEquals(0, store.findByOwner("alice", 10).size());
+    }
+
+    @Test
+    @DisplayName("nothing is deleted for good while the approvals cannot be removed, and a refused delete leaves them")
+    void approvalsGoFirst() throws Exception {
+        rest.approveAgent(KB, AGENT, 1, null);
+        when(ragStore.getCurrentResourceId(KB)).thenReturn(id(KB, 2));
+        var stale = assertThrows(WebApplicationException.class, () -> rest.deleteRag(KB, 1, true, true));
+        assertEquals(409, stale.getResponse().getStatus());
+        when(ragStore.getCurrentResourceId(KB)).thenReturn(id(KB, 1));
+        assertTrue(approved(1));
+
+        store.failing = true;
+        String message = assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, false)).getMessage();
+        assertTrue(message.contains("Nothing was deleted") && message.contains("Repeat"), message);
+        verify(ragStore, never()).delete(any(), any());
+        verify(ragStore, never()).deleteAllPermanently(any());
+        store.failing = false;
+        assertTrue(approved(1));
+    }
+
+    @Test
+    @DisplayName("an approval that is stored while the knowledge base goes to nobody, or goes away, is removed again")
+    void approvingWhileItIsErased() throws Exception {
+        store.afterApprove = () -> knowledgeBase.setOwner(KnowledgeBaseAudience.beingErased("alice"));
+        String message = assertThrows(NotFoundException.class, () -> rest.approveAgent(KB, AGENT, 1, null)).getMessage();
+        assertTrue(message.contains("nothing was approved"), message);
+        assertEquals(List.of(), store.findByOwner("alice", 10));
+
+        knowledgeBase.setOwner("alice");
+        store.afterApprove = () -> knowledgeBase.setAudience(null);
+        refusal(() -> rest.approveAgent(KB, AGENT, 1, null));
+        assertEquals(List.of(), store.findByOwner("alice", 10));
+
+        knowledgeBase.setAudience(KnowledgeBaseAudience.OWNER);
+        store.afterApprove = () -> currentIs(new IResourceStore.ResourceNotFoundException("gone"));
+        assertThrows(NotFoundException.class, () -> rest.approveAgent(KB, AGENT, 1, null));
+        assertEquals(List.of(), store.findByOwner("alice", 10));
+    }
+
+    private void currentIs(Exception failure) {
+        try {
+            doThrow(failure).when(ragStore).getCurrentResourceId(KB);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    @DisplayName("nor does one stay when the knowledge base cannot be read once more")
+    void approvingWhileItCannotBeRead() {
+        store.afterApprove = () -> currentIs(new IllegalStateException("down"));
+        String message = assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 1, null)).getMessage();
+        assertTrue(message.contains("nothing was approved"), message);
+        assertEquals(List.of(), store.findByOwner("alice", 10));
+
+        store.afterApprove = () -> {
+            currentIs(new IllegalStateException("down"));
+            store.failing = true;
+        };
+        doReturnCurrent();
+        message = assertThrows(ServiceUnavailableException.class, () -> rest.approveAgent(KB, AGENT, 1, null)).getMessage();
+        assertTrue(message.contains("could not be removed again"), message);
+    }
+
+    private void doReturnCurrent() {
+        try {
+            doReturn(id(KB, 1)).when(ragStore).getCurrentResourceId(KB);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    @DisplayName("an approved version is shown as approved when more approvals are stored than are read")
+    void approvedAmongMoreThanAreRead() throws Exception {
+        rest.approveAgent(KB, AGENT, 1, null);
+        Instant later = Instant.now().plusSeconds(60);
+        for (int i = 1; i < 1_000; i++) {
+            store.approve(new KnowledgeBaseApproval(KB, "alice", "other", i, "digest " + i, "", later));
+        }
+        assertEquals(State.APPROVED, stateOf(AGENT));
+        assertEquals(0, store.asked);
+
+        store.approve(new KnowledgeBaseApproval(KB, "alice", "other", 1_000, "digest", "", later));
+        assertEquals(State.APPROVED, stateOf(AGENT));
+        assertEquals(1, store.asked);
+        store.revokeAgent(KB, "alice", AGENT);
+        assertEquals(State.WAITING, stateOf(AGENT));
+    }
+
+    private State stateOf(String agentId) {
+        return rest.readApprovals(KB).agents().stream().filter(agent -> agent.agentId().equals(agentId)).findFirst().orElseThrow().state();
+    }
+
+    @Test
+    @DisplayName("what a search went by is told, and stops counting when it is replaced or taken back")
+    void theApprovalsASearchWentBy() {
+        chain.put(LLM, 1, llmWith("systemMessage", "Be {snippets.tone}"));
+        chain.put(AGENT, 2, agent(1));
+        chain.snippets.put("tone", "kind");
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertEquals(1, approvals.approvedBy(KB, "alice", AGENT, 1, null).size());
+        chain.snippets.put("tone", "short");
+        rest.approveAgent(KB, AGENT, 2, null);
+
+        List<String> digests = approvals.approvedBy(KB, "alice", AGENT, 1, Map.of("snippets", Map.of("tone", "kind")));
+        assertEquals(2, digests.size());
+        assertFalse(digests.toString().contains("kind"));
+        assertTrue(approvals.isStillApproved(KB, "alice", AGENT, digests));
+        assertFalse(approvals.isStillApproved(KB, "bob", AGENT, digests));
+        assertFalse(approvals.isStillApproved(KB, "alice", AGENT, List.of()));
+
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertTrue(approved(1));
+        assertFalse(approvals.isStillApproved(KB, "alice", AGENT, digests));
+    }
+
+    @Test
+    @DisplayName("names the personal knowledge bases an agent is not approved for, and blocks no agent without one")
+    void namesWhatIsNotApproved() throws Exception {
+        assertEquals(List.of("Notes"), approvals.notApprovedFor(AGENT, 1, "alice", null));
+        rest.approveAgent(KB, AGENT, 1, null);
+        assertEquals(List.of(), approvals.notApprovedFor(AGENT, 1, "alice", null));
+        when(ragStore.readNewestIncludingDeleted(KB)).thenThrow(new IResourceStore.ResourceStoreException("down"));
+        assertThrows(RuntimeException.class, () -> approvals.notApprovedFor(AGENT, 1, "alice", null));
+
+        chain.put(AGENT, 5, new AgentConfiguration());
+        assertEquals(List.of(), approvals.notApprovedFor(AGENT, 5, "alice", null));
+        assertEquals(List.of(), approvals.notApprovedFor(AGENT, null, "alice", null));
+        chain.put(AGENT, 6, new IllegalStateException("down"));
+        assertThrows(RuntimeException.class, () -> approvals.notApprovedFor(AGENT, 6, "alice", null));
     }
 
     private ApprovalOverview.AgentApproval listed() throws Exception {

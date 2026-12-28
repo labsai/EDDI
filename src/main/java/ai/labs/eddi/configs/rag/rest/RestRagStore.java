@@ -239,7 +239,29 @@ public class RestRagStore implements IRestRagStore {
         return Response.noContent().build();
     }
 
-    /** Nothing reads the approvals of a knowledge base that is gone. */
+    /**
+     * Before a permanent delete removes anything: afterwards nobody could repeat it
+     * for an approval that is left.
+     */
+    private void forgetApprovalsFirst(String id) {
+        if (approvals == null) {
+            return;
+        }
+        try {
+            approvals.forgetKnowledgeBase(id);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Knowledge base %s is not deleted: its approvals could not be removed: %s", LogSanitizer.sanitize(id),
+                    LogSanitizer.sanitize(e.getMessage()));
+            throw new ServiceUnavailableException("Nothing was deleted, because the approvals of agents for this knowledge base could not be "
+                    + "removed just now. Repeat the permanent delete in a moment.");
+        }
+    }
+
+    /**
+     * Again after the delete, for an approval given meanwhile. One stored after
+     * this is removed by the approving request, which finds the knowledge base
+     * gone.
+     */
     private void forgetApprovals(String id) {
         if (approvals == null) {
             return;
@@ -1550,6 +1572,7 @@ public class RestRagStore implements IRestRagStore {
         }
         if (newest == null) {
             // Deleted for good already: what an earlier permanent delete had to leave.
+            forgetApprovalsFirst(id);
             removingContent(id, () -> settleOwedByHand(id, version, leftBehind));
             return false;
         }
@@ -1561,6 +1584,8 @@ public class RestRagStore implements IRestRagStore {
             // version of is in use, and its documents must still be there then.
             restVersionInfo.requireUnusedByAnyVersion(id, version);
         }
+        restVersionInfo.requireCurrentVersion(id, version);
+        forgetApprovalsFirst(id);
         if (hasCurrentVersion(id)) {
             restVersionInfo.delete(id, version, false, force);
         }

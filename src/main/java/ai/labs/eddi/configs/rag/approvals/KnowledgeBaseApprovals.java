@@ -454,12 +454,45 @@ public class KnowledgeBaseApprovals {
                     + "example, so nothing was approved. Look at the agent again, then approve it.", Response.Status.CONFLICT);
         }
         Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-        store.approve(new KnowledgeBaseApproval(ragId, knowledgeBase.getOwner(), agentId, agentVersion, chain.digest().total(),
+        String owner = knowledgeBase.getOwner();
+        store.approve(new KnowledgeBaseApproval(ragId, owner, agentId, agentVersion, chain.digest().total(),
                 chain.digest().encodedParts(), now));
+        requireStillTheirs(ragId, owner, agentId, agentVersion, chain.digest().total());
         known.put(new AgentVersion(agentId, agentVersion), content);
         unreadable.invalidate(new AgentVersion(agentId, agentVersion));
         return new AgentApproval(agentId, nameOf(agentId), agentVersion, false, false, State.APPROVED, agentVersion, now, List.of(), List.of(),
                 chain.destinations(), null, chain.digest().total());
+    }
+
+    /**
+     * After an approval was stored: an erasure of its owner, or a delete, may have
+     * removed the approvals of this knowledge base just before. Both change the
+     * knowledge base first and remove its approvals after that, so an approval that
+     * is stored too late for them is noticed here.
+     */
+    private void requireStillTheirs(String ragId, String owner, String agentId, int agentVersion, String digest) {
+        RuntimeException refused;
+        try {
+            if (Objects.equals(personal(ragId, false).getOwner(), owner)) {
+                return;
+            }
+            refused = new NotFoundException("This knowledge base no longer belongs to you, so nothing was approved.");
+        } catch (NotFoundException | BadRequestException e) {
+            refused = e;
+        } catch (RuntimeException e) {
+            refused = new ServiceUnavailableException("It could not be checked whether the knowledge base is still there, so nothing was "
+                    + "approved. Try again in a moment.");
+        }
+        try {
+            store.revoke(ragId, owner, agentId, agentVersion, digest);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("The approval of agent %s v%d for knowledge base %s could not be removed again: %s", sanitize(agentId), agentVersion,
+                    sanitize(ragId), sanitize(e.getMessage()));
+            throw new ServiceUnavailableException("The knowledge base changed, or could not be read, while the agent was approved, and the "
+                    + "approval could not be removed again. Look at the approvals of the knowledge base in a moment, if it is still there, and "
+                    + "take this one back if you do not want it.");
+        }
+        throw refused;
     }
 
     /**
@@ -643,6 +676,11 @@ public class KnowledgeBaseApprovals {
         if (covering != null) {
             return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, State.APPROVED, covering.agentVersion(),
                     covering.approvedAt(), List.of(), List.of(), chain.destinations(), null, digest);
+        }
+        // Not among the newest, and there are more of them.
+        if (approvals.size() >= MAX_FOLLOWED && store.isApproved(ragId, approvals.getFirst().ownerUserId(), agent.agentId(), digest)) {
+            return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, State.APPROVED, null, null, List.of(), List.of(),
+                    chain.destinations(), null, digest);
         }
         return new AgentApproval(agent.agentId(), name, agent.version(), current, deployed, last == null ? State.WAITING : State.CHANGED,
                 last == null ? null : last.agentVersion(), last == null ? null : last.approvedAt(),

@@ -13,16 +13,25 @@ import java.util.function.Predicate;
 public class InMemoryKnowledgeBaseApprovalStore implements IKnowledgeBaseApprovalStore {
 
     private final List<KnowledgeBaseApproval> rows = new ArrayList<>();
+    /** What happens elsewhere right after an approval is stored. */
+    public Runnable afterApprove = () -> {
+    };
+    /** Whether removing fails. */
+    public boolean failing;
+    /** How often it was asked for one digest. */
+    public int asked;
 
     @Override
     public void approve(KnowledgeBaseApproval approval) {
         remove(row -> row.ragId().equals(approval.ragId()) && row.ownerUserId().equals(approval.ownerUserId())
                 && row.agentId().equals(approval.agentId()) && row.agentVersion() == approval.agentVersion());
         rows.add(approval);
+        afterApprove.run();
     }
 
     @Override
     public boolean isApproved(String ragId, String ownerUserId, String agentId, String digest) {
+        asked++;
         return findByAgent(ragId, ownerUserId, agentId, Integer.MAX_VALUE).stream().anyMatch(row -> row.digest().equals(digest));
     }
 
@@ -73,6 +82,9 @@ public class InMemoryKnowledgeBaseApprovalStore implements IKnowledgeBaseApprova
     }
 
     private int remove(Predicate<KnowledgeBaseApproval> which) {
+        if (failing) {
+            throw new IllegalStateException("down");
+        }
         int before = rows.size();
         rows.removeIf(which);
         return before - rows.size();
