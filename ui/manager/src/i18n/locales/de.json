@@ -1864,6 +1864,8 @@
     "grJsonNote": "Keine Einstellungen. Für ein Schema nutzen Sie stattdessen die Antwortvalidierung (responseSchema).",
     "grTypeExpression": "Ausdrucksprüfung",
     "grTypeExpressionDesc": "Wertet Ihren booleschen Ausdruck über der JSON-Antwort aus, z. B. sum(lines[*].amount) == total. Ist er falsch, teilt eine erneute Anfrage dem Modell Ihren Korrekturtext mit und sonst nichts.",
+    "grTypeNearCopy": "Prüfung auf Abschreiben",
+    "grTypeNearCopyDesc": "Findet Text, der abgerufenen Kontext oder ein Werkzeugergebnis wörtlich wiederholt (ohne andere Einstellung 12 Wörter in Folge). Umschreibungen und Übersetzungen findet sie nicht.",
     "grExprNote": "Die Antwort wird als JSON gelesen und der Ausdruck darüber ausgewertet; nur true besteht. Eine Antwort, die kein JSON ist, oder ein Ausdruck, der sich nicht auswerten lässt (ein fehlender Wert in einer Rechnung, eine Zahl im Vergleich mit Text, Division durch null), gilt als unentschieden und folgt dem Fehlermodus unten.",
     "grExprExpr": "Ausdruck",
     "grExprExprHint": "Pfade (total, invoice.total, lines[0].amount, lines[*].amount), Dezimalarithmetik, == != < <= > >=, && || ! sowie sum, count, min, max, len, abs, round, exists, approx. Ein fehlender Pfad ist null; ein Vergleich von null mit < oder > ist falsch. Die Syntax wird beim Deployment des Agenten geprüft.",

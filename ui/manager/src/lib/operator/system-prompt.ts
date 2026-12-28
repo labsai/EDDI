@@ -1654,8 +1654,10 @@ your tool schemas do not cover it, not as a routine first step:
   answer before it is delivered. Each entry is {type, action, maxRetries,
   onExhausted, streaming, blockMessage, parameters}; type is prompt-injection
   (input), pii-redaction, regex-filter, max-length, classifier (both), judge,
-  json-object, expression or disclosure (output); an unknown type is refused at
-  save (400). action is block (default), redact, reprompt (output: re-ask the
+  json-object, expression, near-copy or disclosure (output); an unknown type is
+  refused at save (400). near-copy (no model, docs/guardrails.md) flags wording
+  copied from retrieved context or tool results, cannot redact, and records
+  near_copy:run:<words>, near_copy:overlap:<percent> or near_copy_no_sources. action is block (default), redact, reprompt (output: re-ask the
   same model, maxRetries default 2, max 5, then block) or warn. Parameters are
   plain strings, never templates. A guardrail that cannot decide (an error, a
   regex past its 250 ms, a classifier or judge model unreachable, slow or

@@ -1882,6 +1882,8 @@
     "grJsonNote": "Sem configurações. Para um esquema, use a validação de respostas (responseSchema).",
     "grTypeExpression": "Verificação por expressão",
     "grTypeExpressionDesc": "Avalia a sua expressão booleana sobre a resposta JSON, p. ex. sum(lines[*].amount) == total. Quando é falsa, um novo pedido diz ao modelo o seu texto de correção e mais nada.",
+    "grTypeNearCopy": "Verificação de cópia",
+    "grTypeNearCopyDesc": "Encontra texto que repete palavra por palavra o contexto recuperado ou o resultado de uma ferramenta (12 palavras seguidas, salvo outra configuração). Não deteta paráfrases nem traduções.",
     "grExprNote": "A resposta é lida como JSON e a expressão avaliada sobre ela; só true passa. Uma resposta que não é JSON, ou uma expressão que não pode ser avaliada (um valor em falta num cálculo, um número comparado com texto, divisão por zero), conta como indecisa e segue o modo de falha abaixo.",
     "grExprExpr": "Expressão",
     "grExprExprHint": "Caminhos (total, invoice.total, lines[0].amount, lines[*].amount), aritmética decimal, == != < <= > >=, && || !, e sum, count, min, max, len, abs, round, exists, approx. Um caminho em falta é null; comparar null com < ou > é falso. A sintaxe é verificada quando o agente é implantado.",

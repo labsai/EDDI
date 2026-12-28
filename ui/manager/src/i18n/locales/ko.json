@@ -1864,6 +1864,8 @@
     "grJsonNote": "설정 없음. 스키마가 필요하면 대신 응답 검증(responseSchema)을 사용하세요.",
     "grTypeExpression": "표현식 검사",
     "grTypeExpressionDesc": "JSON 응답에 대해 불리언 표현식을 평가합니다(예: sum(lines[*].amount) == total). 거짓이면 재질문 시 작성한 수정 문구만 모델에 전달합니다.",
+    "grTypeNearCopy": "베끼기 검사",
+    "grTypeNearCopyDesc": "검색된 컨텍스트나 도구 결과를 그대로 반복하는 텍스트를 찾습니다(별도 설정이 없으면 연속 12단어). 바꿔 쓰기나 번역은 찾지 못합니다.",
     "grExprNote": "응답을 JSON으로 읽고 그 위에서 표현식을 평가합니다. true일 때만 통과합니다. JSON이 아닌 응답이나 평가할 수 없는 표현식(계산 중 누락된 값, 숫자와 텍스트 비교, 0으로 나누기)은 판단 불가로 처리되며 아래 실패 모드를 따릅니다.",
     "grExprExpr": "표현식",
     "grExprExprHint": "경로(total, invoice.total, lines[0].amount, lines[*].amount), 십진 산술, == != < <= > >=, && || !, 그리고 sum, count, min, max, len, abs, round, exists, approx. 없는 경로는 null이며, null을 < 또는 >로 비교하면 거짓입니다. 구문은 에이전트를 배포할 때 검사됩니다.",

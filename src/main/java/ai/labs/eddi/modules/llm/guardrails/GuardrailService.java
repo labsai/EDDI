@@ -171,6 +171,10 @@ public class GuardrailService {
             if (guardrail == null) {
                 continue;
             }
+            String actionProblem = guardrail.validateAction(GuardrailAction.parseToolCall(config.getAction()));
+            if (actionProblem != null) {
+                problems.add(listName + "[" + i + "]: " + actionProblem);
+            }
             String problem = guardrail.validate(config.getParameters());
             if (problem != null) {
                 problems.add(listName + "[" + i + "]: " + problem);
@@ -891,6 +895,10 @@ public class GuardrailService {
                     best.merge(index, new Rated(text, verdict), (previous, next) -> next.severity() <= previous.severity() ? next : previous);
                 }
                 if (!verdict.triggered()) {
+                    if (verdict.reason() != null) {
+                        emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.OUTPUT, GuardrailAction.WARN, verdict.reason(),
+                                attempts));
+                    }
                     continue;
                 }
                 switch (action) {
@@ -1049,6 +1057,9 @@ public class GuardrailService {
             }
             cost += verdict.costUsd();
             if (!verdict.triggered()) {
+                if (verdict.reason() != null) {
+                    pending.add(new GuardrailOutcome(config.getType(), GuardrailPhase.OUTPUT, GuardrailAction.WARN, verdict.reason(), attempts));
+                }
                 continue;
             }
             switch (action) {
