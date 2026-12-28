@@ -29,6 +29,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.userevents.UserEvent;
 import ai.labs.eddi.engine.userevents.UserEventAudience;
 import ai.labs.eddi.engine.userevents.UserEventPublisher;
@@ -184,6 +185,24 @@ class ConversationContinuationsTest {
 
             assertEquals(2, ConversationContinuations.usedContinuations(memory));
             assertNull(continuations.decide(memory));
+        }
+
+        @Test
+        @DisplayName("a continuation runs withheld when the newest step that asked for its number did, and when no step is known to have asked")
+        void newestAskingStepDecidesTheWithholding() {
+            for (boolean newestWithheld : new boolean[]{true, false}) {
+                // The first one never ran (cancelled), so the number was asked for again.
+                var memory = memoryWith(new ContinuationPolicy(3, ""), IConversation.CONTINUE_CONVERSATION);
+                memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NEXT, 1));
+                CallerTokenChainPolicy.recordWithheld(memory, !newestWithheld);
+                memory.startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(ConversationContinuations.STEP_NEXT, 1));
+                CallerTokenChainPolicy.recordWithheld(memory, newestWithheld);
+                memory.startNextStep(); // the step the continuation runs in
+
+                assertEquals(newestWithheld, ConversationContinuations.decidedWithheld(memory, 1));
+                assertTrue(ConversationContinuations.decidedWithheld(memory, 2));
+            }
         }
 
         @Test

@@ -4194,6 +4194,12 @@
     "inboxReason": "Aguardando {{member}} decidir a votação"
   },
   "channels": {
+    "workspaceId": "ID do workspace (opcional)",
+    "workspaceIdHint": "O ID do seu workspace do Slack; começa com T. Para encontrá-lo, abra o Slack em um navegador: é a parte do endereço depois de app.slack.com/client/. Você só precisa informá-lo quando for solicitado; caso contrário, o workspace é obtido do token do bot.",
+    "workspaceIdNeeded": "Informe o ID do workspace. Ele é necessário porque há outras integrações do Slack que você não pode editar, e esta não pode atender o mesmo workspace. Nada foi salvo ainda.",
+    "slackIdentityNotYours": "O workspace do Slack, o token do bot ou o segredo de assinatura já pertence a outra integração do Slack ou a um agente que você não pode editar. Peça ao proprietário que o compartilhe com você para edição ou a um administrador que salve esta integração.",
+    "duplicateNeedsWorkspaceId": "Não duplicado: a cópia precisa de um ID de workspace, e o original não tem nenhum. Abra o original, informe o ID do workspace, salve e duplique novamente.",
+    "openOriginal": "Abrir original",
     "agentIdPlaceholder": "ID do agente para processar mensagens",
     "botToken": "Token do bot",
     "botTokenHint": "Token OAuth do bot. Use uma referência de cofre para maior segurança.",
@@ -4225,7 +4231,11 @@
     "type": "Tipo",
     "unnamed": "Canal sem nome",
     "version": "Versão",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceFromToken": "Salvo. O workspace é obtido do token do bot: as mensagens chegam assim que o Slack o confirmar. Você também pode informar o ID do workspace (começa com T); de qualquer forma, o token do bot precisa ser válido.",
+      "slackWorkspaceUnconfirmed": "Salvo, mas esta integração do Slack ainda não pode receber mensagens: o Slack não confirmou nenhum workspace para o token do bot. Corrija o token do bot e salve novamente. O ID do workspace (começa com T) também pode ser informado, mas não substitui um token válido."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal salvo",
@@ -4848,6 +4858,7 @@
     "noDataFoundToast": "Nenhum dado encontrado para este ID de usuário – nada foi excluído.",
     "noDataFoundTitle": "Nenhum dado encontrado para este ID de usuário",
     "noDataFoundBody": "Nada foi excluído para \"{{userId}}\". Verifique se há erros de digitação no ID e tente novamente.",
+    "outstandingBody": "Estes dados ainda estão armazenados. Não informe a exclusão como cumprida enquanto existirem. Faça o que cada entrada abaixo indica e depois repita a exclusão para concluí-la.",
     "reviewTitle": "Há documentos por rever",
     "reviewBody": "Estes documentos foram mantidos e podem ainda conter dados deste utilizador. Reveja cada um antes de comunicar a eliminação como cumprida.",
     "reviewToast": "Eliminação concluída, mas os documentos mantidos ainda precisam de revisão.",

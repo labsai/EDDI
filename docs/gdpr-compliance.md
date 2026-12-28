@@ -52,7 +52,85 @@ the cascade actually finished:
 > answers **207 Multi-Status**, `complete` is `false`, and `failedSteps` names the
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
-> every step succeeded answers **200** with an empty `failedSteps`.
+> every step succeeded and that left nothing owed answers **200** with an empty
+> `failedSteps` and an empty `outstanding`.
+>
+> `outstanding` names data of this person that is still stored although no step
+> failed, one sentence per item: content of their personal knowledge base whose
+> removal is on record and not made yet. The answer is **207** with
+> `complete: false` then too, and the rest of the cascade has run, except that the
+> person's user directory entry is kept (last row). Each item says what it waits
+> for:
+>
+> | The item says | What to do |
+> | --- | --- |
+> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`; the maintenance runs for no agent, so no shorter list covers it). EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for; if they were changed, restore them. **Narrow the grant again once no other `outstanding` item or `reviewItems` entry waits for the same secret:** while it is open, every agent that names the secret can use it |
+> | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
+> | The last attempt at the vector store or file store failed, or the vault could not be asked | Nothing when the store or the vault is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the grant of the store's secret could not be read and it stays so, an administrator looks at [that secret's access list](secrets-vault.md), and does not open it for this; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
+> | `userDirectory: kept on purpose …` | Repeat the erasure once the other items are done. The entry says which mail address the account was verified for; without it, a repeated erasure would take a user id that looks like an address for that address, and erase mail data nobody verified as this person's |
+>
+> **Repeat the erasure once the other removals are made: only that removes the
+> directory entry and completes the erasure.** Until then a repeated erasure names
+> what is left.
+>
+> A removal whose vector store or vault secret no longer exists stays outstanding, and
+> the directory entry with it. The record keeps the store parameters it was made
+> with, so make them work again: bring the original store back, with its data, at that
+> address, restore a global variable they use, and create the secret under the same
+> name, open to every agent (while grants are checked, a missing secret is reported as
+> a grant that does not allow the removal). EDDI then removes the data on its next
+> retry, or with the permanent delete where the item asks for it. No API call drops
+> such a record without reaching a store.
+>
+> - **The recreated secret.** While it is open to every agent, any agent that names it
+>   can use it. Use a credential limited to that store and restrict it with
+>   [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts). For
+>   pgvector it also needs `CREATE` on the table's schema, because opening the store
+>   prepares the table; best is the role that owns the table. Delete the secret, or
+>   narrow its grant, once no other `outstanding` item or `reviewItems` entry waits
+>   for it: one secret can serve several knowledge bases.
+> - **An empty store at that address proves nothing.** EDDI finds nothing to remove
+>   there and settles its record, whatever became of the original data. Do that only
+>   after somebody has verified that the original data is destroyed, copies and backups
+>   included, and keep that evidence: `complete` then rests on it, not on a removal
+>   EDDI made.
+>
+> Report the erasure as fulfilled only when all of this holds:
+>
+> - `complete` is `true` (then `outstanding` is empty too);
+> - somebody has gone through `reviewItems`, retained team documents included, and
+>   removed what holds the person's data;
+> - the person's ingestions that were running when the erasure was made have ended
+>   (see "What no answer can show" below).
+>
+> Every removal owed for a personal knowledge base is recorded with a keyed token of
+> its owner, never their id, whoever records it and when: also one that a source's
+> run, or the ingestion of a single document (`POST /ragstore/rags/{id}/ingest`),
+> records after the erasure, for a write it could not take back. So that the token
+> is at hand then, neither writes to a personal knowledge base while it cannot be
+> derived. A record without the token (written by an earlier version, or while the
+> database did not answer) is in `reviewItems` only.
+>
+> **What no answer can show.** A source's run or a single document's ingestion that is
+> still working when the erasure ends takes back what it wrote when it stops, or puts
+> the removal on record. If the server is killed before that, or the database accepts
+> neither, the last documents of that run, or that single document, can stay in the
+> vector store with nothing on record; for the second case the server log has an
+> `ERROR` naming the knowledge base. After such a failure during an erasure, check the
+> store for entries tagged with that id.
+>
+> **During a rolling upgrade**, and after a rollback: a server of the version before
+> `outstanding` does not look at these records, and it removes the person's user
+> directory entry although removals are outstanding. Start an erasure, or repeat one,
+> only once every server runs the new version; a `complete` from a server of the
+> earlier version does not cover these removals.
+>
+> This answer is not that of a knowledge-base delete, which keeps its status and says
+> what it left in `warnings` with the code `VECTORS_LEFT_BEHIND` (see [rag.md](rag.md)).
+>
+> A step can fail for one part of the data while another part is owed: it is then in
+> `failedSteps`, and what is owed is in `outstanding` as well. Re-run the erasure.
+>
 > Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `teamDocumentsRetained`, `teamDocumentsDeleted`, `groupOutcomes`, ...). `teamDocumentsRetainedReviewItems` means that the documents were pseudonymized but their review list could not be read: re-run the erasure to get it. The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
@@ -75,6 +153,13 @@ the cascade actually finished:
 > a document's name can itself name a person, so treat the response as personal data. The compliance entry in
 > the audit ledger holds only the number of items (`reviewItemsCount`). See
 > [Documents added to a team's library](#documents-added-to-a-teams-library).
+> A second kind of line names a knowledge base whose vectors are still in its vector store because the
+> store secret's grant did not allow their removal, because the last attempt failed, or because whoever deleted it may not open the store. It has one sentence for each reason that still applies. The removals on record name no person, so such a line may
+> belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
+> to do (open the grant, let EDDI make the removal by itself, then narrow the grant again once nothing else waits for that secret; look at the secret's access list when it could not be checked; or repeat the permanent delete as an administrator).
+> A third kind names a deleted or erased knowledge base with a source whose removal is on record without saying
+> whose it was. EDDI retries it by itself; when it stays listed, the server log says for that id whether to open the
+> grant until the removal is made, make the store reachable or restore the store's parameters.
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
@@ -92,8 +177,9 @@ the cascade actually finished:
 > caveat:** this erasure deletes the account's directory entry, so a second erasure
 > under the same id finds no account and *does* reach the address — run one only
 > once the address is confirmed as the data subject's. A retry of an *incomplete*
-> erasure is not such a second erasure: while any other step failed, the directory
-> entry is kept (and `userDirectory` is listed in `failedSteps`), so the retry still
+> erasure is not such a second erasure: while any other step failed or anything is
+> still `outstanding`, the directory entry is kept (and `userDirectory` is listed in
+> `failedSteps` or in `outstanding`), so the retry still
 > finds the account and keeps the address out as the first run did. Neither notice repeats the
 > address. **A notice can be missing.** The notices, the compliance basis and the
 > erasure itself each read the user directory separately, so if the identity provider
@@ -142,8 +228,8 @@ the cascade actually finished:
 
 **Via MCP:** Use the `delete_user_data` tool with `confirmation="CONFIRM"`. It
 reports the same outcome: `status` is `"completed"` only when every step
-succeeded and `"partially_completed"` otherwise, alongside the same `complete`
-and `failedSteps`.
+succeeded and nothing is outstanding, and `"partially_completed"` otherwise,
+alongside the same `complete`, `failedSteps` and `outstanding`.
 
 `__service__` (the owner of service-bound connection grants) is a reserved system
 principal, not a user: erasing or exporting it is refused with 400. So is
@@ -433,6 +519,11 @@ each of their conversations, and every node drains its asynchronous writers — 
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
+
+    **Who saved a version** — an agent or workflow version records its writer (`savedBy`) as a keyed
+    one-way token of the user id from the start, never the id, so these documents and their exports
+    hold nothing an erasure would have to rewrite. See
+    [Connections](connections.md#who-may-build-agents-that-use-them).
 
     **Configuration ownership** (`configurationOwnership`) — **pseudonymized** the same way, by the
     `configurationOwnership` participant, so that a configuration's descriptor does not undo what the
@@ -1441,7 +1532,7 @@ should name them and the measure that bounds each one.
 
 | Data | Why it is out of scope | What bounds it |
 | --- | --- | --- |
-| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
+| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). When the vault secret of its vector store is not granted to knowledge-base work, the erasure still completes without connecting: the configuration is blanked, the removal of the vectors is put on record under a keyed token of the person, never their id, and made as soon as an administrator opens the grant. That erasure answers `207` and names the knowledge base in `outstanding`, and so does a repeated one until the vectors are gone; every erasure lists it in `reviewItems` until the removal is made. The same holds after a permanent delete whose caller may not open the store: what is left is on record until an administrator repeats that delete. Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
 | **Who last saved a deployment setting** (`updatedBy` of the model price catalog, the workspace settings and the connection settings) | One name per setting, replaced by the next save. It shows which administrator is responsible for a setting in force | Save the setting again with another administrator account |
 | **Version 5 documents without a user** (`properties`, `properties_migrated_v6`) | They name nobody, so no request can be matched to them | Check them by hand and drop the collection once the upgrade is verified |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |

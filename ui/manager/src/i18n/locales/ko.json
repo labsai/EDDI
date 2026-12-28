@@ -4162,6 +4162,12 @@
     "inboxReason": "{{member}}님이 투표를 결정하기를 기다리는 중"
   },
   "channels": {
+    "workspaceId": "워크스페이스 ID(선택 사항)",
+    "workspaceIdHint": "Slack 워크스페이스의 ID이며 T로 시작합니다. 찾으려면 브라우저에서 Slack을 여세요. 주소에서 app.slack.com/client/ 다음에 오는 부분입니다. 입력하라는 요청을 받은 경우에만 필요하며, 그 외에는 워크스페이스를 봇 토큰에서 가져옵니다.",
+    "workspaceIdNeeded": "워크스페이스 ID를 입력하세요. 편집 권한이 없는 다른 Slack 연동이 있고, 이 연동이 같은 워크스페이스를 담당해서는 안 되므로 필요합니다. 아직 아무것도 저장되지 않았습니다.",
+    "slackIdentityNotYours": "이 Slack 워크스페이스, 봇 토큰 또는 서명 비밀은 편집 권한이 없는 다른 Slack 연동 또는 에이전트에서 이미 사용 중입니다. 소유자에게 편집 권한 공유를 요청하거나 관리자에게 이 연동의 저장을 요청하세요.",
+    "duplicateNeedsWorkspaceId": "복제하지 않았습니다. 사본에는 워크스페이스 ID가 필요하지만 원본에 없습니다. 원본을 열어 워크스페이스 ID를 입력하고 저장한 다음 다시 복제하세요.",
+    "openOriginal": "원본 열기",
     "agentIdPlaceholder": "메시지를 처리할 에이전트 ID",
     "botToken": "봇 토큰",
     "botTokenHint": "봇 사용자 OAuth 토큰. 보안을 위해 볼트 참조를 사용하세요.",
@@ -4193,7 +4199,11 @@
     "type": "유형",
     "unnamed": "이름 없는 채널",
     "version": "버전",
-    "duplicated": "채널을 복제했습니다"
+    "duplicated": "채널을 복제했습니다",
+    "warning": {
+      "slackWorkspaceFromToken": "저장했습니다. 워크스페이스는 봇 토큰에서 가져오며, Slack이 확인하면 메시지를 받을 수 있습니다. 워크스페이스 ID(T로 시작)도 입력할 수 있지만, 어느 경우든 봇 토큰은 유효해야 합니다.",
+      "slackWorkspaceUnconfirmed": "저장했지만 이 Slack 연동은 아직 메시지를 받을 수 없습니다. Slack이 봇 토큰의 워크스페이스를 확인하지 않았습니다. 봇 토큰을 수정한 뒤 다시 저장하세요. 워크스페이스 ID(T로 시작)도 입력할 수 있지만 유효한 토큰을 대신하지는 않습니다."
+    }
   },
   "channelDetail": {
     "saveSuccess": "채널이 저장되었습니다",
@@ -4809,6 +4819,7 @@
     "noDataFoundToast": "이 사용자 ID에 대한 데이터를 찾을 수 없습니다. 삭제된 항목이 없습니다.",
     "noDataFoundTitle": "이 사용자 ID에 대한 데이터를 찾을 수 없습니다",
     "noDataFoundBody": "\"{{userId}}\"에 대해 삭제된 항목이 없습니다. ID에 오타가 없는지 확인한 후 다시 시도하세요.",
+    "outstandingBody": "이 데이터는 아직 저장되어 있습니다. 데이터가 남아 있는 동안에는 삭제가 완료되었다고 보고하지 마세요. 아래 각 항목에 적힌 조치를 한 다음 삭제를 다시 실행하여 완료하세요.",
     "reviewTitle": "아직 검토가 필요한 문서가 있습니다",
     "reviewBody": "이 문서들은 보관되었으며 이 사용자의 데이터가 여전히 포함되어 있을 수 있습니다. 삭제가 이행되었다고 알리기 전에 각 문서를 검토하세요.",
     "reviewToast": "삭제가 끝났지만 보관된 문서는 아직 검토가 필요합니다.",

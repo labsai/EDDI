@@ -4194,6 +4194,12 @@
     "inboxReason": "Esperando a que {{member}} decida la votación"
   },
   "channels": {
+    "workspaceId": "ID del espacio de trabajo (opcional)",
+    "workspaceIdHint": "El ID de su espacio de trabajo de Slack; empieza por T. Para encontrarlo, abra Slack en un navegador: es la parte de la dirección que sigue a app.slack.com/client/. Solo tiene que introducirlo si se le pide; de lo contrario, el espacio de trabajo se toma del token de bot.",
+    "workspaceIdNeeded": "Introduzca el ID del espacio de trabajo. Es necesario porque hay otras integraciones de Slack que usted no puede editar, y esta no debe atender el mismo espacio de trabajo. Aún no se ha guardado nada.",
+    "slackIdentityNotYours": "El espacio de trabajo de Slack, el token de bot o el secreto de firma ya pertenece a otra integración de Slack o a un agente que usted no puede editar. Pida a su propietario que lo comparta con usted para editarlo, o a un administrador que guarde esta integración.",
+    "duplicateNeedsWorkspaceId": "No se ha duplicado: la copia necesita un ID de espacio de trabajo y el original no tiene ninguno. Abra el original, introduzca su ID de espacio de trabajo, guárdelo y vuelva a duplicarlo.",
+    "openOriginal": "Abrir el original",
     "agentIdPlaceholder": "ID del agente para gestionar mensajes",
     "botToken": "Token del bot",
     "botTokenHint": "Token OAuth del bot. Use una referencia de bóveda para mayor seguridad.",
@@ -4225,7 +4231,11 @@
     "type": "Tipo",
     "unnamed": "Canal sin nombre",
     "version": "Versión",
-    "duplicated": "Canal duplicado"
+    "duplicated": "Canal duplicado",
+    "warning": {
+      "slackWorkspaceFromToken": "Guardado. El espacio de trabajo se toma del token de bot: los mensajes llegarán en cuanto Slack lo confirme. También puede introducir el ID del espacio de trabajo (empieza por T); en cualquier caso, el token de bot debe ser válido.",
+      "slackWorkspaceUnconfirmed": "Guardado, pero esta integración de Slack aún no puede recibir mensajes: Slack no confirmó ningún espacio de trabajo para su token de bot. Corrija el token de bot y guarde de nuevo. También puede introducir el ID del espacio de trabajo (empieza por T), pero no sustituye a un token que funcione."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal guardado",
@@ -4848,6 +4858,7 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
+    "outstandingBody": "Estos datos siguen almacenados. No comunique la supresión como cumplida mientras existan. Haga lo que indica cada entrada a continuación y repita después la supresión para completarla.",
     "reviewTitle": "Hay documentos pendientes de revisión",
     "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
     "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",

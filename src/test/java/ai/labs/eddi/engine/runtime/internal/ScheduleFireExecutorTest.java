@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.TriggerType;
 import ai.labs.eddi.engine.schedule.model.ScheduleFireLog;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
@@ -395,6 +396,32 @@ class ScheduleFireExecutorTest {
         ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
         verify(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), input.capture(), anyBoolean(), any());
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+    }
+
+    @Test
+    void fire_checkBackBookedWithheld_startsAndRunsWithheld() throws Exception {
+        var seen = new ArrayList<Boolean>();
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any())).thenAnswer(inv -> {
+            seen.add(CallerIdentityContext.isCredentialsWithheld());
+            return new IConversationService.ConversationResult("conv-withheld", null);
+        });
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            seen.add(CallerIdentityContext.isCredentialsWithheld());
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        // As FollowUpTools books it; the second is a schedule of any other kind.
+        var booked = makeCronSchedule("sched-withheld", "new");
+        booked.setMetadata(new HashMap<>(Map.of(FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE, "credentialsWithheld", true)));
+        var plain = makeCronSchedule("sched-plain", "new");
+
+        executor.fire(booked, "instance-1", 1);
+        executor.fire(plain, "instance-1", 1);
+
+        assertEquals(List.of(true, true, false, false), seen);
+        assertFalse(CallerIdentityContext.isCredentialsWithheld());
     }
 
     private ArgumentCaptor<Map<String, Context>> fireNewConversationWithMetadata(Map<String, Object> metadata) throws Exception {

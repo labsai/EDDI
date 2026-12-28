@@ -4194,6 +4194,12 @@
     "inboxReason": "En attente de {{member}} pour trancher le vote"
   },
   "channels": {
+    "workspaceId": "Identifiant de l'espace de travail (facultatif)",
+    "workspaceIdHint": "L'identifiant de votre espace de travail Slack ; il commence par T. Pour le trouver, ouvrez Slack dans un navigateur : c'est la partie de l'adresse après app.slack.com/client/. Vous ne devez le saisir que si on vous le demande ; sinon, l'espace de travail est déduit du jeton de bot.",
+    "workspaceIdNeeded": "Veuillez saisir l'identifiant de l'espace de travail. Il est nécessaire, car il existe d'autres intégrations Slack que vous ne pouvez pas modifier, et celle-ci ne doit pas desservir le même espace de travail. Rien n'a encore été enregistré.",
+    "slackIdentityNotYours": "L'espace de travail Slack, le jeton de bot ou le secret de signature appartient déjà à une autre intégration Slack ou à un agent que vous ne pouvez pas modifier. Demandez à son propriétaire de vous en donner l'accès en modification, ou à un administrateur d'enregistrer celle-ci.",
+    "duplicateNeedsWorkspaceId": "Non dupliqué : la copie a besoin d'un identifiant d'espace de travail, et l'original n'en a pas. Ouvrez l'original, saisissez son identifiant d'espace de travail, enregistrez-le, puis dupliquez-le de nouveau.",
+    "openOriginal": "Ouvrir l'original",
     "agentIdPlaceholder": "ID de l’agent pour traiter les messages",
     "botToken": "Jeton de bot",
     "botTokenHint": "Jeton OAuth du bot. Utilisez une référence coffre-fort pour la sécurité.",
@@ -4225,7 +4231,11 @@
     "type": "Type",
     "unnamed": "Canal sans nom",
     "version": "Version",
-    "duplicated": "Canal dupliqué"
+    "duplicated": "Canal dupliqué",
+    "warning": {
+      "slackWorkspaceFromToken": "Enregistré. L'espace de travail est déduit du jeton de bot : les messages arriveront dès que Slack l'aura confirmé. Vous pouvez aussi saisir l'identifiant de l'espace de travail (il commence par T) ; dans tous les cas, le jeton de bot doit être valide.",
+      "slackWorkspaceUnconfirmed": "Enregistré, mais cette intégration Slack ne peut pas encore recevoir de messages : Slack n'a confirmé aucun espace de travail pour son jeton de bot. Corrigez le jeton de bot, puis enregistrez de nouveau. L'identifiant de l'espace de travail (il commence par T) peut aussi être saisi, mais il ne remplace pas un jeton valide."
+    }
   },
   "channelDetail": {
     "saveSuccess": "Canal enregistré",
@@ -4848,6 +4858,7 @@
     "noDataFoundToast": "Aucune donnée trouvée pour cet identifiant utilisateur – rien n'a été supprimé.",
     "noDataFoundTitle": "Aucune donnée trouvée pour cet identifiant utilisateur",
     "noDataFoundBody": "Rien n'a été supprimé pour « {{userId}} ». Vérifiez l'identifiant (faute de frappe ?) puis réessayez.",
+    "outstandingBody": "Ces données sont encore stockées. Ne déclarez pas l'effacement comme accompli tant qu'elles existent. Faites ce qu'indique chaque entrée ci-dessous, puis relancez l'effacement pour le terminer.",
     "reviewTitle": "Des documents restent à vérifier",
     "reviewBody": "Ces documents ont été conservés et peuvent encore contenir des données de cet utilisateur. Vérifiez chacun d'eux avant de déclarer l'effacement effectué.",
     "reviewToast": "Effacement terminé, mais les documents conservés restent à vérifier.",

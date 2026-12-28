@@ -23,6 +23,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
+import { channelErrorMessage, isSlackWorkspaceNeeded } from "@/lib/email-channel-messages";
 
 export function ChannelsPage() {
   const { t } = useTranslation();
@@ -82,7 +83,23 @@ export function ChannelsPage() {
       { id, version },
       {
         onSuccess: () => toast.success(t("channels.duplicated", "Channel duplicated")),
-        onError: (err) => toast.error(getErrorMessage(err)),
+        onError: (err) => {
+          if (isSlackWorkspaceNeeded(err)) {
+            // A copy takes the workspace ID from the original.
+            toast.error(
+              t(
+                "channels.duplicateNeedsWorkspaceId",
+                "Not duplicated: the copy needs a workspace ID, and the original has none. Open the original, enter its workspace ID, save it, and duplicate it again.",
+              ),
+              {
+                duration: 20_000,
+                action: { label: t("channels.openOriginal", "Open original"), onClick: () => navigate(`/manage/channels/${id}`) },
+              },
+            );
+            return;
+          }
+          toast.error(channelErrorMessage(err, t));
+        },
       },
     );
   };

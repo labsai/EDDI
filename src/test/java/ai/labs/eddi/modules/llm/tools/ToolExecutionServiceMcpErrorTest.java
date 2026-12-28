@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.connections.ConnectionException;
 import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import dev.langchain4j.mcp.client.McpException;
 import org.junit.jupiter.api.Test;
@@ -73,5 +74,22 @@ class ToolExecutionServiceMcpErrorTest {
 
         assertTrue(ToolExecutionService.isInternalFailure(described, "t"));
         assertFalse(described.contains("internal stack detail"));
+    }
+
+    @Test
+    void aConnectionThatWasNotUsedOnPurposeReachesTheModelAsItsPlainSentence() {
+        String sentence = "Connection 'personal-mail' was not used: this assistant has not been approved to act with people's own "
+                + "accounts yet. An administrator can approve it.";
+        // As an MCP or A2A tool call raises it: wrapped by the transport.
+        var wrapped = new ExecutionException(
+                new RuntimeException(new ConnectionException(ConnectionException.Reason.NOT_PERMITTED, sentence)));
+
+        assertEquals("Error: " + sentence, ToolExecutionService.describeFailure("read_mail", 3, wrapped));
+
+        // Any other connection failure stays generic: its message can name internals.
+        String other = ToolExecutionService.describeFailure("read_mail", 3,
+                new RuntimeException(new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, "origin https://internal.example")));
+        assertFalse(other.contains("internal.example"), other);
+        assertTrue(other.contains("reference"), other);
     }
 }

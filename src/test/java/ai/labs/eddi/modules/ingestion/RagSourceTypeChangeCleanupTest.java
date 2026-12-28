@@ -22,6 +22,7 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.RunStore;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
@@ -37,12 +38,14 @@ import ai.labs.eddi.modules.ingestion.connector.StopReason;
 import ai.labs.eddi.modules.ingestion.connector.WorkItem;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
+import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.model.output.Response;
@@ -64,9 +67,13 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -75,9 +82,13 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -102,8 +113,10 @@ class RagSourceTypeChangeCleanupTest {
     private InMemoryIngestionStateStore stateStore;
     private RecordingEmbeddingStore chunks;
     private HookedStore embeddingStore;
+    private EmbeddingStoreFactory storeFactory;
     private IRagStore ragStore;
     private Scripted connector;
+    private Scripted driveConnector;
     private IngestionPipeline pipeline;
     private RagSourceIngestionService service;
 
@@ -113,7 +126,7 @@ class RagSourceTypeChangeCleanupTest {
         stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
         embeddingStore = new HookedStore(chunks);
-        var storeFactory = mock(EmbeddingStoreFactory.class);
+        storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         // The removals address the store with the parameters they pinned (a binding);
         // unstubbed, that overload returned null, the save's removal failed and was
@@ -128,8 +141,9 @@ class RagSourceTypeChangeCleanupTest {
             List<TextSegment> segments = invocation.getArgument(0);
             return Response.from(Collections.nCopies(segments.size(), Embedding.from(new float[]{0.1f})));
         });
-        connector = new Scripted();
-        pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
+        connector = new Scripted(IngestionSource.TYPE_UPLOAD);
+        driveConnector = new Scripted(IngestionSource.TYPE_GOOGLE_DRIVE);
+        pipeline = new IngestionPipeline(SourceConnectors.of(connector, driveConnector), new HtmlToMarkdownConverter(), stateStore,
                 new DocumentExtractors(List.of(new PlainTextExtractor())), modelFactory, storeFactory,
                 new SimpleMeterRegistry());
         ragStore = mock(IRagStore.class);
@@ -149,10 +163,15 @@ class RagSourceTypeChangeCleanupTest {
     private static final class Scripted implements SourceConnector {
         Consumer<DiscoveryContext> discovery = context -> {
         };
+        private final String type;
+
+        Scripted(String type) {
+            this.type = type;
+        }
 
         @Override
         public String type() {
-            return IngestionSource.TYPE_UPLOAD;
+            return type;
         }
 
         @Override
@@ -273,6 +292,14 @@ class RagSourceTypeChangeCleanupTest {
         chunks.addAll(List.of(Embedding.from(new float[]{0.1f})), List.of(TextSegment.from("old " + documentId, metadata)));
     }
 
+    /** The store of a run that wrote where {@code ranWith} leads now. */
+    private RunStore wroteWith(RagConfiguration ranWith) {
+        var runStore = new RunStore();
+        runStore.opened(pipeline.pinDestination(KB_ID, ranWith));
+        runStore.writing();
+        return runStore;
+    }
+
     /**
      * The old run up to the save and one document past it: it claimed the source,
      * the save that changed the type removed what it had and freed its slot, and it
@@ -305,7 +332,7 @@ class RagSourceTypeChangeCleanupTest {
             newRuns.add(stateStore.activeRun(key()).orElseThrow().runId());
             context.accept(WorkItem.prefetched(document("file-1"), context.partition()));
             // The old run stops here, while the new one is between two documents.
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
             context.accept(WorkItem.prefetched(document("file-2"), context.partition()));
         });
 
@@ -332,7 +359,7 @@ class RagSourceTypeChangeCleanupTest {
 
         // The slot is free now, so the cleanup's claim succeeds — which alone used to
         // be read as "nobody else has this source".
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
@@ -351,13 +378,21 @@ class RagSourceTypeChangeCleanupTest {
         assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome());
         doThrow(new IllegalStateException("state store unavailable")).when(stateStore).invalidateContent(anyString());
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         // Removed under a row that still calls it unchanged, the late document would
         // never be embedded again.
         assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "kept while its row vouches for it");
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
+        assertEquals(List.of("run:" + oldRun), recordIds(), "recorded for a retry");
+
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
+        service.retryAllPendingCleanups();
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty(), "removed by the retry");
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the new source's own");
+        assertEquals(List.of(), recordIds());
     }
 
     @Test
@@ -367,7 +402,7 @@ class RagSourceTypeChangeCleanupTest {
         List<Optional<String>> attempts = new ArrayList<>();
         embeddingStore.beforeRemove = () -> attempts.add(pipeline.reserveRun(KB_ID, newTypeSource()));
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertTrue(chunks.segments().isEmpty(), "everything under the key was the old run's");
         assertTrue(stateStore.listDocuments(key(), 10).isEmpty());
@@ -385,7 +420,7 @@ class RagSourceTypeChangeCleanupTest {
         // until the next run has re-embedded.
         assertTrue(service.purge(KB_ID, newTypeSource()));
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
@@ -403,7 +438,8 @@ class RagSourceTypeChangeCleanupTest {
         doThrow(new IllegalStateException("state store unavailable")).when(stateStore).purgeSource(anyString());
 
         assertThrows(IllegalStateException.class,
-                () -> service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun));
+                () -> service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun,
+                        wroteWith(knowledgeBase(oldTypeSource()))));
 
         assertTrue(chunks.segmentsOf("https://example.com/later").isEmpty());
         assertTrue(stateStore.lookup(key(), "https://example.com/later").orElseThrow().hasChanged("h9"),
@@ -433,7 +469,7 @@ class RagSourceTypeChangeCleanupTest {
         stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
                 0, 0, 0, 0, 0, 0, 0.0, null));
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertTrue(chunks.segments().isEmpty(), "what the old run had before the save goes too");
         assertTrue(stateStore.listDocuments(key(), 10).isEmpty());
@@ -457,7 +493,7 @@ class RagSourceTypeChangeCleanupTest {
         stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
                 0, 0, 0, 0, 0, 0, 0.0, null));
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertEquals(1, chunks.segmentsOf("https://example.com/other").size(), "the other run's chunk is kept");
         assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
@@ -471,7 +507,7 @@ class RagSourceTypeChangeCleanupTest {
             throw new IllegalStateException("vector store is unwell");
         };
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertTrue(stateStore.activeRun(key()).isEmpty());
     }
@@ -485,7 +521,7 @@ class RagSourceTypeChangeCleanupTest {
             throw new IllegalStateException("vector store is unwell");
         };
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "the delete failed");
         assertEquals(List.of(OwedRemoval.run(oldRun)), stateStore.owedRemovals(key()));
@@ -510,7 +546,7 @@ class RagSourceTypeChangeCleanupTest {
             throw new IllegalStateException("vector store is unwell");
         };
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
 
         assertEquals(List.of(), recordIds(), "no removal of the whole source key");
         assertEquals(List.of(OwedRemoval.run(oldRun)), stateStore.owedRemovals(key()));
@@ -535,7 +571,7 @@ class RagSourceTypeChangeCleanupTest {
             throw new IllegalStateException("vector store is unwell");
         };
 
-        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
         assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
 
         embeddingStore.beforeRemove = () -> {
@@ -544,6 +580,160 @@ class RagSourceTypeChangeCleanupTest {
 
         assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
         assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    /**
+     * The old run ends, after a run of the new type, while the configuration cannot
+     * be read; the read works again afterwards.
+     */
+    private String oldRunEndsUnread() throws Exception {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB_ID);
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun, wroteWith(knowledgeBase(oldTypeSource())));
+
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+        doReturn(resourceId(2)).when(ragStore).getCurrentResourceId(KB_ID);
+        return oldRun;
+    }
+
+    @Test
+    @DisplayName("what a run left while the configuration could not be read is removed later without the replacement's chunks, which may run meanwhile")
+    void anUnreadCleanupKeepsTheReplacementsChunks() throws Exception {
+        String oldRun = oldRunEndsUnread();
+        PendingCleanup owed = stateStore.pendingCleanups(KB_ID).getFirst();
+        assertTrue(owed.cleanupKey().endsWith("#run:" + oldRun), owed.cleanupKey());
+        service.requireNoConflictAt(KB_ID, newTypeSource(), owed.destination());
+
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "still owed");
+
+        embeddingStore.beforeRemove = () -> {
+        };
+        service.retryAllPendingCleanups();
+
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the replacement's");
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(stateStore.activeRun(key()).isEmpty());
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    @Test
+    @DisplayName("the same record removes everything under the key once the source is gone, and is closed where the store cannot delete one run")
+    void anUnreadCleanupEnds() throws Exception {
+        oldRunEndsUnread();
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        service.retryAllPendingCleanups();
+        assertTrue(chunks.segments().isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+
+        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(newTypeSource()));
+        oldRunEndsUnread();
+        embeddingStore.beforeRemove = () -> {
+            throw new UnsupportedFeatureException("no delete by metadata");
+        };
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "another try would only embed the replacement again");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    private IngestionReport runOfFile1() {
+        return runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+    }
+
+    @Test
+    @DisplayName("while the removal of what a run left keeps failing, the replacement embeds its documents again once, not after every retry")
+    void aFailingRunCleanupForgetsTheContentOnce() throws Exception {
+        String oldRun = oldRunEndsUnread();
+        clearInvocations(stateStore);
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        embeddingStore.beforeRemove = () -> {
+        };
+        assertEquals(1, runOfFile1().documentsIngested(), "forgotten, so embedded again");
+
+        for (int retry = 0; retry < 3; retry++) {
+            embeddingStore.beforeRemove = () -> {
+                throw new IllegalStateException("vector store is unwell");
+            };
+            service.retryAllPendingCleanups();
+            embeddingStore.beforeRemove = () -> {
+            };
+            assertEquals(0, runOfFile1().documentsIngested(), "unchanged");
+        }
+        verify(stateStore, times(1)).invalidateContent(key());
+        assertEquals(4, stateStore.pendingCleanups(KB_ID).getFirst().attempts());
+
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(chunks.segments().stream().noneMatch(segment -> oldRun.equals(segment.metadata().getString(IngestionPipeline.METADATA_RUN_ID))));
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        verify(stateStore, times(1)).invalidateContent(key());
+    }
+
+    @Test
+    @DisplayName("a retry that stops before it noted the forgotten content removes nothing, and only the next one forgets it again")
+    void aStopBeforeTheNoteRepeatsTheForgettingOnce() throws Exception {
+        oldRunEndsUnread();
+        clearInvocations(stateStore);
+        int before = chunks.segments().size();
+        doThrow(new IllegalStateException("database down")).when(stateStore).markPendingCleanupContentForgotten(any());
+        service.retryAllPendingCleanups();
+        assertEquals(before, chunks.segments().size());
+
+        doCallRealMethod().when(stateStore).markPendingCleanupContentForgotten(any());
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+        service.retryAllPendingCleanups();
+        service.retryAllPendingCleanups();
+        verify(stateStore, times(2)).invalidateContent(key());
+    }
+
+    @Test
+    @DisplayName("when only the files of the replaced source could not be deleted, the next retry deals with the files alone")
+    void aRunCleanupWithFilesLeftRetriesTheFilesAlone() throws Exception {
+        List<String> failures = new ArrayList<>(List.of("file store unwell"));
+        var files = new InMemoryIngestedFileStore() {
+            @Override
+            public synchronized boolean deleteVersion(String sourceKey, StoredFile listed) {
+                if (!failures.isEmpty()) {
+                    throw new IllegalStateException(failures.removeFirst());
+                }
+                return super.deleteVersion(sourceKey, listed);
+            }
+        };
+        service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore, files, JSON);
+        // An upload source replaced by a crawl, this time.
+        stored(2, knowledgeBase(oldTypeSource()));
+        files.store(key(), "a.txt", "text/plain", "a".getBytes(StandardCharsets.UTF_8));
+        String run = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(run, "a.txt");
+        stateStore.finishRun(new IngestionRun(run, key(), IngestionRun.Status.COMPLETED, null, null, 0, 0, 0, 0, 0, 0, 0.0, null));
+        doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB_ID);
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(newTypeSource()), newTypeSource(), run, wroteWith(knowledgeBase(newTypeSource())));
+        doReturn(resourceId(2)).when(ragStore).getCurrentResourceId(KB_ID);
+        clearInvocations(stateStore);
+
+        service.retryAllPendingCleanups();
+        assertTrue(chunks.segments().isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).getFirst().vectorsRemoved());
+
+        List<String> deletes = new ArrayList<>();
+        embeddingStore.beforeRemove = () -> deletes.add("delete");
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(files.list(key()).isEmpty());
+        assertEquals(List.of(), deletes);
+        verify(stateStore, times(1)).invalidateContent(key());
     }
 
     // === a removal announced before its update is stored ===
@@ -995,6 +1185,211 @@ class RagSourceTypeChangeCleanupTest {
         service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
 
         assertEquals(List.of(announced.getFirst().cleanup().recordId()), recordIds());
+    }
+
+    // === the store variable repointed while a run writes ===
+
+    private final AtomicReference<String> host = new AtomicReference<>("a.internal");
+    private final HookedStore storeAtB = new HookedStore(new RecordingEmbeddingStore());
+
+    /** Store A is {@link #embeddingStore}; the variable decides which one opens. */
+    private void storesByVariable() {
+        when(storeFactory.credentialBinding(any())).thenAnswer(invocation -> Map.of("host", host.get()));
+        when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any()))
+                .thenAnswer(invocation -> storeAt(host.get()));
+        when(storeFactory.bindingOf(embeddingStore)).thenReturn(Map.of("host", "a.internal"));
+        when(storeFactory.bindingOf(storeAtB)).thenReturn(Map.of("host", "b.internal"));
+        when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), anyMap(), any()))
+                .thenAnswer(invocation -> storeAt(invocation.<Map<String, String>>getArgument(2).get("host")));
+    }
+
+    private HookedStore storeAt(String name) {
+        return "a.internal".equals(name) ? embeddingStore : storeAtB;
+    }
+
+    private static RagConfiguration atVariable(IngestionSource... sources) {
+        RagConfiguration config = knowledgeBase(newTypeSource());
+        config.setStoreType("qdrant");
+        config.setStoreNamespace("id");
+        config.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs"));
+        config.setSources(List.of(sources));
+        return config;
+    }
+
+    private static IngestionSource drive(String folder) {
+        var drive = new IngestionSource.GoogleDriveSource();
+        drive.setConnection("drive-reader");
+        drive.setSharedDriveId("0AbCdEfGhIjKlMnOp");
+        drive.setFolderIds(List.of(folder));
+        var source = newTypeSource();
+        source.setType(IngestionSource.TYPE_GOOGLE_DRIVE);
+        source.setGoogleDrive(drive);
+        return source;
+    }
+
+    /**
+     * A run that opened store A, with {@code meanwhile} and the variable repointed
+     * to B between its last check and its write. Back when its clean-up is over.
+     */
+    private void runWritesWhile(IngestionSource source, Runnable meanwhile) throws Exception {
+        storesByVariable();
+        stored(2, atVariable(source));
+        connector.discovery = context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition()));
+        driveConnector.discovery = connector.discovery;
+        chunks.beforeNextAdd(() -> {
+            meanwhile.run();
+            host.set("b.internal");
+        });
+        runToTheEnd(source);
+        assertEquals("b.internal", host.get(), "the run did write");
+    }
+
+    private void runToTheEnd(IngestionSource source) throws Exception {
+        var finished = new CountDownLatch(1);
+        assertTrue(service.runAsync(KB_ID, atVariable(source), source, report -> finished.countDown()).isPresent());
+        assertTrue(finished.await(30, TimeUnit.SECONDS));
+    }
+
+    private void knowledgeBaseIs(RagConfiguration now) {
+        try {
+            stored(3, now);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void knowledgeBaseCannotBeRead() {
+        try {
+            doThrow(new IllegalStateException("database down")).when(ragStore).getCurrentResourceId(KB_ID);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void removalsFail() {
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+    }
+
+    private void removalsWork() {
+        embeddingStore.beforeRemove = () -> {
+        };
+    }
+
+    /** One record, at store A; held while the variable leads to B. */
+    private void owedAtA() {
+        PendingCleanup owed = stateStore.pendingCleanups(KB_ID).getFirst();
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+        assertEquals(pipeline.destinationOf(KB_ID, atVariable(), Map.of("host", "a.internal")), owed.destination());
+        assertFalse(owed.knowledgeBase().contains("a.internal"), "the parameters stay as written");
+        service.retryAllPendingCleanups();
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "held at B");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    private void settledOnceBackAtA() {
+        host.set("a.internal");
+        service.retryAllPendingCleanups();
+        assertTrue(chunks.segmentsOf("file-1").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    @Test
+    @DisplayName("variable repointed during a run whose knowledge base cannot be read at its end: the record names the store it wrote to")
+    void anUnreadRunIsOwedWhereItWrote() throws Exception {
+        runWritesWhile(newTypeSource(),
+                this::knowledgeBaseCannotBeRead);
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        doReturn(resourceId(3)).when(ragStore).getCurrentResourceId(KB_ID);
+        when(ragStore.read(KB_ID, 3)).thenReturn(atVariable());
+
+        owedAtA();
+        settledOnceBackAtA();
+    }
+
+    @Test
+    @DisplayName("variable repointed during a run whose source is removed: what it wrote is removed where it wrote it")
+    void aRemovedSourcesRunIsTakenBackWhereItWrote() throws Exception {
+        runWritesWhile(newTypeSource(), () -> {
+            service.discardRemovedSources(KB_ID, atVariable(newTypeSource()), atVariable(), List.of());
+            knowledgeBaseIs(atVariable());
+            // The run's own attempt fails; the clean-up after it is what removes.
+            embeddingStore.beforeRemove = () -> {
+                removalsWork();
+                throw new IllegalStateException("vector store is unwell");
+            };
+        });
+
+        assertTrue(chunks.segmentsOf("file-1").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    @Test
+    @DisplayName("and when that removal fails, it is owed there")
+    void aRemovedSourcesRunIsOwedWhereItWrote() throws Exception {
+        runWritesWhile(newTypeSource(), () -> {
+            service.discardRemovedSources(KB_ID, atVariable(newTypeSource()), atVariable(), List.of());
+            knowledgeBaseIs(atVariable());
+            removalsFail();
+        });
+        removalsWork();
+
+        owedAtA();
+        settledOnceBackAtA();
+    }
+
+    @Test
+    @DisplayName("variable repointed during a run whose source changes its scope: what it wrote is removed where it wrote it")
+    void aWithdrawnRunIsTakenBackWhereItWrote() throws Exception {
+        runWritesWhile(drive("folderOld"), () -> knowledgeBaseIs(atVariable(drive("folderNew"))));
+
+        assertTrue(chunks.segmentsOf("file-1").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    @Test
+    @DisplayName("and when that removal fails, it is owed there and made although the source is still listed")
+    void aWithdrawnRunIsOwedWhereItWrote() throws Exception {
+        RagConfiguration updated = atVariable(drive("folderNew"));
+        updated.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs", "user", "second"));
+        runWritesWhile(drive("folderOld"), () -> {
+            knowledgeBaseIs(updated);
+            removalsFail();
+        });
+        removalsWork();
+
+        assertFalse(stateStore.pendingCleanups(KB_ID).getFirst().knowledgeBase().contains("second"),
+                "recorded with the parameters the run had, which lead to its store");
+        owedAtA();
+        assertTrue(stateStore.owedRemovals(IngestionPipeline.stateKey(KB_ID, newTypeSource())).isEmpty(),
+                "not left to the next run, which opens the other store");
+        settledOnceBackAtA();
+    }
+
+    @Test
+    @DisplayName("source with another scope: when its content cannot be forgotten, what the run wrote stays and a retry removes it")
+    void aWithdrawnRunWaitsUntilTheContentCanBeForgotten() throws Exception {
+        runWritesWhile(drive("folderOld"), () -> {
+            knowledgeBaseIs(atVariable(drive("folderNew")));
+            doThrow(new IllegalStateException("database down")).when(stateStore).invalidateContent(anyString());
+        });
+
+        owedAtA();
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
+        settledOnceBackAtA();
+    }
+
+    @Test
+    @DisplayName("a run that wrote nothing leaves no record when the knowledge base cannot be read at its end")
+    void aRunThatWroteNothingOwesNothing() throws Exception {
+        storesByVariable();
+        stored(2, atVariable(newTypeSource()));
+        connector.discovery = context -> knowledgeBaseCannotBeRead();
+
+        runToTheEnd(newTypeSource());
+
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
     }
 
     // === removals of single documents ===

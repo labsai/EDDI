@@ -204,13 +204,17 @@ public class RestSlackWebhook {
                                 .build();
                     }
 
-                    // The declared teamId names the workspace of every user id this event
-                    // creates, and the integration's editor typed it: honour it only when
-                    // Slack says the integration's bot token belongs to that workspace.
-                    // Otherwise an editor could declare another integration's workspace
-                    // and act as its users (inbound-channels-2).
-                    if (origin.pinnedTeamId() != null) {
-                        switch (workspaceVerifier.verify(origin.botToken(), origin.pinnedTeamId())) {
+                    // The workspace of every user id this event creates is the one Slack
+                    // vouches for, never one the event or the integration merely claims.
+                    // A declared teamId is the integration editor's word: honoured only
+                    // when Slack says the integration's bot token belongs to that
+                    // workspace. Without a declaration the workspace is the one Slack
+                    // names for the token: the signing secret identifies the
+                    // integration, not the workspace, and an id without a workspace
+                    // would be shared by every integration that declares none.
+                    String teamId = origin.pinnedTeamId();
+                    if (teamId != null) {
+                        switch (workspaceVerifier.verify(origin.botToken(), teamId)) {
                             case VERIFIED -> {
                                 // the declaration holds
                             }
@@ -220,7 +224,25 @@ public class RestSlackWebhook {
                             }
                             case REFUSED -> {
                                 LOGGER.warnf("Slack integration declares workspace %s, but its bot token does not belong to it "
-                                        + "(auth.test) — rejecting the event", sanitize(origin.pinnedTeamId()));
+                                        + "(auth.test) — rejecting the event", sanitize(teamId));
+                                return Response.status(Response.Status.FORBIDDEN)
+                                        .entity("{\"error\":\"Invalid signature\"}")
+                                        .build();
+                            }
+                        }
+                    } else if (origin.signingSecret() != null) {
+                        SlackWorkspaceVerifier.Workspace workspace = workspaceVerifier.workspaceOf(origin.botToken());
+                        switch (workspace.outcome()) {
+                            case VERIFIED -> teamId = workspace.team();
+                            case UNAVAILABLE -> {
+                                return Response.status(Response.Status.SERVICE_UNAVAILABLE).build();
+                            }
+                            case REFUSED -> {
+                                LOGGER.warnf("A Slack event was rejected: the integration%s that signed it declares no workspace "
+                                        + "(platformConfig.teamId), and Slack does not confirm one for its bot token (auth.test) — the "
+                                        + "token is missing, revoked or not this app's. Set a valid platformConfig.botToken on the "
+                                        + "integration (or the legacy connector); the workspace is then taken from it.",
+                                        origin.signingIntegrationName() == null ? "" : " '" + sanitize(origin.signingIntegrationName()) + "'");
                                 return Response.status(Response.Status.FORBIDDEN)
                                         .entity("{\"error\":\"Invalid signature\"}")
                                         .build();
@@ -228,27 +250,19 @@ public class RestSlackWebhook {
                         }
                     }
 
-                    // Pin the workspace to the SIGNING/owning integration's declared
-                    // teamId. A validly-signed event whose claimed workspace disagrees
-                    // with that declaration is forged — reject it.
+                    // A validly-signed event whose claimed workspace disagrees with the
+                    // integration's — declared or derived — is forged: reject it.
                     String payloadTeam = stringOrNull(payload.get("team_id"));
                     String eventTeam = stringOrNull(event.get("team"));
-                    if (origin.pinnedTeamId() != null
-                            && ((payloadTeam != null && !origin.pinnedTeamId().equals(payloadTeam))
-                                    || (eventTeam != null && !origin.pinnedTeamId().equals(eventTeam)))) {
-                        LOGGER.warnf("Slack event claims a workspace the signing integration does not declare "
+                    if (teamId != null
+                            && ((payloadTeam != null && !teamId.equals(payloadTeam))
+                                    || (eventTeam != null && !teamId.equals(eventTeam)))) {
+                        LOGGER.warnf("Slack event claims a workspace the signing integration does not belong to "
                                 + "— rejecting");
                         return Response.status(Response.Status.FORBIDDEN)
                                 .entity("{\"error\":\"Invalid signature\"}")
                                 .build();
                     }
-                    // Only the signing/owning integration's DECLARED teamId names the
-                    // workspace. Without one the workspace is unbindable, for an owned
-                    // channel as much as for a DM: the signing secret identifies the
-                    // integration, not the workspace, so its holder can put any team_id
-                    // in the payload. A team-less identity (slack:<user>) is used, which
-                    // never equals a slack:<team>:<user> of a workspace that is declared.
-                    String teamId = origin.pinnedTeamId();
                     var admission = eventHandler.handleEventAsync(eventId, event, botUserId(payload),
                             new SlackEventHandler.EventOrigin(teamId, origin.signingIntegrationName(),
                                     origin.signingSecret()));
@@ -288,7 +302,8 @@ public class RestSlackWebhook {
      * @param pinnedTeamId
      *            the workspace the signing/owning integration declares
      *            ({@code platformConfig.teamId}), or {@code null} when it declares
-     *            none — the payload {@code team_id} is never used in its place
+     *            none — then the workspace Slack names for {@code botToken} is
+     *            used; the payload {@code team_id} never is
      * @param signingSecret
      *            the secret that verified the event — the channel owner's, or the
      *            signer's for an unowned channel; {@code null} for an event with no
@@ -334,14 +349,24 @@ public class RestSlackWebhook {
                 return null;
             }
             var owner = channelTargetRouter.getIntegration(CHANNEL_TYPE_SLACK, channel).orElse(null);
-            return new VerifiedOrigin(null, configuredTeamId(owner), ownerSecret.get(), botTokenOf(owner));
+            // A legacy connector has no integration document: its token is the
+            // channel's, and the workspace of its users is taken from it.
+            String ownerToken = owner != null ? botTokenOf(owner) : stringOrNull(channelTargetRouter.getBotToken(CHANNEL_TYPE_SLACK, channel));
+            return new VerifiedOrigin(null, configuredTeamId(owner), ownerSecret.get(), ownerToken);
         }
         for (var identity : channelTargetRouter.getSigningIdentities(CHANNEL_TYPE_SLACK)) {
             if (signatureVerifier.verifyWithSecret(timestamp, rawBody, signature, identity.signingSecret())) {
                 var config = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, identity.integrationName())
                         .orElse(null);
+                // The signing app's own token, a legacy connector's included (which has
+                // no integration document, and no token when several connectors share
+                // the secret with different ones).
+                String signerToken = config != null
+                        ? botTokenOf(config)
+                        : stringOrNull(channelTargetRouter.getBotTokenForSigner(CHANNEL_TYPE_SLACK, identity.integrationName(),
+                                identity.signingSecret()));
                 return new VerifiedOrigin(identity.integrationName(), configuredTeamId(config),
-                        identity.signingSecret(), botTokenOf(config));
+                        identity.signingSecret(), signerToken);
             }
         }
         // The pooled check passed a moment ago, so this is a refresh racing the

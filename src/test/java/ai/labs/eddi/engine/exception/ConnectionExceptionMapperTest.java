@@ -61,6 +61,9 @@ class ConnectionExceptionMapperTest {
     static {
         // A vault secret being changed when its grant was checked: retry (#1179).
         EXPECTED.put(ConnectionException.Reason.SECRET_CHANGING, 503);
+        // The agent is not approved to act with people's own accounts: an
+        // administrator approves it.
+        EXPECTED.put(ConnectionException.Reason.NOT_PERMITTED, 403);
     }
 
     @Test

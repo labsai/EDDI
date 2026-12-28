@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -374,8 +376,22 @@ class EmailChannelPiecesTest {
             assertTrue(participant.emailUserIdsOf("email:current:alice@x.com").isEmpty(), "an email identity is not expanded again");
             assertTrue(participant.emailUserIdsOf("alice").isEmpty());
 
+            when(result.outstanding()).thenReturn(List.of("vectors of a knowledge base"));
+            assertEquals(List.of("vectors of a knowledge base"), participant.eraseReporting("alice@x.com").outstanding(),
+                    "what a nested erasure still owes, once");
+
             when(result.failedSteps()).thenReturn(List.of("conversations"));
-            assertThrows(IllegalStateException.class, () -> participant.erase("alice@x.com"), "an incomplete nested erasure is reported");
+            var partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"),
+                    "an incomplete nested erasure is reported");
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding(), "and what is owed with it");
+
+            // One identity's erasure throws: the others are erased all the same.
+            when(result.failedSteps()).thenReturn(List.of());
+            doThrow(new IllegalStateException("down")).when(service).deleteUserData("email:current:alice@x.com");
+            clearInvocations(service);
+            partly = assertThrows(IGdprParticipant.PartlyErasedException.class, () -> participant.eraseReporting("alice@x.com"));
+            assertEquals(List.of("vectors of a knowledge base"), partly.outstanding());
+            verify(service, times(4)).deleteUserData(anyString());
         }
 
         @Test

@@ -4,8 +4,10 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -13,12 +15,15 @@ import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.lifecycle.IComponentCache;
 import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
 import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.lifecycle.TaskId;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.ws.rs.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -26,10 +31,12 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -82,7 +89,20 @@ class CallerTokenChainPolicyTest {
         var mapper = new ObjectMapper();
         when(json.serialize(any())).thenAnswer(i -> mapper.writeValueAsString(i.getArgument(0)));
         var authorPolicy = new CallerTokenAuthorPolicy(identity, json, authorizationEnabled, List.of("eddi-admin"));
-        return new CallerTokenChainPolicy(authorPolicy, () -> library, () -> workflowStore, () -> agentStore);
+        var policy = new CallerTokenChainPolicy(authorPolicy, () -> library, () -> workflowStore, () -> agentStore);
+        policy.pseudonymizer = writerTokens();
+        return policy;
+    }
+
+    /** A pseudonymizer whose token for a user id is readable: the id itself. */
+    @SuppressWarnings("unchecked")
+    private static Instance<GdprPseudonymizer> writerTokens() {
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        when(pseudonymizer.stableTokenFor(anyString())).thenAnswer(i -> "gdpr-erased:s1:" + i.getArgument(0));
+        Instance<GdprPseudonymizer> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(true);
+        when(instance.get()).thenReturn(pseudonymizer);
+        return instance;
     }
 
     private static WorkflowConfiguration workflowRunning(String... configUris) {
@@ -222,6 +242,364 @@ class CallerTokenChainPolicyTest {
     }
 
     @Nested
+    @DisplayName("acting with a person's own account")
+    class PersonalAccount {
+
+        private static final String CONNECTION_CALL = "eddi://ai.labs.httpcalls/httpcallsstore/httpcalls/0000000000000000000000c3?version=1";
+        private static final String OTHER_WORKFLOW = "0000000000000000000000f2";
+
+        private AgentConfiguration stored(Boolean agentMark, Boolean workflowMark) throws Exception {
+            configs.put(CONNECTION_CALL, Map.of("headers", Map.of("Authorization", "${connection:personal-mail}")));
+            var agent = agentOn(WORKFLOW_ID, 2);
+            agent.setCallerTokenAuthor(agentMark);
+            var workflow = workflowRunning(CONNECTION_CALL);
+            workflow.setCallerTokenAuthor(workflowMark);
+            when(agentStore.read(AGENT_ID, 3)).thenReturn(agent);
+            when(workflowStore.read(WORKFLOW_ID, 2)).thenReturn(workflow);
+            return agent;
+        }
+
+        private void sibling(AgentConfiguration agent, Boolean mark, String... configUris) throws Exception {
+            agent.getWorkflows().add(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + OTHER_WORKFLOW + "?version=1"));
+            var other = workflowRunning(configUris);
+            other.setCallerTokenAuthor(mark);
+            when(workflowStore.read(OTHER_WORKFLOW, 1)).thenReturn(other);
+        }
+
+        @Test
+        @DisplayName("used when an author wrote both the agent version and the workflow version")
+        void authorChainPasses() throws Exception {
+            stored(true, true);
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("whoever saved the agent version and every workflow version uses their own account in it; nobody else does")
+        void theWriterMayUseTheirOwnAccount() throws Exception {
+            var agent = stored(false, false);
+            agent.setSavedBy("alice");
+            workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
+            var policy = policy(true);
+
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", "bob", Set.of()));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of()));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("one part somebody else saved, or a part saved before writers were recorded, and the writer's own account is not used")
+        void aPartSomebodyElseSavedIsNotTheWritersOwn() throws Exception {
+            var agent = stored(false, false);
+            agent.setSavedBy("alice");
+            workflowStore.read(WORKFLOW_ID, 2).setSavedBy("alice");
+            sibling(agent, false, PLAIN_CALL);
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
+
+            workflowStore.read(OTHER_WORKFLOW, 1).setSavedBy("mallory");
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
+
+            // An author's part needs no writer: it is vouched for already.
+            workflowStore.read(OTHER_WORKFLOW, 1).setCallerTokenAuthor(true);
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail", "alice", Set.of()));
+        }
+
+        @Test
+        @DisplayName("the writer recorded on a version is the signed-in caller, and nobody without authorization")
+        void theWriterIsTheSignedInCaller() throws Exception {
+            var principal = mock(Principal.class);
+            when(principal.getName()).thenReturn("alice");
+            when(identity.getPrincipal()).thenReturn(principal);
+
+            // A keyed token, never the id itself.
+            assertEquals("alice", policy(true).saver());
+            assertNull(policy(false).saver());
+
+            // No token can be made (no salt): nobody is recorded, and nobody matches.
+            var unkeyed = policy(true);
+            when(unkeyed.pseudonymizer.get().stableTokenFor(anyString())).thenThrow(new IllegalStateException("no salt"));
+            assertNull(unkeyed.saver());
+            unkeyed.pseudonymizer = null;
+            assertNull(unkeyed.saver());
+
+            when(identity.isAnonymous()).thenReturn(true);
+            assertNull(policy(true).saver());
+        }
+
+        @Test
+        @DisplayName("refused for an agent version or a workflow version no author saved, in a sentence without property names")
+        void unmarkedChainIsRefused() throws Exception {
+            stored(false, true);
+            var agent = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(agent.getMessage().contains("'personal-mail'") && agent.getMessage().contains("administrator"), agent.getMessage());
+            assertFalse(agent.getMessage().contains("eddi."), "what a chat user may see names no property: " + agent.getMessage());
+            assertTrue(agent.detail().contains("agent " + AGENT_ID + " version 3"), agent.detail());
+            assertTrue(agent.detail().contains(CallerTokenAuthorPolicy.AUTHOR_ROLES_PROPERTY), agent.detail());
+
+            reset(agentStore, workflowStore);
+            stored(true, null);
+            var workflow = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(workflow.detail().contains("workflow " + WORKFLOW_ID + " version 2"), workflow.detail());
+        }
+
+        @Test
+        @DisplayName("refused when another workflow of the agent, saved by no author, names a connection — and not when it names none")
+        void unmarkedSiblingWithAConnectionIsRefused() throws Exception {
+            sibling(stored(true, true), false, CONNECTION_CALL);
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW), refused.detail());
+
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), false, PLAIN_CALL);
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("a configuration that cannot be read refuses this attempt, asks for no approval, and is not remembered")
+        void unreadableConfigurationIsNotCached() throws Exception {
+            sibling(stored(true, true), false, PLAIN_CALL);
+            var policy = policy(true);
+            doThrow(new IllegalStateException("db down")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.getMessage().contains("try again") && !refused.getMessage().contains("administrator"), refused.getMessage());
+            assertFalse(refused.detail().contains("personal-accounts/approval"), refused.detail());
+
+            doReturn(Map.of("path", "/")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("refused outside any agent or workflow, and inactive without authorization")
+        void noChainIsRefused() throws Exception {
+            var policy = policy(true);
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(null, "personal-mail"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(new ExecutingChain(AGENT_ID, 3, null, null), "personal-mail"));
+            assertDoesNotThrow(() -> policy(false).requireAuthorAssembledForConnection(null, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("the token rule is not widened: a sibling that only names a connection does not stop a token release")
+        void tokenRuleIsUnchanged() throws Exception {
+            var agent = stored(true, true);
+            sibling(agent, false, CONNECTION_CALL);
+            assertDoesNotThrow(() -> policy(true).requireAuthorAssembled(CHAIN));
+        }
+
+        @Test
+        @DisplayName("the blockers of an agent version are listed for a preview: the agent, and each unmarked workflow that names a connection")
+        void blockersAreListed() throws Exception {
+            var agent = stored(false, true);
+            sibling(agent, null, CONNECTION_CALL);
+
+            List<String> blockers = policy(true).personalAccountBlockers(AGENT_ID, 3);
+
+            assertEquals(2, blockers.size(), String.valueOf(blockers));
+            assertTrue(blockers.get(0).contains("agent " + AGENT_ID), blockers.get(0));
+            assertTrue(blockers.get(1).contains(OTHER_WORKFLOW) && blockers.get(1).contains("before the upgrade"), blockers.get(1));
+            assertEquals(List.of(), policy(false).personalAccountBlockers(AGENT_ID, 3));
+        }
+
+        @Test
+        @DisplayName("an agent whose workflow runs a caller-token configuration is known to forward the sign-in token")
+        void forwardsCallerTokenIsDetected() throws Exception {
+            stored(false, false);
+            assertFalse(policy(true).forwardsCallerToken(AGENT_ID, 3));
+
+            var agent = agentOn(WORKFLOW_ID, 2);
+            when(agentStore.read(AGENT_ID, 3)).thenReturn(agent);
+            when(workflowStore.read(WORKFLOW_ID, 2)).thenReturn(workflowRunning(TOKEN_CALL));
+            assertTrue(policy(true).forwardsCallerToken(AGENT_ID, 3));
+            assertFalse(policy(false).forwardsCallerToken(AGENT_ID, 3));
+        }
+
+        @Test
+        @DisplayName("a workflow saved again by an author is recognised as a copy of the one it replaces, and nothing else is")
+        void authorSavedCopy() throws Exception {
+            // With a serializer that reads back what it wrote, as the real one does.
+            IJsonSerialization json = mock(IJsonSerialization.class);
+            var mapper = new ObjectMapper();
+            when(json.serialize(any())).thenAnswer(i -> mapper.writeValueAsString(i.getArgument(0)));
+            when(json.deserialize(anyString())).thenAnswer(i -> mapper.readValue(i.<String>getArgument(0), Object.class));
+            var comparing = new CallerTokenChainPolicy(new CallerTokenAuthorPolicy(identity, json, true, List.of("eddi-admin")), () -> library,
+                    () -> workflowStore, () -> agentStore);
+
+            var pinned = workflowRunning(CONNECTION_CALL);
+            pinned.setCallerTokenAuthor(false);
+            var copy = workflowRunning(CONNECTION_CALL);
+            copy.setCallerTokenAuthor(true);
+            assertTrue(comparing.isAuthorSavedCopyOf(copy, pinned));
+
+            var unmarkedCopy = workflowRunning(CONNECTION_CALL);
+            unmarkedCopy.setCallerTokenAuthor(false);
+            assertFalse(comparing.isAuthorSavedCopyOf(unmarkedCopy, pinned));
+            var other = workflowRunning(PLAIN_CALL);
+            other.setCallerTokenAuthor(true);
+            assertFalse(comparing.isAuthorSavedCopyOf(other, pinned));
+        }
+
+        @Test
+        @DisplayName("a turn started from an agent no author assembled runs withheld")
+        void nestedTurnIsWithheld() throws Exception {
+            stored(false, false);
+            var policy = policy(true);
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertTrue(policy.outerChainWithholds());
+
+            reset(agentStore, workflowStore);
+            stored(true, true);
+            assertFalse(policy(true).outerChainWithholds());
+            CallerIdentityContext.bindExecutingChain(null);
+            assertFalse(policy.outerChainWithholds(), "no outer chain: an ordinary turn");
+        }
+
+        @Test
+        @DisplayName("a turn without a caller has no identity to mark, so whether it is withheld is answered on its own")
+        void turnWithoutCallerIsJudgedToo() throws Exception {
+            stored(false, false);
+            var policy = policy(true);
+            assertFalse(policy.outerChainWithholds(), "no outer chain: an ordinary turn");
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertTrue(policy.outerChainWithholds());
+            assertTrue(CallerTokenChainPolicy.withholdsHere(policy));
+            assertFalse(policy(false).outerChainWithholds(), "authorization disabled judges nothing");
+            assertFalse(CallerTokenChainPolicy.withholdsHere(null));
+            assertTrue(CallerIdentityContext.withCredentialsWithheldIf(true, () -> CallerTokenChainPolicy.withholdsHere(null)),
+                    "what is withheld on the thread stays withheld");
+
+            reset(agentStore, workflowStore);
+            stored(true, true);
+            assertFalse(policy(true).outerChainWithholds(), "an approved agent");
+
+            reset(agentStore, workflowStore);
+            when(agentStore.read(any(), any())).thenThrow(new IllegalStateException("store down"));
+            assertTrue(policy(true).outerChainWithholds(), "a chain that cannot be judged withholds");
+        }
+
+        @Test
+        @DisplayName("the step says that its turn ran withheld; a rerun of the step replaces what an earlier run left")
+        void withheldIsRecordedWithTheStep() {
+            var memory = new ConversationMemory("agent", 1);
+            CallerTokenChainPolicy.recordWithheld(memory, false);
+            assertNull(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD), "ordinary steps carry nothing");
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory));
+
+            CallerTokenChainPolicy.recordWithheld(memory, true);
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory));
+            assertFalse(memory.getCurrentStep().getData(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD).isPublic());
+
+            CallerTokenChainPolicy.recordWithheld(memory, false);
+            assertTrue(CallerTokenChainPolicy.ranWithheld(memory), "the mark stays with the step");
+        }
+
+        @Test
+        @DisplayName("undo and redo: the mark belongs to its step, and is stored with an undone one")
+        void markFollowsItsStepThroughUndoAndRedo() {
+            var memory = new ConversationMemory("agent", 1);
+            memory.startNextStep();
+            CallerTokenChainPolicy.recordWithheld(memory, true);
+
+            memory.undoLastStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(memory), "the step before it ran as usual");
+            var reloaded = (ConversationMemory) ConversationMemoryUtilities.convertConversationMemorySnapshot(
+                    ConversationMemoryUtilities.convertConversationMemory(memory));
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded));
+            reloaded.redoLastStep();
+            assertTrue(CallerTokenChainPolicy.ranWithheld(reloaded), "redo brings it back with its step");
+
+            reloaded.undoLastStep();
+            reloaded.startNextStep();
+            assertFalse(CallerTokenChainPolicy.ranWithheld(reloaded), "a new message starts unmarked");
+        }
+
+        @Test
+        @DisplayName("a global variable that stands for a connection counts like the reference itself, by its value at the call")
+        void aConnectionBehindAVariableCounts() throws Exception {
+            configs.put(PLAIN_CALL, Map.of("url", "${vars:base}", "headers", Map.of("Authorization", "${vars:mail}")));
+            var variables = mock(GlobalVariableResolver.class);
+            var policy = policy(true);
+            policy.globalVariables = () -> variables;
+            var agent = stored(true, true);
+            sibling(agent, false, PLAIN_CALL);
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"), "ordinary variables are no reason");
+            assertFalse(policy.outerChainWithholds());
+
+            // Changed while the chain's verdict is cached.
+            when(variables.namesConnection("${vars:mail}")).thenReturn(true);
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW) && refused.detail().contains("${vars:mail}")
+                    && refused.detail().contains("personal-accounts/approval"), refused.detail());
+            assertTrue(policy.outerChainWithholds(), "nor does a turn it starts use the person's accounts");
+
+            when(variables.namesConnection("${vars:mail}")).thenReturn(false);
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+
+            when(variables.namesConnection("${vars:mail}")).thenThrow(new IllegalStateException("store"));
+            assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+            assertTrue(policy.outerChainWithholds());
+
+            // Approved: an author saved that workflow too.
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), true, PLAIN_CALL);
+            var approved = policy(true);
+            approved.globalVariables = () -> variables;
+            assertDoesNotThrow(() -> approved.requireAuthorAssembledForConnection(CHAIN, "personal-mail"));
+        }
+
+        @Test
+        @DisplayName("a credential that came from a variable of a workflow no author saved is refused, also when that variable holds something else by now")
+        void aCredentialKeepsItsVariables() throws Exception {
+            configs.put(PLAIN_CALL, Map.of("url", "${vars:base}", "headers", Map.of("Authorization", "${vars:mail}")));
+            var policy = policy(true);
+            // Neither names a connection any more.
+            policy.globalVariables = () -> mock(GlobalVariableResolver.class);
+            sibling(stored(true, true), false, PLAIN_CALL);
+
+            var refused = assertThrows(CallerTokenChainPolicy.PersonalAccountRefusedException.class,
+                    () -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of("${vars:mail}")));
+            assertTrue(refused.detail().contains(OTHER_WORKFLOW) && refused.detail().contains("${vars:mail}"), refused.detail());
+            // One that came from the approved workflow's own variable is not.
+            assertDoesNotThrow(() -> policy.requireAuthorAssembledForConnection(CHAIN, "personal-mail", null, Set.of("${vars:own}")));
+        }
+
+        @Test
+        @DisplayName("a nested turn is judged by the connection rule too: another workflow no author saved counts once it names a connection")
+        void nestedTurnFollowsTheConnectionRule() throws Exception {
+            CallerIdentityContext.bindExecutingChain(CHAIN);
+            var agent = stored(true, true);
+            sibling(agent, false, CONNECTION_CALL);
+            assertTrue(policy(true).outerChainWithholds());
+
+            // Approved: every workflow was saved by an author.
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), true, CONNECTION_CALL);
+            assertFalse(policy(true).outerChainWithholds());
+
+            // An unmarked workflow that names no connection changes nothing.
+            reset(agentStore, workflowStore);
+            sibling(stored(true, true), false, PLAIN_CALL);
+            assertFalse(policy(true).outerChainWithholds());
+        }
+    }
+
+    @Nested
     @DisplayName("releasing the token")
     class Release {
 
@@ -331,6 +709,22 @@ class CallerTokenChainPolicyTest {
 
             reset(agentStore);
             stored(true, true);
+            assertDoesNotThrow(() -> policy.requireAuthorAssembled(CHAIN));
+        }
+
+        @Test
+        @DisplayName("a configuration of another workflow that cannot be read refuses this release but is not remembered either")
+        void unreadableConfigurationIsNotCached() throws Exception {
+            stored(true, true);
+            String other = "0000000000000000000000f2";
+            agentStore.read(AGENT_ID, 3).getWorkflows()
+                    .add(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + other + "?version=1"));
+            when(workflowStore.read(other, 1)).thenReturn(workflowRunning(PLAIN_CALL));
+            var policy = policy(true);
+            doThrow(new IllegalStateException("db down")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
+            assertThrows(CallerIdentityResolver.CallerIdentityException.class, () -> policy.requireAuthorAssembled(CHAIN));
+
+            doReturn(Map.of("path", "/")).when(library).getResource(eq(URI.create(PLAIN_CALL)), any());
             assertDoesNotThrow(() -> policy.requireAuthorAssembled(CHAIN));
         }
 

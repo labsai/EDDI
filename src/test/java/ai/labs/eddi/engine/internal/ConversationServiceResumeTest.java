@@ -418,7 +418,6 @@ class ConversationServiceResumeTest {
             // knows nothing of the group, and the resumed turn is still that member's.
             CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
             doReturn(true).when(policy).isActive();
-            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
             doReturn(false).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
             conversationService.callerTokenChainPolicy = policy;
             // No leg of the discussion runs: it is established from the stored discussion.
@@ -556,6 +555,10 @@ class ConversationServiceResumeTest {
 
             doReturn(storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
             assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "established: the group decides");
+            var startedWithheld = storedDiscussion("gc-1", "group-1", GroupConversation.GroupConversationState.COMPLETED);
+            startedWithheld.setCredentialsWithheld(true);
+            doReturn(startedWithheld).when(discussions).read("gc-1");
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "whatever the group is");
 
             doReturn(storedDiscussion("gc-1", "group-2", GroupConversation.GroupConversationState.COMPLETED)).when(discussions).read("gc-1");
             assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "a discussion of another group");
@@ -604,6 +607,11 @@ class ConversationServiceResumeTest {
 
             live.setGroupId("group-2");
             assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion is another group's");
+            live.setGroupId("group-1");
+            assertFalse(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")));
+            // Last: the mark cannot be taken back.
+            live.setCredentialsWithheld(true);
+            assertTrue(conversationService.resumeRunsWithheld(memoryOfGroupMember("group-1", "gc-1")), "the live discussion runs withheld");
             verify(policy, never()).groupReleasesCallerTokens(anyString(), anyCollection());
         }
 
@@ -617,7 +625,6 @@ class ConversationServiceResumeTest {
         void resumeOfGroupMember_decidedAgainWhenBound() throws Exception {
             CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
             doReturn(true).when(policy).isActive();
-            doAnswer(inv -> inv.getArgument(0)).when(policy).forNestedTurn(any());
             // When the resume is queued the group releases.
             doReturn(true).when(policy).groupReleasesCallerTokens(eq("group-1"), anyCollection());
             conversationService.callerTokenChainPolicy = policy;
@@ -668,6 +675,58 @@ class ConversationServiceResumeTest {
             assertFalse(callerDuringResume.get().hasToken(), "but carries no token: " + callerDuringResume.get());
             assertTrue(callerDuringResume.get().credentialsWithheld());
             assertFalse(CallerIdentityContext.isCredentialsWithheld(), "and the pooled thread is left as it was");
+        }
+
+        @Test
+        @DisplayName("a turn that ran withheld is resumed withheld, whoever decides, and its step says so for what follows")
+        void resumeOfAWithheldTurn_staysWithheld() throws Exception {
+            CallerTokenChainPolicy policy = mock(CallerTokenChainPolicy.class);
+            doReturn(true).when(policy).isActive();
+            conversationService.callerTokenChainPolicy = policy;
+            var marked = createResumeSnapshot();
+            marked.getConversationSteps().getLast().getWorkflows().getLast().getLifecycleTasks()
+                    .add(new ResultSnapshot(CallerTokenChainPolicy.STEP_CREDENTIALS_WITHHELD, true, null, new Date(), null, false));
+
+            assertEquals(List.of(true, true), resumeAndObserve(marked), "nobody approved the agent that started the turn");
+            // A record without the mark is judged as any other: this one runs as usual.
+            assertEquals(List.of(false, false), resumeAndObserve(createResumeSnapshot()));
+            // A resume from inside an agent nobody approved, decided without a caller.
+            doReturn(true).when(policy).outerChainWithholds();
+            assertEquals(List.of(true, true), resumeAndObserve(createResumeSnapshot()));
+        }
+
+        /**
+         * Resumes without a caller: whether the turn ran withheld, and whether its step
+         * is marked.
+         */
+        private List<Boolean> resumeAndObserve(ConversationMemorySnapshot paused) throws Exception {
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            doReturn(paused).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+            var seen = new ArrayList<Boolean>();
+            var memory = new AtomicReference<IConversationMemory>();
+            doAnswer(inv -> {
+                memory.set(inv.getArgument(0));
+                return conversation;
+            }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+            doAnswer(inv -> {
+                seen.add(CallerIdentityContext.isCredentialsWithheld());
+                seen.add(CallerTokenChainPolicy.ranWithheld(memory.get()));
+                return null;
+            }).when(conversation).resume(any());
+            HitlDecision decision = new HitlDecision();
+            decision.setVerdict(HitlVerdict.APPROVED);
+            decision.setDecidedBy("somebody-else");
+
+            conversationService.resumeConversation(CONVERSATION_ID, decision, null);
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<Callable<Void>> queued = ArgumentCaptor.forClass(Callable.class);
+            verify(conversationCoordinator, atLeastOnce()).submitInOrder(eq(CONVERSATION_ID), queued.capture());
+            queued.getValue().call();
+            return seen;
         }
 
         private IConversationMemory memoryOfGroupMember(String groupId, String discussionId) {

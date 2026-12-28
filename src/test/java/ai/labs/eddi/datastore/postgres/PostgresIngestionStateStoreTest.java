@@ -106,6 +106,16 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
         assertEquals(1, upgraded.listPendingCleanups(10).get(0).attempts());
         assertTrue(upgraded.markPendingCleanupVectorsRemoved(owed.get(0)));
         assertTrue(upgraded.listPendingCleanups(10).get(0).vectorsRemoved());
+        assertFalse(upgraded.listPendingCleanups(10).get(0).contentForgotten());
+        assertTrue(upgraded.markPendingCleanupContentForgotten(owed.get(0)));
+        assertTrue(upgraded.listPendingCleanups(10).get(0).contentForgotten());
+        // As an earlier version still inserts after the upgrade.
+        try (Connection connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("INSERT INTO rag_ingestion_pending_cleanups (cleanup_key, rag_config_id, vectors_removed, record_id) "
+                    + "VALUES ('kb-2:a@loc', 'kb-2', FALSE, 'r')");
+        }
+        assertFalse(upgraded.pendingCleanup("kb-2:a@loc").orElseThrow().contentForgotten());
+        upgraded.clearPendingCleanup("kb-2:a@loc", "r");
         upgraded.clearPendingCleanup("kb-1:a@loc", null);
         assertTrue(upgraded.listPendingCleanups(10).isEmpty());
     }

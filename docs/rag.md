@@ -211,6 +211,32 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `GET` | `/ragstore/rags/{id}/currentversion` | Current version number |
 | `POST` | `/ragstore/rags/{id}/currentversion` | `303` redirect to the latest version |
 
+**Who may save one, and what a delete leaves behind.** The server opens a knowledge base's vector store
+later — for ingestion runs, maintenance and its deletion — with no caller to ask. Two rules follow.
+
+- *Saving needs membership.* With workspaces enforced, creating, updating or duplicating a knowledge base that
+  names a space's secret or variable (`${vault:<tenant>/…}`, `${vars:<tenant>/…}`) needs membership of that
+  space (`403` otherwise, naming every space concerned). This is the rule ingestion and search already apply
+  when they run it. An administrator is exempt.
+- *A delete never connects where it may not.* A delete removes what the knowledge base's sources ingested, and
+  for a personal knowledge base everything it holds. When that is not permitted, the delete still completes
+  (the one exception is in the second row), opens nothing, and says so: the answer keeps its status and carries
+  `{"warnings": ["…"], "code": "VECTORS_LEFT_BEHIND"}`, naming the store, the table or collection and the
+  `kbId` tag of the entries that are left.
+
+| Why nothing was removed | What happens | Who acts |
+| --- | --- | --- |
+| The vault secret of the vector store is granted to particular agents only (`allowedAgents`), which does not cover knowledge-base work | The removal is put on record and retried by itself (at startup, every few minutes, on the next change). After a permanent delete or an erasure of a **personal** knowledge base the record covers everything in it, documents ingested directly included; after an erasure it holds a keyed token of the person, never their id. After an ordinary delete of one it covers only what its sources ingested. For a shared knowledge base it covers what its sources ingested: a delete never removes content ingested directly (`POST …/ingest`) from a shared one, so delete those entries in the store by their `kbId` tag | An administrator opens the grant (`allowedAgents ["*"]`; no shorter list covers this work) and narrows it again once the vectors are removed and nothing else waits for the same secret, because every agent that names the secret can use it while it is open. A removal is made only in the store it was recorded for: a global variable changed since has to lead there again. The delete is not repeated, while an [erasure](gdpr-compliance.md) is, to complete it. The exception is what a permanent delete by somebody who may not open the store left (next row): no retry removes it, so once the grant is open, a permitted caller repeats the permanent delete. Documents ingested directly into a personal knowledge base that was deleted the ordinary way need a permanent delete: with the grant open it removes them at once, otherwise it puts them on record and EDDI removes them once the grant is open. When the content is in a store the knowledge base used earlier, the answer says so without naming that store; the server log names the secret. An erased or permanently deleted personal knowledge base is never used again: saving it, uploading and running a source are refused (`403`; an ingestion accepted just before the erasure ends with `REMOVAL_OWED`). Create a new knowledge base instead |
+| The caller is no member of a space whose secret the store uses (a knowledge base stored before the rule above, or shared with someone outside the space), or what the store's parameters name could not be read | Schedules, ingestion state and uploaded files are removed; the store is not opened and **nothing retries** the vectors, because a retry has no caller to hold to the rule. Written to the server log (`ERROR`) and the audit ledger (`LEFT-BEHIND /ragstore/rags/{id}/vectors/…`). After a permanent delete of a **personal** knowledge base what is left is also on record, with a keyed token of the owner: a data erasure names it in `outstanding` until it is removed. **Exception:** a permanent delete of a personal knowledge base whose store parameters cannot be expanded (a global variable is missing, for example) answers `503`. The knowledge base is then deleted the ordinary way only: its vectors may still be there (an ordinary delete before may have removed them, and uploaded files too), and nothing is on record or in the audit ledger | After a permanent delete of a personal knowledge base, an administrator (or a member of the space who may delete it) repeats it: `DELETE /ragstore/rags/{id}?version=1&permanent=true` removes the vectors and drops the record, also when the entries were already deleted in the store. When the vault grant refuses that, the answer says so: open the grant and repeat it. After an ordinary delete of a personal one, such a caller can delete it permanently, with the same effect. After the `503`, restore the store parameters and repeat `DELETE /ragstore/rags/{id}?version=<version>&permanent=true`. For a shared one, a member of the space or an administrator deletes the entries in the store by hand |
+| The store cannot be reached | A permanent delete of a personal knowledge base answers `503` and can be repeated, as before. Any other delete that opens the store completes and answers as in the next row | Repeat when it is reachable |
+| It could not be checked whether anything is left: a removal failed, the vault or the grant of the store's secret could not be checked, the removals on record could not be read, the knowledge base itself could not be read before it was deleted, or it could not be read afterwards whether a newer version is in use (nothing it holds is removed in the last two cases, and nothing retries that) | The answer says so with the same code and names no place, beside any other sentence that applies; the server log has the reason. A removal on record is retried by itself. Documents ingested directly into a personal knowledge base are on no record after an ordinary delete | Read the server log. When it says that the grant of the store's secret could not be read and it stays so, an administrator looks at that secret's access list; opening the grant is not the remedy. For a personal knowledge base, delete it permanently: that fails until everything is removed or on record. For a shared one, delete in the store by hand what the log says is not on record |
+| A removal of earlier content is still on record, and this delete did not judge it: its caller may not open the store, or the knowledge base was deleted before | The answer says so with the same code and names no store. The removal is retried by itself | Read the server log, which says what the removal waits for |
+
+An update that removes a source from a stored knowledge base the caller may not open is refused (`403`) rather
+than saved with the source's content left behind; a member of the space or an administrator makes it. It is
+refused with `503`, and nothing changes, while the store parameters cannot be expanded. Removals
+already on record for a knowledge base saved before these rules are still retried without a caller.
+
 > **There is no retrieval endpoint for applications.** Agents retrieve from inside a conversation, through
 > the LLM task. `POST /ragstore/rags/{id}/search` runs the same retrieval for an editor who tests a
 > knowledge base: it needs EDIT on it and costs an embedding call. That also means `httpCallRag`
@@ -1186,7 +1212,9 @@ operator removes them from the vector store by hand.
   changing `docs` to `public.docs` there still compares as ambiguous. Qualify both names *before* a
   removal is recorded. For one already recorded, removing the chunks by hand does not clear the
   record either: it is settled by the retry, which needs the destination to compare as the same
-  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`). A bare table name records the login
+  one, or by deleting the record from the state store (`rag_ingestion_pending_cleanups`): only after
+  somebody has verified that the chunks are gone, because an erasure is reported complete without the
+  record. A bare table name records the login
   it was written for, so changing a pgvector store's `user` also makes every source embed again on its
   next run; the default table name (`eddi_kbid_<id>`) carries no schema, so this applies to it too.
   Collection names of MongoDB Atlas and Qdrant are compared with their case (`Facts` and `facts` are
@@ -1200,8 +1228,13 @@ operator removes them from the vector store by hand.
   the same id but the other type (`upload` vs a crawl), it cannot run (`409` from
   `POST …/sources/{id}/run`, `FAILED` for a scheduled fire) until the old content is removed, when the
   owed removal is at the same store or cannot be told apart from it; one owed at a store that is
-  certainly another does not block the run. The
-  run checks this again, under its claim, for the store it actually acquired, so a `${vars:…}`
+  certainly another does not block the run. Neither does what a single run left after its source was
+  removed, or when the knowledge base could not be read as it ended: beside a source of the other type
+  the retry removes only the chunks of that run, and that source embeds its documents again once,
+  however many retries it takes. The record names the store that run wrote to, whatever the store
+  parameters led to when it ended; when they lead elsewhere by then, what is left of a run
+  whose source got another scope meanwhile is recorded and removed in the same way. The run checks this again, under its claim, for the store it
+  actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
   files are deleted only in the version the retry listed, and the version check is part of the
   delete itself (one conditional `DELETE` on PostgreSQL; the listed GridFS copy by its own id on
@@ -1222,7 +1255,13 @@ operator removes them from the vector store by hand.
   minutes), the retry writes nothing more under it: no acknowledgment, no purge, no file deleted, and
   state for that destination embeds again. What no lease can do is recall a delete already sent: a
   node frozen, or cut off from the state store, for a whole lease while its delete still runs can
-  still race a run admitted after the claim was reaped. The same limit applies to the files: the
+  still race a run admitted after the claim was reaped. (The owed removal of a *whole* personal
+  knowledge base normally has nothing newer to meet: servers of this version accept no write to one
+  that was deleted or erased. A server of an earlier version can store it as an ordinary knowledge
+  base under the same id. The removal therefore reads the newest version first: if that is no
+  personal one, or cannot be read, nothing is removed and the record stays outstanding. An `ERROR` in
+  the log names the knowledge base; delete it permanently, and the next retry removes everything
+  under its id (a record that waits for a permitted caller: repeat the permanent delete).) The same limit applies to the files: the
   claim is checked before each uploaded file is deleted; on MongoDB there is a short window between
   that check and the delete itself (PostgreSQL does both in one transaction), so a claim that expires
   inside it can still lose one file's delete race, and an in-flight vector delete is not recalled.
@@ -2235,6 +2274,9 @@ files in somebody else's drive are not read.
   delete it (for a person who has left, say), without reading what it holds. Deleting removes its vectors. A
   permanent delete fails, and can be repeated, while the vector store or the file store cannot be reached. GDPR
   erasure of the owner removes the content and blanks every stored version; a failed one can be repeated.
+  Neither is held up by a permission that is missing: when the store's vault secret is not granted to
+  knowledge-base work, or the caller may not use it at all, the delete or erasure finishes without connecting
+  and reports what is left ([Configuration Management](#configuration-management)).
 - **Older servers** know neither `audience: "OWNER"` nor the folder scope of a SharePoint source, and ignore
   them: a 6.7 node on the same database answers **anybody** from a personal knowledge base that a workflow binds.
   Create personal knowledge bases and folder scopes only once every server runs this release, and remove or
@@ -2431,15 +2473,16 @@ first, and it is marked gone after that.
   the list does not name; they stay until the document is embedded again under a list that no longer
   counts, or until the source is purged and its next complete runs have swept them. Such a node also
   starts a source that replaced a removed one without waiting for the removal, which can then take what
-  that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
-  sources or changing their type. A node of an earlier release also still gives up on a queued deletion
+  that run wrote; purge the source's state and run it to get it back. It can also drop the record of what
+  a run left whose source got another scope meanwhile. Upgrade every node before removing
+  sources or changing their type or scope. A node of an earlier release also still gives up on a queued deletion
   after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
   such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
-- **A source removed and replaced while its run was still ending.** If that run ends when no source of
-  the id exists and its cleanup fails, the removal of everything under the id is recorded. A source of
-  another type that has taken the id at the same vector location, and has finished a run before the
-  removal is retried, loses its chunks to it. Its next run embeds its documents again; without a `cron`,
-  use **Run now**.
+- **A source removed and replaced while its run was still ending.** What that run left is recorded for
+  the run alone, so a source of another type that has taken the id keeps its chunks. A node of an
+  earlier release that retries the record removes everything under the id at that vector location, as
+  does a retry of a record such a node wrote. The next run embeds the documents again; without a
+  `cron`, use **Run now**.
 - **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
   (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too: its

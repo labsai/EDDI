@@ -213,7 +213,8 @@ public interface IUserMemoryStore {
      * back by a client cannot keep its old verdict. The same holds for
      * {@link #insertIfAbsent}, {@link #upsertIfOwnedBy},
      * {@link #replaceIfUnchanged} and {@link #upsertReserved}; only
-     * {@link #setAssessmentIfUnchanged} records a verdict.
+     * {@link #setAssessmentIfUnchanged} records a verdict, and
+     * {@link #insertCopyIfAbsent} carries one over.
      *
      * <strong>Refuses a {@linkplain #isReservedKey reserved key}</strong> with
      * {@link ReservedMemoryKeyException}, whatever the entry's category. Those keys
@@ -249,6 +250,24 @@ public interface IUserMemoryStore {
                         ? e.visibility() == Visibility.global
                         : e.visibility() != Visibility.global && Objects.equals(entry.sourceAgentId(), e.sourceAgentId())));
         return exists ? null : upsert(entry);
+    }
+
+    /**
+     * {@link #insertIfAbsent} for an entry copied from another user id of the same
+     * person: what is stored is what {@code entry} says, its
+     * {@linkplain UserMemoryEntry#assessment() assessment}, access count and
+     * timestamps included (a missing timestamp is now). A copy is no new statement
+     * of the fact, so a superseded entry must not become the accepted one. An
+     * entry's {@code supersededBy} must already name an entry of the new user id:
+     * the caller maps it. Refuses a reserved key like every other write.
+     *
+     * @return the id of the inserted entry, or {@code null} when one already
+     *         existed
+     * @throws UnsupportedOperationException
+     *             from a store that does not implement it
+     */
+    default String insertCopyIfAbsent(UserMemoryEntry entry) throws IResourceStore.ResourceStoreException {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " does not copy memories");
     }
 
     /**

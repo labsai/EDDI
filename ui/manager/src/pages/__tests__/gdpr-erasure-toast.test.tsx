@@ -69,6 +69,30 @@ describe("GDPR erasure toast", () => {
     expect(screen.queryByTestId("gdpr-no-data")).not.toBeInTheDocument();
   });
 
+  it("names data that is still stored, and reports neither completion nor 'nothing found'", async () => {
+    server.use(
+      http.delete("*/admin/gdpr/:userId", ({ params }) =>
+        HttpResponse.json(
+          {
+            userId: params.userId,
+            memoriesDeleted: 0,
+            failedSteps: [],
+            outstanding: ["personalKnowledgeBases: the vectors of knowledge base kb-1 are still in its vector store"],
+          },
+          { status: 200 },
+        ),
+      ),
+    );
+    await erase();
+    await waitFor(() => expect(toastMock.warning).toHaveBeenCalledTimes(1));
+    expect(toastMock.warning.mock.calls[0]![0]).toMatch(/incomplete/i);
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(screen.getByTestId("gdpr-outstanding")).toHaveTextContent("knowledge base kb-1");
+    // No step failed, so none is asked for again.
+    expect(screen.queryByTestId("gdpr-failed-steps")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("gdpr-no-data")).not.toBeInTheDocument();
+  });
+
   it("counts deleted team documents as something found", async () => {
     server.use(
       http.delete("*/admin/gdpr/:userId", ({ params }) =>

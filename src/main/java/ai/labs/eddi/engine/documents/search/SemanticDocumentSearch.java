@@ -110,6 +110,9 @@ public class SemanticDocumentSearch {
         }
         RagConfiguration config = ready.config();
         String ragConfigId = ready.index().id();
+        // The store's grant first: the vector-space check may read the store's
+        // catalogue, with the store's credential and no grant check of its own.
+        ingestion.requireStoreGranted(config, access);
         if (vectorSpaceGuard != null) {
             // Another model's vectors rank by meaningless scores.
             vectorSpaceGuard.requireCompatible(ragConfigId, config);

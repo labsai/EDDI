@@ -4162,6 +4162,12 @@
     "inboxReason": "等待 {{member}} 裁决投票"
   },
   "channels": {
+    "workspaceId": "工作区 ID（可选）",
+    "workspaceIdHint": "您的 Slack 工作区的 ID，以 T 开头。查找方法：在浏览器中打开 Slack，地址中 app.slack.com/client/ 之后的部分就是它。只有在系统要求时才需要输入；否则工作区取自机器人令牌。",
+    "workspaceIdNeeded": "请输入工作区 ID。之所以需要它，是因为存在您无权编辑的其他 Slack 集成，而此集成不能服务于同一工作区。尚未保存任何内容。",
+    "slackIdentityNotYours": "该 Slack 工作区、机器人令牌或签名密钥已属于您无权编辑的另一个 Slack 集成或智能体。请让其所有者与您共享编辑权限，或请管理员保存此集成。",
+    "duplicateNeedsWorkspaceId": "未复制：副本需要工作区 ID，而原集成没有。请打开原集成，输入其工作区 ID 并保存，然后重新复制。",
+    "openOriginal": "打开原集成",
     "agentIdPlaceholder": "处理消息的代理 ID",
     "botToken": "机器人令牌",
     "botTokenHint": "机器人用户 OAuth 令牌。使用保管库引用以提高安全性。",
@@ -4193,7 +4199,11 @@
     "type": "类型",
     "unnamed": "未命名频道",
     "version": "版本",
-    "duplicated": "已复制频道"
+    "duplicated": "已复制频道",
+    "warning": {
+      "slackWorkspaceFromToken": "已保存。工作区取自机器人令牌：Slack 确认后即可接收消息。您也可以输入工作区 ID（以 T 开头）；无论如何，机器人令牌都必须有效。",
+      "slackWorkspaceUnconfirmed": "已保存，但此 Slack 集成尚不能接收消息：Slack 未确认其机器人令牌所属的工作区。请更正机器人令牌，然后重新保存。也可以输入工作区 ID（以 T 开头），但它不能代替有效的令牌。"
+    }
   },
   "channelDetail": {
     "saveSuccess": "频道已保存",
@@ -4809,6 +4819,7 @@
     "noDataFoundToast": "未找到该用户 ID 的数据，未删除任何内容。",
     "noDataFoundTitle": "未找到该用户 ID 的数据",
     "noDataFoundBody": "未删除“{{userId}}”的任何内容。请检查 ID 是否有拼写错误，然后重试。",
+    "outstandingBody": "这些数据仍在存储中。在数据被移除之前，请勿将删除报告为已完成。请完成下方每个条目所述的操作，然后再次执行删除以完成该流程。",
     "reviewTitle": "仍有文档需要复核",
     "reviewBody": "这些文档已保留，可能仍包含该用户的数据。在报告删除已完成之前，请逐一复核。",
     "reviewToast": "删除已结束，但保留的文档仍需复核。",

@@ -648,6 +648,16 @@ public class IngestionPipeline {
      */
     public IngestionReport run(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, Mode mode,
                                String reservedRunId, IngestionRun.Trigger trigger) {
+        return run(ragConfigId, knowledgeBase, source, mode, reservedRunId, trigger, new RunStore());
+    }
+
+    /**
+     * @param runStore
+     *            told which store the run holds and whether it wrote there, also
+     *            when the run throws
+     */
+    public IngestionReport run(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, Mode mode,
+                               String reservedRunId, IngestionRun.Trigger trigger, RunStore runStore) {
 
         String sourceKey = stateKey(ragConfigId, source);
         IngestionReport early;
@@ -703,6 +713,7 @@ public class IngestionPipeline {
         Instant startedAt = Instant.now();
         Collector collector = new Collector(knowledgeBase, ragConfigId, knowledgeBaseId, source, sourceKey, runId, mode,
                 trigger);
+        collector.runStore = runStore;
         if (sizing != null) {
             collector.refuseEmbedding(sizing, trigger != IngestionRun.Trigger.CONTINUATION);
         }
@@ -972,6 +983,9 @@ public class IngestionPipeline {
             // store the run writes to. A later lookup could return a newer, empty store
             // if the knowledge base were dropped or remodelled meanwhile, and every
             // document would then pass as "unchanged" against the old store's state.
+            // The store's grant first: the vector-space check may read the store's
+            // catalogue, with the store's credential and no grant check of its own.
+            embeddingStoreFactory.requireGranted(knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             if (vectorSpaceGuard != null) {
                 // Before the store is built (which may create its table) and before
                 // anything is embedded: the run fails with the reason, instead of
@@ -1048,6 +1062,9 @@ public class IngestionPipeline {
                 throw e;
             }
             return;
+        }
+        if (mode == Mode.INGEST) {
+            collector.runStore.opened(new PinnedDestination(destination, collector.storeBinding));
         }
         RemovalGate gate = removalGate;
         if (mode == Mode.INGEST && gate != null) {
@@ -1823,17 +1840,55 @@ public class IngestionPipeline {
      *             trying again, unlike a store that cannot delete at all
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        return forgetSourceChecked(ragConfigId, knowledgeBase, source);
+        return forgetSourceChecked(ragConfigId, knowledgeBase, source, null);
     }
 
     /**
-     * Removes every vector of a knowledge base, whichever source or upload made it.
+     * {@link #forgetSource(String, RagConfiguration, IngestionSource)} at the store
+     * {@code pinned} names, for a caller that was authorised for exactly that
+     * binding; {@code null} expands the parameters now.
+     */
+    public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, PinnedDestination pinned) {
+        return forgetSourceChecked(ragConfigId, knowledgeBase, source, pinned);
+    }
+
+    /**
+     * Forgets what is known about one source's documents, and nothing at the vector
+     * store: its content hashes and its state rows, a run's own row included, so a
+     * run in flight stops before its next embedding. For a caller that may not open
+     * the store.
+     */
+    public void forgetSourceState(String ragConfigId, IngestionSource source) {
+        String sourceKey = stateKey(ragConfigId, source);
+        stateStore.invalidateContent(sourceKey);
+        stateStore.purgeSource(sourceKey);
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            stateStore.purgeSource(accountKey(sourceKey));
+        }
+    }
+
+    /**
+     * Removes every vector of a knowledge base, whichever source or upload made it,
+     * at the destination {@code pinned} names: with the parameters the caller took
+     * from {@link #pinDestination}, never a fresh expansion.
      *
      * @throws RuntimeException
      *             when they could not be removed
      */
-    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase) {
-        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase);
+    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned) {
+        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase, pinned.binding());
+    }
+
+    /**
+     * Removes the chunks one direct ingestion wrote, and nothing else, at the
+     * destination {@code pinned} names.
+     *
+     * @throws RuntimeException
+     *             when they could not be removed
+     */
+    public void removeIngestion(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned, String ingestionId) {
+        embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, pinned.binding(), RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+                .removeAll(RagIngestionService.chunksOf(KnowledgeBaseStorage.chunkKbId(ragConfigId, knowledgeBase), ingestionId));
     }
 
     /**
@@ -1907,12 +1962,13 @@ public class IngestionPipeline {
         }
     }
 
-    private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+    private boolean forgetSourceChecked(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                        PinnedDestination authorised) {
         String sourceKey = stateKey(ragConfigId, source);
         // One expansion of the store parameters: the destination, the grant check and
         // the
         // deletion all use it, so a refusal can say exactly where the removal is owed.
-        PinnedDestination pinned = pinDestination(ragConfigId, knowledgeBase);
+        PinnedDestination pinned = authorised != null ? authorised : pinDestination(ragConfigId, knowledgeBase);
         // Forgotten as content before the chunks go, not only purged after: a purge
         // that
         // fails once the delete has succeeded must not leave hashes that vouch for
@@ -2163,6 +2219,39 @@ public class IngestionPipeline {
      *            as {@link EmbeddingStoreFactory#credentialBinding}
      */
     public record PinnedDestination(String destination, Map<String, String> binding) {
+
+        /** Without the binding: a store parameter can hold a credential. */
+        @Override
+        public String toString() {
+            return "PinnedDestination[destination=" + destination + "]";
+        }
+    }
+
+    /**
+     * The one store a run holds from its start to its end, for whoever takes back
+     * what it wrote.
+     */
+    public static final class RunStore {
+        private volatile PinnedDestination destination;
+        private volatile boolean written;
+
+        void opened(PinnedDestination store) {
+            destination = store;
+        }
+
+        void writing() {
+            written = true;
+        }
+
+        /** {@code null} for a run that ended before it had a store. */
+        PinnedDestination destination() {
+            return destination;
+        }
+
+        /** Whether chunks of the run can be in the store. */
+        boolean written() {
+            return written;
+        }
     }
 
     /**
@@ -2189,14 +2278,19 @@ public class IngestionPipeline {
      * that wrote it, so the filter is the fence; nothing in the ingestion state is
      * touched.
      *
+     * @param pinned
+     *            the store to act at, from {@link #pinDestination}; {@code null}
+     *            for the configuration as it expands now
      * @return whether the run's chunks are gone; after a
      *         {@link ForgetOutcome#FAILED} the caller records them as owed
      */
-    public ForgetOutcome forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId) {
+    public ForgetOutcome forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId,
+                                   PinnedDestination pinned) {
         String sourceKey = stateKey(ragConfigId, source);
         try {
-            embeddingStoreFactory.requireGranted(knowledgeBase, null, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
-            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
+            Map<String, String> binding = (pinned != null ? pinned : pinDestination(ragConfigId, knowledgeBase)).binding();
+            embeddingStoreFactory.requireGranted(knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
+            embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, binding, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
                             .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
             return ForgetOutcome.REMOVED;
@@ -3923,6 +4017,7 @@ public class IngestionPipeline {
          */
         private Map<String, String> storeBinding;
         private Map<String, String> modelBinding;
+        private RunStore runStore;
         /**
          * Documents left for a later run because the embedding provider refused this
          * one for its quota. Neither failed nor missing.
@@ -6806,6 +6901,8 @@ public class IngestionPipeline {
                 if (!stillOwnsRun(true)) {
                     return -1;
                 }
+                // Before the call: one that fails may have stored some of them.
+                runStore.writing();
                 embeddingStore.addAll(embeddings, textSegments);
                 published = true;
                 // Here, not by the caller: a failure to remove the superseded vectors

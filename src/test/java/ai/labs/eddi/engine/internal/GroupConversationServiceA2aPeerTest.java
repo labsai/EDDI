@@ -30,11 +30,13 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.modules.llm.tools.DelegateToGroupTool;
 import ai.labs.eddi.modules.llm.tools.GroupDiscussionLauncher;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -164,6 +166,42 @@ class GroupConversationServiceA2aPeerTest {
         assertEquals(List.of(USER, USER), startUsers, "as the delegating user");
         assertEquals(2, discussions.size());
         assertTrue(discussions.stream().allMatch(GroupConversation::isA2aPeer), "stored, for members that start later");
+    }
+
+    @Test
+    @DisplayName("a discussion a withheld turn starts is stored as withheld, nested ones included, and so are its member turns after a resume")
+    void withheldStartIsStoredWithTheDiscussion() throws Exception {
+        // Every group would release, whoever is asked about.
+        var policy = mock(CallerTokenChainPolicy.class);
+        doReturn(true).when(policy).discussionReleasesCallerTokens(anyString(), any(), any());
+        doReturn(true).when(policy).groupReleasesCallerTokens(anyString(), any());
+        service.callerTokenChainPolicy = policy;
+
+        CallerIdentityContext.withCredentialsWithheldIf(true,
+                () -> service.discussDelegated(OUTER, "What do you think?", USER, 1, null, null, "delegating-conv"));
+
+        assertEquals(2, discussions.size());
+        for (GroupConversation discussion : discussions) {
+            // As another node resumes it: on a thread that knows nothing of the start.
+            var mapper = new ObjectMapper().findAndRegisterModules();
+            var stored = mapper.readValue(mapper.writeValueAsString(discussion), GroupConversation.class);
+            assertTrue(stored.isCredentialsWithheld());
+            assertFalse(service.releasesCallerTokens(stored));
+            assertFalse(service.releasesCallerTokensOutsideLeg(stored));
+        }
+
+        // Started from inside an agent nobody approved, without the flag on the thread.
+        discussions.clear();
+        doReturn(true).when(policy).outerChainWithholds();
+        service.discussDelegated(OUTER, "What do you think?", USER, 1, null, null, "delegating-conv");
+        assertTrue(discussions.stream().allMatch(GroupConversation::isCredentialsWithheld));
+
+        // Any other discussion is judged by its group.
+        discussions.clear();
+        doReturn(false).when(policy).outerChainWithholds();
+        service.discussDelegated(OUTER, "What do you think?", USER, 1, null, null, "delegating-conv");
+        assertFalse(discussions.stream().anyMatch(GroupConversation::isCredentialsWithheld));
+        assertTrue(service.releasesCallerTokensOutsideLeg(discussions.getFirst()));
     }
 
     @Test

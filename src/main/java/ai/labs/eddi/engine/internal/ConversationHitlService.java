@@ -1258,20 +1258,18 @@ class ConversationHitlService {
             // they explicitly approved — see ToolLoopResumer.
             //
             // And no credentials at all where a turn of this conversation would have
-            // none: a resume started from inside a chain no author assembled, and a
-            // member's conversation of a group whose member turns run withheld
-            // (CallerTokenChainPolicy). The decision then still counts and the user id
-            // is kept, but neither binding carries a token, and the resumed turn runs
-            // withheld like the member turn it continues. Decided here, so the audit
-            // and the ownership check below see what the turn will carry, and decided
-            // again where the identities are bound (bindResumeIdentities): the resume
-            // waits in the conversation's queue first, and what was saved meanwhile
-            // counts. The second decision can only add withholding.
-            final CallerTokenChainPolicy chainPolicy = conversationService.callerTokenChainPolicy;
-            final CallerIdentity capturedIdentity = chainPolicy == null
-                    ? callerIdentityContext.captureOrCurrent()
-                    : chainPolicy.forNestedTurn(callerIdentityContext.captureOrCurrent());
-            final boolean resumeWithheld = CallerIdentityContext.isCredentialsWithheld() || conversationService.resumeRunsWithheld(memory);
+            // none: a resume started from inside a chain no author assembled, a paused
+            // turn that ran withheld itself, and a member's conversation of a group
+            // whose member turns run withheld (CallerTokenChainPolicy). The decision
+            // then still counts and the user id is kept, but neither binding carries a
+            // token, and the resumed turn runs withheld like the member turn it
+            // continues. Decided here, so the audit and the ownership check below see
+            // what the turn will carry, and decided again where the identities are bound
+            // (bindResumeIdentities): the resume waits in the conversation's queue first,
+            // and what was saved meanwhile counts. The second decision can only add
+            // withholding.
+            final CallerIdentity capturedIdentity = callerIdentityContext.captureOrCurrent();
+            final boolean resumeWithheld = conversationService.turnRunsWithheld() || conversationService.resumeRunsWithheld(memory);
             final CallerIdentity approverIdentity = resumeWithheld && capturedIdentity != null
                     ? capturedIdentity.withoutCredentials()
                     : capturedIdentity;
@@ -2089,6 +2087,10 @@ class ConversationHitlService {
                                                 CallerIdentity approvedCallsCaller, Callable<Void> resumedTurn) {
         return () -> {
             boolean withheld = withheldWhenQueued || conversationService.resumeRunsWithheld(memory);
+            if (withheld) {
+                // The resumed turn can pause again or ask to continue itself.
+                CallerTokenChainPolicy.recordWithheld(memory, true);
+            }
             CallerIdentity caller = withheld && turnCaller != null ? turnCaller.withoutCredentials() : turnCaller;
             CallerIdentity approver = withheld && approvedCallsCaller != null ? approvedCallsCaller.withoutCredentials() : approvedCallsCaller;
             return callerIdentityContext.withIdentity(caller,

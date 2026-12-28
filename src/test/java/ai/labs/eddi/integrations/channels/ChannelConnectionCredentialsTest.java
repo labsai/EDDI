@@ -24,15 +24,22 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -127,6 +134,7 @@ class ChannelConnectionCredentialsTest {
                 @Override
                 public List<String> prove(Map<String, String> platformConfig, Function<URI, ResolvedCredential> credential) {
                     proofRuns++;
+                    proofThreads.add(Thread.currentThread());
                     awaitGate();
                     return proofResult;
                 }
@@ -135,6 +143,8 @@ class ChannelConnectionCredentialsTest {
             return new ChannelConnectionCredentials(instance, new ChannelTypeRegistry(List.of(new FakeChatChannelType()), meters),
                     connectionStore, accessGuard, proofs);
         }
+
+        private final BlockingQueue<Thread> proofThreads = new LinkedBlockingQueue<>();
 
         private volatile CountDownLatch gate;
 
@@ -193,6 +203,30 @@ class ChannelConnectionCredentialsTest {
             awaitProven(subject, imported);
             assertTrue(subject.applicationProven(fake, imported));
             assertEquals(1, proofRuns, "deduplicated: one proof for the binding");
+        }
+
+        @Test
+        @DisplayName("a proof that finishes between a caller's look at the outcomes and its start of a proof is not run again")
+        void proofFinishedMeanwhileIsNotRepeated() throws Exception {
+            var subject = restarted();
+            var imported = binding();
+            var first = new AtomicBoolean(true);
+            // isResolvable() is asked between the two steps: there, another caller's
+            // proof runs from start to end.
+            when(instance.isResolvable()).thenAnswer(call -> {
+                if (first.compareAndSet(true, false)) {
+                    assertFalse(subject.applicationProven(fake, imported));
+                    Thread proof = proofThreads.poll(10, TimeUnit.SECONDS);
+                    assertNotNull(proof);
+                    assertTrue(proof.join(Duration.ofSeconds(10)));
+                }
+                return true;
+            });
+
+            assertFalse(subject.applicationProven(fake, imported));
+
+            assertNull(proofThreads.poll(300, TimeUnit.MILLISECONDS), "no second proof is started");
+            assertTrue(subject.applicationProven(fake, imported), "the next call answers from the outcome");
         }
 
         @Test

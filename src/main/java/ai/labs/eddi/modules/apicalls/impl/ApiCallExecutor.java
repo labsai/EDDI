@@ -2139,7 +2139,8 @@ public class ApiCallExecutor implements IApiCallExecutor {
                     throw new StoredReferenceRefusedException(headerName);
                 }
                 ConnectionReference.requireSole(headerValue, "Header '" + headerName + "'");
-                var credential = connectionResolver.resolve(headerValue, targetUri, principalFrom(templateDataObjects), resolvedSecrets.access());
+                var credential = connectionResolver.resolve(headerValue, targetUri, principalFrom(templateDataObjects),
+                        resolvedSecrets.access().configuredAs(headers.get(headerName)));
                 // The connection owns the header NAME — that is the point of storing
                 // one, since Authorization and X-Api-Key are the same connection model
                 // — but a silent displacement is not acceptable in either direction.

@@ -11,6 +11,7 @@ import {
   teamsMessagingEndpointUrl,
   webhookEndpointUrl,
 } from "@/lib/api/channels";
+import { SlackWorkspaceField } from "@/components/channels/slack-settings";
 import { DiscordPlatformFields, DiscordSetup } from "@/components/channels/discord-settings";
 import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
@@ -57,7 +58,7 @@ import {
 import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
 import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
 import { platformConfigForType, adoptStoredVersion, adoptionConflicts, carriedBaseKeys, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
-import { approvalConflictList, emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
+import { approvalConflictList, channelErrorMessage, emailControlProblemMessage, emailProblemMessage, isSlackWorkspaceNeeded, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
 import {
   CHANNEL_TYPES, DEFAULT_EMAIL_APPROVAL_POLICY, withoutEmailApproval,
@@ -393,6 +394,8 @@ export function ChannelDetailPage() {
   const baseTargetKeys = useRef<string[]>([]);
   const targetKeysRef = useRef<string[]>([]);
   targetKeysRef.current = targetKeys;
+  // The integration whose last save was refused because its Slack workspace ID is missing.
+  const [teamIdNeededFor, setTeamIdNeededFor] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   // The Save that would empty the email sender allowlist, waiting for confirmation.
   const [confirmOpenSave, setConfirmOpenSave] = useState(false);
@@ -690,6 +693,7 @@ export function ChannelDetailPage() {
     const sentKeys = targetKeysRef.current;
     const sentRoute = routeRef.current;
     const sentGeneration = seedGeneration.current;
+    setTeamIdNeededFor(null);
     try {
       const result = await updateMutation.mutateAsync({ id, version, config: toSave, confirmOpen });
       // Navigated away while the PUT ran: the form and the URL show another
@@ -743,7 +747,12 @@ export function ChannelDetailPage() {
       // Backend rejects duplicate/reserved triggers, missing targetId, a
       // defaultTargetName mismatch, channelId conflicts, etc. with a 400 — surface
       // it instead of letting Save silently do nothing.
-      toast.error(getErrorMessage(err));
+      // At its field, unless the type was changed meanwhile and there is none.
+      if (isSlackWorkspaceNeeded(err) && routeRef.current === sentRoute && draftRef.current?.channelType?.toLowerCase() === "slack") {
+        setTeamIdNeededFor(id);
+        return;
+      }
+      toast.error(channelErrorMessage(err, t));
     }
   };
   const handleDelete = async () => {
@@ -1111,6 +1120,19 @@ export function ChannelDetailPage() {
               </p>
             )}
           </div>
+          <SlackWorkspaceField
+            compact
+            testId="channel-workspace-id"
+            value={draft.platformConfig.teamId ?? ""}
+            needed={teamIdNeededFor === id}
+            onChange={(teamId) => setDraft((prev) => {
+              if (!prev) return prev;
+              const platformConfig = { ...prev.platformConfig };
+              if (teamId) platformConfig.teamId = teamId;
+              else delete platformConfig.teamId;
+              return { ...prev, platformConfig };
+            })}
+          />
           <div className="space-y-1">
             <label htmlFor={`${uid}-bot`} className="text-xs font-medium">{t("channelDetail.botToken", "Bot Token")}</label>
             <SecretKeyPicker key={`${id}-bot-token`} id={`${uid}-bot`} referenceOnly usage="channel" testId="channel-bot-token" value={draft.platformConfig.botToken ?? ""} onChange={(v) => setDraft((prev) => prev ? { ...prev, platformConfig: { ...prev.platformConfig, botToken: v } } : prev)} placeholder="${vault:slack-bot-token}" />

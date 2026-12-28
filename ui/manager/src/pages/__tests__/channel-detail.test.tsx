@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@eddi/ui";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -1808,5 +1808,112 @@ describe("ChannelDetailPage — a link without ?version (the owner digest's)", (
     );
     renderWithLinks("/manage/channels/ch-email?version=1");
     expect(await screen.findByTestId("email-mail-log-section")).toBeInTheDocument();
+  });
+});
+
+describe("ChannelDetailPage — Slack workspace ID", () => {
+  function stored(platformConfig: Record<string, string>) {
+    server.use(
+      http.get("*/channelstore/channels/:id", ({ params }) =>
+        params.id === "descriptors"
+          ? undefined
+          : HttpResponse.json({
+              name: "Sales",
+              channelType: "slack",
+              platformConfig,
+              targets: [{ name: "default", type: "AGENT", targetId: "agent1", triggers: [], observeMode: false, observeConfig: null }],
+              defaultTargetName: "default",
+            }),
+      ),
+    );
+  }
+
+  it("shows the stored one, and a save that does not touch it keeps it", async () => {
+    stored({ channelId: "C1", teamId: "T0123XYZ", botToken: "${vault:bot}" });
+    const sent: { platformConfig: Record<string, string> }[] = [];
+    server.use(
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        sent.push((await request.json()) as { platformConfig: Record<string, string> });
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderChannelDetail();
+    expect(await screen.findByTestId("channel-workspace-id")).toHaveValue("T0123XYZ");
+    fireEvent.change(screen.getByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.platformConfig).toEqual({ channelId: "C2", teamId: "T0123XYZ", botToken: "${vault:bot}" });
+  });
+
+  it("asks for it at the field when the server needs it, and keeps the other edits", async () => {
+    stored({ channelId: "C1", botToken: "${vault:bot}" });
+    const sent: { platformConfig: Record<string, string> }[] = [];
+    server.use(
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        const config = (await request.json()) as { platformConfig: Record<string, string> };
+        sent.push(config);
+        return config.platformConfig.teamId
+          ? new HttpResponse(null, { status: 200 })
+          : HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "Please enter it as platformConfig.teamId." }, { status: 400 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderChannelDetail("ch1", 1, true);
+    fireEvent.change(await screen.findByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    expect(await screen.findByTestId("channel-workspace-id-needed")).toBeInTheDocument();
+    const field = screen.getByTestId("channel-workspace-id");
+    expect(field).toHaveFocus();
+    expect(screen.getByTestId("channel-id-input")).toHaveValue("C2");
+    expect(document.body.textContent).not.toContain("platformConfig.teamId");
+    expect(sent[0]!.platformConfig).not.toHaveProperty("teamId");
+
+    await user.type(field, "T0123XYZ");
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.platformConfig).toEqual({ channelId: "C2", teamId: "T0123XYZ", botToken: "${vault:bot}" });
+    expect(screen.queryByTestId("channel-workspace-id-needed")).toBeNull();
+  });
+
+  it("asks for it too when the stored one is only spaces", async () => {
+    stored({ channelId: "C1", teamId: "   ", botToken: "${vault:bot}" });
+    server.use(
+      http.put("*/channelstore/channels/:id", () => HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "needed" }, { status: 400 })),
+    );
+    const user = userEvent.setup();
+    renderChannelDetail();
+    fireEvent.change(await screen.findByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+
+    expect(await screen.findByTestId("channel-workspace-id-needed")).toBeInTheDocument();
+  });
+
+  it("says it in a toast when the type was changed while saving and the field is gone", async () => {
+    stored({ channelId: "C1", botToken: "${vault:bot}" });
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    let asked = false;
+    server.use(
+      http.put("*/channelstore/channels/:id", async () => {
+        asked = true;
+        await answered;
+        return HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "Please enter it as platformConfig.teamId." }, { status: 400 });
+      }),
+    );
+    const error = vi.spyOn(toast, "error");
+    const user = userEvent.setup();
+    renderChannelDetail();
+    fireEvent.change(await screen.findByTestId("channel-id-input"), { target: { value: "C2" } });
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(asked).toBe(true));
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    answer();
+
+    await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    expect(error.mock.calls[0]![0]).toContain("workspace ID");
+    expect(error.mock.calls[0]![0]).not.toContain("platformConfig");
+    error.mockRestore();
   });
 });

@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -41,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
@@ -171,6 +173,18 @@ class ApiCallExecutorConnectionHeaderTest {
             executor.execute(callWithHeaders(Map.of("Authorization", JIRA_REF)), memory, templateData("alice"), SERVER);
 
             verify(connectionResolver).resolve(eq(JIRA_REF), eq(TARGET), eq("alice"), any());
+        }
+
+        @Test
+        @DisplayName("resolution is told which variable the header's reference came from")
+        void resolutionCarriesTheVariable() throws Exception {
+            when(globalVariableResolver.resolveValue("${vars:auth}")).thenReturn(JIRA_REF);
+            givenConnectionResolvesToJiraCredential();
+
+            executor.execute(callWithHeaders(Map.of("Authorization", "${vars:auth}")), memory, templateData("alice"), SERVER);
+
+            verify(connectionResolver).resolve(eq(JIRA_REF), eq(TARGET), eq("alice"),
+                    argThat(access -> access.configuredVariables().equals(Set.of("${vars:auth}"))));
         }
 
         @Test

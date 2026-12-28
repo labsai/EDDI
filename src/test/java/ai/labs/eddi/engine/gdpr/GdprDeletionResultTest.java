@@ -61,6 +61,18 @@ class GdprDeletionResultTest {
     }
 
     @Test
+    @DisplayName("outstanding data: none by default, copied, and not complete while there is any")
+    void outstanding() {
+        assertTrue(new GdprDeletionResult("user-1", 5, 3, 2, 10, 15, COMPLETED_AT).outstanding().isEmpty());
+        var items = new ArrayList<>(List.of("personalKnowledgeBases: vectors"));
+        var result = new GdprDeletionResult("user-1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, List.of(), COMPLETED_AT, null, 0, null, null,
+                items);
+        items.clear();
+        assertEquals(1, result.outstanding().size());
+        assertFalse(result.complete());
+    }
+
+    @Test
     @DisplayName("a supplied failedSteps list is defensively copied, so a later mutation cannot flip complete()")
     void suppliedFailedStepsIsCopied() {
         var steps = new ArrayList<>(List.of("userMemories"));

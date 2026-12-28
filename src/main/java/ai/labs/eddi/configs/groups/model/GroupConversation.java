@@ -351,6 +351,15 @@ public class GroupConversation {
      */
     private boolean a2aPeer;
     /**
+     * Whether the discussion was started, or continued, from work that runs with
+     * the person's credentials withheld ({@code CallerTokenChainPolicy}): its
+     * member turns then do too, also after a resume by somebody else. Without a
+     * schema version of its own: a node of the version before it drops it with the
+     * first write, for good, and the discussion is then judged by its group alone,
+     * as before.
+     */
+    private boolean credentialsWithheld;
+    /**
      * The discussion this one was started from: the parent of a nested sub-group's
      * discussion, or the discussion a {@code delegate_to_group} call came out of
      * (made by a member, or by a conversation a member handed work to). What this
@@ -2019,6 +2028,15 @@ public class GroupConversation {
     /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
     public void setA2aPeer(boolean a2aPeer) {
         this.a2aPeer = this.a2aPeer || a2aPeer;
+    }
+
+    public boolean isCredentialsWithheld() {
+        return credentialsWithheld;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setCredentialsWithheld(boolean credentialsWithheld) {
+        this.credentialsWithheld = this.credentialsWithheld || credentialsWithheld;
     }
 
     public Integer getFollowUpDepth() {

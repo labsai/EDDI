@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { screen, fireEvent } from "@testing-library/react";
+import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { CreateChannelDialog } from "@/components/channels/create-channel-dialog";
 
@@ -188,5 +190,52 @@ describe("CreateChannelDialog", () => {
     const hint = screen.getByTestId("create-webhook-scheme-hint").textContent ?? "";
     expect(hint).toContain("X-Signature");
     expect(hint).not.toContain("below");
+  });
+});
+
+describe("CreateChannelDialog — Slack workspace ID", () => {
+  async function fillIn(user: ReturnType<typeof userEvent.setup>, teamId?: string) {
+    await user.type(screen.getByTestId("create-channel-name"), "My Channel");
+    await user.click(screen.getByTestId("create-channel-next"));
+    await user.type(screen.getByTestId("create-channel-id"), "C0123ABC");
+    if (teamId) await user.type(screen.getByTestId("create-channel-workspace-id"), teamId);
+    await user.click(screen.getByTestId("create-channel-next"));
+    await user.type(screen.getByTestId("create-target-agent"), "agent1");
+  }
+
+  it("is optional, and asked for at its field with everything entered kept when the server needs it", async () => {
+    const sent: { platformConfig: Record<string, string> }[] = [];
+    server.use(
+      http.post("*/channelstore/channels", async ({ request }) => {
+        const config = (await request.json()) as { platformConfig: Record<string, string> };
+        sent.push(config);
+        return config.platformConfig.teamId
+          ? new HttpResponse(null, { status: 201, headers: { Location: "/channelstore/channels/new1?version=1" } })
+          : HttpResponse.json({ error: "SLACK_TEAM_ID_NEEDED", message: "Please enter it as platformConfig.teamId." }, { status: 400 });
+      }),
+    );
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(<CreateChannelDialog open={true} onOpenChange={onOpenChange} />);
+    await fillIn(user);
+    await user.click(screen.getByTestId("create-channel-submit"));
+
+    expect(await screen.findByTestId("create-channel-workspace-id-needed")).toBeInTheDocument();
+    const field = screen.getByTestId("create-channel-workspace-id");
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("create-channel-id")).toHaveValue("C0123ABC");
+    expect(document.body.textContent).not.toContain("platformConfig");
+    expect(sent[0]!.platformConfig).not.toHaveProperty("teamId");
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await user.type(field, "T0123XYZ");
+    expect(screen.queryByTestId("create-channel-workspace-id-needed")).toBeNull();
+    await user.click(screen.getByTestId("create-channel-next"));
+    expect(screen.getByTestId("create-target-agent")).toHaveValue("agent1");
+    await user.click(screen.getByTestId("create-channel-submit"));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(sent[1]!.platformConfig).toMatchObject({ channelId: "C0123ABC", teamId: "T0123XYZ" });
   });
 });
