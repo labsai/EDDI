@@ -67,6 +67,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Set;
@@ -143,7 +144,7 @@ public class McpAdminTools {
     }
 
     @Tool(name = "deploy_agent", description = "Deploy a Agent to an environment. The Agent must exist and have a valid configuration. "
-            + "Returns the deployment status.")
+            + "Returns the deployment status, and warnings when something in the deployed agent will not work yet.")
     @McpAudited(target = 0)
     public String deployAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number to deploy (required)") Integer version,
@@ -169,6 +170,8 @@ public class McpAdminTools {
             // Whether a maxBudgetPerConversation on this agent's LLM tasks refuses
             // calls when the task does not set enforceBudget (M8).
             result.put("toolBudgetEnforcedByDefault", ToolBudgetEnforcement.isEnforcedByDefault());
+
+            putDeploymentWarnings(result, response);
 
             if (httpStatus == 200) {
                 // Read actual deployment status from response body
@@ -232,6 +235,16 @@ public class McpAdminTools {
             }
             LOGGER.error("MCP deploy_agent failed for Agent " + agentId, e);
             return errorJson("Failed to deploy agent. Check server logs for details.");
+        }
+    }
+
+    /**
+     * What a deployment warns about, of an agent that is deployed too: a personal
+     * knowledge base that is not searched yet, for example.
+     */
+    private static void putDeploymentWarnings(Map<String, Object> result, Response response) {
+        if (response.getEntity() instanceof Map<?, ?> body && body.get("warnings") instanceof Collection<?> warnings && !warnings.isEmpty()) {
+            result.put("warnings", warnings);
         }
     }
 
@@ -482,6 +495,7 @@ public class McpAdminTools {
                     Response response = agentAdmin.deployAgent(env, agentId, ver, true, true);
                     result.put("redeployed", response.getStatus() == 200);
                     result.put("environment", env.name());
+                    putDeploymentWarnings(result, response);
                     if (response.getEntity() instanceof Map<?, ?> body && body.get("error") != null) {
                         result.put("deployError", body.get("error"));
                     }
