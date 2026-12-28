@@ -1343,12 +1343,16 @@ class RagSourceTypeChangeCleanupTest {
     @Test
     @DisplayName("and when that removal fails, it is owed there and made although the source is still listed")
     void aWithdrawnRunIsOwedWhereItWrote() throws Exception {
+        RagConfiguration updated = atVariable(drive("folderNew"));
+        updated.setStoreParameters(Map.of("host", "${vars:qdrant-host}", "collectionName", "docs", "user", "second"));
         runWritesWhile(drive("folderOld"), () -> {
-            knowledgeBaseIs(atVariable(drive("folderNew")));
+            knowledgeBaseIs(updated);
             removalsFail();
         });
         removalsWork();
 
+        assertFalse(stateStore.pendingCleanups(KB_ID).getFirst().knowledgeBase().contains("second"),
+                "recorded with the parameters the run had, which lead to its store");
         owedAtA();
         assertTrue(stateStore.owedRemovals(IngestionPipeline.stateKey(KB_ID, newTypeSource())).isEmpty(),
                 "not left to the next run, which opens the other store");
