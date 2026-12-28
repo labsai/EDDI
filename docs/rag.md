@@ -2378,10 +2378,15 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   answered, is noticed at the next question.
 - **A question that waits for a person is checked again.** When a tool call waits for an
   [approval](hitl.md) and the turn already holds passages of your knowledge base, your approval of the agent is asked
-  for again before the turn goes on, because the model would receive those passages once more. If it was taken back in
-  the meantime, or the agent does something else now, the waiting tool call is not carried out and no model is asked.
+  for again before the turn goes on, because the model would receive those passages once more. The agent has to be
+  approved as it is now, and the very approval the search went by must be stored still: one you replaced by approving
+  other text of a snippet or variable no longer counts for this turn. If either is missing, the waiting tool call is
+  not carried out and no model is asked.
   The conversation says so and what became of the call; approve the agent again and repeat the question. An answer that
   a reviewer sent back with a note is not revised then; the rejection applies as it is.
+  A question that already waited when EDDI was upgraded to the first release with approvals does not say which kind of
+  knowledge base it searched: it goes on when the agent uses no personal knowledge base, and otherwise when each of them
+  is approved.
 - **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
   change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
   agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.
@@ -2396,7 +2401,10 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   conversation and are still sent to the agent's model on later turns, also after you took the approval back or the
   model's address changed. To avoid that, start a new conversation or delete the old one.
 - Approvals are not part of an export or an import. They go with a permanent delete of the knowledge base and with a
-  GDPR erasure of its owner, and are in the owner's data export.
+  GDPR erasure of its owner. A permanent delete removes them first: when that fails it answers `503`, nothing is
+  deleted, and you repeat it. An approval given while the knowledge base is erased or deleted is refused and not kept
+  (`503` when that could not be checked: try again). The owner's data export lists the newest 100,000 approvals and says
+  in `moreApprovedAgents` when there are more.
 
 ###### Where the text can go
 
@@ -3287,9 +3295,9 @@ RAG operations write audit traces to conversation memory:
 
 | Memory Key | Content |
 |---|---|
-| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount, and `personalKnowledgeBase` with its id when one answered) |
+| `rag:trace:{taskId}` | Per-KB retrieval metadata (provider, storeType, maxResults, minScore, retrievedCount, and `personal`: whether the knowledge base is a personal one. When a personal one answered, `personalKnowledgeBase` is its id and `approvedBy` the digests of the approvals the search went by; no value is in there) |
 | `rag:context:{taskId}` | Formatted context string injected into the LLM |
-| `rag:httpcall:trace:{taskId}` | httpCall RAG execution metadata (httpCall name, context length) |
+| `rag:httpcall:trace:{taskId}` | httpCall RAG execution metadata (httpCall name, context length, `personal`: always `false`) |
 
 All three are stored in the conversation document. `rag:context:{taskId}` is returned by a snapshot with `returnDetailed=true`; the two `:trace:` keys are withheld from that view and are read from the raw conversation (`GET /conversationstore/conversations/{conversationId}`, the conversation's owner or an admin). The audit ledger does not copy them, but its `llmDetail.compiledPrompt` contains the injected context.
 
