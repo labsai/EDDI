@@ -944,7 +944,9 @@ the two differ.
 or workflows were last saved by an editor stop using linked accounts until an
 administrator approves them; the startup warning lists them. Versions saved before
 author marks existed are refused too, unless
-`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts them.
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts them. That accepts
+every such version unseen, also one an editor saved; if you set it to bridge the
+approvals, remove it once they are made.
 
 **What remains.** An approval vouches for the documents as they were saved. An
 approved agent whose other call takes its target from a `${vars:…}` value or a

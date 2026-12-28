@@ -22,6 +22,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,7 +161,7 @@ class PersonalKnowledgeBaseErasureRetryTest {
             if (calls.size() == 1) {
                 throw new IllegalStateException("vector store down");
             }
-            return null;
+            return Set.of();
         }).when(sources).eraseContent(eq(KB), any());
 
         assertThrows(IllegalStateException.class, () -> participant.erase("alice"));

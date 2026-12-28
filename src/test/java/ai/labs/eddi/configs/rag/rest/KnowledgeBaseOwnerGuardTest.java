@@ -18,7 +18,6 @@ import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
-import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
@@ -519,7 +518,7 @@ class KnowledgeBaseOwnerGuardTest {
             return null;
         }).when(ragStore).delete(KB, 1);
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
-        doThrow(new IllegalStateException("down")).doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any(), any());
+        doThrow(new IllegalStateException("down")).doReturn(Set.of()).when(sources).eraseContent(any(), any(), any());
 
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         assertTrue(deleted.get());
@@ -567,7 +566,7 @@ class KnowledgeBaseOwnerGuardTest {
         assertThrows(ServiceUnavailableException.class, () -> rest.deleteRag(KB, 1, true, true));
         verify(ragStore, never()).deleteAllPermanently(any());
 
-        doReturn(Erasure.COMPLETE).when(sources).eraseContent(any(), any(), any());
+        doReturn(Set.of()).when(sources).eraseContent(any(), any(), any());
         rest.deleteRag(KB, 1, true, true);
         verify(ragStore).deleteAllPermanently(KB);
     }

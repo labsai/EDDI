@@ -110,11 +110,11 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                 ragStore.holdForErasure(owned.getKey(), userId);
                 // Of what is stored now: a save could add a source before the hold.
                 RagConfiguration held = ragStore.readNewestIncludingDeleted(owned.getKey());
-                RagSourceIngestionService.Erasure outcome = sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
+                Set<RagSourceIngestionService.OwedAt> owedAt = sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
                 // After the slow part: a save finished just before the hold may still be
                 // writing its descriptor, with the name it read before.
                 blankDescriptor(owned.getKey());
-                if (outcome == RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED) {
+                if (!owedAt.isEmpty()) {
                     // Before the person's name goes, for a record written before removals
                     // were recorded with the link.
                     sources.linkOwedRemovalsTo(owned.getKey(), userId);
@@ -145,7 +145,7 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             case GRANT -> "the vectors of knowledge base " + id + " are still in its vector store, because the store "
                     + "secret's vault grant does not allow knowledge-base maintenance. An administrator opens the grant "
                     + "(allowedAgents [\"*\"]) and EDDI removes them by itself, from the store they were in when the removal was "
-                    + "recorded." + THEN_REPEAT;
+                    + "recorded." + RagSourceIngestionService.NARROW_GRANT_AGAIN + THEN_REPEAT;
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
                     + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + THEN_REPEAT;
             case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
@@ -198,14 +198,15 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         sources.knowledgeBasesOwedARemoval().stream()
                 .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because the store secret's "
                         + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
-                        + "removes them by itself. The removals on record name no person, so this entry may belong to another "
+                        + "removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN
+                        + " The removals on record name no person, so this entry may belong to another "
                         + "person's earlier erasure or to a deleted knowledge base)")
                 .forEach(items::add);
         sources.knowledgeBasesOwedUnlinked().stream()
                 .map(id -> "knowledge base " + id + " (deleted or erased; what one of its sources ingested is still to be removed, and the "
                         + "record does not say whose knowledge base it was. EDDI retries the removal by itself. When it stays listed, the "
                         + "server log says for this id what an administrator has to do: open the store secret's vault grant "
-                        + "(allowedAgents [\"*\"]), make the store reachable, or restore the store parameters the removal was recorded "
+                        + "(allowedAgents [\"*\"]) until the removal is made and narrow it again, make the store reachable, or restore the store parameters the removal was recorded "
                         + "with. It may be another person's knowledge base, or one that was shared)")
                 .forEach(items::add);
         return items;

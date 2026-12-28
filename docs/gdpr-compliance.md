@@ -64,7 +64,7 @@ the cascade actually finished:
 >
 > | The item says | What to do |
 > | --- | --- |
-> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`); EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for. If they were changed, restore them |
+> | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`; the maintenance runs for no agent, so no shorter list covers it). EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for; if they were changed, restore them. **Narrow the grant again once the item is gone:** while it is open, every agent that names the secret can use it |
 > | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
 > | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
 > | `userDirectory: kept on purpose …` | Repeat the erasure once the other items are done. The entry says which mail address the account was verified for; without it, a repeated erasure would take a user id that looks like an address for that address, and erase mail data nobody verified as this person's |
@@ -75,12 +75,22 @@ the cascade actually finished:
 >
 > A removal whose vector store or vault secret no longer exists stays outstanding, and
 > the directory entry with it. The record keeps the store parameters it was made
-> with, so make them work again: create the secret under the same name, open to every
-> agent (while grants are checked, a missing secret is reported as a grant that does
-> not allow the removal), restore a global variable they use, and let a store answer
-> at that address. A pgvector database without the table is enough: nothing is left
-> to remove there. EDDI then finishes on its next retry, or with the permanent delete
-> where the item asks for it. No API call drops such a record without reaching the store.
+> with, so make them work again: bring the original store back, with its data, at that
+> address, restore a global variable they use, and create the secret under the same
+> name, open to every agent (while grants are checked, a missing secret is reported as
+> a grant that does not allow the removal). EDDI then removes the data on its next
+> retry, or with the permanent delete where the item asks for it. No API call drops
+> such a record without reaching a store.
+>
+> - **The recreated secret.** While it is open to every agent, any agent that names it
+>   can use it. Use a credential that can only read and delete in that store, restrict
+>   it with [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts), and
+>   delete it, or narrow its grant, once the removal is made.
+> - **An empty store at that address proves nothing.** EDDI finds nothing to remove
+>   there and settles its record, whatever became of the original data. Do that only
+>   after somebody has verified that the original data is destroyed, copies and backups
+>   included, and keep that evidence: `complete` then rests on it, not on a removal
+>   EDDI made.
 >
 > Report the erasure as fulfilled only when all of this holds:
 >
@@ -143,10 +153,10 @@ the cascade actually finished:
 > A second kind of line names a knowledge base whose vectors are still in its vector store because the
 > store secret's grant did not allow their removal, or because whoever deleted it may not open the store. The removals on record name no person, so such a line may
 > belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
-> to do (open the grant, and the removal is made by itself; or repeat the permanent delete as an administrator).
+> to do (open the grant, let EDDI make the removal by itself, then narrow the grant again; or repeat the permanent delete as an administrator).
 > A third kind names a deleted or erased knowledge base with a source whose removal is on record without saying
 > whose it was. EDDI retries it by itself; when it stays listed, the server log says for that id whether to open the
-> grant, make the store reachable or restore the store's parameters.
+> grant until the removal is made, make the store reachable or restore the store's parameters.
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
