@@ -20,3 +20,8 @@
   its direction from its own text (`dir="auto"`) while code and formulas stay
   left-to-right; inline code loses the literal backticks the typography plugin
   added.
+- **Workforce:** an unavailable document library no longer offers "Try again";
+  the approvals popover says which conversation each row is and since when; an
+  empty chat with an agent already chosen no longer says "Select an agent";
+  truncated sidebar names have a tooltip; the phone's floating button no longer
+  covers the last card once scrolled to the end.

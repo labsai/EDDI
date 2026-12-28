@@ -81,6 +81,10 @@ describe("ApprovalsIndicator (T2.3)", () => {
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveAttribute("href", "/manage/approvals");
     expect(within(review).getByTestId("workforce-approval-conv-awaiting-2")).toHaveTextContent("Rejected automatically at");
     expect(within(review).getByTestId("workforce-approval-gconv-awaiting-1")).toHaveTextContent("Team session waiting for approval");
+    // Two chats waiting read the same without saying whose they are and since when.
+    await waitFor(() =>
+      expect(within(mine).getByTestId("workforce-approval-conv-awaiting-1")).toHaveTextContent(/Support Agent · \S+ ago/),
+    );
   });
 
   it("jumps to the paused turn in Workforce and closes the panel", async () => {

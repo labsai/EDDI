@@ -1153,7 +1153,10 @@ export function ChatPanel({
                       ? // An opened conversation that turned out to hold no
                         // turns — say so, so it doesn't read as a failed load.
                         t("chat.emptyConversation", "This conversation has no messages yet.")
-                      : t("chat.empty")}
+                      : selectedAgentId
+                        ? // Already chosen: the button below is all there is to do.
+                          null
+                        : t("chat.empty")}
                 </p>
                 {/* A deep link (?agentId=) only preselects the agent and never starts
                     a conversation by itself, so offer the explicit start here —

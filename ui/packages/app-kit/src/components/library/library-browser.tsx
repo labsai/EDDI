@@ -9,7 +9,7 @@ import { Input } from "../ui/input";
 import { Skeleton } from "../ui/skeleton";
 import { useDebounce } from "../../hooks/use-debounce";
 import { formatBytes, isImageMime } from "../../lib/api/attachments";
-import { downloadLibraryDocument, type LibraryDocument, type LibraryQuery } from "../../lib/api/document-library";
+import { downloadLibraryDocument, libraryErrorCode, type LibraryDocument, type LibraryQuery } from "../../lib/api/document-library";
 import type { SpaceInfo } from "../../lib/api/workspaces";
 import { libraryErrorText, readingText, visibilityText } from "../../lib/document-library-text";
 import {
@@ -202,10 +202,13 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
       ) : list.isError && documents.length === 0 ? (
         <div className="rounded-lg border border-border bg-muted/40 p-4 text-sm" role="alert" data-testid="library-error">
           <p className="text-foreground">{libraryErrorText(t, list.error, "list", teamId)}</p>
-          <Button variant="outline" size="sm" className="mt-3" onClick={() => void list.refetch()} disabled={list.isFetching}>
-            <RefreshCw aria-hidden="true" />
-            {t("documentLibrary.retry")}
-          </Button>
+          {/* "Not available to you" is an answer, not a failure: asking again gets it again. */}
+          {libraryErrorCode(list.error) !== "NOT_FOUND" && (
+            <Button variant="outline" size="sm" className="mt-3" onClick={() => void list.refetch()} disabled={list.isFetching}>
+              <RefreshCw aria-hidden="true" />
+              {t("documentLibrary.retry")}
+            </Button>
+          )}
         </div>
       ) : documents.length === 0 ? (
         <div className="rounded-xl border-2 border-dashed border-border px-6 py-10 text-center" data-testid="library-empty">
