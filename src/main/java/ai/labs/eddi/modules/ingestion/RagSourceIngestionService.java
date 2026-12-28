@@ -2044,8 +2044,11 @@ public class RagSourceIngestionService {
      *            the store, as recorded: no owner, sources or embedding settings
      * @param notGranted
      *            the vault grant refused it; otherwise the caller may not open it
+     * @param retried
+     *            refused by the grant, but a removal of everything at the same
+     *            store is on record too: its retry settles this one
      */
-    public record StillByHand(RagConfiguration knowledgeBase, boolean notGranted) {
+    public record StillByHand(RagConfiguration knowledgeBase, boolean notGranted, boolean retried) {
     }
 
     /**
@@ -2069,7 +2072,7 @@ public class RagSourceIngestionService {
             }
             RagConfiguration target = readTargetOrNull(owed);
             if (target != null && !mayOpenStore.test(target)) {
-                left.add(new StillByHand(target, false));
+                left.add(new StillByHand(target, false, false));
                 continue;
             }
             IngestionPipeline.PinnedDestination pinned = null;
@@ -2085,7 +2088,7 @@ public class RagSourceIngestionService {
                 RagConfiguration bound = readTargetOrNull(owed);
                 bound.setStoreParameters(pinned.binding());
                 if (!mayOpenStore.test(bound)) {
-                    left.add(new StillByHand(target, false));
+                    left.add(new StillByHand(target, false, false));
                     continue;
                 }
             }
@@ -2096,7 +2099,10 @@ public class RagSourceIngestionService {
             if (!waitsForGrantOnly(owed)) {
                 throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
             }
-            left.add(new StillByHand(target, true));
+            boolean retried = stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isWholeKnowledgeBase)
+                    .anyMatch(whole -> IngestionPipeline.compareDestinations(whole.destination(),
+                            owed.destination()) == IngestionPipeline.DestinationMatch.SAME);
+            left.add(new StillByHand(target, true, retried));
         }
         return left;
     }

@@ -1233,14 +1233,15 @@ public class RestRagStore implements IRestRagStore {
         }
         Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
 
-        if (Boolean.TRUE.equals(permanent) && !hasCurrentVersion(id)) {
+        if (Boolean.TRUE.equals(permanent)) {
             forgetApprovals(id);
         }
 
         // Only once no readable version is left. Deleting an OLD version of a
         // knowledge base that is still deployed at a newer one used to remove the
         // live version's schedules, so it silently stopped crawling.
-        if (deleted != null && !hasCurrentVersion(id)) {
+        boolean gone = Boolean.TRUE.equals(permanent) || isGone(id, leftBehind);
+        if (deleted != null && gone) {
             // A stored knowledge base may name a space its deleter is no member of. The
             // deletion still completes, but opens nothing: the schedules, the ingestion
             // state and the uploaded files go, the store is left as it is, and the answer
@@ -1251,7 +1252,6 @@ public class RestRagStore implements IRestRagStore {
             try {
                 if (mayOpenStore) {
                     owedAt.addAll(sourceIngestionService.removeSchedules(id, deleted, access.pinned()));
-                    recordsAnswered = true;
                 } else {
                     // What is EDDI's own (schedules, state, uploaded files) goes all the same.
                     sourceIngestionService.eraseContentWithoutStore(id, deleted);
@@ -1270,9 +1270,9 @@ public class RestRagStore implements IRestRagStore {
                 if (leftBehind.isEmpty() && holdsVectorsElsewhere(deleted) && (personal || hasSources)) {
                     leftBehind.add(leftInStore(id, deleted, null));
                 }
-            } else if (leftBehind.isEmpty()) {
+            } else if (!recordsAnswered || leftBehind.isEmpty()) {
                 // Not after a permanent delete that already answered for the content.
-                if (personal) {
+                if (personal && leftBehind.isEmpty()) {
                     // Its sources' content went with the schedules; this is what was
                     // ingested directly. One person's documents must not outlive the
                     // knowledge base.
@@ -1281,11 +1281,12 @@ public class RestRagStore implements IRestRagStore {
                     owedAt.addAll(direct);
                 }
                 if (owedAt.contains(OwedAt.ITS_STORE)) {
-                    leftBehind.add(owedUntilGranted(id, deleted, personal));
+                    leftBehind.add(owedUntilGranted(id, deleted, personal && !Boolean.TRUE.equals(permanent)));
                 }
                 if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
                     leftBehind.add(OWED_AT_ANOTHER_STORE);
                 }
+                recordsAnswered = true;
             }
             if (owedAt.contains(OwedAt.UNKNOWN)) {
                 // Whatever else is said: no other sentence covers it, and it covers a
@@ -1301,16 +1302,33 @@ public class RestRagStore implements IRestRagStore {
                 LOGGER.errorf(e, "Could not release the in-memory vector store of deleted knowledge base %s",
                         LogSanitizer.sanitize(id));
             }
-        } else if (unreadable && !recordsAnswered && leftBehind.isEmpty() && !hasCurrentVersion(id)) {
+        } else if (unreadable && !recordsAnswered && leftBehind.isEmpty() && gone) {
             LOGGER.errorf("Knowledge base %s could not be read before it was deleted, so its schedules and its content were not removed",
                     LogSanitizer.sanitize(id));
             leftBehind.add(notChecked(id, false));
             recordsAnswered = true;
         }
-        if (!recordsAnswered && !hasCurrentVersion(id)) {
+        if (!recordsAnswered && gone) {
             addStillOnRecord(id, leftBehind);
         }
         return withLeftBehind(response, leftBehind);
+    }
+
+    /**
+     * Whether an ordinary delete that has been made left no version in use. When
+     * that cannot be told, nothing may be cleaned up, because a newer version may
+     * be live, and the answer says so: the delete itself is done.
+     */
+    private boolean isGone(String id, List<String> leftBehind) {
+        try {
+            return !hasCurrentVersion(id);
+        } catch (Exception e) {
+            LOGGER.errorf(e, "Knowledge base %s was deleted, but it could not be read whether a newer version is in use, so its schedules, "
+                    + "its uploaded files and its vectors were not removed", LogSanitizer.sanitize(id));
+            leftBehind.add("The knowledge base is deleted, but it could not be checked whether a newer version of it is in use, so its "
+                    + "schedules, uploaded files and vectors were left in place, and nothing retries that. The server log has the reason.");
+            return false;
+        }
     }
 
     /**
@@ -1523,17 +1541,17 @@ public class RestRagStore implements IRestRagStore {
             }
             Set<OwedAt> owedAt = sourceIngestionService.eraseContent(id, newest, access.pinned());
             recordsAnswered.set(true);
-            if (owedAt.isEmpty()) {
-                settleOwedByHand(id, version, leftBehind);
-                return;
+            if (!owedAt.isEmpty()) {
+                linkOwedToOwner(id, newest);
             }
-            linkOwedToOwner(id, newest);
             if (owedAt.contains(OwedAt.ITS_STORE)) {
                 leftBehind.add(owedUntilGranted(id, newest));
             }
             if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
                 leftBehind.add(OWED_AT_ANOTHER_STORE);
             }
+            // At another store than the one just emptied or refused.
+            settleOwedByHand(id, version, leftBehind);
         });
         return recordsAnswered.get();
     }
@@ -1555,6 +1573,10 @@ public class RestRagStore implements IRestRagStore {
      */
     private void settleOwedByHand(String id, Integer version, List<String> leftBehind) {
         for (StillByHand left : sourceIngestionService.settleOwedByHand(id, this::mayOpenStoreOf)) {
+            if (left.retried() && !leftBehind.isEmpty()) {
+                // Said already, for the retry that settles this one too.
+                continue;
+            }
             leftBehind.add(left.notGranted()
                     ? "The vectors of this deleted knowledge base are still there: the vault secret of its vector store is granted to "
                             + "particular agents only, which does not cover knowledge-base maintenance. They remain in "
