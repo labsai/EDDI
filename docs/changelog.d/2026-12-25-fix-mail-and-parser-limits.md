@@ -110,6 +110,8 @@
   system, `light-dark()` and `var()`. One that only the browser can compute, such as `color-mix()`, hides the text. A translucent text
   colour is mixed with its background, `currentcolor` is read as a background, and the `text`, `link` and `vlink` colours of `<body>`
   count, so light text on a dark `bgcolor` is kept, as is a link without a colour of its own. A function or bracket still open at the end of a style is closed there.
+  Variables are also put into colour functions, as in `rgb(15 23 42 / var(--opacity))`, and a backslash or a capital letter elsewhere in the
+  style no longer keeps them from being read. Colour attributes are read by HTML's rules for legacy colours, and `color-scheme` without case.
 - **Long attributes, names and class lists in style rules are compared in one pass** and paid for by their length, for every
   element they are asked for.
 - **Reading backgrounds is part of the counted work**, in mail, pages and files. One with more than 64 layers is not read: it hides the

@@ -9,11 +9,13 @@ import ai.labs.eddi.modules.ingestion.HiddenContentFilter.Rgb;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * What the colours a mail declares are to a browser, written as {@code rgb()}:
@@ -32,6 +34,18 @@ final class CssColours {
     private static final int MAX_CALL_LENGTH = 500;
     private static final int MAX_DEPTH = 8;
     private static final int MAX_POSSIBLE = 16;
+    /** Characters written for calls with variables in them, per document. */
+    private static final int MAX_WRITTEN = 5_000_000;
+
+    /** The fallback of a variable that has a value; in capitals, as ANY. */
+    private static final String SET = "SET";
+
+    private static final Pattern OWN_CALL = Pattern.compile("var\\( ?(--[^ ,()\\\\$]*+) ?\\)");
+    private static final Pattern NAME = Pattern.compile("(?<![-\\w\\\\!\\x80-\\uFFFF])(--[-\\w\\x80-\\uFFFF]*+)(\\\\[-\\w\\x80-\\uFFFF])?");
+    /** What declares a variable in other ways, and hyphens written as escapes. */
+    private static final Pattern UNREAD = Pattern.compile("@(?:property|[-\\w]*+\\\\)|\\\\(?:-|0{0,4}2d)", Pattern.CASE_INSENSITIVE);
+    /** Around what a function is split at. */
+    private static final Pattern PAUSE = Pattern.compile("(?<=\\() | (?=[),/])|(?<=[,/]) ");
 
     private static final Set<String> WHITE = Set.of("canvas", "window", "field", "background", "menu", "activecaption", "appworkspace",
             "inactivecaption", "infobackground", "scrollbar");
@@ -50,43 +64,51 @@ final class CssColours {
 
     private final Map<String, Definition> definitions = new HashMap<>();
     private final Map<String, List<String>> known = new HashMap<>();
+    /**
+     * Each custom property as it is written first, and those written differently.
+     */
+    private final Map<String, String> spellings = new HashMap<>();
+    private final Set<String> mixed = new HashSet<>();
+    private int written;
     /** Whether a custom property may have a value that is not known. */
     private boolean unclear;
     /** Whether the document asks for the dark colours of the system. */
     private boolean dark;
 
     /**
-     * Looks for what {@link #define} is not told: a name with capitals, which
-     * counts as another one, an escape, an empty value.
+     * Looks for what {@link #define} is not told: how a name is written, as one
+     * with other capitals is another one to a browser, and escapes in it.
      */
     void read(String css) {
-        unclear |= css.length() > HiddenContentFilter.MAX_VALUE_LENGTH || css.indexOf('\\') >= 0
-                || css.toLowerCase(Locale.ROOT).contains("@property");
-        boolean inName = false;
-        for (int i = 2; i < css.length(); i++) {
-            char c = css.charAt(i);
-            if (css.charAt(i - 1) == '-' && css.charAt(i - 2) == '-' && (i < 3 || css.charAt(i - 3) != '!')) {
-                inName = true;
+        unclear |= css.length() > HiddenContentFilter.MAX_VALUE_LENGTH || UNREAD.matcher(css).find();
+        Matcher name = NAME.matcher(css);
+        while (name.find()) {
+            unclear |= name.group(2) != null;
+            String known = HiddenContentFilter.normalised(name.group(1));
+            spellings.putIfAbsent(known, name.group(1));
+            if (!name.group(1).equals(spellings.get(known))) {
+                mixed.add(known);
             }
-            if (inName && c >= 'A' && c <= 'Z') {
-                unclear = true;
-            } else if (inName && c == ':') {
-                int next = i + 1;
-                while (next < css.length() && css.charAt(next) <= ' ') {
-                    next++;
-                }
-                unclear |= next == css.length() || ";}!/".indexOf(css.charAt(next)) >= 0;
-                inName = false;
-                i = next;
-            } else if (c <= ' ' || ":;,(){}/>".indexOf(c) >= 0) {
-                inName = false;
-            }
+        }
+    }
+
+    /**
+     * Marks each {@code var()} of a block that gives the variable a value itself:
+     * where the one applies, so does the other.
+     */
+    static void within(Map<String, String> declarations) {
+        if (declarations.keySet().stream().anyMatch(property -> property.startsWith("--"))) {
+            declarations.replaceAll((property, value) -> value.contains("var(")
+                    ? OWN_CALL.matcher(value)
+                            .replaceAll(call -> declarations.containsKey(call.group(1)) ? "var(" + call.group(1) + "," + SET + ")" : call.group())
+                    : value);
         }
     }
 
     /** Takes the custom properties of one block of declarations. */
     void define(Map<String, String> declarations, boolean everywhere) {
         declarations.forEach((property, value) -> {
+            unclear |= property.indexOf('\\') >= 0 && (property.startsWith("-") || property.startsWith("\\"));
             if (property.startsWith("--")) {
                 Definition definition = definitions.getOrDefault(property, new Definition(new LinkedHashSet<>(), false));
                 if (definition.values().size() <= MAX_POSSIBLE) {
@@ -99,7 +121,7 @@ final class CssColours {
     }
 
     static boolean isDark(String scheme) {
-        return scheme.contains("dark") && !scheme.contains("light");
+        return scheme.contains("(") || scheme.contains("dark") && !scheme.contains("light");
     }
 
     void useDark() {
@@ -216,24 +238,19 @@ final class CssColours {
         String name = HiddenContentFilter.functionName(colour);
         List<String> arguments = name == null
                 ? List.of()
-                : HiddenContentFilter.arguments(colour).stream().map(HiddenContentFilter::normalised).toList();
+                : HiddenContentFilter.arguments(colour).stream().map(HiddenContentFilter::cssTrim).toList();
         if ("light-dark".equals(name) && arguments.size() == 2) {
             // Both have to be colours.
             List<String> both = either(arguments, depth);
             return dark || both.contains(ANY) || both.contains(UNSET) ? both : either(arguments.subList(0, 1), depth);
         }
         if ("var".equals(name)) {
-            Definition definition = definitions.getOrDefault(arguments.getFirst(), new Definition(Set.of(), false));
-            if (unclear || !arguments.getFirst().startsWith("--") || definition.values().size() > MAX_POSSIBLE) {
-                return List.of(ANY);
-            }
-            List<String> values = new ArrayList<>(definition.values());
-            if (arguments.size() > 1) {
-                values.add(String.join(",", arguments.subList(1, arguments.size())));
-            } else if (!definition.everywhere()) {
-                values.add(UNSET);
-            }
-            return either(values, depth);
+            List<String> values = values(arguments);
+            return values == null ? List.of(ANY) : either(values, depth);
+        }
+        if (name != null && colour.contains("var(")) {
+            List<String> calls = withoutVariables(colour);
+            return calls == null ? List.of(ANY) : either(calls, depth);
         }
         if (!Boolean.TRUE.equals(HiddenContentFilter.validColour(colour))) {
             // A browser drops a function that is no colour, and what is not judged can be
@@ -251,6 +268,61 @@ final class CssColours {
         return List.of(rgb == null
                 ? ANY
                 : "rgb(" + rgb.red() + " " + rgb.green() + " " + rgb.blue() + " / " + Math.min(1, function.opacity()) + ")");
+    }
+
+    /** What {@code var()} can stand for, null when that is not known. */
+    private List<String> values(List<String> arguments) {
+        String name = arguments.getFirst();
+        Definition definition = definitions.getOrDefault(name, new Definition(Set.of(), false));
+        if (unclear || !name.startsWith("--") || name.indexOf('\\') >= 0 || definition.values().size() > MAX_POSSIBLE) {
+            return null;
+        }
+        List<String> values = new ArrayList<>(definition.values());
+        boolean set = arguments.size() == 2 && arguments.get(1).equals(SET);
+        if (arguments.size() > 1 && !set) {
+            values.add(String.join(",", arguments.subList(1, arguments.size())));
+        } else if (mixed.contains(name) || !set && !definition.everywhere()) {
+            values.add(UNSET);
+        }
+        return values;
+    }
+
+    /**
+     * {@code call} with the values of the variables in it, once for each
+     * combination; null when there are too many, or one is not known.
+     */
+    private List<String> withoutVariables(String call) {
+        Set<String> calls = Set.of(call);
+        for (int round = 0; round <= MAX_POSSIBLE && written <= MAX_WRITTEN; round++) {
+            Set<String> next = new LinkedHashSet<>();
+            for (String one : calls) {
+                int start = one.indexOf("var(");
+                if (start < 0) {
+                    next.add(one);
+                    continue;
+                }
+                int end = HiddenStylesheetRules.skipParentheses(one, start + 3);
+                List<String> values = values(
+                        HiddenContentFilter.arguments(one.substring(start, end)).stream().map(HiddenContentFilter::cssTrim).toList());
+                for (String value : values == null ? List.of(ANY) : values) {
+                    String with = value.equals(UNSET) ? UNSET : one.substring(0, start) + " " + value + " " + one.substring(end);
+                    written += with.length();
+                    // "none" can stand for the part of another colour.
+                    if (values == null || with.length() > MAX_CALL_LENGTH || value.contains("none")) {
+                        return null;
+                    }
+                    next.add(PAUSE.matcher(HiddenContentFilter.normalised(with)).replaceAll(""));
+                }
+            }
+            if (next.size() > MAX_POSSIBLE) {
+                return null;
+            }
+            if (next.equals(calls)) {
+                return List.copyOf(next);
+            }
+            calls = next;
+        }
+        return null;
     }
 
     private List<String> either(List<String> values, int depth) {

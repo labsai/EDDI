@@ -867,7 +867,19 @@ class HiddenContentFilterTest {
                 "<style>:root{--ink:#333;--paper:#fff}body{color:var(--ink);background:var(--paper)}</style><p>TEXT</p>",
                 "<style>:root{--brand:#05f;--on:#fff}a{background:var(--brand);color:var(--on)}</style><a href=x>TEXT</a>",
                 "<style>.card{--ink:#333}.card p{color:var(--ink)}</style><div class=card><p>TEXT</p></div>",
-                "<div style='background:url(hero.jpg),#111;color:#fff'>TEXT</div>"})
+                "<div style='background:url(hero.jpg),#111;color:#fff'>TEXT</div>",
+                "<style>:root{--brandColor:#000}.Hero--Large{margin:0}.sm\\:flex{display:flex}.x{width:1px\\9}</style>"
+                        + "<p style='background:#fff;color:var(--brandColor)'>TEXT</p>",
+                "<style>:root{--ink:#111}.w-1\\/2{width:50%}.bg-\\[var\\(--ink\\)\\]{margin:0}</style><p style='color:var(--ink)'>TEXT</p>",
+                "<style>:root{--Ink:#111;--ink:#222}</style><p style='color:var(--ink)'>TEXT</p>",
+                "<style>.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity))}"
+                        + ".text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity))}"
+                        + ".md\\:p-4{padding:4px}</style><div class='bg-slate-900 text-white'>TEXT</div>",
+                "<style>.bg{background-color:rgb(15 23 42/var(--tw-bg-opacity,1));color:rgb(255 255 255/var(--tw-text-opacity,1))}</style>"
+                        + "<div class=bg>TEXT</div>",
+                "<div style='--n:15 23 42;background:rgb(var(--n));color:#fff'>TEXT</div>",
+                "<style>:root{--h:210;--s:50%}</style><p style='color:hsl(var(--h) var(--s) 20%)'>TEXT</p>",
+                "<style>:root{color-scheme:light dark}</style><meta name=color-scheme content='Light Dark'><p style='color:canvastext'>TEXT</p>"})
         @DisplayName("mail: text in a colour that is worked out is kept where it is seen")
         void computedColoursSeen(String body) {
             assertTrue(mail(body).contains("TEXT"), body);
@@ -884,7 +896,26 @@ class HiddenContentFilterTest {
                 "<style>@property --c{syntax:\"*\";inherits:false;initial-value:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
                 "<style>p{--c:var(--d)}p{--d:var(--c)}</style><p style='color:var(--c,#000)'>TEXT</p>",
                 "<p style='--\\63:#fff;color:var(--c,#000)'>TEXT</p>",
-                "<p style='color-scheme:dark;color:canvastext'>TEXT</p>", "<p style='color-scheme:dark;color:light-dark(#000,#fff)'>TEXT</p>",
+                "<p style='color-scheme:dark;color:canvastext'>TEXT</p>", "<p style='COLOR-SCHEME:DARK;color:canvastext'>TEXT</p>",
+                "<style>:root{--s:dark;color-scheme:var(--s)}</style><p style='color:canvastext'>TEXT</p>",
+                "<meta name='COLOR-SCHEME' content='DARK'><p style='color:canvastext'>TEXT</p>",
+                "<style>:root{color-scheme:dark!important;color-scheme:light}</style><p style='color:canvastext'>TEXT</p>",
+                "<style>:root{color-scheme:light;color-scheme:only dark}</style><p style='color:canvastext'>TEXT</p>",
+                "<style>:root{--n:255}</style><p style='color:rgb(var(--n),255,255)'>TEXT</p>",
+                "<style>p{background:rgb(var(--n,0) 0 0)}</style><p>TEXT</p>", "<style>p{background:rgb(from #000 r g b)}</style><p>TEXT</p>",
+                "<style>:root{--n:0}p{--n:255}</style><p style='color:rgb(var(--n) var(--n) var(--n))'>TEXT</p>",
+                "<style>:root{--n:255 255 255}</style><p style='color:rgb(var(--n)/var(--o,1))'>TEXT</p>",
+                "<p style='--o:.02;color:rgb(0 0 0/var(--o))'>TEXT</p>",
+                "<div style='color:#fff'><p style='--o:1;color:rgb(0 0 0/var(--p))'>TEXT</p></div>",
+                "<style>:root{--a:var(--b);--b:var(--a)}</style><p style='color:rgb(var(--a),0,0)'>TEXT</p>",
+                "<style>:root{--a:var(--a) var(--a)}</style><p style='color:rgb(var(--a))'>TEXT</p>",
+                "<style>:root{--C:#000}</style><div style='color:#fff'><p style='color:var(--c)'>TEXT</p></div>",
+                "<div style='color:#fff'><p style='--C:#000;color:var(--c)'>TEXT</p></div>",
+                "<style>p{--\\43:#fff}</style><p style='color:var(--C,#000)'>TEXT</p>",
+                "<style>p{\\2d-c:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<style>@pr\\6fperty --c{syntax:\"*\";inherits:false;initial-value:#fff}</style><p style='color:var(--c,#000)'>TEXT</p>",
+                "<style>:root{--c:#000}p{--c/**/:;}</style><p style='color:var(--c)'>TEXT</p>",
+                "<p style='color-scheme:dark;color:light-dark(#000,#fff)'>TEXT</p>",
                 "<p style='color:rgb(255,255,255'>TEXT</p>", "<p style='color:#fff;background:#000;background:lab(100 0 0'>TEXT</p>",
                 "<p style='background:url(hero.jpg),#000;color:#000'>TEXT</p>",
                 "<div style='background:#000'><p style='color:#fff;--a:currentcolor;background-color:rgba(0,0,0,.05);"
@@ -903,7 +934,12 @@ class HiddenContentFilterTest {
                 "<div style='background:#000'><p style='color:rgba(0,0,0,.5)'>TEXT</p></div>",
                 "<div style='background:#444'><p style='color:rgba(0,0,0,.06)'>TEXT</p></div>",
                 "<div style='background:url(hero.jpg)'><p style='background:rgba(0,0,0,.97);color:#000'>TEXT</p></div>",
-                "<p><font color=ffffff>TEXT</font></p>", "<table><tr><td bgcolor=000000>TEXT</td></tr></table>",
+                "<p><font color=ffffff>TEXT</font></p>", "<p><font color=fffffff>TEXT</font></p>", "<p><font color=ffffffff>TEXT</font></p>",
+                "<p><font color='#fffffff'>TEXT</font></p>", "<p><font color=' #FFFFFFFFF '>TEXT</font></p>",
+                "<p><font color='#00ff00ff00ff'>TEXT</font></p>", "<p><font color=0ff0ff0ff>TEXT</font></p>",
+                "<div style='background:#ff0'><font color=ffffffzz>TEXT</font></div>", "<table><tr><td bgcolor=0000000>TEXT</td></tr></table>",
+                "<table><tr><td bgcolor=' '>TEXT</td></tr></table>",
+                "<body text=fffffff><p>TEXT</p></body>", "<table><tr><td bgcolor=000000>TEXT</td></tr></table>",
                 "<body text='#ffffff'><p>TEXT</p></body>", "<body link='#ffffff'><a href=x>TEXT</a></body>"})
         @DisplayName("mail: a background in the colour of the text, and a translucent colour over what is behind it")
         void mixedColours(String body) {
@@ -916,7 +952,10 @@ class HiddenContentFilterTest {
                 "<style>body{color:#fff}</style><body bgcolor=black text=black><p>TEXT <a href=x>LINK</a></p></body>",
                 "<div style='background:url(hero.jpg)'><p style='background:rgba(0,0,0,.6);color:#fff'>TEXT LINK</p></div>",
                 "<div style='background:#000'><p style='color:rgba(255,255,255,.7)'>TEXT LINK</p></div>",
-                "<div style='background:currentcolor'><p style='color:#fff'>TEXT LINK</p></div>"})
+                "<div style='background:currentcolor'><p style='color:#fff'>TEXT LINK</p></div>",
+                "<body bgcolor=0000000 text=fffffff link=ffcc000><p>TEXT <a href=x>LINK</a></p></body>",
+                "<table bgcolor=''><tr><td bgcolor=transparent><font color=''>TEXT LINK</font></td></tr></table>",
+                "<table bgcolor='#ffffff'><tr><td><font color=windowtext>TEXT LINK</font></td></tr></table>"})
         @DisplayName("mail: the colours of the body, weaker than any style")
         void bodyColours(String body) {
             assertTrue(mail(body).contains("TEXT"), body);
@@ -1807,6 +1846,21 @@ class HiddenContentFilterTest {
             var work = new HtmlWork();
             HiddenContentFilter.removeHidden(Jsoup.parse(html), mode, work);
             return HtmlWork.MAX_STEPS - work.left();
+        }
+
+        @Test
+        @DisplayName("putting variables into colour functions has a limit for the whole document")
+        void manyVariables() {
+            StringBuilder css = new StringBuilder("<style>");
+            for (int i = 0; i < 16; i++) {
+                css.append("p{--a:").append(i).append(";--b:var(--a);--c:var(--b) var(--b)}");
+            }
+            css.append("p{background:linear-gradient(red");
+            for (int i = 0; i < 20_000; i++) {
+                css.append(",rgb(var(--c) ").append(i).append(")");
+            }
+            String html = css + ")}</style>" + "<p>TEXT</p>".repeat(20);
+            assertFalse(assertTimeoutPreemptively(Duration.ofSeconds(10), () -> mail(html)).contains("TEXT"));
         }
 
         @ParameterizedTest

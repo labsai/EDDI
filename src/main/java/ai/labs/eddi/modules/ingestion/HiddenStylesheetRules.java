@@ -298,6 +298,7 @@ final class HiddenStylesheetRules {
 
         private void add(String selectors, Map<String, String> declarations, Set<String> important) {
             order++;
+            CssColours.within(declarations);
             colours.define(declarations,
                     certain && Arrays.stream(selectors.split(",")).map(HiddenContentFilter::normalised).anyMatch(ROOTS::contains));
             Map<String, Declared> all = textDeclarations(declarations, important);
@@ -456,11 +457,12 @@ final class HiddenStylesheetRules {
         for (Element styled : doc.select("[style]")) {
             String style = styled.attr("style");
             sheet.colours.read(style);
-            if (style.contains("--") || style.contains("dark")) {
+            if (style.contains("--") || style.indexOf('\\') >= 0 || HiddenContentFilter.normalised(style).contains("scheme")) {
                 sheet.colours.define(HiddenContentFilter.declarations(style), ROOTS.contains(styled.normalName()));
             }
         }
-        if (doc.select("meta[name=color-scheme]").stream().anyMatch(meta -> CssColours.isDark(meta.attr("content")))) {
+        if (doc.select("meta[name=color-scheme]").stream()
+                .anyMatch(meta -> CssColours.isDark(HiddenContentFilter.normalised(meta.attr("content"))))) {
             sheet.colours.useDark();
         }
         // A rule can show what an inline style around it, or an attribute, hides, and

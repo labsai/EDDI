@@ -1319,6 +1319,9 @@ public final class HiddenContentFilter {
         if (element.hasAttr("style") || !rules.isEmpty()) {
             Set<String> important = new HashSet<>();
             Map<String, String> style = declarations(element.attr("style"), important);
+            if (mail) {
+                CssColours.within(style);
+            }
             Map<String, String> fromRules = winning(rules, style, important);
             Map<String, List<String>> doubtful = doubtful(rules, style, important, fromRules);
             style.putAll(fromRules);
@@ -1491,19 +1494,38 @@ public final class HiddenContentFilter {
     }
 
     /**
-     * The colour an attribute names; a mail's also without its {@code #}, as a
-     * browser reads it.
+     * The colour an attribute names. In a mail by HTML's rules for a legacy colour,
+     * which make one of nearly any text.
      */
     private static Rgb attributeColour(Element element, String attribute, boolean mail) {
         String value = cssTrim(element.attr(attribute));
-        if (!mail || !BARE_HEX.matcher(value).matches()) {
+        if (!mail) {
             return colour(value);
         }
-        // Each of three digits is a whole channel then: 0f, not ff.
-        return colour("#" + (value.length() == 6 ? value : value.replaceAll("(.)", "0$1")));
+        String name = normalised(value);
+        if (element.attr(attribute).isEmpty() || name.equals("transparent")) {
+            return null;
+        }
+        if (NAMED_COLOURS.containsKey(name) || value.length() == 4 && HEX.matcher(value).matches()) {
+            return colour(value);
+        }
+        String digits = value.substring(0, Math.min(value.length(), 128));
+        digits = (digits.startsWith("#") ? digits.substring(1) : digits).replaceAll("[^0-9a-fA-F]", "0");
+        digits += "0".repeat(digits.isEmpty() ? 3 : (3 - digits.length() % 3) % 3);
+        // Three parts, of which the last eight digits count, and of these the first two
+        // after the zeros all three begin with.
+        int size = digits.length() / 3;
+        int from = Math.max(0, size - 8);
+        while (size - from > 2 && digits.charAt(from) == '0' && digits.charAt(size + from) == '0' && digits.charAt(2 * size + from) == '0') {
+            from++;
+        }
+        int length = Math.min(2, size - from);
+        return new Rgb(hex(digits, from, length), hex(digits, size + from, length), hex(digits, 2 * size + from, length));
     }
 
-    private static final Pattern BARE_HEX = Pattern.compile("[0-9a-fA-F]{6}|[0-9a-fA-F]{3}");
+    private static int hex(String digits, int from, int length) {
+        return Integer.parseInt(digits, from, from + length, 16);
+    }
 
     /** A colour with its opacity, which counts for text in mail. */
     private static Rgb textColour(String value, boolean mail) {
@@ -2016,8 +2038,7 @@ public final class HiddenContentFilter {
     /** Whether a background or its colour is one that is seen. */
     static boolean namesColour(String background) {
         return HiddenStylesheetRules.splitTopLevel(background).stream().flatMap(layer -> items(cssTrim(layer)).stream())
-                .anyMatch(item -> !isTransparent(item) && !GLOBAL_KEYWORDS.contains(item)
-                        && (Boolean.TRUE.equals(validColour(item)) || computesColour(String.valueOf(functionName(item)))));
+                .anyMatch(item -> !isTransparent(item) && !GLOBAL_KEYWORDS.contains(item) && !Boolean.FALSE.equals(validColour(item)));
     }
 
     /** The {@code background-clip} the shorthand sets. */
@@ -2296,7 +2317,7 @@ public final class HiddenContentFilter {
             if (property.equals("animation") || property.equals("animation-name")) {
                 value = normalised(unescaped(declaration.substring(colon + 1)), true).substring(0, value.length());
             }
-            if (property.isEmpty() || value.isEmpty() || value.length() > MAX_VALUE_LENGTH) {
+            if (property.isEmpty() || value.isEmpty() && !property.startsWith("--") || value.length() > MAX_VALUE_LENGTH) {
                 continue;
             }
             if (property.equals("font")) {
@@ -2367,6 +2388,10 @@ public final class HiddenContentFilter {
                 if (isImportant && !colourAlone) {
                     important.add("background-color");
                 }
+            }
+            if (property.equals("color-scheme") && CssColours.isDark(result.getOrDefault(property, ""))) {
+                // Which of them counts is not worked out.
+                continue;
             }
             String before = result.put(property, value);
             if (before != null && valid == null && (property.equals("background") || property.equals("background-image"))
@@ -3606,7 +3631,7 @@ public final class HiddenContentFilter {
     }
 
     /** {@code text} without the CSS whitespace at its ends. */
-    private static String cssTrim(String text) {
+    static String cssTrim(String text) {
         int start = 0;
         int end = text.length();
         while (start < end && isCssWhitespace(text.charAt(start))) {
