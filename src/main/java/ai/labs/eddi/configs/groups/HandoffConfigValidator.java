@@ -193,10 +193,10 @@ public final class HandoffConfigValidator {
             }
             String source = rule.source();
             if (source != null && source.contains("*")) {
-                throw new IllegalArgumentException(at + ".source '" + source + "' is a wildcard; name an exact agent:<id> or group:<id>");
+                throw new IllegalArgumentException(at + ".source '" + source + "' is a wildcard; name an exact agent:<id>, group:<id> or watch:<id>");
             }
             if (source == null || !HandoffPolicies.SOURCE.matcher(source).matches() || source.endsWith(":")) {
-                throw new IllegalArgumentException(at + ".source must be agent:<id> or group:<id>, got '" + source + "'");
+                throw new IllegalArgumentException(at + ".source must be agent:<id>, group:<id> or watch:<id>, got '" + source + "'");
             }
             if (!seen.add(source)) {
                 throw new IllegalArgumentException(at + ".source '" + source + "' is listed twice");

@@ -25,6 +25,8 @@ import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.List;
@@ -179,6 +181,70 @@ class RestChannelIntegrationStoreWatchTest {
         assertThrows(BadRequestException.class, () -> sut.redeliverWatchItem(ID, "ok", null));
         verify(operations, never()).redeliver(ID, null, "ok");
         verify(operations, never()).status(any(), any());
+    }
+
+    private static ChannelIntegrationConfiguration backlogWatch(String inputTemplate, String mode) {
+        var config = watch(new WatchSettings(null, List.of(new WatchSettings.Source("a", null, "https://example.org/rss", null, null)), null,
+                null, null, mode == null ? null : new WatchSettings.DeliveryOptions(mode, null), null, inputTemplate));
+        var target = config.getTargets().getFirst();
+        target.setType(ChannelTarget.TargetType.BACKLOG);
+        target.setTargetId("group-1");
+        config.setTargets(List.of(target));
+        return config;
+    }
+
+    @Test
+    void aBacklogTargetNeedsUseAccessOnTheGroupAndIsSaved() throws Exception {
+        var createdId = channelStore.getCurrentResourceId(ID);
+        when(channelStore.create(any())).thenReturn(createdId);
+
+        assertEquals(201, sut.createChannel(backlogWatch(null, null)).getStatus());
+
+        verify(guard).requireUseAccess("group-1", "group");
+        verify(guard, never()).requireAgentUseAccess(anyString());
+    }
+
+    @Test
+    void aBacklogTargetWithoutAccessToTheGroupIsNotSaved() throws Exception {
+        doThrow(new ForbiddenException("use")).when(guard).requireUseAccess("group-1", "group");
+
+        assertThrows(ForbiddenException.class, () -> sut.createChannel(backlogWatch(null, "PER_ITEM")));
+
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    void aBacklogTargetRefusesDigestModeAndAnUnusedInputTemplate() {
+        assertRefused(() -> sut.createChannel(backlogWatch(null, "DIGEST")), "DIGEST");
+        assertRefused(() -> sut.createChannel(backlogWatch("{event.data.items}", null)), "inputTemplate");
+    }
+
+    @Test
+    void anInputTemplateStaysAllowedForTheOtherTargetsOfTheSameWatch() throws Exception {
+        var createdId = channelStore.getCurrentResourceId(ID);
+        when(channelStore.create(any())).thenReturn(createdId);
+        var config = backlogWatch("{event.data.items}", null);
+        var agent = new ChannelTarget();
+        agent.setName("live");
+        agent.setTriggers(List.of("ai.labs.eddi.watch.item.changed"));
+        agent.setTargetId("agent-1");
+        config.setTargets(List.of(config.getTargets().getFirst(), agent));
+
+        assertEquals(201, sut.createChannel(config).getStatus());
+        verify(guard).requireUseAccess("group-1", "group");
+        verify(guard).requireAgentUseAccess("agent-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"slack", "webhook", "email"})
+    void everyOtherChannelTypeRefusesABacklogTarget(String channelType) throws Exception {
+        var config = backlogWatch(null, null);
+        config.setChannelType(channelType);
+        config.setWatch(null);
+
+        assertRefused(() -> sut.createChannel(config), "watch integrations only");
+
+        verify(channelStore, never()).create(any());
     }
 
     @Test

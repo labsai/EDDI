@@ -38,7 +38,7 @@ public final class HandoffPolicies {
     /** Alias grammar: what the model sees in the tool's {@code team} enum. */
     public static final Pattern ALIAS = Pattern.compile("[a-z0-9-]{1,40}");
     /** Accept-rule source grammar: an exact id, never a wildcard (v1). */
-    public static final Pattern SOURCE = Pattern.compile("(agent|group):\\S+");
+    public static final Pattern SOURCE = Pattern.compile("(agent|group|watch):\\S+");
 
     public static final int MAX_TARGETS = 20;
     public static final int MAX_DESCRIPTION_OF_TARGET = 300;
@@ -164,8 +164,10 @@ public final class HandoffPolicies {
      * One source a team accepts handoffs from.
      *
      * @param source
-     *            {@code agent:<id>} or {@code group:<id>}, exact ids, no wildcards.
-     *            Accepting {@code agent:X} trusts everyone with EDIT on X
+     *            {@code agent:<id>}, {@code group:<id>} or {@code watch:<id>},
+     *            exact ids, no wildcards. Accepting {@code agent:X} trusts everyone
+     *            with EDIT on X; accepting {@code watch:X} trusts everyone who can
+     *            edit the watch integration X, and whoever writes its feeds
      * @param mode
      *            {@link IntakeMode#REVIEW} (default) or {@link IntakeMode#AUTO}
      * @param maxPerDay

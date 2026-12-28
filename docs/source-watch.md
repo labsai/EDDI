@@ -2,7 +2,7 @@
 
 A **watch** is a channel integration with `channelType: "watch"`. EDDI polls a list of
 RSS or Atom feeds on a schedule and, when something new appears, starts an agent turn
-or a group discussion about it.
+or a group discussion about it, or [files a task in a team's backlog](#filing-items-in-a-teams-backlog).
 
 Three things to know first:
 
@@ -96,6 +96,69 @@ data mining) is shown with each item and in the status. It does **not** stop pol
 delivery; whether you may process a reserved feed is for you to decide.
 
 Turns run as the principal `watch:<integration id>` in a new conversation per delivery.
+
+## Filing items in a team's backlog
+
+A target of type `BACKLOG` files **one task per item** in the workspace of a
+[standing team](group-conversations.md#standing-teams-i13); `targetId` is the group id. No
+model is called and no conversation is started: the team works the task in its next cadence
+run, under its own creator. Only `channelType: "watch"` may use it.
+
+```json
+{
+  "name": "Newsroom wire to the desk",
+  "channelType": "watch",
+  "targets": [ { "name": "desk", "type": "BACKLOG", "targetId": "<group id>" } ],
+  "defaultTargetName": "desk",
+  "watch": {
+    "sources": [ { "id": "council", "url": "https://council.example.org/rss", "label": "City council" } ],
+    "limits": { "maxDeliveriesPerDay": 30 }
+  }
+}
+```
+
+The receiving team must **accept the watch** in its own group configuration
+([team handoff](team-handoff.md#receiving-handoffconfigaccept)), with the watch integration's id:
+
+```json
+"handoffConfig": {
+  "accept": { "from": [ { "source": "watch:<integration id>", "mode": "REVIEW", "maxPerDay": 30 } ] }
+}
+```
+
+The integration id exists only once the watch is saved, so save the watch first, then add the
+entry. Saving does not check it. Until the team accepts the watch, items are marked failed with
+`not_accepted`; queue them again with the redeliver endpoint. The person saving the watch needs
+USE access on the group.
+
+- **Intake.** `REVIEW` (the default) puts the item in the team's intake inbox, where a person
+  accepts, edits or declines it. `AUTO` puts it straight on the backlog, where a cadence may pull
+  it at once. A declined item is not filed again for the decline-memory period.
+- **The task.** The subject is the title, a short tag and the source label, for example
+  `Budget passed [3fa1c2] - City council` (`[updated …]` for a changed item). The description says
+  first that the text is untrusted, then lists change, title, source, link, publication date and
+  summary, each on one line, with control and invisible characters removed and lengths capped.
+- **Once per item and content.** A delivery repeated after a crash files nothing new; a changed
+  item (`events` includes `CHANGED`) files a new task.
+- **Item list.** `taskId` holds the task id, or the intake item's id while it waits for review.
+- **Delivery mode** is always per item. `delivery.mode: "DIGEST"` is refused on save with a backlog
+  target. If a watch also has agent or group targets, they receive one item per turn too.
+  Targets are chosen by the event types `ai.labs.eddi.watch.item.new` and `…item.changed`.
+- **`inputTemplate`** does not apply to a backlog target, whose task text EDDI writes. It is refused
+  on save when every target is a backlog; with other targets it applies to them only.
+- **Limits.** `maxDeliveriesPerDay` counts filed tasks. The team's handoff caps, inbox and backlog
+  limits and [team budget](team-budgets.md) apply too. `dailyCostBudgetUsd` sees only agent turns,
+  so limit the team's spending with its budget.
+
+What the filing answer does to an item:
+
+| Answer | Item |
+|---|---|
+| filed, waiting for review, already filed | delivered, with the task id |
+| backlog or inbox full, daily cap, store unavailable | stays waiting, no attempt counted; later items wait too |
+| refused by a screening policy, such as a spent team budget | stays waiting, asked again after an hour, no attempt counted |
+| team missing or not accepting the watch, declined by a person, invalid | failed, with the reason in `lastError` |
+| concurrent change of the workspace | retried with a growing pause, given up after five attempts |
 
 ## Failures
 
