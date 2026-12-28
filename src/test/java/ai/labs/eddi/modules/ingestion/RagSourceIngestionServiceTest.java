@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.RunStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -129,6 +130,14 @@ class RagSourceIngestionServiceTest {
         service.useHeartbeat(heartbeats);
         // A retry asked for by a run's admission runs inline unless a test holds it.
         service.useCleanupDispatcher(Runnable::run);
+    }
+
+    /** The store of a run that wrote to the one destination there is. */
+    private static RunStore wroteThere() {
+        var runStore = new RunStore();
+        runStore.opened(new IngestionPipeline.PinnedDestination("dest:default", Map.of()));
+        runStore.writing();
+        return runStore;
     }
 
     private static final Duration CLAIM_LEASE = Duration.ofMinutes(25);
@@ -836,7 +845,7 @@ class RagSourceIngestionServiceTest {
             assertNull(report.runId(), "no run was started");
             assertEquals(until, report.resumeAfter());
             verify(pipeline, never()).reserveRun(anyString(), any());
-            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any());
+            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any(), any());
         }
 
         @Test
@@ -844,7 +853,7 @@ class RagSourceIngestionServiceTest {
         void runsTheNamedSource() throws Exception {
             var source = source("0 2 * * *");
             when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(source));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
 
             IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
@@ -852,7 +861,8 @@ class RagSourceIngestionServiceTest {
             assertEquals(IngestionReport.Outcome.STARTED, report.outcome());
             assertTrue(report.isSuccess(), "a started run is a successful fire");
             verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class),
-                    any(IngestionSource.class), eq(Mode.INGEST), eq(report.runId()), eq(IIngestionStateStore.IngestionRun.Trigger.SCHEDULED));
+                    any(IngestionSource.class), eq(Mode.INGEST), eq(report.runId()), eq(IIngestionStateStore.IngestionRun.Trigger.SCHEDULED),
+                    any());
         }
 
         @Test
@@ -868,13 +878,13 @@ class RagSourceIngestionServiceTest {
             capped.setSettings(settings);
             newestVersionIs(knowledgeBase(capped));
             var ran = ArgumentCaptor.forClass(IngestionSource.class);
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
 
             service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
             verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
-                    anyString(), any());
+                    anyString(), any(), any());
             var effective = ran.getValue().settings();
             assertEquals(2.0, effective.getMaxCostPerRunUsd());
             assertEquals(1.0, effective.getMaxCostPerDayUsd());
@@ -890,11 +900,11 @@ class RagSourceIngestionServiceTest {
 
         private IngestionSource fire() throws Exception {
             var ran = ArgumentCaptor.forClass(IngestionSource.class);
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             service.processScheduledFire(KB_ID, 1, SOURCE_ID);
             verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
-                    anyString(), any());
+                    anyString(), any(), any());
             return ran.getValue();
         }
 
@@ -975,7 +985,7 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome(), String.valueOf(report));
             assertTrue(report.message().contains("could not be read"), report.message());
-            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any());
+            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any(), any());
 
             when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
             assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
@@ -1059,7 +1069,7 @@ class RagSourceIngestionServiceTest {
         void aNewerVersionThatKeepsTheSourceScheduledLetsItRun() throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
             newestVersionIs(knowledgeBase(source("0 4 * * *")));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
 
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
@@ -1164,7 +1174,7 @@ class RagSourceIngestionServiceTest {
             verify(pipeline, never()).reserveRun(anyString(), any());
 
             newestVersionIs(mediaKnowledgeBase(true));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
@@ -1219,7 +1229,7 @@ class RagSourceIngestionServiceTest {
 
             when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, true, "caption-1"));
             newestVersionIs(mediaBase(true, true, "caption-1"));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
@@ -1278,7 +1288,7 @@ class RagSourceIngestionServiceTest {
             verify(pipeline, never()).reserveRun(anyString(), any());
 
             newestVersionIs(knowledgeBase(driveSource("folderA", "0 4 * * *")));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
@@ -1313,7 +1323,7 @@ class RagSourceIngestionServiceTest {
             when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(source));
             var release = new CountDownLatch(1);
             var runThread = new AtomicReference<Thread>();
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any())).thenAnswer(invocation -> {
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any())).thenAnswer(invocation -> {
                 runThread.set(Thread.currentThread());
                 release.await(10, TimeUnit.SECONDS);
                 return IngestionReport.skipped(SOURCE_ID, "stub");
@@ -1323,7 +1333,7 @@ class RagSourceIngestionServiceTest {
                 IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
                 assertEquals(IngestionReport.Outcome.STARTED, report.outcome());
-                verify(pipeline, timeout(5_000)).run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any());
+                verify(pipeline, timeout(5_000)).run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any());
                 assertNotEquals(Thread.currentThread(), runThread.get(), "the run needs a thread of its own");
             } finally {
                 release.countDown();
@@ -1335,7 +1345,7 @@ class RagSourceIngestionServiceTest {
         void theFireLearnsTheOutcome() throws Exception {
             var source = source("0 2 * * *");
             when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(source));
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.failed("r", SOURCE_ID, "site unreachable"));
             var outcome = new AtomicReference<IngestionReport>();
             var done = new CountDownLatch(1);
@@ -1366,7 +1376,7 @@ class RagSourceIngestionServiceTest {
             // doThrow, not when(...): the setUp stub would run on when()'s own call.
             doThrow(new IngestionStateStoreException("database unwell", null))
                     .when(pipeline).claimForMaintenance(anyString(), any());
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any()))
                     .thenReturn(IngestionReport.failed("r", SOURCE_ID, "site unreachable"));
             var outcome = new AtomicReference<IngestionReport>();
             var done = new CountDownLatch(1);
@@ -1391,7 +1401,7 @@ class RagSourceIngestionServiceTest {
             String sourceKey = IngestionPipeline.stateKey(KB_ID, source);
             var release = new CountDownLatch(1);
             var running = new CountDownLatch(1);
-            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any())).thenAnswer(invocation -> {
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any(), any())).thenAnswer(invocation -> {
                 running.countDown();
                 release.await(10, TimeUnit.SECONDS);
                 return IngestionReport.skipped(SOURCE_ID, "stub");
@@ -1430,7 +1440,7 @@ class RagSourceIngestionServiceTest {
             IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
 
             assertEquals(IngestionReport.Outcome.ALREADY_RUNNING, report.outcome());
-            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString());
+            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any(), any());
         }
 
         @Test
@@ -2885,10 +2895,11 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(9));
             when(ragStore.read(eq(KB_ID), eq(9))).thenAnswer(invocation -> retried.get() ? knowledgeBase(running) : knowledgeBase());
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(running), running, "run-1");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(running), running, "run-1", wroteThere());
 
             assertTrue(retried.get(), "the owed removal was retried");
             verify(pipeline, never()).forgetSource(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())));
+            verify(pipeline, never()).forgetSource(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), any());
         }
 
         @Test
@@ -3010,7 +3021,7 @@ class RagSourceIngestionServiceTest {
 
             var current = knowledgeBase(remaining);
             currentIs(current);
-            service.cleanUpAfterRun(KB_ID, current, remaining, "run-1");
+            service.cleanUpAfterRun(KB_ID, current, remaining, "run-1", wroteThere());
 
             verify(pipeline).removeSourceVectors(eq(KB_ID), any(), any(), argThat(s -> "src-web".equals(s.getId())));
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -3256,10 +3267,11 @@ class RagSourceIngestionServiceTest {
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
             when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             verify(pipeline).forgetRun(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), eq("run-ended"), any());
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
+            verify(pipeline, never()).forgetSource(anyString(), any(), any(), any());
             assertTrue(stateStore.activeRun(key).isEmpty(), "the cleanup's claim went with the purge");
             // The purge took the claim's row; releasing it again only logs a "reaped"
             // warning.
@@ -3278,7 +3290,7 @@ class RagSourceIngestionServiceTest {
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
             when(pipeline.forgetRun(anyString(), any(), any(), anyString(), any())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             assertTrue(stateStore.lookup(key, "late.md").isPresent(),
                     "state that still describes retrievable chunks must not be purged");
@@ -3298,9 +3310,9 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, runId);
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, runId, wroteThere());
 
-            verify(pipeline).forgetSource(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())));
+            verify(pipeline).forgetSource(eq(KB_ID), any(), argThat(s -> "src-files".equals(s.getId())), any());
             assertTrue(fileStore.list(key).isEmpty());
         }
 
@@ -3312,9 +3324,10 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase(uploadSource("src-files")));
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
+            verify(pipeline, never()).forgetSource(anyString(), any(), any(), any());
             assertEquals(1, fileStore.list(keyOf(source)).size());
         }
 
@@ -3326,9 +3339,10 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenThrow(new IResourceStore.ResourceStoreException("down"));
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
+            verify(pipeline, never()).forgetSource(anyString(), any(), any(), any());
             assertEquals(1, fileStore.list(keyOf(source)).size());
         }
 
@@ -3351,10 +3365,11 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(renamed);
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             assertTrue(stateStore.lookup(key, "late.md").isEmpty());
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
+            verify(pipeline, never()).forgetSource(anyString(), any(), any(), any());
         }
 
         @Test
@@ -3372,7 +3387,7 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(switched);
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             assertTrue(stateStore.lookup(key, "late.md").isEmpty());
         }
@@ -3395,7 +3410,7 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(renamed);
 
-            service.cleanUpAfterRun(KB_ID, ranWith, source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, ranWith, source, "run-ended", wroteThere());
 
             assertTrue(stateStore.lookup(key, "kept.md").isPresent());
         }
@@ -3421,7 +3436,7 @@ class RagSourceIngestionServiceTest {
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(renamed);
 
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
+            service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended", wroteThere());
 
             var state = stateStore.lookup(key, "late.md").orElseThrow();
             assertTrue(state.hasChanged("hash"), "the next look at the page must embed it into the renamed store");
@@ -3680,7 +3695,7 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(IngestionReport.Outcome.STARTED, report.outcome());
             verify(pipeline, timeout(5000)).run(eq(KB_ID), eq(kb), any(), eq(Mode.INGEST), anyString(),
-                    eq(IIngestionStateStore.IngestionRun.Trigger.CONTINUATION));
+                    eq(IIngestionStateStore.IngestionRun.Trigger.CONTINUATION), any());
         }
     }
 }
