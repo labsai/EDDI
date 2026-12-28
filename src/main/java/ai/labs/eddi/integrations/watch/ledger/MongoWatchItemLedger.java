@@ -153,6 +153,32 @@ public class MongoWatchItemLedger implements IWatchItemLedger {
         return rows.countDocuments(row) == 0 ? MarkResult.NOT_FOUND : MarkResult.STALE;
     }
 
+    @Override
+    public MarkResult acceptChange(String integrationId, String sourceId, String itemKey, String expectedHash, String newHash, Payload payload,
+                                   Instant now) {
+        Bson row = Filters.and(source(integrationId, sourceId), Filters.eq(F_KEY, IWatchItemLedger.itemKey(itemKey)));
+        Bson expected = Filters.and(row, Filters.eq(F_HASH, WatchText.cap(expectedHash, MAX_HASH)));
+        List<Bson> content = new ArrayList<>(payloadUpdates(payload));
+        content.add(Updates.set(F_HASH, WatchText.cap(newHash, MAX_HASH)));
+        content.add(Updates.max(F_LAST, date(now)));
+        List<Bson> stripped = new ArrayList<>(payloadUpdates(payload.stripped()));
+        stripped.add(Updates.set(F_HASH, WatchText.cap(newHash, MAX_HASH)));
+        stripped.add(Updates.max(F_LAST, date(now)));
+        Bson never = Filters.in(F_STATE, State.BASELINE.name(), State.FILTERED.name());
+        Bson other = Filters.nin(F_STATE, State.BASELINE.name(), State.FILTERED.name());
+        // Two rounds: a row may move from one group to the other between the updates.
+        for (int round = 0; round < 2; round++) {
+            if (rows.updateOne(Filters.and(expected, never), Updates.combine(stripped)).getMatchedCount() == 1
+                    || rows.updateOne(Filters.and(expected, other), Updates.combine(content)).getMatchedCount() == 1) {
+                return MarkResult.UPDATED;
+            }
+            if (rows.countDocuments(expected) == 0) {
+                break;
+            }
+        }
+        return rows.countDocuments(row) == 0 ? MarkResult.NOT_FOUND : MarkResult.STALE;
+    }
+
     /** {@code updates} plus: pending, due now, as a delivery of its own. */
     private static List<Bson> fresh(List<Bson> updates, Instant now) {
         List<Bson> result = new ArrayList<>(updates);

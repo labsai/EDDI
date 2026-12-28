@@ -94,6 +94,9 @@ public interface IWatchStateStore {
     /** Writes the whole row (upsert). */
     void saveSource(SourceState state);
 
+    /** Removes the row of a source that is no longer configured. */
+    void deleteSource(String integrationId, String sourceId);
+
     /** The counters of the latest day booked, whatever today is. */
     Optional<DailyUsage> readUsage(String integrationId);
 
