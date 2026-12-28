@@ -657,9 +657,13 @@ target must be written:
   waits for them. A fire that runs for minutes therefore does not delay the next
   poll, and a schedule that falls due meanwhile (a HITL approval deadline, say) is
   claimed near its due time. Each fire is bounded on its own by `fire-timeout` plus
-  the grace. On shutdown the instance stops claiming, gives in-flight fires a few
-  seconds to finish and then interrupts them; a fire that never reports is
-  recovered through its lease like any other.
+  the grace. On shutdown the instance stops claiming as soon as the shutdown is
+  signalled, gives in-flight fires a few seconds to finish and then interrupts
+  them. A fire that fails because the instance is stopping is released without
+  counting a failed attempt: it is recorded `FAILED`, `failCount` stays, and it
+  is retried after `eddi.schedule.backoff-base-seconds`, by this or another
+  instance. A fire that never reports is recovered through its lease like any
+  other.
 - Instances identify themselves by `eddi.schedule.instance-id`, which is
   auto-derived from the hostname when left empty. In an environment where
   hostnames are recycled or duplicated (some container schedulers), set it

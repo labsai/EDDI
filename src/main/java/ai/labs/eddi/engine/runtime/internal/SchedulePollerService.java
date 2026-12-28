@@ -155,6 +155,13 @@ public class SchedulePollerService {
      */
     private Duration effectiveLeaseTimeout;
 
+    /**
+     * Field-injected, so plain unit tests build the poller without it (never
+     * shutting down).
+     */
+    @Inject
+    GracefulShutdownService gracefulShutdownService;
+
     private String instanceId;
     private Counter pollCounter;
     private Counter fireCounter;
@@ -292,7 +299,9 @@ public class SchedulePollerService {
     }
 
     private void pollDueSchedulesBound() {
-        if (!schedulingEnabled || stopping) {
+        // Readiness DOWN is the shutdown signal. This bean's own stop comes only after
+        // the drain, and what the poller claimed in between was refused its turn.
+        if (!schedulingEnabled || stopping || shutdownSignalled()) {
             return;
         }
 
@@ -318,7 +327,7 @@ public class SchedulePollerService {
                 // Shutdown can begin while this loop runs: a claim made after it is rejected at
                 // dispatch and then sits CLAIMED until its lease expires, so no replica can run
                 // it.
-                if (stopping) {
+                if (stopping || shutdownSignalled()) {
                     break;
                 }
                 if (!fireSlots.tryAcquire()) {
@@ -348,6 +357,15 @@ public class SchedulePollerService {
         } catch (Exception e) {
             LOGGER.errorf(e, "[SCHEDULE] Poll cycle failed");
         }
+    }
+
+    private boolean shutdownSignalled() {
+        return gracefulShutdownService != null && gracefulShutdownService.isReadinessDown();
+    }
+
+    /** Whether this node is now refusing turns or interrupting its fires. */
+    private boolean refusingFires() {
+        return stopping || gracefulShutdownService != null && gracefulShutdownService.isShuttingDown();
     }
 
     /**
@@ -1007,6 +1025,26 @@ public class SchedulePollerService {
     }
 
     /**
+     * The outcome of a fire that failed while this node was shutting down: the
+     * claim is released for another node (or this one after its restart) and no
+     * retry is used up, because the failure is the stop's and not the schedule's.
+     * The row is left as a failed attempt is (same run, same idempotency key), with
+     * the backoff base as its delay, which gives a turn still running here time to
+     * end before the run is taken again.
+     */
+    private void releaseWithoutCounting(ScheduleConfiguration schedule) {
+        Instant retryAt = Instant.now().plusSeconds(backoffBaseSeconds);
+        try {
+            scheduleStore.releaseClaim(schedule.getId(), schedule.getFireId(), retryAt);
+            LOGGER.infof("[SCHEDULE] Fire of schedule '%s' (id=%s) did not finish because this node is shutting down — released "
+                    + "without counting a failure, retry at %s", schedule.getName(), schedule.getId(), retryAt);
+        } catch (Exception e) {
+            LOGGER.warnf("[SCHEDULE] Could not release schedule %s while shutting down; its claim expires with the lease: %s",
+                    schedule.getId(), e.getMessage());
+        }
+    }
+
+    /**
      * Compute next fire time based on trigger type. Fix #13: handle heartbeat and
      * one-shot correctly.
      *
@@ -1062,6 +1100,10 @@ public class SchedulePollerService {
     }
 
     private void onFireFailed(ScheduleConfiguration schedule) {
+        if (refusingFires()) {
+            releaseWithoutCounting(schedule);
+            return;
+        }
         try {
             failFire(schedule);
         } catch (Exception e) {

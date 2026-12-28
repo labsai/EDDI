@@ -1517,6 +1517,21 @@ class MongoScheduleStoreTest {
         }
     }
 
+    @Test
+    @DisplayName("releaseClaim — fenced, and counts no failure")
+    void releaseClaimIsFencedAndCountsNoFailure() throws Exception {
+        when(scheduleCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(mock(UpdateResult.class));
+
+        store.releaseClaim("sched-1", "sched-1_fire-a", Instant.parse("2099-01-01T00:00:00Z"));
+
+        ArgumentCaptor<Bson> filter = ArgumentCaptor.forClass(Bson.class);
+        ArgumentCaptor<Bson> update = ArgumentCaptor.forClass(Bson.class);
+        verify(scheduleCollection).updateOne(filter.capture(), update.capture());
+        assertTrue(filter.getValue().toString().contains("sched-1_fire-a"), filter.getValue().toString());
+        assertFalse(update.getValue().toString().contains("failCount"), "a release uses up no retry: " + update.getValue());
+        assertTrue(update.getValue().toString().contains("claimedBy"), update.getValue().toString());
+    }
+
     /**
      * A cron with no further match is completed and disabled with its reason in ONE
      * update, filtered on the fire's claim. The reason used to be a second,
