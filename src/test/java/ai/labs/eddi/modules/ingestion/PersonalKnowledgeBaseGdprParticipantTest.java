@@ -116,6 +116,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void refusedGrantFinishesAndIsListed() throws Exception {
         when(sources.eraseContent(anyString(), any())).thenReturn(Set.of(RagSourceIngestionService.OwedAt.ITS_STORE));
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
+        when(sources.owedRemovalsWaitFor(ALICES)).thenReturn(Set.of(WaitsFor.GRANT));
         when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.GRANT)));
 
         var erased = participant.eraseReporting("alice");
@@ -139,7 +140,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     void uncheckedGrantAsksToLookAtTheAccessList() throws Exception {
         when(sources.eraseContent(anyString(), any())).thenReturn(Set.of(RagSourceIngestionService.OwedAt.UNKNOWN));
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
-        when(sources.waitsForGrantCheck(ALICES)).thenReturn(true);
+        when(sources.owedRemovalsWaitFor(ALICES)).thenReturn(Set.of(WaitsFor.RETRY));
         when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.RETRY)));
 
         var erased = participant.eraseReporting("alice");
@@ -150,6 +151,25 @@ class PersonalKnowledgeBaseGdprParticipantTest {
             assertTrue(said.get(0).contains("access list") && said.get(0).contains("retries"), said.get(0));
             assertFalse(said.get(0).contains("allowedAgents"), said.get(0));
         }
+    }
+
+    @Test
+    @DisplayName("a knowledge base whose removals wait for several things is one review item with a sentence for each")
+    void reviewItemNamesEveryReason() throws Exception {
+        when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES, BOBS));
+        when(sources.owedRemovalsWaitFor(ALICES)).thenReturn(EnumSet.of(WaitsFor.GRANT, WaitsFor.RETRY));
+
+        List<String> review = participant.reviewItems("alice");
+
+        assertEquals(1, review.size(), "none for the one whose removal was made meanwhile");
+        String item = review.get(0);
+        assertTrue(item.contains("Open the grant") && item.contains("Narrow the grant again") && item.contains("retries it by itself")
+                && item.contains("access list"), item);
+        assertFalse(item.contains("alice"), item);
+
+        when(sources.owedRemovalsWaitFor(ALICES)).thenReturn(EnumSet.of(WaitsFor.RETRY));
+        String unreachable = participant.reviewItems("alice").get(0);
+        assertFalse(unreachable.contains("Open the grant") || unreachable.contains("Narrow the grant"), unreachable);
     }
 
     @Test

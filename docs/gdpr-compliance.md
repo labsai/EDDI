@@ -154,7 +154,7 @@ the cascade actually finished:
 > the audit ledger holds only the number of items (`reviewItemsCount`). See
 > [Documents added to a team's library](#documents-added-to-a-teams-library).
 > A second kind of line names a knowledge base whose vectors are still in its vector store because the
-> store secret's grant did not allow their removal, or because whoever deleted it may not open the store. The removals on record name no person, so such a line may
+> store secret's grant did not allow their removal, because the last attempt failed, or because whoever deleted it may not open the store. It has one sentence for each reason that still applies. The removals on record name no person, so such a line may
 > belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
 > to do (open the grant, let EDDI make the removal by itself, then narrow the grant again once nothing else waits for that secret; look at the secret's access list when it could not be checked; or repeat the permanent delete as an administrator).
 > A third kind names a deleted or erased knowledge base with a source whose removal is on record without saying

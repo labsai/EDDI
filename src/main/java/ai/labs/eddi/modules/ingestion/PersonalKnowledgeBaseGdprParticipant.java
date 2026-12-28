@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Erases and exports the knowledge bases only one person may read.
@@ -57,6 +58,10 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             + "already deleted in the store.";
 
     /** The user directory entry waits for every one of these removals. */
+    private static final String RETRY_STEP = "the last attempt at its vector store or file store failed, or the vault could not be "
+            + "asked. The removal is on record and EDDI retries it by itself; the server log says why it failed. If the store's parameters "
+            + "lead to another store by now, restore them first." + RagSourceIngestionService.CHECK_ACCESS_LIST;
+
     private static final String THEN_REPEAT = " Once the removal is made, this item is done; then repeat the erasure to complete it.";
 
     private final IRagStore ragStore;
@@ -126,10 +131,17 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                     + "(allowedAgents [\"*\"]) and EDDI removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN + THEN_REPEAT;
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
                     + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + THEN_REPEAT;
-            case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
-                    + "store failed, or the vault could not be asked. The removal is on record and EDDI retries it by itself; the server "
-                    + "log says why it failed. If the store's parameters lead to another store by now, restore them first."
-                    + RagSourceIngestionService.CHECK_ACCESS_LIST + THEN_REPEAT;
+            case RETRY -> "content of knowledge base " + id + " is not removed yet: " + RETRY_STEP + THEN_REPEAT;
+        };
+    }
+
+    /** The sentence of a review item for one thing its removals wait for. */
+    private static String reviewSentence(RagSourceIngestionService.WaitsFor reason) {
+        return switch (reason) {
+            case GRANT -> " Vectors are still in a vector store whose secret's vault grant does not allow knowledge-base maintenance. Open the "
+                    + "grant (allowedAgents [\"*\"]) and EDDI removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN;
+            case PERMITTED_CALLER -> " " + BY_HAND_STEP;
+            case RETRY -> " Content is still stored: " + RETRY_STEP;
         };
     }
 
@@ -162,10 +174,10 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
 
     /**
      * The knowledge bases whose vectors are still in their store because the vault
-     * grant refused the removal, or because whoever deleted them may not open it.
-     * And those with a removal on record that is not linked to its owner. Read from
-     * the removals on record, which name no person: every such knowledge base of
-     * the deployment is listed, whoever it belonged to.
+     * grant refused the removal, the last attempt failed, or whoever deleted them
+     * may not open it. And those with a removal on record that is not linked to its
+     * owner. Read from the removals on record, which name no person: every such
+     * knowledge base of the deployment is listed, whoever it belonged to.
      */
     @Override
     public List<String> reviewItems(String userId) throws Exception {
@@ -175,15 +187,15 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                         + "this entry may be about another person's knowledge base)")
                 .toList());
         sources.knowledgeBasesOwedARemoval().stream()
-                .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because "
-                        + (sources.waitsForGrantCheck(id)
-                                ? "the vault, or the access list of the store's secret, could not be checked. EDDI retries the removal by "
-                                        + "itself; if it stays so, an administrator looks at that secret's access list."
-                                : "the store secret's vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents "
-                                        + "[\"*\"]) and EDDI removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN)
-                        + " The removals on record name no person, so this entry may belong to another "
-                        + "person's earlier erasure or to a deleted knowledge base)")
-                .forEach(items::add);
+                .forEach(id -> {
+                    Set<RagSourceIngestionService.WaitsFor> reasons = sources.owedRemovalsWaitFor(id);
+                    if (!reasons.isEmpty()) { // Otherwise removed since the ids were read.
+                        items.add("knowledge base " + id + " (erased; not everything of it is removed yet."
+                                + reasons.stream().map(PersonalKnowledgeBaseGdprParticipant::reviewSentence).collect(Collectors.joining())
+                                + " The removals on record name no person, so this entry may belong to another "
+                                + "person's earlier erasure or to a deleted knowledge base)");
+                    }
+                });
         sources.knowledgeBasesOwedUnlinked().stream()
                 .map(id -> "knowledge base " + id + " (deleted or erased; what one of its sources ingested is still to be removed, and the "
                         + "record does not say whose knowledge base it was. EDDI retries the removal by itself. When it stays listed, the "
