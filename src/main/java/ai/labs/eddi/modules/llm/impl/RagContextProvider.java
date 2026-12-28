@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.rag.approvals.KnowledgeBaseApprovals;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.memory.ConversationGroups;
+import ai.labs.eddi.engine.memory.DiscussionAudience;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
@@ -459,8 +460,9 @@ public class RagContextProvider {
      * Whether this conversation may read a knowledge base: any may, unless its
      * audience is {@code OWNER}. Then only a conversation whose authenticated user
      * is the recorded owner, and which nobody else takes part in: not a member's
-     * turn in a group discussion, whose transcript the others read, nor one another
-     * agent opened, whose answer goes to that agent's conversation.
+     * turn in a group discussion, whose transcript the others read, nor one a
+     * discussion handed work to, nor one another agent opened, whose answer goes to
+     * that agent's conversation.
      *
      * <p>
      * The person sending this turn must be the owner too: an administrator may
@@ -475,6 +477,7 @@ public class RagContextProvider {
                 && memory.getResolutionProvenance() == ResolutionPrincipal.Provenance.VERIFIED
                 && KnowledgeBaseAudience.isOwnedBy(config, memory.getUserId())
                 && !ConversationGroups.tookPartInDiscussion(memory)
+                && !ConversationGroups.hasContext(memory, "context:" + DiscussionAudience.CONTEXT_KEY)
                 && !ConversationGroups.hasContext(memory, "context:" + ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH)
                 && !ConversationGroups.hasContext(memory, "context:" + CreateSubAgentTool.CONTEXT_OPENED_BY_AGENT);
     }

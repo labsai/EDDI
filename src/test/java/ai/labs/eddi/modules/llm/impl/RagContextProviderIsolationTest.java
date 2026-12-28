@@ -492,7 +492,8 @@ class RagContextProviderIsolationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"context:groupId", "context:groupConversationId", "context:delegationDepth", "context:openedByAgent"})
+    @ValueSource(strings = {"context:groupId", "context:groupConversationId", "context:originGroupConversationId", "context:delegationDepth",
+            "context:openedByAgent"})
     @DisplayName("nor its owner where others read the answer: in a group discussion, or for another agent")
     void ownerInCompanyIsNot(String marker) throws Exception {
         RagConfiguration config = alices();
