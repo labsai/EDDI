@@ -21,6 +21,7 @@ import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
+import ai.labs.eddi.modules.ingestion.IngestionPipeline.RunStore;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore;
@@ -330,6 +331,14 @@ class KnowledgeBaseErasureGrantTest {
         service.oweRemovalByHand(KB, knowledgeBase, service.pinStore(KB, knowledgeBase));
     }
 
+    /** The store of a run that wrote where {@code ranWith} leads now. */
+    private RunStore wroteWith(RagConfiguration ranWith) {
+        var runStore = new RunStore();
+        runStore.opened(pipeline.pinDestination(KB, ranWith));
+        runStore.writing();
+        return runStore;
+    }
+
     private void storeFails() {
         var down = new IllegalStateException("connection refused");
         when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenThrow(down);
@@ -346,7 +355,7 @@ class KnowledgeBaseErasureGrantTest {
 
         // The run held the configuration from before the erasure, and wrote after it.
         storeFails();
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
 
         assertEquals(1, stateStore.pendingCleanups(KB).size());
         assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
@@ -361,7 +370,7 @@ class KnowledgeBaseErasureGrantTest {
         Map<String, String> tried = Map.of("host", "db.example");
         doReturn(tried, Map.of("host", "elsewhere.example")).when(stores).credentialBinding(any());
 
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
 
         verify(stores).getOrCreate(anyString(), any(RagConfiguration.class), eq(tried), any());
         assertEquals(pipeline.destinationOf(KB, personal(crawl()), tried), stateStore.pendingCleanups(KB).get(0).destination());
@@ -379,7 +388,7 @@ class KnowledgeBaseErasureGrantTest {
         when(ragStore.read(KB, 1)).thenReturn(held);
         storeFails();
 
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
 
         assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
     }
@@ -529,7 +538,7 @@ class KnowledgeBaseErasureGrantTest {
         realTokens().set(false);
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
         storeFails();
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
         assertNull(stateStore.pendingCleanups(KB).get(0).erasureToken());
 
         when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(personal(crawl()));
@@ -547,7 +556,7 @@ class KnowledgeBaseErasureGrantTest {
         shared.setAudience(null);
         shared.setOwner(null);
 
-        service.cleanUpAfterRun(KB, shared, crawl(), "run-1");
+        service.cleanUpAfterRun(KB, shared, crawl(), "run-1", wroteWith(shared));
 
         assertEquals(1, stateStore.pendingCleanups(KB).size());
         assertEquals(List.of(), service.knowledgeBasesOwedUnlinked());
@@ -565,7 +574,7 @@ class KnowledgeBaseErasureGrantTest {
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
         doThrow(new IllegalStateException("database down")).when(flaky).invalidateContent(anyString());
 
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
 
         assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
         service.retryAllPendingCleanups();
@@ -591,7 +600,7 @@ class KnowledgeBaseErasureGrantTest {
         tokens();
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IllegalStateException("database down"));
 
-        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1");
+        service.cleanUpAfterRun(KB, personal(crawl()), crawl(), "run-1", wroteWith(personal(crawl())));
 
         assertEquals(Set.of(KB), service.knowledgeBasesOwedTo("alice").keySet());
 

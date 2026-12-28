@@ -648,6 +648,16 @@ public class IngestionPipeline {
      */
     public IngestionReport run(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, Mode mode,
                                String reservedRunId, IngestionRun.Trigger trigger) {
+        return run(ragConfigId, knowledgeBase, source, mode, reservedRunId, trigger, new RunStore());
+    }
+
+    /**
+     * @param runStore
+     *            told which store the run holds and whether it wrote there, also
+     *            when the run throws
+     */
+    public IngestionReport run(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, Mode mode,
+                               String reservedRunId, IngestionRun.Trigger trigger, RunStore runStore) {
 
         String sourceKey = stateKey(ragConfigId, source);
         IngestionReport early;
@@ -703,6 +713,7 @@ public class IngestionPipeline {
         Instant startedAt = Instant.now();
         Collector collector = new Collector(knowledgeBase, ragConfigId, knowledgeBaseId, source, sourceKey, runId, mode,
                 trigger);
+        collector.runStore = runStore;
         if (sizing != null) {
             collector.refuseEmbedding(sizing, trigger != IngestionRun.Trigger.CONTINUATION);
         }
@@ -1051,6 +1062,9 @@ public class IngestionPipeline {
                 throw e;
             }
             return;
+        }
+        if (mode == Mode.INGEST) {
+            collector.runStore.opened(new PinnedDestination(destination, collector.storeBinding));
         }
         RemovalGate gate = removalGate;
         if (mode == Mode.INGEST && gate != null) {
@@ -2210,6 +2224,33 @@ public class IngestionPipeline {
         @Override
         public String toString() {
             return "PinnedDestination[destination=" + destination + "]";
+        }
+    }
+
+    /**
+     * The one store a run holds from its start to its end, for whoever takes back
+     * what it wrote.
+     */
+    public static final class RunStore {
+        private volatile PinnedDestination destination;
+        private volatile boolean written;
+
+        void opened(PinnedDestination store) {
+            destination = store;
+        }
+
+        void writing() {
+            written = true;
+        }
+
+        /** {@code null} for a run that ended before it had a store. */
+        PinnedDestination destination() {
+            return destination;
+        }
+
+        /** Whether chunks of the run can be in the store. */
+        boolean written() {
+            return written;
         }
     }
 
@@ -3976,6 +4017,7 @@ public class IngestionPipeline {
          */
         private Map<String, String> storeBinding;
         private Map<String, String> modelBinding;
+        private RunStore runStore;
         /**
          * Documents left for a later run because the embedding provider refused this
          * one for its quota. Neither failed nor missing.
@@ -6859,6 +6901,8 @@ public class IngestionPipeline {
                 if (!stillOwnsRun(true)) {
                     return -1;
                 }
+                // Before the call: one that fails may have stored some of them.
+                runStore.writing();
                 embeddingStore.addAll(embeddings, textSegments);
                 published = true;
                 // Here, not by the caller: a failure to remove the superseded vectors

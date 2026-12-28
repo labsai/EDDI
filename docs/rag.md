@@ -1231,7 +1231,9 @@ operator removes them from the vector store by hand.
   certainly another does not block the run. Neither does what a single run left after its source was
   removed, or when the knowledge base could not be read as it ended: beside a source of the other type
   the retry removes only the chunks of that run, and that source embeds its documents again once,
-  however many retries it takes. The run checks this again, under its claim, for the store it
+  however many retries it takes. The record names the store that run wrote to, whatever the store
+  parameters led to when it ended; when they lead elsewhere by then, what is left of a run
+  whose source got another scope meanwhile is recorded and removed in the same way. The run checks this again, under its claim, for the store it
   actually acquired, so a `${vars:…}`
   repointed between the request and the run cannot let it write where the removal is owed. Uploaded
   files are deleted only in the version the retry listed, and the version check is part of the
