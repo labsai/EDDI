@@ -283,7 +283,7 @@ value, so a changed name orphans everything filed under the old one.
 for callers that bring no token: `slack:<team>:<user>` for a Slack user,
 `openwebui:…` for a header-named Open WebUI user, `group:<id>` for a group's
 shared memory, `system:…` for the scheduler and other engine work, `a2a:…`,
-`mcp:…`, `webhook:…`, `email:…` and `email-anon:…` for mail senders, `agent-test:…`,
+`mcp:…`, `webhook:…`, `watch:…` for source watches, `email:…` and `email-anon:…` for mail senders, `agent-test:…`,
 `unverified:…` for an approver nobody authenticated, `anonymous-…`, `anonymous` and
 `openai-anonymous` (the `/v1` adapter's anonymous default user), and the
 `gdpr-erased:…` pseudonym. Because ownership is a string comparison, a token
@@ -1148,6 +1148,10 @@ as `UrlValidationUtils` — it calls `isPrivateAddress` and `isBlockedHostname` 
 
 The allowlist does **not** exempt private addresses: an on-premises mail server named by a channel or knowledge-base
 author is refused.
+
+The [source watch](source-watch.md) is such an author too: the feed addresses of a watch are refused when they name a
+private address and are checked again, with every redirect, on every fetch and preview. Feed text is untrusted and
+reaches templates only as data.
 
 The [email channel](email-integration.md) is such an author: its IMAP host — and in conversation mode its SMTP relay
 (`smtpHost`, 587 with STARTTLS required or 465 with TLS) — is checked by this policy when the integration is saved and

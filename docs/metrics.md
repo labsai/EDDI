@@ -1201,6 +1201,19 @@ answer in `eddi_microsoft_graph_throttled_total`. A steady `forbidden` on `mail.
 app may no longer read (an Exchange role removed); `cursor_invalid` on `mail.delta` is a delta token Graph gave up,
 which restarts the scan (`eddi_email_poll_cursor_resets_total`).
 
+### Source Watch Metrics
+
+[source-watch.md](source-watch.md). No metric carries an integration, URL or title.
+
+```text
+eddi_watch_polls_total                      # Polls of one watch; tag: outcome (ok|partial|failed|interrupted|not_found)
+eddi_watch_poll_duration_seconds            # One poll, reading and delivering (timer)
+eddi_watch_items_total                      # Items by what was made of them; tag: result (new|changed|filtered|baseline|overflow)
+eddi_watch_deliveries_total                 # Deliveries; tags: target (agent|group|none), outcome (started|temporary|permanent|retry|failed)
+eddi_watch_pending_items                    # Items waiting for delivery, across the deployment (gauge; every node reports the same number)
+eddi_watch_possible_gaps_total              # Reads that contained no known item: the feed moved faster than the poll interval
+```
+
 ### Platform Operator Metrics
 
 ```text
