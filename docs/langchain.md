@@ -2724,7 +2724,7 @@ Negative `toolPricing` values are clamped to 0.0.
 LLM tokens at `inputPricePer1M` / `outputPricePer1M` (or cascade step prices) plus
 tracked tool cost — to the tenant's `maxMonthlyCostUsd`. Once that budget is spent,
 every LLM task serves its fallback answer (`responseValidation.fallbackMessage`, or
-the default sentence) instead of calling its model, and records
+the [usage limit sentence](#default-sentences)) instead of calling its model, and records
 `llm:spend_refused:<taskId>` on the step. An unpriced model meters $0 in token cost,
 but once the tenant budget is spent (by priced tools or other priced models) its
 calls are refused too. See [Tenant Quotas](tenant-quotas.md#the-monthly-cost-budget).
@@ -2747,7 +2747,7 @@ tool cost. It is checked
 
 - **before each LLM task calls its model** (plain, streaming, tool loop or cascade): once the
   conversation has spent the ceiling, the model is not called; the task serves its fallback answer
-  (`responseValidation.fallbackMessage`, or the default sentence) whatever its `onError`, the step
+  (`responseValidation.fallbackMessage`, or the [usage limit sentence](#default-sentences)) whatever its `onError`, the step
   records `llm:spend_refused:<taskId>` with `reason: conversation_ceiling`, and
   `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it. The reason is
   `delegation_accounting_unavailable` when what
@@ -3456,6 +3456,13 @@ Two things can leave a turn without a model answer: a `responseValidation` polic
 | `responseValidation.fallbackMessage` | The text served. It is a template (Qute, like every author-written config field) rendered with the task's template data, so `{properties.x}`, `{snippets.x}` and `{#if}` all work. A template that fails to render, or renders blank, falls back to the default sentence | `I'm sorry, I wasn't able to generate a complete response. Please try again.` |
 | `responseValidation.fallbackField` | Under `convertToObject`, the fallback is stored under `responseObjectName` as the object `{"<fallbackField>": "<message>"}`, so a `postResponse` output template such as `{properties.aiOutputObject.htmlResponseText}` renders it unchanged. Unset, the fallback stays a plain string | (none) |
 | `responseValidation.fallbackQuickReplies` | Quick replies (`value`, `expressions`, both templates) added to the step next to the fallback, exactly as an output set adds them | (none) |
+
+<a id="default-sentences"></a>
+When a call is **refused because a budget is used up** (`conversation_ceiling` or `tenant_budget`), trying again cannot
+help, so the default sentence is a different one: `I'm sorry, I can't answer this because a usage limit has been reached.`
+It names no amount and no setting. A configured `fallbackMessage` is served instead, also on such a refusal, so avoid
+"try again" in it if the agent runs under a budget. The other refusals (the quota store or the delegation accounting
+could not be read, an unpriced model) keep the general default sentence.
 
 `onError` works without a `responseValidation` block (the defaults above apply), and the fallback fields work without `onError` (they shape the validation `fallback` action).
 
