@@ -31,4 +31,10 @@ class ChannelIntegrationStoreEmailControlMongoContainerTest extends MongoTestBas
     void roundTrip() throws Exception {
         EmailControlRoundTrip.assertRoundTrip(store);
     }
+
+    @Test
+    @DisplayName("the watch block is stored and read back unchanged")
+    void watchRoundTrip() throws Exception {
+        EmailControlRoundTrip.assertWatchRoundTrip(store);
+    }
 }

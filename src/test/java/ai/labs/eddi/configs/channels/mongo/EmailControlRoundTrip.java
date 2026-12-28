@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.channels.mongo;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailControl.RolePolicy;
 import ai.labs.eddi.configs.channels.model.EmailControl.SenderRole;
@@ -64,5 +65,21 @@ final class EmailControlRoundTrip {
         slack.setChannelType("slack");
         IResourceStore.IResourceId slackId = store.create(slack);
         assertNull(store.read(slackId.getId(), slackId.getVersion()).getEmailControl());
+    }
+
+    /** The {@code watch} block of a source watch survives the store. */
+    static void assertWatchRoundTrip(ChannelIntegrationStore store) throws Exception {
+        var watch = new WatchSettings(600,
+                List.of(new WatchSettings.Source("wire", "feed", "https://example.org/rss", "Wire", List.of("primary"))),
+                new WatchSettings.Filter(List.of("budget"), List.of("quiz"), 48), List.of("NEW", "CHANGED"), "LATEST",
+                new WatchSettings.DeliveryOptions("PER_ITEM", 5), new WatchSettings.Limits(10, 20, 2.5), "{event.id}");
+        var config = new ChannelIntegrationConfiguration();
+        config.setName("Wire");
+        config.setChannelType("watch");
+        config.setWatch(watch);
+
+        IResourceStore.IResourceId id = store.create(config);
+
+        assertEquals(watch, store.read(id.getId(), id.getVersion()).getWatch());
     }
 }
