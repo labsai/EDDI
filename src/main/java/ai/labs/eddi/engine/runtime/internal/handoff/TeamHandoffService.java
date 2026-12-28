@@ -482,7 +482,8 @@ public class TeamHandoffService {
             });
             if (existing != null) {
                 return new HandoffResult(Outcome.DUPLICATE, null, existing,
-                        "Already handed off earlier (status " + existing + ") — not filed again.");
+                        "Already handed off earlier (status " + existing + ") — not filed again.",
+                        handoffs.referenceOf(dedupeKey, taskId -> backlog.findById(taskId) != null ? taskId : null));
             }
             for (TaskItem task : backlog.getTasks()) {
                 if (subject.equalsIgnoreCase(task.subject())) {
@@ -519,12 +520,14 @@ public class TeamHandoffService {
             HandoffOrigin origin = originFor(request, handoffId, dedupeKey, mode == IntakeMode.AUTO ? Intake.AUTO : Intake.PENDING, now,
                     documents);
             String landed;
+            String reference = handoffId;
             if (mode == IntakeMode.AUTO) {
                 // The receiving team's run reads the task, so the task names the documents.
                 TaskItem task = backlog.addTask(new TaskItem(subject, WorkspaceHandoffs.withDocuments(description, origin.documents()), priority,
                         request.bet()).filedBy(writingAgentOf(request)).taintedBy(origin.turnOrigin()));
                 handoffs.putOrigin(task.id(), origin);
                 landed = "backlog";
+                reference = task.id();
             } else {
                 // A reviewer sees the filer's text as written and the documents on the origin;
                 // accepting it names them in the task.
@@ -534,9 +537,10 @@ public class TeamHandoffService {
             try {
                 if (workspaceStore.casRevision(workspace)) {
                     return mode == IntakeMode.AUTO
-                            ? new HandoffResult(Outcome.FILED, handoffId, null, "Handed off as \"" + subject + "\"; it is on that team's backlog.")
+                            ? new HandoffResult(Outcome.FILED, handoffId, null, "Handed off as \"" + subject + "\"; it is on that team's backlog.",
+                                    reference)
                             : new HandoffResult(Outcome.QUEUED_FOR_REVIEW, handoffId, null,
-                                    "Handed off as \"" + subject + "\"; it is waiting for that team's review.");
+                                    "Handed off as \"" + subject + "\"; it is waiting for that team's review.", reference);
                 }
                 LOGGER.debugf("Handoff CAS lost for '%s' (%s), attempt %d", LogSanitizer.sanitize(request.targetGroupId()), landed, attempt + 1);
             } catch (IResourceStore.ResourceStoreException e) {

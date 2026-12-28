@@ -42,6 +42,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -73,6 +74,26 @@ class ChannelTargetRouterChannelTypeTest {
         when(cacheFactory.<String, ChannelTarget>getCache(anyString(), any(Duration.class))).thenReturn(mock(ICache.class));
         when(descriptorStore.readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean())).thenReturn(descriptors);
         router = routerWith(FakeChatChannelType.registry());
+    }
+
+    @Test
+    @DisplayName("a BACKLOG event target comes back as written and is no agent reference")
+    void backlogEventTarget() {
+        var target = new ChannelTarget();
+        target.setName("desk");
+        target.setType(ChannelTarget.TargetType.BACKLOG);
+        target.setTargetId("group-1");
+        var config = new ChannelIntegrationConfiguration();
+        config.setChannelType("watch");
+        config.setDefaultTargetName("desk");
+        config.setTargets(List.of(target));
+
+        var resolved = router.resolveEventTarget(config, "ai.labs.eddi.watch.item.new");
+
+        assertEquals(ChannelTarget.TargetType.BACKLOG, resolved.target().getType());
+        assertEquals("group-1", resolved.target().getTargetId());
+        assertFalse(ChannelTargetRouter.targetsAgent(config, "group-1"));
+        verifyNoInteractions(agentAdmin);
     }
 
     private ChannelTargetRouter routerWith(ChannelTypeRegistry registry) {

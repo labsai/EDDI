@@ -830,7 +830,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (target == null || target.getTargetId() == null || target.getTargetId().isBlank()) {
                 continue;
             }
-            if (target.getType() == ChannelTarget.TargetType.GROUP) {
+            if (target.getType() == ChannelTarget.TargetType.GROUP || target.getType() == ChannelTarget.TargetType.BACKLOG) {
                 resourceAccessGuard.requireUseAccess(target.getTargetId(), "group");
             } else {
                 resourceAccessGuard.requireAgentUseAccess(target.getTargetId());
@@ -1772,6 +1772,26 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * bound to 1 to {@value #MAX_HEALTH_AGENTS} agents, without {@code targetId},
      * group type or observe mode.
      */
+    /**
+     * A backlog target files one task per item and renders no input, so the two
+     * settings that would claim otherwise are refused.
+     */
+    private static void validateBacklogDelivery(WatchSettings settings, List<ChannelTarget> targets) {
+        boolean backlog = targets.stream().anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.BACKLOG);
+        if (!backlog) {
+            return;
+        }
+        if (settings.delivery() != null && WatchSettings.MODE_DIGEST.equalsIgnoreCase(settings.delivery().mode())) {
+            throw new BadRequestException("watch.delivery.mode DIGEST cannot be used with a BACKLOG target: it files one task per item. "
+                    + "Use PER_ITEM or leave the mode out.");
+        }
+        if (settings.inputTemplate() != null
+                && targets.stream().allMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.BACKLOG)) {
+            throw new BadRequestException("watch.inputTemplate has no effect on BACKLOG targets, whose task text is built by EDDI; "
+                    + "leave it out.");
+        }
+    }
+
     static void validateKind(ChannelTarget target, boolean webhook) {
         String name = target.getName();
         if (!target.healthOutcomes()) {
@@ -1946,6 +1966,12 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             throw new BadRequestException("At least one target is required.");
         }
 
+        if (!WatchSettings.CHANNEL_TYPE.equals(descriptor.id())
+                && targets.stream().anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.BACKLOG)) {
+            throw new BadRequestException("Target type BACKLOG files watched items in a team's backlog and is supported for watch "
+                    + "integrations only (channelType 'watch'); use AGENT or GROUP for this '" + channelType + "' integration.");
+        }
+
         // The type's own rules (webhook, email) and, for a connection-backed type,
         // the allow-list of non-secret keys and the named connection.
         List<String> platformErrors = ChannelTypeRegistry.validatePlatformConfig(descriptor, config.getPlatformConfig());
@@ -1976,6 +2002,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (!watchErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", watchErrors));
             }
+            validateBacklogDelivery(config.getWatch(), targets);
         }
         if (email) {
             // The descriptor checked platformConfig alone; this adds the rules that read

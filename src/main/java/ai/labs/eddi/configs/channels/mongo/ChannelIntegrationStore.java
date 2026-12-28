@@ -7,6 +7,8 @@ package ai.labs.eddi.configs.channels.mongo;
 import ai.labs.eddi.configs.channels.ChannelIntegrationsChanged;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
+import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.datastore.AbstractResourceStore;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
@@ -58,6 +60,7 @@ public class ChannelIntegrationStore
 
     @Override
     public IResourceId create(ChannelIntegrationConfiguration content) throws ResourceStoreException {
+        requireBacklogOnlyOnWatch(content);
         IResourceId id = super.create(content);
         fireChanged(id != null ? id.getId() : null);
         return id;
@@ -67,6 +70,7 @@ public class ChannelIntegrationStore
     @ConfigurationUpdate
     public Integer update(String id, Integer version, ChannelIntegrationConfiguration content)
             throws ResourceStoreException, ResourceModifiedException, ResourceNotFoundException {
+        requireBacklogOnlyOnWatch(content);
         Integer newVersion = super.update(id, version, content);
         fireChanged(id);
         return newVersion;
@@ -83,6 +87,23 @@ public class ChannelIntegrationStore
     public void deleteAllPermanently(String id) {
         super.deleteAllPermanently(id);
         fireChanged(id);
+    }
+
+    /**
+     * Refuses a {@code BACKLOG} target outside a watch. The REST store says the
+     * same with its own message; this one also covers writers that skip it, such as
+     * a ZIP import, so that no other channel ever has to treat a group id it did
+     * not expect as an agent id.
+     */
+    static void requireBacklogOnlyOnWatch(ChannelIntegrationConfiguration content) {
+        if (content == null || content.getTargets() == null || WatchSettings.CHANNEL_TYPE.equals(content.getChannelType())) {
+            return;
+        }
+        for (ChannelTarget target : content.getTargets()) {
+            if (target != null && target.getType() == ChannelTarget.TargetType.BACKLOG) {
+                throw new IllegalArgumentException("Target '" + target.getName() + "': type BACKLOG is supported for watch integrations only.");
+            }
+        }
     }
 
     /**
