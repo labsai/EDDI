@@ -23,3 +23,5 @@
 - **Workforce board header:** a long team name pushed the actions off screen.
   The name truncates (full text on hover), and on a phone the actions take a
   second line.
+- **Conversation view:** long unbroken text ran out of both bubbles; it wraps
+  now.
