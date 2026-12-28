@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.groups.validation.GroupGapsValidation;
 import ai.labs.eddi.configs.groups.ArtifactValidators;
 import ai.labs.eddi.configs.groups.AttachmentConfigValidator;
 import ai.labs.eddi.configs.groups.DocumentSplitConfigValidator;
+import ai.labs.eddi.configs.groups.EvidenceConfigValidator;
 import ai.labs.eddi.configs.groups.HandoffConfigValidator;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.TeamBudgetConfigValidator;
@@ -135,6 +136,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         validateHumanMembers(groupConfiguration);
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
+        EvidenceConfigValidator.validate(groupConfiguration);
         DocumentSplitConfigValidator.validate(groupConfiguration);
         AttachmentConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
@@ -166,6 +168,7 @@ public class AgentGroupStore extends AbstractResourceStore<AgentGroupConfigurati
         validateHumanMembers(groupConfiguration);
         validateFacilitator(groupConfiguration);
         HandoffConfigValidator.validate(groupConfiguration);
+        EvidenceConfigValidator.validate(groupConfiguration);
         DocumentSplitConfigValidator.validate(groupConfiguration);
         AttachmentConfigValidator.validate(groupConfiguration);
         ArtifactValidators.requireValidSpecs(groupConfiguration.getArtifactConfig());
