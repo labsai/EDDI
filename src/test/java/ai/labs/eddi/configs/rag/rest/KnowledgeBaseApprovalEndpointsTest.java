@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -749,9 +750,22 @@ class KnowledgeBaseApprovalEndpointsTest {
 
         chain.put(AGENT, 5, new AgentConfiguration());
         assertEquals(List.of(), approvals.notApprovedFor(AGENT, 5, "alice", null));
-        assertEquals(List.of(), approvals.notApprovedFor(AGENT, null, "alice", null));
+        assertThrows(RuntimeException.class, () -> approvals.notApprovedFor(AGENT, null, "alice", null));
         chain.put(AGENT, 6, new IllegalStateException("down"));
         assertThrows(RuntimeException.class, () -> approvals.notApprovedFor(AGENT, 6, "alice", null));
+    }
+
+    @Test
+    @DisplayName("an agent written in a way that cannot be read is not taken for one without a personal knowledge base")
+    void anUnreadableAgentIsNotOneWithout() {
+        chain.put(AGENT, 7, new IllegalArgumentException("written in a way that cannot be read"));
+
+        // Never approved: a variable is resolved as before, because nothing was found.
+        assertEquals(Optional.empty(), approvals.variableNotNamed(AGENT, 7, "alice", List.of("${vars:region}")));
+        // But an earlier release searched without asking; also when it is known
+        // already.
+        assertThrows(ChainUnreadableException.class, () -> approvals.notApprovedFor(AGENT, 7, "alice", null));
+        assertThrows(ChainUnreadableException.class, () -> approvals.notApprovedFor(AGENT, 7, "alice", null));
     }
 
     private ApprovalOverview.AgentApproval listed() throws Exception {

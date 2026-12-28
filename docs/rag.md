@@ -2386,7 +2386,7 @@ Until then the knowledge base is not searched, the model is told why, and everyt
   a reviewer sent back with a note is not revised then; the rejection applies as it is.
   A question that already waited when EDDI was upgraded to the first release with approvals does not say which kind of
   knowledge base it searched: it goes on when the agent uses no personal knowledge base, and otherwise when each of them
-  is approved.
+  is approved. When the agent cannot be read, it does not go on: ask the question again.
 - **What an approval does not cover.** It holds for what the agent's own configurations say. It does not notice a
   change of a [connection](connections.md)'s endpoint or credentials, of what an MCP server offers or does, or of an
   agent this one calls or discusses with. And an approved agent's own tools can send out what the model gives them.

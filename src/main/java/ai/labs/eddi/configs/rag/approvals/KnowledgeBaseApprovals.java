@@ -227,16 +227,21 @@ public class KnowledgeBaseApprovals {
 
     /**
      * The personal knowledge bases of an agent version that their owners have not
-     * approved it for, by name. Empty for every agent version without one.
+     * approved it for, by name. Empty for every agent version without one. Asked
+     * for a turn of an earlier release, which searched without an approval: that an
+     * agent was never approved does not say that nothing was found for it.
      *
      * @param userId
      *            who is asking, or null
      * @throws RuntimeException
-     *             when that cannot be told, by the same rule as
-     *             {@link #variableNotNamed}
+     *             when that cannot be told, for whatever reason
      */
     public List<String> notApprovedFor(String agentId, Integer agentVersion, String userId, Map<String, Object> templateData) {
-        if (agentId == null || agentVersion == null || usesNoPersonalKnowledgeBase(new AgentVersion(agentId, agentVersion), userId)) {
+        if (agentId == null || agentVersion == null) {
+            throw new IllegalStateException("the agent version is not known");
+        }
+        AgentVersion agent = new AgentVersion(agentId, agentVersion);
+        if (known.getIfPresent(agent) == null && !readWhetherItSearches(agent, userId)) {
             return List.of();
         }
         List<String> names = new ArrayList<>();
@@ -290,29 +295,37 @@ public class KnowledgeBaseApprovals {
     }
 
     private boolean searchesPersonalKnowledgeBase(AgentVersion agent, String userId) {
+        try {
+            return readWhetherItSearches(agent, userId);
+        } catch (ChainUnreadableException e) {
+            // An agent that is written in a way nobody can approve goes on as before. Any
+            // version counts: an approval of one holds for others with the same content.
+            if (!isByItsForm(e) || store.hasApproval(agent.agentId())) {
+                throw e;
+            }
+            return false;
+        }
+    }
+
+    private boolean readWhetherItSearches(AgentVersion agent, String userId) {
         Boolean before = searching.getIfPresent(agent);
         if (before != null) {
             return before;
         }
         ChainUnreadableException failed = unreadable.getIfPresent(agent);
-        if (failed == null) {
-            try {
-                boolean searches = reading(userId, true, () -> chains.searchesPersonalKnowledgeBase(agent.agentId(), agent.version()));
-                searching.put(agent, searches);
-                return searches;
-            } catch (ChainUnreadableException e) {
-                if (isLasting(e)) {
-                    unreadable.put(agent, e);
-                }
-                failed = e;
-            }
-        }
-        // An agent that is written in a way nobody can approve goes on as before. Any
-        // version counts: an approval of one holds for others with the same content.
-        if (!isByItsForm(failed) || store.hasApproval(agent.agentId())) {
+        if (failed != null) {
             throw failed;
         }
-        return false;
+        try {
+            boolean searches = reading(userId, true, () -> chains.searchesPersonalKnowledgeBase(agent.agentId(), agent.version()));
+            searching.put(agent, searches);
+            return searches;
+        } catch (ChainUnreadableException e) {
+            if (isLasting(e)) {
+                unreadable.put(agent, e);
+            }
+            throw e;
+        }
     }
 
     /** Whether it is how the agent is written that cannot be read. */
