@@ -264,7 +264,7 @@ public class GroupAttachmentBinder {
                     rehydrated.size(), sanitize(gc.getId()));
         } catch (Exception e) {
             LOGGER.warnf("Failed to re-hydrate shared attachments for group conversation '%s': %s",
-                    gc.getId(), e.getMessage());
+                    sanitize(gc.getId()), sanitize(e.getMessage()));
         }
     }
 

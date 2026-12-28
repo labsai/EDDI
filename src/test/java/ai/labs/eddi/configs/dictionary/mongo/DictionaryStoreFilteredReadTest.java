@@ -16,6 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -243,6 +244,21 @@ class DictionaryStoreFilteredReadTest {
 
             assertNotNull(expressions);
             assertFalse(expressions.isEmpty());
+        }
+
+        @Test
+        @DisplayName("limit 0 — reads the whole dictionary once and ends")
+        void limitZeroEnds() throws Exception {
+            IResourceStorage.IResource<DictionaryConfiguration> resource = mock(IResourceStorage.IResource.class);
+            // A fresh copy per read, as the real storage gives: the read narrows its copy.
+            when(resource.getData()).thenAnswer(_ -> createDictionaryWithWordsAndPhrases());
+            when(resourceStorage.read("test-id", 1)).thenReturn(resource);
+
+            var expressions = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> store.readExpressions("test-id", 1, "greeting", "asc", 0, 0));
+
+            assertTrue(expressions.containsAll(List.of("greeting(hello)", "greeting(hey)")));
+            verify(resourceStorage, times(1)).read("test-id", 1);
         }
 
         @Test

@@ -112,6 +112,12 @@ public class DictionaryStore extends AbstractResourceStore<DictionaryConfigurati
                     }
                 }
             }
+
+            if (limit == 0) {
+                // limit 0 means "everything on one page": the next page would be the same
+                // words again, never the empty page that ends this loop.
+                break;
+            }
         }
 
         return retExpressions;
