@@ -113,7 +113,7 @@
   Variables are also put into colour functions, as in `rgb(15 23 42 / var(--opacity))`, and a backslash or a capital letter elsewhere in the
   style no longer keeps them from being read. Colour attributes are read by HTML's rules for legacy colours, and `color-scheme` without case.
   A gradient whose direction or colour stops a browser refuses leaves the background declared before it, and
-  gradients in a `style` attribute count by their colour stops.
+  gradients in a `style` attribute count by their colour stops; other lists in it, such as fonts and shadows, do not.
 - **Long attributes, names and class lists in style rules are compared in one pass** and paid for by their length, for every
   element they are asked for.
 - **Reading backgrounds is part of the counted work**, in mail, pages and files. One with more than 64 layers is not read: it hides the

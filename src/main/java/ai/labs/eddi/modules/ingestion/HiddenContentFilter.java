@@ -1486,14 +1486,61 @@ public final class HiddenContentFilter {
 
     /**
      * What reading the gradients in a {@code style} attribute costs, which every
-     * pass does; an escape may stand for a letter of the name.
+     * pass does: the commas between the arguments of each, not those inside
+     * {@code rgb()}, whose characters count instead, and in one that is left open
+     * or in an address all of them.
      */
     private static long gradientCost(String style) {
-        return style.indexOf('\\') >= 0 || normalised(style).contains("gradient") ? STOP_COST * style.chars().filter(c -> c == ',').count() : 0;
+        String text = unescaped(withoutComments(style));
+        // Per open bracket the commas before it when it is a gradient's, else -1.
+        Deque<Integer> open = new ArrayDeque<>();
+        int commas = 0;
+        int gradients = 0;
+        long nested = 0;
+        long stops = 0;
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            int next = i + 1;
+            if (c == '"' || c == '\'') {
+                int end = skipString(text, i);
+                next = end > next && text.charAt(end - 1) == c ? end : next;
+            } else if (c == '(') {
+                int url = unquotedUrlEnd(text, i);
+                boolean gradient = i >= GRADIENT_NAME.length()
+                        && text.regionMatches(true, i - GRADIENT_NAME.length(), GRADIENT_NAME, 0, GRADIENT_NAME.length());
+                if (url >= 0) {
+                    String address = text.substring(i, url);
+                    stops += normalised(address).contains(GRADIENT_NAME) ? address.chars().filter(comma -> comma == ',').count() : 0;
+                    next = url;
+                } else {
+                    open.push(gradient ? commas : -1);
+                    gradients += gradient ? 1 : 0;
+                    stops += gradient ? 1 : 0;
+                }
+            } else if (c == '[') {
+                open.push(-1);
+            } else if (!open.isEmpty() && (c == ')' || c == ']' && open.peek() < 0)) {
+                gradients -= open.pop() >= 0 ? 1 : 0;
+            } else if (c == ',') {
+                commas++;
+                stops += !open.isEmpty() && open.peek() >= 0 ? 1 : 0;
+            }
+            nested += gradients > 0 && open.peek() < 0 ? next - i : 0;
+            i = next;
+        }
+        int all = commas;
+        return NESTED_COST * nested
+                + STOP_COST * (stops + open.stream().filter(before -> before >= 0).mapToInt(before -> all - before).max().orElse(0));
     }
+
+    private static final String GRADIENT_NAME = "gradient";
 
     /** What reading one colour stop costs in all passes. */
     private static final long STOP_COST = 250;
+
+    /** The same for a character of a colour function in one. */
+    private static final long NESTED_COST = 20;
 
     /** What reading one part of a background costs, compared with a character. */
     private static final int PART_COST = 40;

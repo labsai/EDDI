@@ -1949,8 +1949,35 @@ class HiddenContentFilterTest {
                 Document doc = Jsoup.parse(many);
                 assertThrows(HiddenContentUndecidedException.class, () -> HiddenContentFilter.removeHidden(doc, mode));
             }
+            String functions = "<p style='background:linear-gradient(red" + ",hsl(1 2% 3%/.5) 1%".repeat(40) + ")'>x</p>";
+            assertThrows(HiddenContentUndecidedException.class, () -> spent(functions.repeat(2_600), mode));
             String some = "<p style='background:linear-gradient(to right,#123 0%,#234 50%,#345);color:#fff'>x</p>".repeat(300);
             assertTrue(spent(some, mode) < HtmlWork.MAX_STEPS / 25, "" + spent(some, mode));
+        }
+
+        @ParameterizedTest
+        @EnumSource(HiddenContentFilter.Mode.class)
+        @DisplayName("commas outside a gradient, and those of its colours, are no colour stops")
+        void otherCommas(HiddenContentFilter.Mode mode) {
+            String fonts = "font-family:a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p;";
+            String card = "<div style=\"font-family:ui-sans-serif,system-ui,sans-serif,'Segoe UI, Emoji';box-shadow:0 0 0 0 rgba(0,0,0,0),"
+                    + "0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);transition:color .15s cubic-bezier(.4,0,.2,1);"
+                    + "background-image:linear-gradient(to right,rgb(59,130,246),rgb(147,51,234));color:rgb(255,255,255)\"><p>Card</p></div>";
+            for (String element : List.of("<p style='" + fonts + "x:gradient'>x</p>", "<p style='" + fonts + "width:1px\\9'>x</p>", card)) {
+                String html = element.repeat(2_000_000 / element.length());
+                assertTrue(spent(html, mode) < HtmlWork.MAX_STEPS / 4, element + spent(html, mode));
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"linear-gradient(red%s)", "linear-gradient(red%s", "linear-gradient(\"(\n\",red%s)", "linear-gradient(rgb(0],red%s))",
+                "linear-gradient(rgb(0,red%s", "linear-gradient(red)]%s)]linear-gradient(red%<s)", "url(linear-gradient(red%s))",
+                "url(x'y),linear-gradient(red%s),url(x'y)", "linear-gr\\61 dient(red%s)", "/*(*/linear-gradient(red%s)",
+                "var(--x,LINEAR-GRADIENT(red%s))"})
+        @DisplayName("the colour stops of a gradient count however it is written")
+        void stopsCount(String gradient) {
+            String html = "<p style=\"background:" + gradient.formatted(",red".repeat(1_000)).replace("\"", "&quot;") + "\">x</p>";
+            assertTrue(spent(html, HiddenContentFilter.Mode.PAGE) > 250 * 1_000, "" + spent(html, HiddenContentFilter.Mode.PAGE));
         }
 
         @ParameterizedTest

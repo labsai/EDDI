@@ -1222,7 +1222,7 @@ a `multipart/alternative` whose plain and HTML parts say different things is fla
 the plain-text renderer refuses any header value containing a line break. Every one of these passes is linear in
 the input — style blocks are read by a single forward scan, never by a backtracking regular expression, folded
 headers are unfolded in one pass, Outlook's quoted header block is found by one scan for its labels, hidden elements
-are removed together, matching style rules and reading backgrounds is counted in steps with one limit for all HTML parts of a message (over it the message is
+are removed together, matching style rules and reading backgrounds, gradients by their colour stops, is counted in steps with one limit for all HTML parts of a message (over it the message is
 refused as `TOO_COMPLEX`, the same way on every machine; a page or file over the same limit fails with a reason), and a long address list is read in one pass with the entries the mail library finds in a short
 one, up to 2,000 for `To`, 2,000 for `Cc` and 50 for `Reply-To` (each on its own, so one header cannot use up what
 another needs); a message with more is flagged `ADDRESS_LIST_TRUNCATED`. Plain text is cut at
