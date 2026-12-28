@@ -1864,6 +1864,8 @@
     "grJsonNote": "設定はありません。スキーマが必要な場合は、代わりにレスポンス検証（responseSchema）を使用してください。",
     "grTypeExpression": "式によるチェック",
     "grTypeExpressionDesc": "JSON の回答に対してブール式を評価します（例: sum(lines[*].amount) == total）。偽の場合、再質問ではあなたの修正テキストだけをモデルに伝えます。",
+    "grTypeNearCopy": "丸写しチェック",
+    "grTypeNearCopyDesc": "取得したコンテキストやツールの結果を一語一句繰り返す文章を検出します（設定がなければ連続12語）。言い換えや翻訳は検出できません。",
     "grExprNote": "回答を JSON として解析し、その上で式を評価します。true のときだけ合格です。JSON でない回答や評価できない式（計算中の値の欠落、数値とテキストの比較、ゼロ除算）は判定不能として扱われ、下の失敗モードに従います。",
     "grExprExpr": "式",
     "grExprExprHint": "パス（total, invoice.total, lines[0].amount, lines[*].amount）、10 進演算、== != < <= > >=, && || !、および sum, count, min, max, len, abs, round, exists, approx。存在しないパスは null です。null を < や > で比較すると偽になります。構文はエージェントのデプロイ時にチェックされます。",

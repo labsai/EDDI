@@ -1864,6 +1864,8 @@
     "grJsonNote": "无需设置。如需使用模式，请改用响应验证（responseSchema）。",
     "grTypeExpression": "表达式检查",
     "grTypeExpressionDesc": "在 JSON 回答上计算你的布尔表达式，例如 sum(lines[*].amount) == total。结果为假时，重新提问只会把你的修正文本告诉模型，不含其他内容。",
+    "grTypeNearCopy": "近似抄袭检查",
+    "grTypeNearCopyDesc": "查找逐字重复检索到的上下文或工具结果的文本（默认连续 12 个词）。无法发现改写或翻译。",
     "grExprNote": "回答按 JSON 解析，并在其上计算表达式；只有 true 才通过。不是 JSON 的回答，或无法计算的表达式（算术中缺少值、数字与文本比较、除以零），都视为无法判定，并按下方的失败模式处理。",
     "grExprExpr": "表达式",
     "grExprExprHint": "路径（total, invoice.total, lines[0].amount, lines[*].amount）、十进制算术、== != < <= > >=, && || !，以及 sum, count, min, max, len, abs, round, exists, approx。不存在的路径为 null；用 < 或 > 与 null 比较结果为假。语法在部署智能体时检查。",

@@ -210,7 +210,8 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
   const setParam = (key: string, v: string) => onChange(withParameter(value, key, v));
 
   const typeOptions = typesForPhase(phase);
-  const actionOptions = actionsForPhase(phase);
+  // near-copy has nothing to redact with; the server refuses the deploy.
+  const actionOptions = actionsForPhase(phase).filter((a) => !(value.type === "near-copy" && a === "redact"));
   if (!actionOptions.includes(action)) actionOptions.push(action);
 
   const toolCall = phase === "tool_call";

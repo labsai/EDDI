@@ -1906,6 +1906,8 @@
     "grJsonNote": "No settings. For a schema, use Response Validation (responseSchema) instead.",
     "grTypeExpression": "Expression check",
     "grTypeExpressionDesc": "Evaluates your boolean expression over the JSON answer, e.g. sum(lines[*].amount) == total. When it is false, a reprompt tells the model your fix text and nothing else.",
+    "grTypeNearCopy": "Near-copy check",
+    "grTypeNearCopyDesc": "Finds text that repeats retrieved context or a tool result word for word (12 words in a row unless configured). It does not find paraphrase or translation.",
     "grExprNote": "The answer is parsed as JSON and the expression evaluated over it; only true passes. An answer that is not JSON, or an expression that cannot be evaluated (a missing value in arithmetic, a number compared with text, division by zero), counts as undecided and follows the fail mode below.",
     "grExprExpr": "Expression",
     "grExprExprHint": "Paths (total, invoice.total, lines[0].amount, lines[*].amount), decimal arithmetic, == != < <= > >=, && || !, and sum, count, min, max, len, abs, round, exists, approx. A missing path is null; comparing null with < or > is false. The syntax is checked when the agent is deployed.",
