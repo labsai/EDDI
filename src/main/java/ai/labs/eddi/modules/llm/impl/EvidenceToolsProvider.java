@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.EvidenceConfig;
+import ai.labs.eddi.configs.groups.model.HandoffRunState;
 import ai.labs.eddi.engine.groups.evidence.EvidenceService;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.llm.tools.impl.EvidenceTools;
@@ -83,8 +84,12 @@ class EvidenceToolsProvider implements ToolSourceProvider {
                     sanitize(ctx.agentId()));
             return ToolContribution.empty();
         }
+        // The discussion's handoff chain, so a correction filed from it cannot loop
+        // back.
+        HandoffRunState chain = discussion.handoffStateOrCreate();
         var tools = new EvidenceTools(liveDiscussionRegistry, evidenceService,
-                new EvidenceTools.Context(discussion.getGroupId(), discussion.getUserId(), ctx.agentId(), groupConversationId),
+                new EvidenceTools.Context(discussion.getGroupId(), discussion.getUserId(), ctx.agentId(), groupConversationId, chain.getHop(),
+                        chain.getLineage()),
                 evidenceService.meterRegistry());
         var reflected = ToolObjectReflector.reflect(List.<Object>of(tools));
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(), List.of(),

@@ -80,7 +80,18 @@ argument. One agent turn may make 30 writes and create 3 sheets.
 When a claim somebody uses changes its text, or becomes `DISPUTED` or
 `RETRACTED`, the engine files one task for each using group on its backlog, as a
 [cross-team handoff](team-handoff.md) with trigger `CORRECTION` from the owning
-group. The owning group gets none.
+group. The owning group gets none: instead, the reply to the change (and
+`ownWorkToCheck` in the REST answer) names up to 10 pieces of its own work that
+use the claim, for whoever made the change to act on.
+
+Access is checked again when the correction is made. A group that may no longer
+read the sheet is still told that a claim it used in that work changed, without
+the sheet's title, the claim text or the note.
+
+A discussion that works a handed-off task keeps the chain of teams it passed
+through, so a correction is refused (and noted on the usage) rather than sent
+back to a team already in the chain or past the handoff hop limit. A change a
+person makes starts a new chain.
 
 The receiving team decides whether it takes such tasks: its
 `handoffConfig.accept.from` must list `group:<owner-group-id>`. If it does not,

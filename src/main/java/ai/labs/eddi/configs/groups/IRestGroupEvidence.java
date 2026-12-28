@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.groups;
 
+import ai.labs.eddi.configs.groups.model.EvidenceSheet;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -16,6 +18,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
+
+import java.util.List;
 
 /**
  * A team's evidence sheets for people: list, read, delete and set the status of
@@ -42,6 +46,13 @@ public interface IRestGroupEvidence {
      *            one
      */
     record ClaimStatusRequest(String status, String note, Long expectedVersion) {
+    }
+
+    /**
+     * The sheet after a status change, plus the owning team's own pieces of work
+     * that use a corrected claim (at most 10): it gets no task for them.
+     */
+    record ClaimStatusResult(@JsonUnwrapped EvidenceSheet sheet, List<String> ownWorkToCheck) {
     }
 
     @GET

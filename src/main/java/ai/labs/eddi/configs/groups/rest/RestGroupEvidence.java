@@ -73,8 +73,13 @@ public class RestGroupEvidence implements IRestGroupEvidence {
         if (request == null || request.status() == null || request.status().isBlank()) {
             return problem(EvidenceService.Status.INVALID, "status is required");
         }
-        return guarded(groupId, AccessLevel.EDIT, () -> answer(service.updateClaim(groupId, sheetId, claimId, request.expectedVersion(),
-                new ClaimPatch(null, request.status(), null, request.note()), Actor.NONE)));
+        return guarded(groupId, AccessLevel.EDIT, () -> {
+            var result = service.updateClaim(groupId, sheetId, claimId, request.expectedVersion(),
+                    new ClaimPatch(null, request.status(), null, request.note()), Actor.NONE);
+            return result.ok()
+                    ? Response.ok(new ClaimStatusResult(result.value(), result.ownWork())).build()
+                    : problem(result.status(), result.message());
+        });
     }
 
     private Response guarded(String groupId, AccessLevel level, Supplier<Response> action) {

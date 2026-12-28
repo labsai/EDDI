@@ -27,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -241,6 +242,38 @@ class EvidenceServiceTest {
         service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, "CONFIRMED", null, "checked"), Actor.NONE);
         service.updateClaim(OWNER, id, "c2", null, new ClaimPatch("still unused", null, null, null), Actor.NONE);
 
+        verify(handoffs, never()).file(any());
+    }
+
+    @Test
+    void aTeamThatLostAccessIsToldWithoutAnythingFromTheSheet() throws Exception {
+        String id = sheetWithClaim();
+        service.useClaims(READER, id, List.of("c1"), "Article A");
+        group(OWNER, List.of(), List.of());
+
+        service.updateClaim(OWNER, id, "c1", null, new ClaimPatch("Secret new figure", "RETRACTED", null, "secret note"), Actor.NONE);
+
+        ArgumentCaptor<HandoffRequest> filed = ArgumentCaptor.forClass(HandoffRequest.class);
+        verify(handoffs).file(filed.capture());
+        HandoffRequest request = filed.getValue();
+        String sent = request.subject() + "\n" + request.description() + "\n" + request.reference();
+        assertTrue(sent.contains("Article A") && sent.contains("no longer has access"), sent);
+        for (String leak : List.of("Budget", "Deficit", "Secret", "secret", id)) {
+            assertFalse(sent.contains(leak), leak + " in " + sent);
+        }
+    }
+
+    @Test
+    void theOwnersOwnWorkIsNamedInTheReplyAndGetsNoTask() {
+        String id = sheetWithClaim();
+        for (int i = 0; i < 12; i++) {
+            service.useClaims(OWNER, id, List.of("c1"), "Brief " + i);
+        }
+
+        var result = service.updateClaim(OWNER, id, "c1", null, new ClaimPatch(null, "DISPUTED", null, null), Actor.NONE);
+
+        assertEquals(10, result.ownWork().size());
+        assertTrue(result.message().contains("Brief 0") && result.message().contains("and 2 more"), result.message());
         verify(handoffs, never()).file(any());
     }
 }
