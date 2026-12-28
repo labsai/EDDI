@@ -103,9 +103,10 @@ class ChannelModelTest {
         @Test
         @DisplayName("TargetType enum values")
         void targetTypeValues() {
-            assertEquals(2, ChannelTarget.TargetType.values().length);
+            assertEquals(3, ChannelTarget.TargetType.values().length);
             assertNotNull(ChannelTarget.TargetType.valueOf("AGENT"));
             assertNotNull(ChannelTarget.TargetType.valueOf("GROUP"));
+            assertNotNull(ChannelTarget.TargetType.valueOf("BACKLOG"));
         }
     }
 
