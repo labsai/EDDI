@@ -4325,7 +4325,8 @@
     "triggerDuplicate": "Este disparador ya está en este destino.",
     "channelIdEmpty": "Sin ID de canal, el enrutador ignora esta integración: ningún mensaje de Slack llega a ella.",
     "routerRefreshNote": "El enrutador de mensajes recoge los cambios en aproximadamente un minuto.",
-    "targetId": "ID del destino"
+    "targetId": "ID del destino",
+    "typeBacklog": "Backlog de equipo"
   },
   "health": {
     "title": "Salud",
@@ -6548,7 +6549,9 @@
     "taskDeleted": "Tarea eliminada",
     "triggerDecision": "regla de decisión",
     "triggerTool": "llamada a herramienta",
-    "triggerCorrection": "evidencia corregida"
+    "triggerCorrection": "evidencia corregida",
+    "kindWatch": "vigilancia de fuentes",
+    "triggerWatch": "nuevo elemento del feed"
   },
   "testSuiteEditor": {
     "actionsContain": "Acciones disparadas (todas)",
@@ -7897,14 +7900,22 @@
       "firstRun": "La primera ejecución debe ser BASELINE o LATEST.",
       "mode": "El modo de entrega debe ser DIGEST o PER_ITEM.",
       "budget": "El presupuesto diario debe ser un importe positivo o quedar vacío.",
-      "templateTooLong": "La plantilla de entrada supera los 4000 caracteres."
+      "templateTooLong": "La plantilla de entrada supera los 4000 caracteres.",
+      "backlogDigest": "Un destino de backlog de equipo entrega elemento por elemento: elija un inicio por elemento.",
+      "backlogTemplate": "La plantilla de entrada no se aplica cuando todos los destinos son backlogs de equipo. Bórrela."
     },
     "triggerLabel": "Tipos de evento",
     "triggerHint": "Las entregas se encaminan por tipo, como ai.labs.eddi.watch.items o ai.labs.eddi.watch.item.* (prefijo). Sin coincidencia, va al destino predeterminado.",
     "statusTitle": "Estado",
     "itemsTitle": "Elementos",
     "createHint": "Añada los feeds que se deben leer. La programación, el filtro y la entrega se pueden cambiar después de crearlo.",
-    "defaultTargetHint": "El destino predeterminado atiende cada entrega cuyo tipo de evento no coincida con otro destino. Puede añadir más destinos después de crearlo."
+    "defaultTargetHint": "El destino predeterminado atiende cada entrega cuyo tipo de evento no coincida con otro destino. Puede añadir más destinos después de crearlo.",
+    "backlogDeliveryHint": "Un destino de backlog de equipo entrega elemento por elemento y EDDI redacta el texto de la tarea: la plantilla de entrada solo se aplica a otros destinos.",
+    "backlogOnlyWatch": "Un destino de backlog de equipo solo funciona con la vigilancia de fuentes.",
+    "taskReference": "Referencia {{id}}",
+    "acceptTitle": "El equipo debe aceptar esta vigilancia",
+    "acceptHint": "Añada esta fuente a los ajustes de traspaso entre equipos (fuentes aceptadas, revisar primero). Hasta entonces los elementos fallan con not_accepted; vuelva a entregarlos después.",
+    "openTeam": "Abrir el equipo {{id}}"
   },
   "evidence": {
     "title": "Fichas de evidencias",

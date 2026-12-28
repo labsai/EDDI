@@ -27,6 +27,10 @@ export function watchProblemText(t: TFunction, problem: WatchProblem): string {
     case "events": return t("sourceWatch.problem.events", "The events must include new items, and may add changed ones.");
     case "firstRun": return t("sourceWatch.problem.firstRun", "The first run must be baseline or latest.");
     case "mode": return t("sourceWatch.problem.mode", "The delivery mode must be digest or per item.");
+    case "backlogDigest":
+      return t("sourceWatch.problem.backlogDigest", "A team backlog target delivers item by item: choose one start per item.");
+    case "backlogTemplate":
+      return t("sourceWatch.problem.backlogTemplate", "The input template does not apply when every target is a team backlog. Clear it.");
     case "budget": return t("sourceWatch.problem.budget", "The daily budget must be a positive amount, or empty.");
     case "templateTooLong": return t("sourceWatch.problem.templateTooLong", "The input template is longer than 4000 characters.");
   }

@@ -46,7 +46,7 @@ function useProblemText() {
       case "role":
         return t("teamHandoff.config.problemRole", "Name the role that may hand off.");
       case "source":
-        return t("teamHandoff.config.problemSource", "Accepted source {{n}} must be agent:<id> or group:<id> (an exact id, no wildcard).", { n });
+        return t("teamHandoff.config.problemSource", "Accepted source {{n}} must be agent:<id>, group:<id> or watch:<id> (an exact id, no wildcard).", { n });
       case "sourceTwice":
         return t("teamHandoff.config.problemSourceTwice", "Accepted source {{n}} is listed twice.", { n });
       case "ruleTarget":
@@ -330,8 +330,8 @@ export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffCo
                 <input
                   value={rule.source}
                   onChange={(e) => setFrom((accept?.from ?? []).map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))}
-                  placeholder={t("teamHandoff.config.sourcePlaceholder", "agent:<id> or group:<id>")}
-                  aria-label={t("teamHandoff.config.sourcePlaceholder", "agent:<id> or group:<id>")}
+                  placeholder={t("teamHandoff.config.sourcePlaceholder", "agent:<id>, group:<id> or watch:<id>")}
+                  aria-label={t("teamHandoff.config.sourcePlaceholder", "agent:<id>, group:<id> or watch:<id>")}
                   className={inputCls}
                 />
                 <select
@@ -385,7 +385,7 @@ export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffCo
             <p className="text-[10px] text-muted-foreground">
               {t(
                 "teamHandoff.config.acceptHint",
-                "Accepting agent:X trusts everyone who can edit that agent. Exact ids only; wildcards are refused.",
+                "Accepting agent:X trusts everyone who can edit that agent; accepting watch:X also trusts whoever writes its feeds. Exact ids only; wildcards are refused.",
               )}
             </p>
             {(accept?.from.length ?? 0) > 0 && (

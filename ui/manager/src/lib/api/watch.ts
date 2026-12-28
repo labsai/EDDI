@@ -43,6 +43,8 @@ export interface WatchItem {
   lastSeenAt: string | null;
   deliveryId: string | null;
   conversationId: string | null;
+  /** Backlog target: the task id, or the intake item's id under REVIEW intake. */
+  taskId?: string | null;
   groupConversationId: string | null;
   attempts: number;
   nextAttemptAt: string | null;

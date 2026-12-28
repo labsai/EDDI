@@ -4325,7 +4325,8 @@
     "triggerDuplicate": "Este gatilho já está neste destino.",
     "channelIdEmpty": "Sem um ID de canal, o roteador ignora esta integração: nenhuma mensagem do Slack chega a ela.",
     "routerRefreshNote": "O roteador de mensagens aplica as alterações em cerca de um minuto.",
-    "targetId": "ID do destino"
+    "targetId": "ID do destino",
+    "typeBacklog": "Backlog da equipa"
   },
   "health": {
     "title": "Saúde",
@@ -6548,7 +6549,9 @@
     "taskDeleted": "Tarefa excluída",
     "triggerDecision": "regra de decisão",
     "triggerTool": "chamada de ferramenta",
-    "triggerCorrection": "evidência corrigida"
+    "triggerCorrection": "evidência corrigida",
+    "kindWatch": "vigilância de fontes",
+    "triggerWatch": "novo item do feed"
   },
   "testSuiteEditor": {
     "actionsContain": "Ações disparadas (todas)",
@@ -7897,14 +7900,22 @@
       "firstRun": "A primeira execução tem de ser BASELINE ou LATEST.",
       "mode": "O modo de entrega tem de ser DIGEST ou PER_ITEM.",
       "budget": "O orçamento diário tem de ser um valor positivo ou ficar vazio.",
-      "templateTooLong": "O modelo de entrada tem mais de 4000 caracteres."
+      "templateTooLong": "O modelo de entrada tem mais de 4000 caracteres.",
+      "backlogDigest": "Um destino de backlog de equipa entrega item a item: escolha um arranque por item.",
+      "backlogTemplate": "O modelo de entrada não se aplica quando todos os destinos são backlogs de equipa. Limpe-o."
     },
     "triggerLabel": "Tipos de evento",
     "triggerHint": "As entregas são encaminhadas por tipo, como ai.labs.eddi.watch.items ou ai.labs.eddi.watch.item.* (prefixo). Sem correspondência, vai para o destino padrão.",
     "statusTitle": "Estado",
     "itemsTitle": "Itens",
     "createHint": "Adicione os feeds a ler. O agendamento, o filtro e a entrega podem ser alterados após a criação.",
-    "defaultTargetHint": "O destino padrão trata cada entrega cujo tipo de evento não corresponda a outro destino. É possível adicionar mais destinos após a criação."
+    "defaultTargetHint": "O destino padrão trata cada entrega cujo tipo de evento não corresponda a outro destino. É possível adicionar mais destinos após a criação.",
+    "backlogDeliveryHint": "Um destino de backlog de equipa entrega item a item e o EDDI escreve o texto da tarefa: o modelo de entrada só se aplica aos outros destinos.",
+    "backlogOnlyWatch": "Um destino de backlog de equipa só funciona na vigilância de fontes.",
+    "taskReference": "Referência {{id}}",
+    "acceptTitle": "A equipa tem de aceitar esta vigilância",
+    "acceptHint": "Adicione esta fonte às definições de passagem entre equipas (fontes aceites, rever primeiro). Até lá os itens falham com not_accepted; volte a entregá-los depois.",
+    "openTeam": "Abrir a equipa {{id}}"
   },
   "evidence": {
     "title": "Fichas de evidências",

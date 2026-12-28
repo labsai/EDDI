@@ -70,7 +70,7 @@ describe("HandoffConfigSection", () => {
     fireEvent.click(screen.getByTestId("adv-handoff-add-accept"));
     expect(last(spy)!.accept!.from).toEqual([{ source: "", mode: "REVIEW" }]);
     const row = screen.getByTestId("adv-handoff-accept-0");
-    fireEvent.change(row.querySelector('input[aria-label="agent:<id> or group:<id>"]')!, { target: { value: "agent:abc" } });
+    fireEvent.change(row.querySelector('input[aria-label="agent:<id>, group:<id> or watch:<id>"]')!, { target: { value: "agent:abc" } });
     fireEvent.change(row.querySelector("select")!, { target: { value: "AUTO" } });
     expect(last(spy)!.accept!.from).toEqual([{ source: "agent:abc", mode: "AUTO" }]);
   });
@@ -118,7 +118,7 @@ describe("HandoffConfigSection", () => {
     expect(text).toContain("Team 1: the alias must be 1-40 characters");
     expect(text).toContain("Team 1: enter the id of the group");
     expect(text).toContain("Team 3: the alias 'ok' is used twice.");
-    expect(text).toContain("Accepted source 1 must be agent:<id> or group:<id>");
+    expect(text).toContain("Accepted source 1 must be agent:<id>, group:<id> or watch:<id>");
     expect(text).toContain("Accepted source 3 is listed twice.");
     expect(text).toContain("Decision rule 1: pick one of the teams listed above.");
     expect(text).toContain("Decision rule 1: pick at least one decision type.");

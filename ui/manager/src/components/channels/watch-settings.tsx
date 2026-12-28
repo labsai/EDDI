@@ -12,6 +12,7 @@ import {
   deliversChanges,
   nextSourceId,
   patchBlock,
+  backlogProblems,
   watchProblems,
   type WatchSettings,
   type WatchSource,
@@ -173,15 +174,21 @@ export function WatchSourcesFields({
 
 /** The `watch` block of a source-watch integration, with a preview of the draft. */
 export function WatchSettingsFields({
-  watch, onChange,
+  watch, onChange, targets = [],
 }: {
   watch: WatchSettings;
   onChange: (next: WatchSettings) => void;
+  /** The integration's targets: a `BACKLOG` one changes what delivery may be. */
+  targets?: readonly { type?: string }[];
 }) {
   const { t } = useTranslation();
   const uid = useId();
   const preview = useWatchPreview();
   const problems = watchProblems(watch);
+  // Target rules block saving, not the preview, which only reads the feeds.
+  const targetProblems = backlogProblems(watch, targets);
+  const hasBacklog = targets.some((target) => target.type === "BACKLOG");
+  const allBacklog = hasBacklog && targets.every((target) => target.type === "BACKLOG");
   const filter = watch.filter;
   const delivery = watch.delivery;
   const limits = watch.limits;
@@ -189,7 +196,7 @@ export function WatchSettingsFields({
   const setBlock = <K extends "filter" | "delivery" | "limits">(key: K, patch: Partial<NonNullable<WatchSettings[K]>>) =>
     onChange(patchBlock(watch, { [key]: patchBlock(watch[key] as Record<string, unknown> | undefined, patch as Record<string, unknown>) } as Partial<WatchSettings>) ?? {});
   const set = (patch: Partial<WatchSettings>) => onChange(patchBlock(watch, patch) ?? {});
-  const mode = delivery?.mode?.toUpperCase() ?? "DIGEST";
+  const mode = delivery?.mode?.toUpperCase() ?? (hasBacklog ? "PER_ITEM" : "DIGEST");
   const firstRun = watch.firstRun?.toUpperCase() ?? "BASELINE";
 
   return (
@@ -246,7 +253,7 @@ export function WatchSettingsFields({
           <div className="space-y-1">
             <label htmlFor={`${uid}-mode`} className="text-xs font-medium">{t("sourceWatch.mode", "Delivery mode")}</label>
             <select id={`${uid}-mode`} data-testid="watch-mode" className={selectClass} value={mode} onChange={(e) => setBlock("delivery", { mode: e.target.value })}>
-              <option value="DIGEST">{t("sourceWatch.modeDigest", "Digest: one start per poll")}</option>
+              <option value="DIGEST" disabled={hasBacklog}>{t("sourceWatch.modeDigest", "Digest: one start per poll")}</option>
               <option value="PER_ITEM">{t("sourceWatch.modePerItem", "One start per item")}</option>
               {!["DIGEST", "PER_ITEM"].includes(mode) && <option value={mode}>{delivery?.mode}</option>}
             </select>
@@ -266,14 +273,17 @@ export function WatchSettingsFields({
         </div>
         <div className="space-y-1">
           <label htmlFor={`${uid}-template`} className="text-xs font-medium">{t("sourceWatch.inputTemplate", "Input template")}</label>
-          <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
+          <textarea id={`${uid}-template`} data-testid="watch-input-template" className={`${areaClass} font-mono text-xs`} rows={4} disabled={allBacklog && watch.inputTemplate === undefined} value={watch.inputTemplate ?? ""} placeholder="{event.data.items}" onChange={(e) => set({ inputTemplate: e.target.value || undefined })} />
+          {hasBacklog && (
+            <p className="text-[10px] text-muted-foreground" data-testid="watch-backlog-hint">{t("sourceWatch.backlogDeliveryHint", "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.")}</p>
+          )}
           <p className="text-[10px] text-muted-foreground">{t("sourceWatch.inputTemplateHint", "Empty sends the event type to an agent, and a list of titles and links to a group. The items are at {event.data.items}.")}</p>
         </div>
       </fieldset>
 
-      {problems.length > 0 && (
+      {problems.length + targetProblems.length > 0 && (
         <ul className="list-disc ps-5 text-xs text-destructive" data-testid="watch-problems">
-          {problems.map((problem, i) => <li key={i}>{watchProblemText(t, problem)}</li>)}
+          {[...problems, ...targetProblems].map((problem, i) => <li key={i}>{watchProblemText(t, problem)}</li>)}
         </ul>
       )}
 

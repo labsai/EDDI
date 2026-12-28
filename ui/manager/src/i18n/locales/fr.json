@@ -4325,7 +4325,8 @@
     "triggerDuplicate": "Ce déclencheur est déjà sur cette cible.",
     "channelIdEmpty": "Sans identifiant de canal, le routeur ignore cette intégration : aucun message Slack ne l’atteint.",
     "routerRefreshNote": "Le routeur de messages prend en compte les changements en une minute environ.",
-    "targetId": "ID de la cible"
+    "targetId": "ID de la cible",
+    "typeBacklog": "Backlog d'équipe"
   },
   "health": {
     "title": "Santé",
@@ -6548,7 +6549,9 @@
     "taskDeleted": "Tâche supprimée",
     "triggerDecision": "règle de décision",
     "triggerTool": "appel d'outil",
-    "triggerCorrection": "preuve corrigée"
+    "triggerCorrection": "preuve corrigée",
+    "kindWatch": "veille de sources",
+    "triggerWatch": "nouvel élément de flux"
   },
   "testSuiteEditor": {
     "actionsContain": "Actions déclenchées (toutes)",
@@ -7897,14 +7900,22 @@
       "firstRun": "La première exécution doit être BASELINE ou LATEST.",
       "mode": "Le mode de livraison doit être DIGEST ou PER_ITEM.",
       "budget": "Le budget quotidien doit être un montant positif ou vide.",
-      "templateTooLong": "Le modèle d'entrée dépasse 4000 caractères."
+      "templateTooLong": "Le modèle d'entrée dépasse 4000 caractères.",
+      "backlogDigest": "Une cible « backlog d'équipe » livre élément par élément : choisissez un démarrage par élément.",
+      "backlogTemplate": "Le modèle d'entrée ne s'applique pas quand toutes les cibles sont des backlogs d'équipe. Videz-le."
     },
     "triggerLabel": "Types d'événement",
     "triggerHint": "Les livraisons sont acheminées par type, par ex. ai.labs.eddi.watch.items ou ai.labs.eddi.watch.item.* (préfixe). Sans correspondance, la cible par défaut s'applique.",
     "statusTitle": "État",
     "itemsTitle": "Éléments",
     "createHint": "Ajoutez les flux à lire. La planification, le filtre et la livraison se modifient après la création.",
-    "defaultTargetHint": "La cible par défaut traite chaque livraison dont le type d'événement ne correspond à aucune autre cible. D'autres cibles peuvent être ajoutées après la création."
+    "defaultTargetHint": "La cible par défaut traite chaque livraison dont le type d'événement ne correspond à aucune autre cible. D'autres cibles peuvent être ajoutées après la création.",
+    "backlogDeliveryHint": "Une cible « backlog d'équipe » livre élément par élément et EDDI rédige lui-même le texte de la tâche : le modèle d'entrée ne vaut que pour les autres cibles.",
+    "backlogOnlyWatch": "Une cible « backlog d'équipe » ne fonctionne que pour la veille de sources.",
+    "taskReference": "Référence {{id}}",
+    "acceptTitle": "L'équipe doit accepter cette veille",
+    "acceptHint": "Ajoutez cette source aux réglages de transmission entre équipes (sources acceptées, révision d'abord). D'ici là, les éléments échouent avec not_accepted ; relivrez-les ensuite.",
+    "openTeam": "Ouvrir l'équipe {{id}}"
   },
   "evidence": {
     "title": "Fiches de preuves",

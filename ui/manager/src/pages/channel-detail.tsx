@@ -21,7 +21,7 @@ import { ErrorState } from "@/components/shared/error-state";
 import { RefetchErrorNotice } from "@/components/shared/refetch-error-notice";
 import {
   Cable, Save, Trash2, ArrowLeft, Plus, X, Copy, Check,
-  Bot, Users, ChevronDown, ChevronUp, Hash,
+  Bot, Users, ListTodo, ChevronDown, ChevronUp, Hash,
   ExternalLink, Star, AlertTriangle, ShieldCheck, Inbox,
 } from "lucide-react";
 import { Button } from "@eddi/ui";
@@ -42,7 +42,8 @@ import { webhookDeliveryProblems, webhookDeliveryProblemText } from "@/lib/webho
 import { WatchSettingsFields } from "@/components/channels/watch-settings";
 import { WatchStatusPanel } from "@/components/channels/watch-status";
 import { WatchItemsPanel } from "@/components/channels/watch-items";
-import { newWatchSettings, watchProblems } from "@/lib/watch-channel";
+import { WatchBacklogAccept } from "@/components/channels/watch-backlog-accept";
+import { backlogProblems, newWatchSettings, watchProblems } from "@/lib/watch-channel";
 import { watchProblemText } from "@/lib/watch-problem-text";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
 import { EmailMailLog } from "@/components/channels/email-mail-log";
@@ -146,7 +147,7 @@ function TargetCard({
         aria-controls={`${uid}-target-content`}
       >
         <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${target.type === "GROUP" ? "bg-secondary text-secondary-foreground ring-1 ring-border" : "bg-primary/10 text-primary"}`}>
-          {target.type === "GROUP" ? <Users className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+          {target.type === "BACKLOG" ? <ListTodo className="h-4 w-4" /> : target.type === "GROUP" ? <Users className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
         </div>
         <div className="flex-1 min-w-0">
           <span className="font-medium text-sm truncate">{target.name || t("channelDetail.targetFallback", { number: index + 1, defaultValue: "Target {{number}}" })}</span>
@@ -178,17 +179,21 @@ function TargetCard({
                   // carrying one across the switch leaves the target pointing at
                   // something that does not exist under the new type.
                   const type = e.target.value;
-                  const switched = { ...target, type, targetId: type === target.type ? target.targetId : "" };
+                  // GROUP and BACKLOG both name a group, so the id survives that switch.
+                  const isGroupId = (v: string) => v === "GROUP" || v === "BACKLOG";
+                  const keepId = type === target.type || (isGroupId(type) && isGroupId(target.type));
+                  const switched = { ...target, type, targetId: keepId ? target.targetId : "" };
                   // A GROUP target cannot carry the email approval gate (the backend
                   // refuses it); an agent target of an email integration starts on actions.
-                  onUpdate(type === "GROUP"
+                  onUpdate(type === "GROUP" || type === "BACKLOG"
                     ? withoutEmailApproval(switched)
                     : mailTriggers && type !== target.type ? { ...switched, approvalPolicy: DEFAULT_EMAIL_APPROVAL_POLICY } : switched);
                 }}
               >
                 <option value="AGENT">{t("channelDetail.typeAgent", "Agent")}</option>
                 <option value="GROUP">{t("channelDetail.typeGroup", "Group")}</option>
-                {target.type !== "AGENT" && target.type !== "GROUP" && <option value={target.type}>{target.type}</option>}
+                {(feedTriggers || target.type === "BACKLOG") && <option value="BACKLOG">{t("channelDetail.typeBacklog", "Team backlog")}</option>}
+                {!["AGENT", "GROUP", "BACKLOG"].includes(target.type) && <option value={target.type}>{target.type}</option>}
               </select>
             </div>
           </div>
@@ -198,7 +203,7 @@ function TargetCard({
               className="text-xs font-medium"
               htmlFor={`target-id-${index}`}
             >
-              {target.type === "GROUP"
+              {target.type === "GROUP" || target.type === "BACKLOG"
                 ? t("channelDetail.groupId", "Group ID")
                 : target.type === "AGENT"
                   ? t("channelDetail.agentId", "Agent ID")
@@ -208,7 +213,7 @@ function TargetCard({
                 and nothing validated what was typed — a channel could route to
                 an id that does not exist and only fail at message time. The
                 same pickers the wizards use resolve them by name. */}
-            {target.type === "GROUP" ? (
+            {target.type === "GROUP" || target.type === "BACKLOG" ? (
               <GroupTargetPicker
                 id={`target-id-${index}`}
                 testId={`target-id-${index}`}
@@ -663,7 +668,13 @@ export function ChannelDetailPage() {
       );
       return;
     }
-    const watchProblem = isWatch ? watchProblems(draft.watch ?? {})[0] : undefined;
+    if (!isWatch && draft.targets.some((target) => target.type === "BACKLOG")) {
+      toast.error(t("sourceWatch.backlogOnlyWatch", "A team backlog target works for source watches only."));
+      return;
+    }
+    const watchProblem = isWatch
+      ? [...watchProblems(draft.watch ?? {}), ...backlogProblems(draft.watch ?? {}, draft.targets)][0]
+      : undefined;
     if (watchProblem) {
       toast.error(watchProblemText(t, watchProblem));
       return;
@@ -1129,6 +1140,7 @@ export function ChannelDetailPage() {
         )}
         {isEmail ? null : isWatch ? (
           <WatchSettingsFields
+            targets={draft.targets}
             key={id}
             watch={draft.watch ?? {}}
             onChange={(watch) => setDraft((prev) => (prev ? { ...prev, watch } : prev))}
@@ -1251,6 +1263,7 @@ export function ChannelDetailPage() {
       {/* The saved watch: state and item history. */}
       {isWatch && savedType === "watch" && id && (
         <>
+          <WatchBacklogAccept integrationId={id} targets={savedConfig?.targets ?? []} />
           <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="watch-status-section">
             <h2 className="text-sm font-semibold">{t("sourceWatch.statusTitle", "Status")}</h2>
             <WatchStatusPanel integrationId={id} canEdit={mailAccess.canEdit} dirty={isDirty} />

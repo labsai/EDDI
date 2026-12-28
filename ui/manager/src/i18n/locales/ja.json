@@ -4292,7 +4292,8 @@
     "triggerDuplicate": "このトリガーはすでにこの対象にあります。",
     "channelIdEmpty": "チャンネル ID がないと、ルーターはこの連携を無視します。Slack のメッセージは届きません。",
     "routerRefreshNote": "メッセージルーターは約 1 分以内に変更を反映します。",
-    "targetId": "ターゲット ID"
+    "targetId": "ターゲット ID",
+    "typeBacklog": "チームのバックログ"
   },
   "health": {
     "title": "健全性",
@@ -6492,7 +6493,9 @@
     "taskDeleted": "タスクを削除しました",
     "triggerDecision": "決定ルール",
     "triggerTool": "ツール呼び出し",
-    "triggerCorrection": "訂正されたエビデンス"
+    "triggerCorrection": "訂正されたエビデンス",
+    "kindWatch": "ソース監視",
+    "triggerWatch": "フィードの新規項目"
   },
   "testSuiteEditor": {
     "actionsContain": "発火したアクション（すべて含む）",
@@ -7841,14 +7844,22 @@
       "firstRun": "初回実行は BASELINE か LATEST にしてください。",
       "mode": "配信モードは DIGEST か PER_ITEM にしてください。",
       "budget": "1 日の予算は正の金額か空欄にしてください。",
-      "templateTooLong": "入力テンプレートが 4000 文字を超えています。"
+      "templateTooLong": "入力テンプレートが 4000 文字を超えています。",
+      "backlogDigest": "チームバックログの宛先は項目ごとに配信します。「項目ごとに 1 回開始」を選択してください。",
+      "backlogTemplate": "すべての宛先がチームバックログの場合、入力テンプレートは適用されません。空にしてください。"
     },
     "triggerLabel": "イベントタイプ",
     "triggerHint": "配信は種類で振り分けます（例：ai.labs.eddi.watch.items、ai.labs.eddi.watch.item.* は前方一致）。一致がなければ既定のターゲットになります。",
     "statusTitle": "状態",
     "itemsTitle": "項目",
     "createHint": "読み取るフィードを追加します。スケジュール、フィルター、配信は作成後に変更できます。",
-    "defaultTargetHint": "他のターゲットのイベントタイプに一致しない配信はすべて既定のターゲットが処理します。作成後にターゲットを追加できます。"
+    "defaultTargetHint": "他のターゲットのイベントタイプに一致しない配信はすべて既定のターゲットが処理します。作成後にターゲットを追加できます。",
+    "backlogDeliveryHint": "チームバックログの宛先は項目ごとに配信し、タスク本文は EDDI が作成します。入力テンプレートは他の宛先にのみ適用されます。",
+    "backlogOnlyWatch": "チームバックログの宛先はソース監視でのみ使用できます。",
+    "taskReference": "参照 {{id}}",
+    "acceptTitle": "チームがこの監視を受け入れる必要があります",
+    "acceptHint": "チームのチーム間引き継ぎ設定（受け入れ元、先にレビュー）にこのソースを追加してください。それまで項目は not_accepted で失敗します。追加後に再配信してください。",
+    "openTeam": "チーム {{id}} を開く"
   },
   "evidence": {
     "title": "エビデンスシート",

@@ -169,7 +169,7 @@ describe("watch channel page", () => {
           channelType: "watch",
           platformConfig: {},
           watch: { ...oneSource, later: "keep", delivery: { mode: "DIGEST", extra: 1 } },
-          targets: [{ name: "desk", type: "BACKLOG", targetId: "g1", triggers: [], observeMode: false, observeConfig: null, lane: "x" }],
+          targets: [{ name: "desk", type: "FUTURE", targetId: "g1", triggers: [], observeMode: false, observeConfig: null, lane: "x" }],
           defaultTargetName: "desk",
         }),
       ),
@@ -179,7 +179,7 @@ describe("watch channel page", () => {
       }),
     );
     renderPage("/manage/channels/ch-watch?version=1", <ChannelDetailPage />, "/manage/channels/:id");
-    expect(await screen.findByTestId("target-type-0")).toHaveValue("BACKLOG");
+    expect(await screen.findByTestId("target-type-0")).toHaveValue("FUTURE");
     expect(screen.getByTestId("target-id-0")).toHaveValue("g1");
     expect(screen.getByTestId("watch-status-section")).toBeInTheDocument();
     const user = userEvent.setup();
@@ -187,7 +187,7 @@ describe("watch channel page", () => {
     await user.click(screen.getByTestId("save-channel-btn"));
     await waitFor(() => expect(sent).not.toBeNull());
     expect(sent!.watch).toEqual({ ...oneSource, later: "keep", delivery: { mode: "DIGEST", extra: 1 } });
-    expect((sent!.targets as Record<string, unknown>[])[0]).toMatchObject({ type: "BACKLOG", targetId: "g1", lane: "x" });
+    expect((sent!.targets as Record<string, unknown>[])[0]).toMatchObject({ type: "FUTURE", targetId: "g1", lane: "x" });
     expect(sent!.platformConfig).toEqual({});
   });
 

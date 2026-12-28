@@ -4292,7 +4292,8 @@
     "triggerDuplicate": "此触发词已在该目标上。",
     "channelIdEmpty": "没有频道 ID，路由器会忽略此集成：没有任何 Slack 消息会到达它。",
     "routerRefreshNote": "消息路由器会在大约一分钟内应用更改。",
-    "targetId": "目标 ID"
+    "targetId": "目标 ID",
+    "typeBacklog": "团队待办"
   },
   "health": {
     "title": "健康度",
@@ -6492,7 +6493,9 @@
     "taskDeleted": "任务已删除",
     "triggerDecision": "决策规则",
     "triggerTool": "工具调用",
-    "triggerCorrection": "证据已更正"
+    "triggerCorrection": "证据已更正",
+    "kindWatch": "来源监视",
+    "triggerWatch": "新的订阅条目"
   },
   "testSuiteEditor": {
     "actionsContain": "触发的动作（须全部包含）",
@@ -7841,14 +7844,22 @@
       "firstRun": "首次运行必须是 BASELINE 或 LATEST。",
       "mode": "投递方式必须是 DIGEST 或 PER_ITEM。",
       "budget": "每日预算必须为正数或留空。",
-      "templateTooLong": "输入模板超过 4000 个字符。"
+      "templateTooLong": "输入模板超过 4000 个字符。",
+      "backlogDigest": "团队待办目标按条目逐个投递：请选择每个条目启动一次。",
+      "backlogTemplate": "当所有目标都是团队待办时，输入模板不适用。请清空它。"
     },
     "triggerLabel": "事件类型",
     "triggerHint": "投递按类型路由，例如 ai.labs.eddi.watch.items 或 ai.labs.eddi.watch.item.*（前缀）。无匹配时发送到默认目标。",
     "statusTitle": "状态",
     "itemsTitle": "条目",
     "createHint": "添加要读取的订阅源。创建后可以修改计划、过滤和投递设置。",
-    "defaultTargetHint": "事件类型不匹配其他目标的投递都由默认目标处理。创建后可以添加更多目标。"
+    "defaultTargetHint": "事件类型不匹配其他目标的投递都由默认目标处理。创建后可以添加更多目标。",
+    "backlogDeliveryHint": "团队待办目标按条目逐个投递，任务文本由 EDDI 生成：输入模板仅适用于其他目标。",
+    "backlogOnlyWatch": "团队待办目标仅适用于来源监视。",
+    "taskReference": "参考编号 {{id}}",
+    "acceptTitle": "团队必须接受此监视",
+    "acceptHint": "请将此来源添加到团队的跨团队交接设置中（接受的来源，先审核）。在此之前条目会以 not_accepted 失败；之后请重新投递。",
+    "openTeam": "打开团队 {{id}}"
   },
   "evidence": {
     "title": "证据表",

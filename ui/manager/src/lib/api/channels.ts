@@ -101,7 +101,8 @@ export async function registerDiscordCommands(id: string, expectedVersion?: numb
  * What a target starts. `AGENT` and `GROUP` have their own editors; any other
  * value (a newer backend's) is shown as it is and saved back unchanged.
  */
-export type KnownTargetType = "AGENT" | "GROUP";
+/** `BACKLOG` (watch only): one task per item in the backlog of the group `targetId`. */
+export type KnownTargetType = "AGENT" | "GROUP" | "BACKLOG";
 export type TargetType = KnownTargetType | (string & {});
 
 /**

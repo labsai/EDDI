@@ -128,7 +128,9 @@ export function HandoffInbox({ groupId, items, nameOf, readOnly }: HandoffInboxP
                   kind:
                     origin.sourceKind === "AGENT"
                       ? t("teamHandoff.kindAgent", "agent")
-                      : t("teamHandoff.kindGroup", "team"),
+                      : origin.sourceKind === "WATCH"
+                        ? t("teamHandoff.kindWatch", "source watch")
+                        : t("teamHandoff.kindGroup", "team"),
                   source: describeHandoffSource(origin, nameOf),
                 })}
                 {" · "}
@@ -136,7 +138,9 @@ export function HandoffInbox({ groupId, items, nameOf, readOnly }: HandoffInboxP
                   ? t("teamHandoff.triggerDecision", "decision rule")
                   : origin.trigger === "CORRECTION"
                     ? t("teamHandoff.triggerCorrection", "corrected evidence")
-                    : t("teamHandoff.triggerTool", "tool call")}
+                    : origin.trigger === "WATCH"
+                      ? t("teamHandoff.triggerWatch", "new feed item")
+                      : t("teamHandoff.triggerTool", "tool call")}
                 {" · "}
                 {t("teamHandoff.hop", "hop {{n}}", { n: origin.hop })}
               </p>

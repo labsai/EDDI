@@ -100,6 +100,11 @@ export function WatchItemsPanel({
             <p className="text-muted-foreground">{t("sourceWatch.firstSeen", "First seen {{time}}", { time: formatWatchTime(item.firstSeenAt, i18n.language) })}</p>
             {item.lastError && <p className="text-destructive break-words">{t("sourceWatch.lastError", "Last error: {{error}}", { error: item.lastError })}</p>}
             <div className="flex flex-wrap items-center gap-3">
+              {item.taskId && (
+                <span className="font-mono text-muted-foreground break-all">
+                  {t("sourceWatch.taskReference", "Reference {{id}}", { id: item.taskId })}
+                </span>
+              )}
               {item.conversationId && (
                 <Link className="text-primary hover:underline" to={`/manage/conversationview/${encodeURIComponent(item.conversationId)}`}>
                   {t("sourceWatch.openConversation", "Open conversation")}

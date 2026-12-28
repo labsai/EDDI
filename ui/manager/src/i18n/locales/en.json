@@ -4333,7 +4333,8 @@
     "triggerDuplicate": "This trigger is already on this target.",
     "channelIdEmpty": "Without a channel ID the router ignores this integration: no Slack message reaches it.",
     "routerRefreshNote": "The message router picks up changes within about a minute.",
-    "targetId": "Target ID"
+    "targetId": "Target ID",
+    "typeBacklog": "Team backlog"
   },
   "health": {
     "title": "Health",
@@ -6492,7 +6493,9 @@
     "taskDeleted": "Task deleted",
     "triggerDecision": "decision rule",
     "triggerTool": "tool call",
-    "triggerCorrection": "corrected evidence"
+    "triggerCorrection": "corrected evidence",
+    "kindWatch": "source watch",
+    "triggerWatch": "new feed item"
   },
   "testSuiteEditor": {
     "actionsContain": "Actions fired (all of)",
@@ -7841,14 +7844,22 @@
       "firstRun": "The first run must be baseline or latest.",
       "mode": "The delivery mode must be digest or per item.",
       "budget": "The daily budget must be a positive amount, or empty.",
-      "templateTooLong": "The input template is longer than 4000 characters."
+      "templateTooLong": "The input template is longer than 4000 characters.",
+      "backlogDigest": "A team backlog target delivers item by item: choose one start per item.",
+      "backlogTemplate": "The input template does not apply when every target is a team backlog. Clear it."
     },
     "triggerLabel": "Event types",
     "triggerHint": "Deliveries are routed by type, such as ai.labs.eddi.watch.items or ai.labs.eddi.watch.item.* (prefix). No match goes to the default target.",
     "statusTitle": "Status",
     "itemsTitle": "Items",
     "createHint": "Add the feeds to read. Schedule, filter and delivery settings can be changed after creation.",
-    "defaultTargetHint": "The default target handles every delivery that no other target's event type matches. You can add more targets after creation."
+    "defaultTargetHint": "The default target handles every delivery that no other target's event type matches. You can add more targets after creation.",
+    "backlogDeliveryHint": "A team backlog target delivers item by item, and EDDI writes the task text itself: the input template applies to other targets only.",
+    "backlogOnlyWatch": "A team backlog target works for source watches only.",
+    "taskReference": "Reference {{id}}",
+    "acceptTitle": "The team must accept this watch",
+    "acceptHint": "Add this source to the team's cross-team handoff settings (accepted sources, review first). Until then items fail as not_accepted; redeliver them afterwards.",
+    "openTeam": "Open team {{id}}"
   },
   "evidence": {
     "title": "Evidence sheets",

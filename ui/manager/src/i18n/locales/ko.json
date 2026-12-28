@@ -4292,7 +4292,8 @@
     "triggerDuplicate": "이 트리거는 이미 이 대상에 있습니다.",
     "channelIdEmpty": "채널 ID가 없으면 라우터가 이 연동을 무시합니다. Slack 메시지가 전달되지 않습니다.",
     "routerRefreshNote": "메시지 라우터는 약 1분 안에 변경 사항을 반영합니다.",
-    "targetId": "대상 ID"
+    "targetId": "대상 ID",
+    "typeBacklog": "팀 백로그"
   },
   "health": {
     "title": "상태",
@@ -6492,7 +6493,9 @@
     "taskDeleted": "작업을 삭제했습니다",
     "triggerDecision": "결정 규칙",
     "triggerTool": "도구 호출",
-    "triggerCorrection": "정정된 근거"
+    "triggerCorrection": "정정된 근거",
+    "kindWatch": "소스 감시",
+    "triggerWatch": "새 피드 항목"
   },
   "testSuiteEditor": {
     "actionsContain": "발생한 액션(모두 포함)",
@@ -7841,14 +7844,22 @@
       "firstRun": "첫 실행은 BASELINE 또는 LATEST여야 합니다.",
       "mode": "전달 방식은 DIGEST 또는 PER_ITEM이어야 합니다.",
       "budget": "일일 예산은 양수이거나 비어 있어야 합니다.",
-      "templateTooLong": "입력 템플릿이 4000자를 넘습니다."
+      "templateTooLong": "입력 템플릿이 4000자를 넘습니다.",
+      "backlogDigest": "팀 백로그 대상은 항목별로 전달합니다. 항목당 1회 시작을 선택하세요.",
+      "backlogTemplate": "모든 대상이 팀 백로그이면 입력 템플릿이 적용되지 않습니다. 비워 주세요."
     },
     "triggerLabel": "이벤트 유형",
     "triggerHint": "전달은 유형별로 라우팅됩니다. 예: ai.labs.eddi.watch.items 또는 ai.labs.eddi.watch.item.*(접두사). 일치하지 않으면 기본 대상으로 갑니다.",
     "statusTitle": "상태",
     "itemsTitle": "항목",
     "createHint": "읽을 피드를 추가하세요. 일정, 필터, 전달 설정은 생성 후 변경할 수 있습니다.",
-    "defaultTargetHint": "다른 대상의 이벤트 유형과 일치하지 않는 전달은 모두 기본 대상이 처리합니다. 생성 후 대상을 더 추가할 수 있습니다."
+    "defaultTargetHint": "다른 대상의 이벤트 유형과 일치하지 않는 전달은 모두 기본 대상이 처리합니다. 생성 후 대상을 더 추가할 수 있습니다.",
+    "backlogDeliveryHint": "팀 백로그 대상은 항목별로 전달하며 작업 내용은 EDDI가 작성합니다. 입력 템플릿은 다른 대상에만 적용됩니다.",
+    "backlogOnlyWatch": "팀 백로그 대상은 소스 감시에서만 사용할 수 있습니다.",
+    "taskReference": "참조 {{id}}",
+    "acceptTitle": "팀이 이 감시를 수락해야 합니다",
+    "acceptHint": "팀의 팀 간 인계 설정(허용 소스, 먼저 검토)에 이 소스를 추가하세요. 그 전까지 항목은 not_accepted로 실패하며, 이후 다시 전달하세요.",
+    "openTeam": "팀 {{id}} 열기"
   },
   "evidence": {
     "title": "근거 시트",

@@ -108,13 +108,26 @@ export function watchUrlProblem(value: string | undefined): WatchUrlProblem | nu
 }
 
 export type WatchProblem =
-  | { code: "noSources" | "tooManySources" | "events" | "firstRun" | "mode" | "budget" | "templateTooLong" }
+  | { code: "noSources" | "tooManySources" | "events" | "firstRun" | "mode" | "budget" | "templateTooLong" | "backlogDigest" | "backlogTemplate" }
   | { code: "sourceId" | "sourceIdTwice" | "sourceType" | "labelTooLong" | "tags"; source: string }
   | { code: "sourceUrl"; source: string; url: WatchUrlProblem }
   | { code: "terms"; field: string }
   | { code: "range"; field: string; min: number; max: number };
 
 const SOURCE_ID = /^[a-z0-9-]{1,40}$/;
+
+/** What the backend refuses about settings combined with `BACKLOG` targets. */
+export function backlogProblems(watch: WatchSettings, targets: readonly { type?: string }[]): WatchProblem[] {
+  const problems: WatchProblem[] = [];
+  if (!targets.some((target) => target.type === "BACKLOG")) return problems;
+  // A backlog target files one task per item, so a digest makes no sense.
+  if (watch.delivery?.mode?.toUpperCase() === "DIGEST") problems.push({ code: "backlogDigest" });
+  // EDDI writes the task text itself: a template would apply to nothing.
+  if (watch.inputTemplate !== undefined && targets.every((target) => target.type === "BACKLOG")) {
+    problems.push({ code: "backlogTemplate" });
+  }
+  return problems;
+}
 
 /** Every reason the backend would refuse these settings (private addresses excepted). */
 export function watchProblems(watch: WatchSettings): WatchProblem[] {
