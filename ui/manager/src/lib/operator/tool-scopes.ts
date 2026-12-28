@@ -208,6 +208,13 @@ export const READ_ENDPOINTS: readonly string[] = [
   // The policy in plain words (email plan v3 §11): derived from the stored
   // version, read-only by construction — the endpoint has no write.
   "GET /channelstore/channels/{id}/email-policy",
+  // Source watch: why did nothing arrive, or arrive twice. Status and item rows
+  // only; titles and URLs in an item are text from outside feeds. Deliberately
+  // NOT granted: `POST /channelstore/watch/preview` (it makes the server fetch
+  // URLs named in the call, and it is a POST), `POST …/watch/poll` and `POST
+  // …/watch/items/{itemKey}/redeliver` (they start agent turns and spend budget).
+  "GET /channelstore/channels/{id}/watch/status",
+  "GET /channelstore/channels/{id}/watch/items",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -502,6 +509,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /groupstore/groups/{groupId}/lessons/consolidation",
   "GET /groupstore/groups/{groupId}/workspace/backlog/due-reviews",
   "GET /hitl/analytics/outcomes",
+  // Evidence sheets: a team's claims and their sources. The backend requires
+  // admin or editor and VIEW on the group. Deliberately NOT granted: setting a
+  // claim's status (confirming or retracting is a person's judgement, and a
+  // correction files work for other teams) and deleting a sheet.
+  "GET /groupstore/groups/{groupId}/evidence",
+  "GET /groupstore/groups/{groupId}/evidence/{sheetId}",
   // Team budgets (EDDI 6.7.0+): one team's budget this month and its history, and
   // the cross-team listing. Counters and adjustment reasons only, no conversation
   // content; VIEW on each group is checked by the backend.

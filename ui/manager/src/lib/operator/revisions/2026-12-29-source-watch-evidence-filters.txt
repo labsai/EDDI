@@ -1,0 +1,2 @@
+Can read a source watch's status and item list and a team's evidence sheets, and
+knows why a watch delivers nothing and why a filtered knowledge base is empty.
