@@ -17,7 +17,7 @@ import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
-import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.WaitsFor;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
@@ -149,9 +149,9 @@ class KnowledgeBaseErasureGrantTest {
     void refusedErasureFinishesAndIsOnRecord() {
         grantRefuses();
 
-        Erasure erasure = service.eraseContent(KB, personal());
+        Set<OwedAt> owedAt = service.eraseContent(KB, personal());
 
-        assertEquals(Erasure.VECTORS_OWED_UNTIL_GRANTED, erasure);
+        assertEquals(Set.of(OwedAt.ITS_STORE), owedAt);
         verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any());
         verify(stores, never()).getOrCreate(anyString(), any(RagConfiguration.class), any(), any());
         List<PendingCleanup> owed = stateStore.pendingCleanups(KB);
@@ -169,7 +169,7 @@ class KnowledgeBaseErasureGrantTest {
     void sourcesAreOwedAsWell() {
         grantRefuses();
 
-        assertEquals(Erasure.VECTORS_OWED_UNTIL_GRANTED, service.eraseContent(KB, personal(crawl())));
+        assertEquals(Set.of(OwedAt.ITS_STORE), service.eraseContent(KB, personal(crawl())));
 
         assertEquals(2, stateStore.pendingCleanups(KB).size());
         assertEquals(1, stateStore.pendingCleanups(KB).stream().filter(RagSourceIngestionService::isWholeKnowledgeBase).count());
@@ -257,9 +257,8 @@ class KnowledgeBaseErasureGrantTest {
     @Test
     @DisplayName("an erasure that may not open the store removes schedules, state and files, and never asks the store or records a retry")
     void erasureWithoutTheStore() {
-        Erasure erasure = service.eraseContentWithoutStore(KB, personal(crawl()));
+        service.eraseContentWithoutStore(KB, personal(crawl()));
 
-        assertEquals(Erasure.VECTORS_LEFT_IN_STORE, erasure);
         verifyNoInteractions(stores);
         assertTrue(stateStore.pendingCleanups(KB).isEmpty());
     }
@@ -342,7 +341,7 @@ class KnowledgeBaseErasureGrantTest {
     void lateWriteIsOwedToThePerson() throws Exception {
         tokens();
         when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
-        assertEquals(Erasure.COMPLETE, service.eraseContent(KB, personal()));
+        assertEquals(Set.of(), service.eraseContent(KB, personal()));
         assertEquals(Map.of(), service.knowledgeBasesOwedTo("alice"));
 
         // The run held the configuration from before the erasure, and wrote after it.
@@ -404,7 +403,7 @@ class KnowledgeBaseErasureGrantTest {
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embedAll(any())).thenAnswer(inv -> {
             // Erased while the provider answers, and the answer to it is "complete".
-            assertEquals(Erasure.COMPLETE, service.eraseContent(KB, heldByTheIngestion));
+            assertEquals(Set.of(), service.eraseContent(KB, heldByTheIngestion));
             owner.set(null);
             return Response.from(List.of(Embedding.from(new float[]{0.1f})));
         });
@@ -703,7 +702,7 @@ class KnowledgeBaseErasureGrantTest {
         tokens();
         oweByHand(personal());
 
-        assertEquals(Erasure.COMPLETE, service.eraseContent(KB, personal()));
+        assertEquals(Set.of(), service.eraseContent(KB, personal()));
 
         assertTrue(stateStore.pendingCleanups(KB).isEmpty());
     }

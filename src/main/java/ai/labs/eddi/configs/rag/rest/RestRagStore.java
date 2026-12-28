@@ -29,7 +29,6 @@ import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
-import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
@@ -62,6 +61,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -518,26 +518,26 @@ public class RestRagStore implements IRestRagStore {
     }
 
     /**
-     * @return false when the vault grant refused the removal, so nothing was opened
-     *         and the vectors are still there; true otherwise (a failure of the
-     *         store is logged, as before)
+     * @return empty when they are gone; {@link OwedAt#ITS_STORE} when the vault
+     *         grant refused the removal, so nothing was opened;
+     *         {@link OwedAt#UNKNOWN} when it failed otherwise, which is logged
      */
-    private boolean removeVectorsQuietly(String id, RagConfiguration knowledgeBase, PinnedDestination pinned) {
+    private Set<OwedAt> removeVectorsQuietly(String id, RagConfiguration knowledgeBase, PinnedDestination pinned) {
         try {
             if (pinned == null) {
                 embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
             } else {
                 embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase, pinned.binding());
             }
-            return true;
+            return Set.of();
         } catch (SecretResolver.SecretNotGrantedException e) {
             LOGGER.errorf("The vectors of personal knowledge base %s were not removed: %s", LogSanitizer.sanitize(id),
                     LogSanitizer.sanitize(e.getMessage()));
-            return false;
+            return Set.of(OwedAt.ITS_STORE);
         } catch (RuntimeException e) {
             LOGGER.errorf("Could not remove the vectors of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
-            return true;
+            return Set.of(OwedAt.UNKNOWN);
         }
     }
 
@@ -1184,15 +1184,16 @@ public class RestRagStore implements IRestRagStore {
             // says what is left there.
             StoreAccess access = storeAccessOf(id, deleted);
             boolean mayOpenStore = access.allowed();
-            Set<OwedAt> owedAt = Set.of();
+            Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
             try {
                 if (mayOpenStore) {
-                    owedAt = sourceIngestionService.removeSchedules(id, deleted, access.pinned());
+                    owedAt.addAll(sourceIngestionService.removeSchedules(id, deleted, access.pinned()));
                 } else {
                     // What is EDDI's own (schedules, state, uploaded files) goes all the same.
                     sourceIngestionService.eraseContentWithoutStore(id, deleted);
                 }
             } catch (RuntimeException e) {
+                owedAt.add(OwedAt.UNKNOWN);
                 LOGGER.errorf(e, "Could not remove ingestion schedules for knowledge base %s",
                         LogSanitizer.sanitize(id));
             }
@@ -1204,20 +1205,25 @@ public class RestRagStore implements IRestRagStore {
                 if (leftBehind.isEmpty() && holdsVectorsElsewhere(deleted) && (personal || hasSources)) {
                     leftBehind.add(leftInStore(id, deleted, null));
                 }
+                if (owedAt.contains(OwedAt.UNKNOWN)) {
+                    leftBehind.add(notChecked(id, false));
+                }
             } else if (leftBehind.isEmpty()) {
                 // Not after a permanent delete that already answered for the content.
-                boolean owedHere = owedAt.contains(OwedAt.ITS_STORE);
                 if (personal) {
                     // Its sources' content went with the schedules; this is what was
                     // ingested directly. One person's documents must not outlive the
                     // knowledge base.
-                    owedHere |= !removeVectorsQuietly(id, deleted, access.pinned());
+                    owedAt.addAll(removeVectorsQuietly(id, deleted, access.pinned()));
                 }
-                if (owedHere) {
+                if (owedAt.contains(OwedAt.ITS_STORE)) {
                     leftBehind.add(owedUntilGranted(id, deleted, personal));
                 }
                 if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
                     leftBehind.add(OWED_AT_ANOTHER_STORE);
+                }
+                if (owedAt.contains(OwedAt.UNKNOWN)) {
+                    leftBehind.add(notChecked(id, personal && !Boolean.TRUE.equals(permanent)));
                 }
             }
             // Same rule as the schedules: deleting an old version of a knowledge base
@@ -1300,7 +1306,24 @@ public class RestRagStore implements IRestRagStore {
     private static final String OWED_AT_ANOTHER_STORE = "The knowledge base is deleted, but vectors of content that was removed from it "
             + "earlier are still in a vector store it used before: the vault secret of that store is granted to particular agents only, "
             + "which does not cover knowledge-base maintenance. The server log names the secret. Ask an administrator to open its grant "
-            + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything.";
+            + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything."
+            + RagSourceIngestionService.NARROW_GRANT_AGAIN;
+
+    /**
+     * The sentence for a deletion that cannot tell whether it left anything.
+     *
+     * @param directlyIngested
+     *            what was handed to the knowledge base directly may be there too,
+     *            and is not on record
+     */
+    private static String notChecked(String id, boolean directlyIngested) {
+        return "The knowledge base is deleted, but it could not be checked whether vectors or uploaded files of it are left. The server "
+                + "log has the reason. A removal that is on record is retried by EDDI itself"
+                + (directlyIngested
+                        ? "; one of documents that were ingested directly is not on record: delete the knowledge base permanently (DELETE "
+                                + "/ragstore/rags/" + id + "?version=<version>&permanent=true), which fails until they are removed."
+                        : ".");
+    }
 
     /**
      * The sentence for vectors whose removal waits for the vault grant.
@@ -1317,7 +1340,8 @@ public class RestRagStore implements IRestRagStore {
                 + (directlyIngested
                         ? "; documents that were ingested directly are removed when the knowledge base is then deleted permanently "
                                 + "(DELETE /ragstore/rags/" + id + "?version=<version>&permanent=true)."
-                        : ".");
+                        : ".")
+                + RagSourceIngestionService.NARROW_GRANT_AGAIN;
     }
 
     /**
@@ -1328,7 +1352,8 @@ public class RestRagStore implements IRestRagStore {
         return "The knowledge base is deleted, but its vectors (and the uploaded files they were made from) are still there: the vault "
                 + "secret of its vector store is granted to particular agents only, which does not cover knowledge-base maintenance. "
                 + "They remain in " + whereVectorsAre(id, knowledgeBase) + ". Ask an administrator to open that secret's grant "
-                + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything.";
+                + "(allowedAgents [\"*\"]): EDDI then removes them by itself, without repeating anything."
+                + RagSourceIngestionService.NARROW_GRANT_AGAIN;
     }
 
     /**
@@ -1398,17 +1423,19 @@ public class RestRagStore implements IRestRagStore {
                     sourceIngestionService.oweRemovalByHand(id, newest, access.pinned());
                     leftBehind.add(leftInStore(id, newest, version));
                 }
-            } else if (sourceIngestionService.eraseContent(id, newest, access.pinned()) == Erasure.VECTORS_OWED_UNTIL_GRANTED) {
-                linkOwedToOwner(id, newest);
-                Set<OwedAt> owedAt = sourceIngestionService.owedUntilGranted(id, newest, access.pinned());
-                if (!owedAt.equals(Set.of(OwedAt.ANOTHER_STORE))) {
-                    leftBehind.add(owedUntilGranted(id, newest));
-                }
-                if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
-                    leftBehind.add(OWED_AT_ANOTHER_STORE);
-                }
-            } else {
+                return;
+            }
+            Set<OwedAt> owedAt = sourceIngestionService.eraseContent(id, newest, access.pinned());
+            if (owedAt.isEmpty()) {
                 settleOwedByHand(id, version, leftBehind);
+                return;
+            }
+            linkOwedToOwner(id, newest);
+            if (owedAt.contains(OwedAt.ITS_STORE)) {
+                leftBehind.add(owedUntilGranted(id, newest));
+            }
+            if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
+                leftBehind.add(OWED_AT_ANOTHER_STORE);
             }
         });
     }
@@ -1434,7 +1461,7 @@ public class RestRagStore implements IRestRagStore {
                     ? "The vectors of this deleted knowledge base are still there: the vault secret of its vector store is granted to "
                             + "particular agents only, which does not cover knowledge-base maintenance. They remain in "
                             + whereVectorsAre(id, left.knowledgeBase()) + ". Open that secret's grant (allowedAgents [\"*\"]), then "
-                            + "repeat this delete."
+                            + "repeat this delete." + RagSourceIngestionService.NARROW_GRANT_AGAIN
                     : leftInStore(id, left.knowledgeBase(), version));
         }
     }

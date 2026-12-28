@@ -3037,7 +3037,38 @@ class RagSourceIngestionServiceTest {
 
             assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, at("second")));
             assertEquals(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, at("second", crawlSource("src-new"))));
-            assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.owedUntilGranted(KB_ID, null, null), "a store that cannot be told");
+            assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, null), "a store that cannot be told");
+        }
+
+        @Test
+        @DisplayName("a removal refused now is placed where it was refused, not where a variable changed meanwhile leads")
+        void refusedRemovalIsPlacedWhereItWasRefused() throws Exception {
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenThrow(new IngestionPipeline.ForgetRefusedException(
+                    new SecretResolver.SecretNotGrantedException("refused"), "dest:before"));
+            doReturn("dest:after").when(pipeline).destinationOf(anyString(), any());
+            currentIsGone();
+
+            assertEquals(Set.of(OwedAt.ANOTHER_STORE), service.removeSchedules(KB_ID, knowledgeBase(crawlSource("src-web"))));
+
+            assertEquals("dest:before", stateStore.pendingCleanups(KB_ID).get(0).destination());
+        }
+
+        @Test
+        @DisplayName("the deletion says that it could not tell what is left when a removal fails or the records cannot be read")
+        void whatCannotBeToldIsSaid() throws Exception {
+            stateStore = spy(stateStore);
+            service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
+            service.useHeartbeat(heartbeats);
+            when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
+            currentIsGone();
+            assertEquals(Set.of(), service.removeSchedules(KB_ID, knowledgeBase(crawlSource("src-web"))));
+
+            doThrow(new IllegalStateException("database down")).when(stateStore).pendingCleanups(KB_ID);
+            assertEquals(Set.of(OwedAt.UNKNOWN), service.removeSchedules(KB_ID, knowledgeBase()), "unreadable records");
+
+            doReturn(List.of()).when(stateStore).pendingCleanups(KB_ID);
+            doThrow(new IllegalStateException("store down")).when(pipeline).forgetSource(eq(KB_ID), any(), any());
+            assertEquals(Set.of(OwedAt.UNKNOWN), service.removeSchedules(KB_ID, knowledgeBase(crawlSource("src-web"))), "a failed removal");
         }
 
         private RagConfiguration at(String table, IngestionSource... sources) {

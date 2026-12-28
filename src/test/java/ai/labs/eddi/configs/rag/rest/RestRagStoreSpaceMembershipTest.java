@@ -19,7 +19,6 @@ import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.PinnedDestination;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
-import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Erasure;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.OwedAt;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.StillByHand;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -311,7 +310,7 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
             names("default");
             gone();
-            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE));
 
             Response response = rest.deleteRag(KB, 1, true, true);
 
@@ -336,8 +335,7 @@ class RestRagStoreSpaceMembershipTest {
             when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(stored);
             names("default");
             gone();
-            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Erasure.VECTORS_OWED_UNTIL_GRANTED);
-            when(sources.owedUntilGranted(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ANOTHER_STORE));
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ANOTHER_STORE));
             when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ANOTHER_STORE));
 
             List<String> elsewhere = warnings(rest.deleteRag(KB, 1, permanent, true));
@@ -346,12 +344,13 @@ class RestRagStoreSpaceMembershipTest {
             assertTrue(elsewhere.get(0).contains("used before") && elsewhere.get(0).contains("allowedAgents"), elsewhere.get(0));
             assertFalse(elsewhere.get(0).contains("pgvector") || elsewhere.get(0).contains(KB), elsewhere.get(0));
 
-            when(sources.owedUntilGranted(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
+            when(sources.eraseContent(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
             when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.ITS_STORE, OwedAt.ANOTHER_STORE));
 
             List<String> both = warnings(rest.deleteRag(KB, 1, permanent, true));
 
             assertEquals(2, both.size(), both.toString());
+            both.forEach(warning -> assertTrue(warning.contains("Narrow the grant again"), warning));
             assertTrue(both.get(0).contains("pgvector"), both.get(0));
             assertEquals(elsewhere.get(0), both.get(1));
         }
@@ -384,6 +383,40 @@ class RestRagStoreSpaceMembershipTest {
 
             assertEquals(200, response.getStatus());
             assertTrue(warnings(response).get(0).contains("permanent=true"), warnings(response).get(0));
+        }
+
+        @Test
+        @DisplayName("a deletion that cannot tell whether vectors are left says so")
+        void whatCannotBeToldIsSaid() throws Exception {
+            RagConfiguration stored = pgVector("${vault:db-pass}");
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names("default");
+            gone();
+            when(sources.removeSchedules(KB, stored, PINNED)).thenReturn(Set.of(OwedAt.UNKNOWN))
+                    .thenThrow(new IllegalStateException("database down"));
+
+            for (String how : List.of("records unreadable", "removal failed")) {
+                List<String> warnings = warnings(rest.deleteRag(KB, 1, false, false));
+                assertEquals(1, warnings.size(), how);
+                assertTrue(warnings.get(0).contains("could not be checked") && warnings.get(0).contains("server log")
+                        && warnings.get(0).contains("retried"), warnings.get(0));
+                assertFalse(warnings.get(0).contains("permanent=true"), "nothing of it is EDDI's to remove by repeating");
+            }
+        }
+
+        @Test
+        @DisplayName("documents ingested directly whose removal failed are on no record, so the answer says how to have them removed")
+        void failedRemovalOfDirectDocumentsIsSaid() throws Exception {
+            RagConfiguration stored = personal(pgVector("${vault:db-pass}"));
+            when(ragStore.read(eq(KB), anyInt())).thenReturn(stored);
+            names("default");
+            gone();
+            doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(KB, stored, PINNED.binding());
+
+            List<String> warnings = warnings(rest.deleteRag(KB, 1, false, false));
+
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains("could not be checked") && warnings.get(0).contains("permanent=true"), warnings.get(0));
         }
 
         @Test

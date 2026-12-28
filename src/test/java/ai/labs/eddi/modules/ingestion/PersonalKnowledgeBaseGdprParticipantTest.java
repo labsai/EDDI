@@ -114,7 +114,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     @Test
     @DisplayName("vectors the vault grant withholds do not fail the erasure: it finishes, and the knowledge base is listed for review")
     void refusedGrantFinishesAndIsListed() throws Exception {
-        when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
+        when(sources.eraseContent(anyString(), any())).thenReturn(Set.of(RagSourceIngestionService.OwedAt.ITS_STORE));
         when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
         when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.GRANT)));
 
@@ -178,13 +178,14 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         for (String item : outstanding) {
             assertTrue(item.endsWith("this item is done; then repeat the erasure to complete it."), item);
             assertFalse(item.contains("need not be repeated"), item);
+            assertEquals(item.contains("allowedAgents"), item.contains("Narrow the grant again"), item);
         }
     }
 
     @Test
     @DisplayName("while what is owed cannot be linked to the person, the knowledge base keeps them and the erasure is to be repeated")
     void unlinkedDebtKeepsTheOwner() throws Exception {
-        when(sources.eraseContent(anyString(), any())).thenReturn(RagSourceIngestionService.Erasure.VECTORS_OWED_UNTIL_GRANTED);
+        when(sources.eraseContent(anyString(), any())).thenReturn(Set.of(RagSourceIngestionService.OwedAt.ITS_STORE));
         doThrow(new IllegalStateException("database down")).when(sources).linkOwedRemovalsTo(ALICES, "alice");
 
         assertThrows(IllegalStateException.class, () -> participant.eraseReporting("alice"));
@@ -268,7 +269,7 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         doAnswer(inv -> {
             when(descriptors.getCurrentResourceId(ALICES)).thenReturn(fifth);
             when(descriptors.readDescriptor(ALICES, 5)).thenReturn(late);
-            return null;
+            return Set.of();
         }).when(sources).eraseContent(eq(ALICES), same(held));
 
         participant.erase("alice");
