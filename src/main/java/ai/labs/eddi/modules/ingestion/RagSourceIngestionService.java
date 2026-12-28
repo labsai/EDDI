@@ -80,6 +80,13 @@ public class RagSourceIngestionService {
     private static final Logger LOGGER = Logger.getLogger(RagSourceIngestionService.class);
 
     /**
+     * For a removal whose cause may be a grant that could not be checked: then
+     * nobody is asked to open it.
+     */
+    public static final String CHECK_ACCESS_LIST = " If the server log says that the vault, or the access list of the store's secret, "
+            + "could not be checked, and it stays so, an administrator looks at that secret's access list.";
+
+    /**
      * Follows every sentence that asks to open a store secret's grant: maintenance
      * runs for no agent, so only a grant open to every agent covers it.
      */
@@ -1862,7 +1869,7 @@ public class RagSourceIngestionService {
                 Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source, pinned);
                 if (discarded.refusedAt() != null) {
                     refused.add(pendingCleanupKey(ragConfigId, knowledgeBase, source, discarded.refusedAt()));
-                    owedAt.add(placeOf(discarded.refusedAt(), here));
+                    owedAt.add(discarded.grantUnchecked() ? OwedAt.UNKNOWN : placeOf(discarded.refusedAt(), here));
                 } else if (!discarded.vectors() || !discarded.files()) {
                     owedAt.add(OwedAt.UNKNOWN);
                 }
@@ -1909,8 +1916,8 @@ public class RagSourceIngestionService {
         ANOTHER_STORE,
         /**
          * It could not be told whether anything is left: a removal failed for another
-         * reason than the grant, or the removals on record could not be read. The
-         * server log has the reason.
+         * reason than the grant, the grant could not be checked, or the removals on
+         * record could not be read. The server log has the reason.
          */
         UNKNOWN
     }
@@ -1933,11 +1940,12 @@ public class RagSourceIngestionService {
      *
      * <p>
      * One case does not throw: the vault grant of the store's secret refuses
-     * knowledge-base work. Nothing connects then, the removal is recorded (per
-     * source, and once for the knowledge base as a whole, which also covers what
-     * was ingested directly) and retried like any owed one, and the answer says
-     * where the vectors are, so that the deletion or erasure this is part of can
-     * finish and say what is left. A store that is merely unreachable still throws.
+     * knowledge-base work, or it could not be checked. Nothing connects then, the
+     * removal is recorded (per source, and once for the knowledge base as a whole,
+     * which also covers what was ingested directly) and retried like any owed one,
+     * and the answer says where the vectors are, so that the deletion or erasure
+     * this is part of can finish and say what is left. A store that is merely
+     * unreachable still throws.
      *
      * <p>
      * Only for a knowledge base that can no longer be written to: deleted, or held
@@ -1945,7 +1953,8 @@ public class RagSourceIngestionService {
      * under the knowledge base's tag whenever it is made.
      *
      * @return empty when everything is gone; otherwise where the vectors are whose
-     *         removal waits for the vault grant, never {@link OwedAt#UNKNOWN}
+     *         removal waits for the vault grant; {@link OwedAt#UNKNOWN} when that
+     *         grant could not be checked
      */
     public Set<OwedAt> eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
         return eraseContent(ragConfigId, knowledgeBase, null);
@@ -1993,12 +2002,16 @@ public class RagSourceIngestionService {
         // One owed by hand at another destination is not this removal's to make: it is
         // reported from its record.
         List<PendingCleanup> left = stateStore.pendingCleanups(ragConfigId).stream().filter(cleanup -> !cleanup.isByHand()).toList();
-        if (complete && left.stream().allMatch(this::waitsForGrantOnly)) {
-            Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
-            left.forEach(owed -> owedAt.add(placeOf(owed.destination(), pinned.destination())));
-            return owedAt;
+        Set<OwedAt> owedAt = EnumSet.noneOf(OwedAt.class);
+        for (PendingCleanup owed : left) {
+            Optional<SecretResolver.SecretNotGrantedException> refusal = grantRefusal(owed);
+            complete &= refusal.isPresent();
+            refusal.ifPresent(e -> owedAt.add(grantUnchecked(e) ? OwedAt.UNKNOWN : placeOf(owed.destination(), pinned.destination())));
         }
-        throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        if (!complete) {
+            throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        }
+        return owedAt;
     }
 
     /**
@@ -2046,6 +2059,15 @@ public class RagSourceIngestionService {
      */
     public List<String> knowledgeBasesOwedARemoval() {
         return stateStore.knowledgeBasesOwed(PendingCleanup.WHOLE_KNOWLEDGE_BASE).stream().sorted().toList();
+    }
+
+    /**
+     * Whether the removal of everything the knowledge base holds waits because the
+     * vault grant could not be checked, rather than because it refuses.
+     */
+    public boolean waitsForGrantCheck(String ragConfigId) {
+        return stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isWholeKnowledgeBase)
+                .anyMatch(owed -> grantRefusal(owed).filter(RagSourceIngestionService::grantUnchecked).isPresent());
     }
 
     /**
@@ -2136,13 +2158,17 @@ public class RagSourceIngestionService {
             if (stillRecorded(owed).isEmpty()) {
                 continue;
             }
-            if (!waitsForGrantOnly(owed)) {
-                throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
-            }
+            Optional<SecretResolver.SecretNotGrantedException> refusal = grantRefusal(owed);
             boolean retried = stateStore.pendingCleanups(ragConfigId).stream().filter(PendingCleanup::isWholeKnowledgeBase)
                     .anyMatch(whole -> IngestionPipeline.compareDestinations(whole.destination(),
                             owed.destination()) == IngestionPipeline.DestinationMatch.SAME);
-            left.add(new StillByHand(target, true, retried));
+            boolean unchecked = refusal.filter(RagSourceIngestionService::grantUnchecked).isPresent();
+            if (refusal.isEmpty() || unchecked && !retried) {
+                throw new IllegalStateException("The vectors knowledge base " + ragConfigId + " left in its store could not be removed");
+            }
+            if (!unchecked) {
+                left.add(new StillByHand(target, true, retried));
+            }
         }
         return left;
     }
@@ -2346,25 +2372,43 @@ public class RagSourceIngestionService {
      * of the grant only: nothing is opened.
      */
     private boolean waitsForGrantOnly(PendingCleanup cleanup) {
+        return grantRefusal(cleanup).filter(e -> !grantUnchecked(e)).isPresent();
+    }
+
+    /**
+     * Whether {@code refusal} says that the grant could not be checked (the vault
+     * did not answer, or the stored grant is not believed) and so nothing about
+     * what it allows: opening the grant is then not the remedy.
+     */
+    public static boolean grantUnchecked(SecretResolver.SecretNotGrantedException refusal) {
+        return refusal instanceof SecretResolver.SecretChangingException
+                || refusal.getCause() instanceof SecretResolver.SecretChangingException;
+    }
+
+    /**
+     * Why the store's secret is withheld from the removal {@code cleanup} owes;
+     * empty when it is not, or the removal waits for something else.
+     */
+    private Optional<SecretResolver.SecretNotGrantedException> grantRefusal(PendingCleanup cleanup) {
         if (cleanup.vectorsRemoved()) {
-            return false;
+            return Optional.empty();
         }
         try {
             RagConfiguration target = jsonSerialization.deserialize(cleanup.knowledgeBase(), RagConfiguration.class);
             if (target == null) {
-                return false;
+                return Optional.empty();
             }
             IngestionPipeline.PinnedDestination pinned = pipeline.pinDestination(cleanup.ragConfigId(), target);
             if (cleanup.destination() != null && IngestionPipeline.compareDestinations(cleanup.destination(),
                     pinned.destination()) != IngestionPipeline.DestinationMatch.SAME) {
-                return false;
+                return Optional.empty();
             }
             pipeline.requireCanForget(target, pinned);
-            return false;
+            return Optional.empty();
         } catch (SecretResolver.SecretNotGrantedException e) {
-            return true;
+            return Optional.of(e);
         } catch (IOException | RuntimeException e) {
-            return false;
+            return Optional.empty();
         }
     }
 
@@ -2975,11 +3019,12 @@ public class RagSourceIngestionService {
      * What a removal got rid of: the source's vectors, and its uploaded files (true
      * when it has none). {@code refusedAt}: nothing was removed because the vault
      * grant refused it, and the removal is on record for a retry at this
-     * destination; {@code null} otherwise.
+     * destination; {@code null} otherwise. {@code grantUnchecked}: that grant could
+     * not be checked.
      */
-    private record Discarded(boolean vectors, boolean files, String refusedAt) {
+    private record Discarded(boolean vectors, boolean files, String refusedAt, boolean grantUnchecked) {
         Discarded(boolean vectors, boolean files) {
-            this(vectors, files, null);
+            this(vectors, files, null, false);
         }
     }
 
@@ -3037,7 +3082,7 @@ public class RagSourceIngestionService {
                             ? "until the removal succeeds: it is retried on the knowledge base's next update or ingestion "
                                     + "run, and at startup, once the grant allows it."
                             : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
-            return new Discarded(false, false, owed ? refusedAt : null);
+            return new Discarded(false, false, owed ? refusedAt : null, grantUnchecked(e));
         } catch (RuntimeException e) {
             removalFailed = true;
             // Where the failed removal addressed, not a fresh expansion: a variable

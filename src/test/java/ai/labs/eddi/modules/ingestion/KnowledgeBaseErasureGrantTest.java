@@ -166,6 +166,48 @@ class KnowledgeBaseErasureGrantTest {
     }
 
     @Test
+    @DisplayName("a grant that could not be checked: the removal is on record all the same, and waits for the retry, not for the grant")
+    void uncheckedGrantIsOwedARetry() throws Exception {
+        tokens();
+        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        var unread = new SecretResolver.SecretChangingException("the grant of store-key could not be read");
+        doThrow(unread).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+        doThrow(unread).when(stores).removeKnowledgeBaseVectors(anyString(), any(), any());
+
+        assertEquals(Set.of(OwedAt.UNKNOWN), service.eraseContent(KB, personal(crawl())));
+
+        assertEquals(2, stateStore.pendingCleanups(KB).size());
+        assertEquals(Map.of(KB, Set.of(WaitsFor.RETRY)), service.knowledgeBasesOwedTo("alice"));
+        assertTrue(service.waitsForGrantCheck(KB));
+        assertEquals(Set.of(OwedAt.UNKNOWN), service.removeSchedules(KB, personal(crawl())));
+
+        // What is owed by hand at the same store is settled by that retry.
+        oweByHand(personal());
+        assertEquals(List.of(), service.settleOwedByHand(KB, target -> true));
+
+        grantRefuses();
+        assertFalse(service.waitsForGrantCheck(KB));
+        assertEquals(Set.of(OwedAt.ITS_STORE), service.eraseContent(KB, personal(crawl())));
+
+        grantAllows();
+        when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any(), any())).thenReturn(mock(EmbeddingStore.class));
+        service.retryAllPendingCleanups();
+        assertTrue(stateStore.pendingCleanups(KB).stream().allMatch(PendingCleanup::isByHand));
+    }
+
+    @Test
+    @DisplayName("a permitted caller's removal that nothing retries fails while the grant cannot be checked, and stays on record")
+    void owedByHandWithAnUncheckedGrantFails() {
+        tokens();
+        oweByHand(personal());
+        doThrow(new SecretResolver.SecretChangingException("unread")).when(stores).requireGranted(any(RagConfiguration.class), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.settleOwedByHand(KB, target -> true));
+
+        assertEquals(List.of(KB), service.knowledgeBasesOwedByHand());
+    }
+
+    @Test
     @DisplayName("a source's content is on record too, and the whole still counts as waiting for the grant only")
     void sourcesAreOwedAsWell() {
         grantRefuses();

@@ -127,8 +127,9 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             case PERMITTED_CALLER -> "the vectors of knowledge base " + id + " are still in its vector store, because whoever deleted it "
                     + "is no member of the space whose secret the store uses. " + BY_HAND_STEP + THEN_REPEAT;
             case RETRY -> "content of knowledge base " + id + " is not removed yet: the last attempt at its vector store or file "
-                    + "store failed. The removal is on record and EDDI retries it by itself; the server log says why it failed. If "
-                    + "the store's parameters lead to another store by now, restore them first." + THEN_REPEAT;
+                    + "store failed, or the vault could not be asked. The removal is on record and EDDI retries it by itself; the server "
+                    + "log says why it failed. If the store's parameters lead to another store by now, restore them first."
+                    + RagSourceIngestionService.CHECK_ACCESS_LIST + THEN_REPEAT;
         };
     }
 
@@ -174,9 +175,12 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                         + "this entry may be about another person's knowledge base)")
                 .toList());
         sources.knowledgeBasesOwedARemoval().stream()
-                .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because the store secret's "
-                        + "vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents [\"*\"]) and EDDI "
-                        + "removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN
+                .map(id -> "knowledge base " + id + " (erased; its vectors are still in its vector store, because "
+                        + (sources.waitsForGrantCheck(id)
+                                ? "the vault, or the access list of the store's secret, could not be checked. EDDI retries the removal by "
+                                        + "itself; if it stays so, an administrator looks at that secret's access list."
+                                : "the store secret's vault grant does not allow knowledge-base maintenance. Open the grant (allowedAgents "
+                                        + "[\"*\"]) and EDDI removes them by itself." + RagSourceIngestionService.NARROW_GRANT_AGAIN)
                         + " The removals on record name no person, so this entry may belong to another "
                         + "person's earlier erasure or to a deleted knowledge base)")
                 .forEach(items::add);

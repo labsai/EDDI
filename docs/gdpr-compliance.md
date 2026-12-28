@@ -66,7 +66,7 @@ the cascade actually finished:
 > | --- | --- |
 > | The store secret's vault grant does not allow the removal | Open the grant (`allowedAgents ["*"]`; the maintenance runs for no agent, so no shorter list covers it). EDDI then removes the vectors by itself, provided the store's parameters still lead to the store the removal was recorded for; if they were changed, restore them. **Narrow the grant again once no other `outstanding` item or `reviewItems` entry waits for the same secret:** while it is open, every agent that names the secret can use it |
 > | Whoever deleted the knowledge base is no member of the space whose secret its store uses | An administrator repeats the permanent delete: `DELETE /ragstore/rags/{id}?version=1&permanent=true`. It removes the vectors and drops the record, also when somebody already deleted the entries in the store. Nothing retries this by itself |
-> | The last attempt at the vector store or file store failed | Nothing when the store is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
+> | The last attempt at the vector store or file store failed, or the vault could not be asked | Nothing when the store or the vault is only temporarily unreachable: EDDI retries. The server log says why it failed; when it says that the grant of the store's secret could not be read and it stays so, an administrator looks at [that secret's access list](secrets-vault.md), and does not open it for this; when it says that the store parameters resolve to another destination, restore them, and the next retry finishes |
 > | `userDirectory: kept on purpose …` | Repeat the erasure once the other items are done. The entry says which mail address the account was verified for; without it, a repeated erasure would take a user id that looks like an address for that address, and erase mail data nobody verified as this person's |
 >
 > **Repeat the erasure once the other removals are made: only that removes the
@@ -156,7 +156,7 @@ the cascade actually finished:
 > A second kind of line names a knowledge base whose vectors are still in its vector store because the
 > store secret's grant did not allow their removal, or because whoever deleted it may not open the store. The removals on record name no person, so such a line may
 > belong to another person's earlier erasure or to a deleted knowledge base; the line says so itself, and what
-> to do (open the grant, let EDDI make the removal by itself, then narrow the grant again once nothing else waits for that secret; or repeat the permanent delete as an administrator).
+> to do (open the grant, let EDDI make the removal by itself, then narrow the grant again once nothing else waits for that secret; look at the secret's access list when it could not be checked; or repeat the permanent delete as an administrator).
 > A third kind names a deleted or erased knowledge base with a source whose removal is on record without saying
 > whose it was. EDDI retries it by itself; when it stays listed, the server log says for that id whether to open the
 > grant until the removal is made, make the store reachable or restore the store's parameters.

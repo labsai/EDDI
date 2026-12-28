@@ -135,6 +135,24 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     }
 
     @Test
+    @DisplayName("a grant that could not be checked: nobody is asked to open it, an administrator looks at the access list if it stays so")
+    void uncheckedGrantAsksToLookAtTheAccessList() throws Exception {
+        when(sources.eraseContent(anyString(), any())).thenReturn(Set.of(RagSourceIngestionService.OwedAt.UNKNOWN));
+        when(sources.knowledgeBasesOwedARemoval()).thenReturn(List.of(ALICES));
+        when(sources.waitsForGrantCheck(ALICES)).thenReturn(true);
+        when(sources.knowledgeBasesOwedTo("alice")).thenReturn(Map.of(ALICES, Set.of(WaitsFor.RETRY)));
+
+        var erased = participant.eraseReporting("alice");
+
+        assertEquals(1, erased.removed());
+        for (List<String> said : List.of(erased.outstanding(), participant.reviewItems("alice"))) {
+            assertEquals(1, said.size());
+            assertTrue(said.get(0).contains("access list") && said.get(0).contains("retries"), said.get(0));
+            assertFalse(said.get(0).contains("allowedAgents"), said.get(0));
+        }
+    }
+
+    @Test
     @DisplayName("a repeated erasure, which finds no knowledge base any more, names the vectors until they are gone")
     void repeatedErasureNamesWhatIsOwed() throws Exception {
         when(store.readNewestIncludingDeleted(ALICES)).thenReturn(PersonalKnowledgeBases.ownedBy(null));

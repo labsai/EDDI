@@ -541,7 +541,8 @@ public class RestRagStore implements IRestRagStore {
     /**
      * @return empty when they are gone; {@link OwedAt#ITS_STORE} when the vault
      *         grant refused the removal, so nothing was opened;
-     *         {@link OwedAt#UNKNOWN} when it failed otherwise, which is logged
+     *         {@link OwedAt#UNKNOWN} when it failed otherwise, or the grant could
+     *         not be checked, which is logged
      */
     private Set<OwedAt> removeVectorsQuietly(String id, RagConfiguration knowledgeBase, PinnedDestination pinned) {
         try {
@@ -554,7 +555,7 @@ public class RestRagStore implements IRestRagStore {
         } catch (SecretResolver.SecretNotGrantedException e) {
             LOGGER.errorf("The vectors of personal knowledge base %s were not removed: %s", LogSanitizer.sanitize(id),
                     LogSanitizer.sanitize(e.getMessage()));
-            return Set.of(OwedAt.ITS_STORE);
+            return Set.of(RagSourceIngestionService.grantUnchecked(e) ? OwedAt.UNKNOWN : OwedAt.ITS_STORE);
         } catch (RuntimeException e) {
             LOGGER.errorf("Could not remove the vectors of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
@@ -1254,7 +1255,10 @@ public class RestRagStore implements IRestRagStore {
             if (owedAt.contains(OwedAt.UNKNOWN)) {
                 // Whatever else is said: no other sentence covers it, and it covers a
                 // removal on record.
-                leftBehind.add(notChecked(id, directUnknown && !Boolean.TRUE.equals(permanent)));
+                String said = notChecked(id, directUnknown && !Boolean.TRUE.equals(permanent));
+                if (!leftBehind.contains(said)) {
+                    leftBehind.add(said);
+                }
                 recordsAnswered = true;
             }
             // Same rule as the schedules: deleting an old version of a knowledge base
@@ -1416,7 +1420,8 @@ public class RestRagStore implements IRestRagStore {
                 + (directlyIngested
                         ? "; one of documents that were ingested directly is not on record: delete the knowledge base permanently (DELETE "
                                 + "/ragstore/rags/" + id + "?version=<version>&permanent=true), which fails while the store cannot be reached."
-                        : ".");
+                        : ".")
+                + RagSourceIngestionService.CHECK_ACCESS_LIST;
     }
 
     /**
@@ -1533,6 +1538,9 @@ public class RestRagStore implements IRestRagStore {
             if (owedAt.contains(OwedAt.ANOTHER_STORE)) {
                 leftBehind.add(OWED_AT_ANOTHER_STORE);
             }
+            if (owedAt.contains(OwedAt.UNKNOWN)) {
+                leftBehind.add(notChecked(id, false));
+            }
             // At another store than the one just emptied or refused.
             settleOwedByHand(id, version, leftBehind);
         });
@@ -1580,7 +1588,7 @@ public class RestRagStore implements IRestRagStore {
             LOGGER.errorf("Could not remove the content of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
                     e.getClass().getSimpleName());
             throw new ServiceUnavailableException("The knowledge base is deleted, but its documents could not be removed from the vector "
-                    + "store or the file store. Repeat the permanent delete when they are reachable.");
+                    + "store or the file store. Repeat the permanent delete when they are reachable." + RagSourceIngestionService.CHECK_ACCESS_LIST);
         }
     }
 
