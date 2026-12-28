@@ -20,3 +20,6 @@
   scrolls sideways.
 - **Rules and Output editors at 375px** clipped their controls inside the card.
   The rows wrap, and the move/remove controls of a header wrap together.
+- **Workforce board header:** a long team name pushed the actions off screen.
+  The name truncates (full text on hover), and on a phone the actions take a
+  second line.

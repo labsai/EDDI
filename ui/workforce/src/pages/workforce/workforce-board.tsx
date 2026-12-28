@@ -992,16 +992,18 @@ function WorkforceBoard() {
   return (
     <div className="flex flex-1 min-h-0 flex-col relative">
       {/* Action bar */}
-      <div className="flex items-center justify-between ps-4 pe-4 py-2 border-b border-border">
-        <div className="flex items-center gap-2">
+      {/* The title gives way first (truncated, full name on hover); where even that
+          is not enough, the actions take a second line rather than leave the screen. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 ps-4 pe-4 py-2 border-b border-border">
+        <div className="flex min-w-40 flex-1 items-center gap-2">
           <AppLink
             to="/workforce"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
             aria-label={t("Workforce.back", "Back")}
           >
             <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
           </AppLink>
-          <h2 className="text-sm font-semibold text-foreground truncate">
+          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground" title={groupConfig?.name}>
             {groupConfig?.name ?? t("Workforce.board.title", "Task Force")}
           </h2>
 
@@ -1071,7 +1073,7 @@ function WorkforceBoard() {
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
           {canStopView && (
             <Button
               variant="ghost"
