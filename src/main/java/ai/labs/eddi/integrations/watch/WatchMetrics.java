@@ -8,9 +8,7 @@ import ai.labs.eddi.integrations.watch.ledger.IWatchItemLedger;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
-import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
 import java.time.Duration;
@@ -35,13 +33,8 @@ public class WatchMetrics {
     public WatchMetrics(MeterRegistry registry, IWatchItemLedger ledger) {
         this.registry = registry;
         this.ledger = ledger;
-        this.pollDuration = registry.timer("eddi_watch_poll_duration_seconds");
+        this.pollDuration = registry.timer("eddi_watch_poll_duration");
         Gauge.builder("eddi_watch_pending_items", this, WatchMetrics::pending).register(registry);
-    }
-
-    /** Creates the bean, and with it the gauge, at startup. */
-    void onStart(@Observes StartupEvent event) {
-        // Nothing to do beyond being constructed.
     }
 
     private double pending() {
