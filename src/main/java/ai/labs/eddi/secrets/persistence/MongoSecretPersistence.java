@@ -30,6 +30,7 @@ import org.jboss.logging.Logger;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -165,15 +166,23 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         RuntimeUtilities.checkNotNull(secret, "secret");
         try {
             var filter = and(eq(FIELD_TENANT_ID, secret.getTenantId()), eq(FIELD_KEY_NAME, secret.getKeyName()));
             // The same update, without upsert: the $setOnInsert defaults never apply.
-            return secretsCollection.updateOne(filter, secretWrite(secret)).getMatchedCount() == 1;
+            return replaced(filter, secretWrite(secret), secret.getTenantId(), secret.getKeyName());
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update secret " + secret.getTenantId() + "/" + secret.getKeyName(), e);
         }
+    }
+
+    /**
+     * One write that answers with the document exactly as it was before it (the
+     * driver's default for this call); empty when the filter matched nothing.
+     */
+    private Optional<EncryptedSecret> replaced(Bson filter, Bson update, String tenantId, String keyName) {
+        return Optional.ofNullable(secretsCollection.findOneAndUpdate(filter, update)).map(doc -> documentToSecret(doc, tenantId, keyName));
     }
 
     /**
@@ -246,7 +255,7 @@ public class MongoSecretPersistence implements ISecretPersistence {
     public Optional<EncryptedSecret> findSecret(String tenantId, String keyName) {
         try {
             var doc = secretsCollection.find(and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName))).first();
-            return doc != null ? Optional.of(documentToSecret(doc)) : Optional.empty();
+            return doc != null ? Optional.of(documentToSecret(doc, tenantId, keyName)) : Optional.empty();
         } catch (MongoException e) {
             throw new PersistenceException("Failed to find secret " + tenantId + "/" + keyName, e);
         }
@@ -267,7 +276,7 @@ public class MongoSecretPersistence implements ISecretPersistence {
         try {
             var secrets = new ArrayList<EncryptedSecret>();
             for (var doc : secretsCollection.find(eq(FIELD_TENANT_ID, tenantId))) {
-                secrets.add(documentToSecret(doc));
+                secrets.add(documentToSecret(doc, tenantId, null));
             }
             return secrets;
         } catch (MongoException e) {
@@ -315,8 +324,8 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
-                                     String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName));
 
@@ -330,17 +339,17 @@ public class MongoSecretPersistence implements ISecretPersistence {
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_DESCRIPTION, description),
                     Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag));
 
-            // matchedCount, not modifiedCount: re-applying the grant a secret already
-            // has is a successful no-op, not a missing secret.
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            // A matched document answers also when nothing in it changes: re-applying the
+            // grant a secret already has is a successful no-op, not a missing secret.
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description, String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents, String description, String allowedAgentsTag) {
         try {
             // The precondition is part of the filter, so the check and the write are one
             // atomic statement: there is no window in which a concurrent edit could land
@@ -352,20 +361,20 @@ public class MongoSecretPersistence implements ISecretPersistence {
                     ? Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag))
                     : Updates.combine(Updates.set(FIELD_ALLOWED_AGENTS, allowedAgents), Updates.set(FIELD_DESCRIPTION, description),
                             Updates.set(FIELD_ALLOWED_AGENTS_TAG, allowedAgentsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the grant of secret " + tenantId + "/" + keyName, e);
         }
     }
 
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName));
             // The list and its tag, no upsert — see updateSecretGrant for why.
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_HOSTS, allowedHosts == null ? List.of() : allowedHosts),
                     Updates.set(FIELD_ALLOWED_HOSTS_TAG, allowedHostsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }
@@ -403,13 +412,13 @@ public class MongoSecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
-                                                       List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
         try {
             var filter = and(eq(FIELD_TENANT_ID, tenantId), eq(FIELD_KEY_NAME, keyName), hostsEqual(expectedAllowedHosts));
             var update = Updates.combine(Updates.set(FIELD_ALLOWED_HOSTS, allowedHosts == null ? List.of() : allowedHosts),
                     Updates.set(FIELD_ALLOWED_HOSTS_TAG, allowedHostsTag));
-            return secretsCollection.updateOne(filter, update).getMatchedCount() == 1;
+            return replaced(filter, update, tenantId, keyName);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to update the allowed hosts of secret " + tenantId + "/" + keyName, e);
         }
@@ -421,11 +430,27 @@ public class MongoSecretPersistence implements ISecretPersistence {
      */
     private static Bson hostsEqual(List<String> expected) {
         if (expected == null || expected.isEmpty()) {
-            return Filters.or(eq(FIELD_ALLOWED_HOSTS, null), Filters.size(FIELD_ALLOWED_HOSTS, 0));
+            return Filters.or(absent(FIELD_ALLOWED_HOSTS), Filters.size(FIELD_ALLOWED_HOSTS, 0));
         }
+        return sameEntries(FIELD_ALLOWED_HOSTS, expected);
+    }
+
+    /**
+     * The field is missing or null. Not {@code eq(field, null)}: that also matches
+     * a list that contains a null, which is a different list.
+     */
+    private static Bson absent(String field) {
+        return Filters.expr(new Document("$eq", Arrays.asList(new Document("$ifNull", Arrays.asList("$" + field, null)), null)));
+    }
+
+    /** The field is a list with exactly these entries, in any order. */
+    private static Bson sameEntries(String field, List<String> expected) {
         var distinct = new ArrayList<>(new LinkedHashSet<>(expected));
-        return Filters.expr(new Document("$setEquals",
-                List.of(new Document("$ifNull", List.of("$" + FIELD_ALLOWED_HOSTS, List.of())), distinct)));
+        // Anything that is not a list compares as unequal; $setEquals alone would
+        // fail the whole statement.
+        return Filters.expr(new Document("$cond",
+                List.of(new Document("$isArray", "$" + field), new Document("$setEquals", List.of("$" + field, new Document("$literal", distinct))),
+                        false)));
     }
 
     /**
@@ -435,17 +460,17 @@ public class MongoSecretPersistence implements ISecretPersistence {
      */
     private static Bson grantEquals(List<String> expected) {
         if (SecretMetadata.grantsAllAgents(expected)) {
-            return Filters.or(eq(FIELD_ALLOWED_AGENTS, null), Filters.size(FIELD_ALLOWED_AGENTS, 0),
-                    eq(FIELD_ALLOWED_AGENTS, SecretMetadata.WILDCARD_AGENT));
+            // Type first: eq alone also matches a value that is not a list.
+            return Filters.or(absent(FIELD_ALLOWED_AGENTS), Filters.size(FIELD_ALLOWED_AGENTS, 0),
+                    and(Filters.expr(new Document("$isArray", "$" + FIELD_ALLOWED_AGENTS)),
+                            eq(FIELD_ALLOWED_AGENTS, SecretMetadata.WILDCARD_AGENT)));
         }
         // $setEquals, not $all + $size: a stored list may carry a duplicate (store()
         // persists what it is given), and ["a","a","b"] is the same grant as ["a","b"].
         // Counting elements made such a row unmatchable, so every conditional edit of
         // it
         // answered 409 — even one echoing the grant back exactly.
-        var distinct = new ArrayList<>(new LinkedHashSet<>(expected));
-        return Filters.expr(new Document("$setEquals",
-                List.of(new Document("$ifNull", List.of("$" + FIELD_ALLOWED_AGENTS, List.of())), distinct)));
+        return sameEntries(FIELD_ALLOWED_AGENTS, expected);
     }
 
     @Override
@@ -581,6 +606,11 @@ public class MongoSecretPersistence implements ISecretPersistence {
         try {
             var deks = new ArrayList<EncryptedDek>();
             for (var doc : deksCollection.find()) {
+                if (!(doc.get(FIELD_TENANT_ID) instanceof String)) {
+                    // No tenant can name it, so nothing is sealed with it.
+                    LOGGER.warnf("[VAULT] A data key document without a readable tenant id is ignored (_id %s)", doc.get("_id"));
+                    continue;
+                }
                 deks.add(documentToDek(doc));
             }
             return deks;
@@ -592,10 +622,21 @@ public class MongoSecretPersistence implements ISecretPersistence {
     // ─── Metadata ───
 
     @Override
+    public boolean keepsMetadata() {
+        return true;
+    }
+
+    @Override
     public String getMetaValue(String key) {
         try {
             var doc = metaCollection.find(eq("key", key)).first();
-            return doc != null ? doc.getString("value") : null;
+            if (doc == null) {
+                return null;
+            }
+            if (doc.get("value") instanceof String value) {
+                return value;
+            }
+            throw new DamagedMetadataException(key);
         } catch (MongoException e) {
             throw new PersistenceException("Failed to read meta value: " + key, e);
         }
@@ -660,33 +701,68 @@ public class MongoSecretPersistence implements ISecretPersistence {
 
     // ─── Document conversion ───
 
-    private EncryptedSecret documentToSecret(Document doc) {
+    /**
+     * The row as stored. A field that holds another type than text marks the row
+     * ({@link EncryptedSecret#getUnreadableFields}) instead of failing the read, so
+     * that one such document cannot hide every other secret.
+     *
+     * @param tenantId
+     *            the tenant that was asked for
+     * @param keyName
+     *            the key that was asked for, or null in a listing
+     */
+    private static EncryptedSecret documentToSecret(Document doc, String tenantId, String keyName) {
+        var unreadable = new ArrayList<String>();
         var secret = new EncryptedSecret();
-        secret.setId(doc.getObjectId("_id") != null ? doc.getObjectId("_id").toHexString() : null);
-        secret.setTenantId(doc.getString(FIELD_TENANT_ID));
-        secret.setKeyName(doc.getString(FIELD_KEY_NAME));
-        secret.setEncryptedValue(doc.getString(FIELD_ENCRYPTED_VALUE));
-        secret.setIv(doc.getString(FIELD_IV));
-        secret.setDekId(doc.getString(FIELD_DEK_ID));
-        secret.setChecksum(doc.getString(FIELD_CHECKSUM));
-        secret.setDescription(doc.getString(FIELD_DESCRIPTION));
+        secret.setId(idOf(doc));
+        String storedTenant = text(doc, FIELD_TENANT_ID, unreadable);
+        secret.setTenantId(storedTenant != null ? storedTenant : tenantId);
+        String storedName = text(doc, FIELD_KEY_NAME, unreadable);
+        secret.setKeyName(storedName != null ? storedName : keyName != null ? keyName : "(unreadable name, _id " + idOf(doc) + ")");
+        secret.setEncryptedValue(text(doc, FIELD_ENCRYPTED_VALUE, unreadable));
+        secret.setIv(text(doc, FIELD_IV, unreadable));
+        secret.setDekId(text(doc, FIELD_DEK_ID, unreadable));
+        secret.setChecksum(text(doc, FIELD_CHECKSUM, unreadable));
+        secret.setDescription(text(doc, FIELD_DESCRIPTION, unreadable));
         List<String> allowedAgents = StoredNames.of(doc.get(FIELD_ALLOWED_AGENTS));
         secret.setAllowedAgents(allowedAgents == null ? List.of("*") : allowedAgents);
         // An absent field reads as null ("any destination").
         secret.setAllowedHosts(StoredNames.of(doc.get(FIELD_ALLOWED_HOSTS)));
-        secret.setAllowedAgentsTag(doc.getString(FIELD_ALLOWED_AGENTS_TAG));
-        secret.setAllowedHostsTag(doc.getString(FIELD_ALLOWED_HOSTS_TAG));
-        secret.setCreatedAt(parseInstant(doc.getString(FIELD_CREATED_AT)));
-        secret.setLastAccessedAt(parseInstant(doc.getString(FIELD_LAST_ACCESSED_AT)));
-        secret.setLastRotatedAt(parseInstant(doc.getString(FIELD_LAST_ROTATED_AT)));
+        secret.setAllowedAgentsTag(text(doc, FIELD_ALLOWED_AGENTS_TAG, unreadable));
+        secret.setAllowedHostsTag(text(doc, FIELD_ALLOWED_HOSTS_TAG, unreadable));
+        secret.setCreatedAt(instant(doc, FIELD_CREATED_AT));
+        secret.setLastAccessedAt(instant(doc, FIELD_LAST_ACCESSED_AT));
+        secret.setLastRotatedAt(instant(doc, FIELD_LAST_ROTATED_AT));
+        secret.setUnreadableFields(unreadable);
         return secret;
     }
 
-    private EncryptedDek documentToDek(Document doc) {
+    /** A data key with an unreadable field opens nothing, like a damaged one. */
+    private static EncryptedDek documentToDek(Document doc) {
+        var ignored = new ArrayList<String>();
         Object generation = doc.get(FIELD_GENERATION);
-        return new EncryptedDek(doc.getObjectId("_id") != null ? doc.getObjectId("_id").toHexString() : null, doc.getString(FIELD_TENANT_ID),
-                generation instanceof Number number ? number.intValue() : EncryptedDek.FIRST_GENERATION, doc.getString(FIELD_ENCRYPTED_DEK),
-                doc.getString(FIELD_IV), parseInstant(doc.getString(FIELD_CREATED_AT)));
+        return new EncryptedDek(idOf(doc), text(doc, FIELD_TENANT_ID, ignored),
+                generation instanceof Number number ? number.intValue() : EncryptedDek.FIRST_GENERATION,
+                text(doc, FIELD_ENCRYPTED_DEK, ignored), text(doc, FIELD_IV, ignored), instant(doc, FIELD_CREATED_AT));
+    }
+
+    /** The text in {@code field}; null when absent, or noted when not text. */
+    private static String text(Document doc, String field, List<String> unreadable) {
+        Object value = doc.get(field);
+        if (value != null && !(value instanceof String)) {
+            unreadable.add(field);
+        }
+        return value instanceof String text ? text : null;
+    }
+
+    private static String idOf(Document doc) {
+        Object id = doc.get("_id");
+        return id == null ? null : id.toString();
+    }
+
+    /** A time stamp that cannot be read counts as not recorded. */
+    private static Instant instant(Document doc, String field) {
+        return doc.get(field) instanceof String text ? parseInstant(text) : null;
     }
 
     private static String instantToString(Instant instant) {

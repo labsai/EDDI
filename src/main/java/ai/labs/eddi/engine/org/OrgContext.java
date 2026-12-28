@@ -137,7 +137,8 @@ public final class OrgContext {
             "ai.labs.eddi.engine.groups.budget.MongoTeamBudgetStore",
             "ai.labs.eddi.engine.groups.budget.PostgresTeamBudgetStore",
             "ai.labs.eddi.engine.delegation.MongoDelegationAllowanceStore",
-            "ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore");
+            "ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore",
+            "ai.labs.eddi.configs.properties.mongo.LegacyPropertiesGdprParticipant");
 
     /**
      * Read from the configuration when the class loads, not only when

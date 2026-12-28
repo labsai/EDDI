@@ -469,9 +469,10 @@ addition such a run can show is `toolCallDetails` on a turn that called a tool.
 
 `status` is `PASSED` when every case met its pass rate, `FAILED` otherwise (or when
 the cost ceiling stopped the run), `ERROR` when the run could not execute,
-`ABORTED` when the node running it stopped before it finished, and `CANCELLED`
+`ABORTED` when the node running it stopped before it finished or could not store its result, and `CANCELLED`
 when it was [cancelled](#cancelling-a-run). `error` gives the reason for the last
-three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept.
+three. The newest `eddi.agent-tests.max-runs-per-agent` runs per agent are kept. A run
+that is still running is not removed before it has ended.
 
 ### Cancelling a run
 
@@ -576,9 +577,13 @@ Metrics: `eddi_agent_tests_runs_total{status}`, `eddi_agent_tests_turns_total`,
   conversation, its result says so —
   `"reason":"no agent-test session on this node (…)"` — rather than *no mock
   defined in test mode*, so the two causes cannot be confused.
+- A run that could not delete one of its test conversations keeps its result and
+  shows `"conversationCleanup": "PENDING"`. The nodes keep trying to delete the
+  conversation, and the field goes away when that is done.
 - A run executes on the node that accepted it, and can be cancelled only there. If
   that node stops mid-run, the record is marked **`ABORTED`** (with the reason in
-  `error`) and the run's test conversations are deleted. Start the run again.
+  `error`). The run's test conversations are deleted, also when its suite was deleted
+  meanwhile, unless the run was started with `keepConversations: true`. Start the run again.
   Every node sharing the database checks, every minute, whether the `heartbeatAt`
   of each `RUNNING` run it does not execute itself has *changed* since it last
   looked; a run whose heartbeat has stood still for three minutes (90 seconds when

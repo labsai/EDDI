@@ -20,8 +20,8 @@ import ai.labs.eddi.configs.llm.IRestLlmStore;
 import ai.labs.eddi.configs.llm.rest.RestLlmStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
-import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
@@ -58,6 +58,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -83,7 +84,7 @@ class EditorUpgradeKeepsTargetCredentialTest {
 
     private IRestAgentStore agentStore;
     private IDocumentDescriptorStore descriptorStore;
-    private IRestWorkflowStore workflowStore;
+    private RestWorkflowStore workflowStore;
     private IRestPromptSnippetStore snippetStore;
     private ILlmStore llmStore;
     private RestLlmStore restLlmStore;
@@ -94,7 +95,7 @@ class EditorUpgradeKeepsTargetCredentialTest {
     void setUp() throws Exception {
         agentStore = mock(IRestAgentStore.class);
         descriptorStore = mock(IDocumentDescriptorStore.class);
-        workflowStore = mock(IRestWorkflowStore.class);
+        workflowStore = mock(RestWorkflowStore.class);
         snippetStore = mock(IRestPromptSnippetStore.class);
         json = new JacksonJsonSerialization();
 
@@ -127,7 +128,9 @@ class EditorUpgradeKeepsTargetCredentialTest {
         doReturn(agent).when(agentStore).readAgent(TARGET_AGENT_ID, 1);
         doReturn(descriptor(TARGET_AGENT_ID, 1)).when(descriptorStore).readDescriptor(eq(TARGET_AGENT_ID), isNull());
         doReturn(descriptor(TARGET_WF_ID, 1)).when(descriptorStore).readDescriptor(eq(TARGET_WF_ID), isNull());
-        doReturn(workflow()).when(workflowStore).readWorkflow(TARGET_WF_ID, 1);
+        // The target workflow holds a literal of its own; an editor reads it redacted.
+        doReturn(targetWorkflow()).when(workflowStore).readUnredacted(TARGET_WF_ID, 1);
+        doReturn(ConfigSecretRedactor.redact(targetWorkflow(), WorkflowConfiguration.class)).when(workflowStore).readWorkflow(TARGET_WF_ID, 1);
     }
 
     @Test
@@ -162,6 +165,14 @@ class EditorUpgradeKeepsTargetCredentialTest {
         Map<String, String> parameters = written.getValue().tasks().get(0).getParameters();
         assertEquals(PLAINTEXT, parameters.get("apiKey"), "the target's own key is kept");
         assertEquals("gpt-5", parameters.get("modelName"), "the source's change is applied");
+
+        var repointed = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+        verify(workflowStore).updateWorkflow(eq(TARGET_WF_ID), eq(1), repointed.capture());
+        assertEquals(PLAINTEXT, repointed.getValue().getWorkflowSteps().getFirst().getConfig().get("apiKey"),
+                "the workflow is written back with its own literal");
+        // The source holds the same literal, so the value alone does not tell which
+        // copy was read.
+        verify(workflowStore, never()).readWorkflow(anyString(), anyInt());
     }
 
     // ==================== Fixtures ====================
@@ -184,9 +195,16 @@ class EditorUpgradeKeepsTargetCredentialTest {
         return config;
     }
 
+    private static WorkflowConfiguration targetWorkflow() {
+        WorkflowConfiguration config = workflow();
+        config.getWorkflowSteps().getFirst().getConfig().put("apiKey", PLAINTEXT);
+        return config;
+    }
+
     /** What an export carries: the scrubbed placeholder, and a changed model. */
     private static IResourceSource exportedSource() throws Exception {
-        var sourceWorkflow = workflow();
+        // The same steps, so only the extension's new version changes the workflow.
+        var sourceWorkflow = targetWorkflow();
         String key = WorkflowExtensions.scan(sourceWorkflow).getFirst().key();
         var extension = new ExtensionSourceData("src-llm", "GPT Config", "langchain", "eddi://ai.labs.llm",
                 MAPPER.writeValueAsString(llm("${vault:REDACTED}", "gpt-5")));

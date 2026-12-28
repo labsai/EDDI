@@ -1491,7 +1491,8 @@ public class McpToolProviderManager {
         ToolExecutor readExecutor = bridgeExecutor((request, invocation) -> {
             String uri = resourceUriArgument(request);
             if (isNullOrEmpty(uri)) {
-                return "Error: the 'uri' argument is required - call " + listName + " for the available uris.";
+                // Thrown: nothing was sent, and a returned text counts as the server's.
+                throw new ToolFailureException("Error: the 'uri' argument is required - call " + listName + " for the available uris.");
             }
             try {
                 McpClient client = leaseClient(coldBuildConfig(retainedConfig, key, invocation), key);

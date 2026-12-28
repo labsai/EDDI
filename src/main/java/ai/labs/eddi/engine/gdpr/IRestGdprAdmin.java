@@ -103,8 +103,9 @@ public interface IRestGdprAdmin {
                        + "'totalConversations' report the per-request conversation cap, and "
                        + "'failedConversationIds' names conversations that could not be loaded at all "
                        + "and are therefore absent from the bundle; 'groupConversationsTruncated', "
-                       + "'sharedArtifactsTruncated' and 'failedCategories' do the same for the group "
-                       + "sections. Because three categories are always omitted today, the answer is currently always 207 "
+                       + "'sharedArtifactsTruncated' and 'auditEntriesTruncated' report the caps of those "
+                       + "sections, and 'failedCategories' names sections a database error left empty or "
+                       + "incomplete (exporting again may fill them). Because three categories are always omitted today, the answer is currently always 207 "
                        + "— the export must NOT be handed to the data subject as a complete Art. 15/20 "
                        + "bundle while 'complete' is false.")
     @APIResponse(responseCode = "200", description = "Complete export bundle — every category covered, nothing truncated",

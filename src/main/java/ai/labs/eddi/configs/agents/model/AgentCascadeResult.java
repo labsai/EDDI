@@ -62,11 +62,12 @@ public record AgentCascadeResult(String agentId, int previousAgentVersion, int n
      *            where it was deployed; {@code null} when the deploy call itself
      *            failed before reporting anything
      * @param redeployed
-     *            the deployment reached READY with no error
+     *            the deployment reached READY
      * @param status
      *            the deployment status the deploy reported, if any
      * @param error
-     *            why it failed, if it did
+     *            why it failed, if it did; beside READY, what is wrong although the
+     *            agent runs
      * @param previousVersionStillDeployed
      *            always {@code true} once a redeploy was attempted: a deploy never
      *            retires the version it supersedes, so after a failed or refused

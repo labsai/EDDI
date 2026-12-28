@@ -268,6 +268,19 @@ class PostgresAuditStoreUnitTest {
         assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv-1"));
     }
 
+    @Test
+    void firstSignedSequences_leavesOutAConversationWithoutASignedEntry() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true, true, false);
+        when(resultSet.getObject(2)).thenReturn(0L, (Object) null);
+        when(resultSet.getString(1)).thenReturn("conv-1");
+
+        assertEquals(Map.of("conv-1", 0L), store.firstSignedSequences(List.of("conv-1", "conv-2")));
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(preparedStatement, times(1)).executeQuery();
+        verify(resultSet).close();
+    }
+
     /** No result row at all is a driver oddity, not "no rows": count them. */
     @Test
     void maxSequenceOrNoEntries_noResultRowIsUnsequenced() throws Exception {

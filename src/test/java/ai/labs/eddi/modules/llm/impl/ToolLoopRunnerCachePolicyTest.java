@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
+import ai.labs.eddi.configs.apicalls.model.ForEachInstruction;
 import ai.labs.eddi.configs.apicalls.model.HttpPostResponse;
 import ai.labs.eddi.configs.apicalls.model.OutputBuildingInstruction;
 import ai.labs.eddi.configs.apicalls.model.Request;
@@ -75,6 +76,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -475,14 +477,24 @@ class ToolLoopRunnerCachePolicyTest {
     }
 
     private String callOverHttp(IConversationMemory memory, String path, String arguments, HttpPostResponse postResponse) throws Exception {
+        return callOverHttp(memory, path, arguments, 200, apiCall -> apiCall.setPostResponse(postResponse));
+    }
+
+    /**
+     * @param brokenStatus
+     *            what the server answers an address that ends in {@code broken}
+     */
+    private String callOverHttp(IConversationMemory memory, String path, String arguments, int brokenStatus, Consumer<ApiCall> configure)
+            throws Exception {
         WorkflowTraversal.clearCache();
         var json = new JsonSerialization(new ObjectMapper());
         var httpClient = mock(IHttpClient.class);
         when(httpClient.newRequest(any(URI.class), any())).thenAnswer(invocation -> {
             var response = mock(IResponse.class);
-            when(response.getHttpCode()).thenReturn(200);
+            String address = invocation.<URI>getArgument(0).getPath();
+            when(response.getHttpCode()).thenReturn(address.endsWith("broken") ? brokenStatus : 200);
             when(response.getHttpHeader()).thenReturn(Map.of("Content-Type", "text/plain"));
-            when(response.getContentAsString()).thenReturn("answer of " + invocation.<URI>getArgument(0).getPath());
+            when(response.getContentAsString()).thenReturn("answer of " + address);
             var request = mock(IRequest.class, RETURNS_SELF);
             when(request.toMap()).thenReturn(new HashMap<>());
             when(request.send()).thenReturn(response);
@@ -498,7 +510,7 @@ class ToolLoopRunnerCachePolicyTest {
         var templates = new TemplatingEngine(Engine.builder().addDefaults().strictRendering(false).build());
         var executor = new ApiCallExecutor(httpClient, json, mock(IRuntime.class),
                 new PrePostUtils(json, templates, new DataFactory(), mock(SecretPropertyVault.class)), variables, secrets, callerIdentity,
-                mock(CallerIdentityContext.class), new RequestRedactor(callerIdentity), null, false, 30_000L, 2_000_000);
+                new CallerIdentityContext(null, null), new RequestRedactor(callerIdentity), null, false, 30_000L, 2_000_000);
 
         var request = new Request();
         request.setMethod("get");
@@ -509,7 +521,7 @@ class ToolLoopRunnerCachePolicyTest {
         apiCall.setSaveResponse(true);
         apiCall.setResponseObjectName("answer");
         apiCall.setRequest(request);
-        apiCall.setPostResponse(postResponse);
+        configure.accept(apiCall);
         var apiCalls = new ApiCallsConfiguration();
         apiCalls.setTargetServerUrl("https://api.example");
         apiCalls.setHttpCalls(List.of(apiCall));
@@ -567,6 +579,30 @@ class ToolLoopRunnerCachePolicyTest {
                 assertTrue(answer.contains("answer of /orders/" + orderNo), scope + ": " + answer);
             }
         }
+    }
+
+    @Test
+    @DisplayName("a call repeated per element is cached once every element succeeded, not while one failed")
+    void aRepeatedCallWithFailedItemsIsNotCached() throws Exception {
+        task.setToolCacheScopes(Map.of("lookup", "global"));
+        Consumer<ApiCall> perOrder = apiCall -> {
+            apiCall.setParameters(Map.of("orders", "The orders", "order", "One of them"));
+            var forEach = new ForEachInstruction();
+            forEach.setPathToTargetArray("orders");
+            forEach.setIterationObjectName("order");
+            apiCall.setForEach(forEach);
+        };
+        String arguments = "{\"orders\":[\"7\",\"broken\"]}";
+
+        String partial = callOverHttp(conversationOf("alice"), "/orders/{order}", arguments, 500, perOrder);
+        assertTrue(partial.contains("207"), partial);
+        assertTrue(partial.contains("answer of /orders/7"), "the model still gets what succeeded: " + partial);
+
+        String complete = callOverHttp(conversationOf("alice"), "/orders/{order}", arguments, 200, perOrder);
+        assertFalse(complete.contains("207"), complete);
+        assertTrue(complete.contains("answer of /orders/broken"), complete);
+
+        assertEquals(complete, callOverHttp(conversationOf("bob"), "/orders/{order}", arguments, 500, perOrder), "answered from the cache");
     }
 
     private static HttpPostResponse answering(String outputTemplate) {

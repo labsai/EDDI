@@ -80,8 +80,15 @@ public class MongoSpendControlChangeStore implements ISpendControlChangeStore {
     }
 
     @Override
-    public boolean compareAndSetStatus(String id, Status expected, SpendControlChange next) {
-        return collection.replaceOne(Filters.and(Filters.eq(ID, id), Filters.eq(STATUS, expected.name())), toDocument(next)).getMatchedCount() == 1;
+    public boolean compareAndSet(SpendControlChange expected, SpendControlChange next) {
+        Document stored = collection.find(Filters.eq(ID, expected.id())).first();
+        String text = stored == null ? null : stored.getString(DOC);
+        if (text == null || !SpendControlChangeJson.holds(text, expected)) {
+            return false;
+        }
+        // The text as it is stored: one an earlier release wrote may be spelled
+        // differently from what this release would write.
+        return collection.replaceOne(Filters.and(Filters.eq(ID, expected.id()), Filters.eq(DOC, text)), toDocument(next)).getMatchedCount() == 1;
     }
 
     @Override

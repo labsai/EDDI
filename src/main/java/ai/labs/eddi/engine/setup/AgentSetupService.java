@@ -1957,10 +1957,31 @@ public class AgentSetupService {
             existing = secretProvider.getMetadata(ref);
         } catch (ISecretProvider.SecretNotFoundException e) {
             existing = null;
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            throw unconfirmedKey(ref, e);
         } catch (ISecretProvider.SecretProviderException e) {
             throw AgentSetupInternalException.internalFailure("Could not read vault key '" + ref.keyName() + "'", e);
         }
         return useNamedVaultKey(ref, existing, key, agentName, createdResources, hosts);
+    }
+
+    /** The vault refuses this secret. */
+    private AgentSetupException unconfirmedKey(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        return new AgentSetupException("Vault key '" + ref.keyName() + "' cannot be used right now. " + vaultRefusal(ref, e), e);
+    }
+
+    /**
+     * Why the vault refuses a secret, for the caller: an administrator gets the
+     * vault's own message, which names the vault's state and the call that settles
+     * it. Anybody else, a model included, gets what they can do; the rest is
+     * logged.
+     */
+    private String vaultRefusal(SecretReference ref, ISecretProvider.GrantIntegrityException e) {
+        if (resourceAccessGuard != null && resourceAccessGuard.isAdmin()) {
+            return e.getMessage();
+        }
+        LOGGER.warnf("Vault key '%s' is refused: %s", LogSanitizer.sanitize(ref.keyName()), LogSanitizer.sanitize(e.getMessage()));
+        return "Ask an administrator to confirm this key.";
     }
 
     private static AgentSetupException namedKeyWithoutVault(SecretReference ref) {
@@ -2074,6 +2095,8 @@ public class AgentSetupService {
             // Created and deleted again inside one setup call. Not something to paper
             // over by writing: report it and let the caller retry.
             throw new AgentSetupException("Vault key '" + ref.keyName() + "' was created and removed concurrently. Retry the setup.", e);
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            throw unconfirmedKey(ref, e);
         } catch (ISecretProvider.SecretProviderException e) {
             throw AgentSetupInternalException.internalFailure("Could not read vault key '" + ref.keyName() + "'", e);
         }
@@ -2232,6 +2255,8 @@ public class AgentSetupService {
         } catch (ISecretProvider.SecretNotFoundException e) {
             warn(resources, agentName, "Vault key '" + ref.keyName() + "' does not exist. The agent was created, but cannot resolve its "
                     + "API key at runtime until that secret is stored (secrets REST API).");
+        } catch (ISecretProvider.GrantIntegrityException e) {
+            warn(resources, agentName, "The agent was created, but cannot use its API key yet. " + vaultRefusal(ref, e));
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.debugf("Could not check vault key '%s': %s", LogSanitizer.sanitize(ref.keyName()), e.getMessage());
         }

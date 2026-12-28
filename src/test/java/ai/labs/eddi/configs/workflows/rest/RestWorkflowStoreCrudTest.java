@@ -260,6 +260,49 @@ class RestWorkflowStoreCrudTest {
             assertEquals(200, response.getStatus());
         }
 
+        private static final String RULES = "eddi://ai.labs.rules/rulestore/rulesets/";
+        private static final String ID = "111111111111111111111111";
+
+        private Object repoint(String storedUri, String target) throws Exception {
+            var config = new WorkflowConfiguration();
+            var step = new WorkflowStep();
+            step.setType(URI.create("eddi://ai.labs.rules"));
+            step.setConfig(new HashMap<>(Map.of("uri", storedUri)));
+            config.getWorkflowSteps().add(step);
+            when(workflowStore.read(WORKFLOW_ID, 1)).thenReturn(config);
+            lenient().when(workflowStore.update(eq(WORKFLOW_ID), eq(1), any())).thenReturn(2);
+            sut.updateResourceInWorkflow(WORKFLOW_ID, 1, URI.create(target));
+            return step.getConfig().get("uri").toString();
+        }
+
+        @Test
+        @DisplayName("every spelling of the same resource is repointed")
+        void everySpellingOfTheResource() throws Exception {
+            String next = RULES + ID + "?version=2";
+            for (String spelling : List.of(RULES + ID + "?version=1", RULES + ID, "/rulestore/rulesets/" + ID + "?version=1",
+                    "rulestore/rulesets/" + ID + "?version=1", "eddi://ai.labs.behavior/rulestore/rulesets/" + ID + "?version=1")) {
+                assertEquals(next, repoint(spelling, next), spelling);
+            }
+        }
+
+        @Test
+        @DisplayName("a reference that only begins like the resource is left alone")
+        void otherResourcesAreLeftAlone() throws Exception {
+            String next = RULES + ID + "?version=2";
+            for (String other : List.of(RULES + ID + "11?version=1", "/rulestore/rulesets/" + ID + "11?version=1",
+                    "eddi://ai.labs.output/outputstore/outputsets/" + ID + "?version=1", "/outputstore/outputsets/" + ID, "not a uri", "")) {
+                assertEquals(other, repoint(other, next), other);
+            }
+            assertEquals(RULES + ID + "?version=1", repoint(RULES + ID + "?version=1", RULES + "?version=2"));
+        }
+
+        @Test
+        @DisplayName("a relative URI is refused, because the engine could not load what it would leave behind")
+        void relativeTargetIsRefused() throws Exception {
+            assertEquals(RULES + ID + "?version=1", repoint(RULES + ID + "?version=1", "/rulestore/rulesets/" + ID + "?version=2"));
+            assertEquals("/rulestore/rulesets/" + ID, repoint("/rulestore/rulesets/" + ID, "/rulestore/rulesets/" + ID + "?version=2"));
+        }
+
         @Test
         @DisplayName("a URI without ?version is a 400, not a 500")
         void uriWithoutVersionIsRejected() throws Exception {

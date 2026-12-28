@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService.CascadeException;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest.ResourceMapping;
 import ai.labs.eddi.configs.agents.model.AgentCascadeResult;
@@ -174,6 +175,28 @@ class AgentCascadeServiceTest {
             verify(agentStore, times(1)).updateAgent(eq(AGENT_ID), eq(1), saved.capture(), eq(false));
             assertEquals(List.of(URI.create("eddi://ai.labs.workflow/workflowstore/workflows/" + WF1_ID + "?version=2")),
                     saved.getValue().getWorkflows());
+        }
+
+        @Test
+        @DisplayName("the workflow is read unredacted, so a literal in one of its steps survives the cascade")
+        void keepsALiteralInAStep() throws Exception {
+            agentReferencing(WF1_V1);
+            var stored = workflow(LLM_V1);
+            stored.getWorkflowSteps().getFirst().getConfig().put("apiKey", "sk-fixture-literal-0123456789abcdef");
+            RestWorkflowStore local = mock(RestWorkflowStore.class);
+            when(local.readUnredacted(WF1_ID, 1)).thenReturn(stored);
+            service.localWorkflowStore = local;
+            workflowUpdateAnswers(WF1_ID, 1);
+            agentUpdateAnswers(2);
+
+            cascade(List.of(map(LLM_V1, LLM_V2)));
+
+            ArgumentCaptor<WorkflowConfiguration> written = ArgumentCaptor.forClass(WorkflowConfiguration.class);
+            verify(workflowStore).updateWorkflow(eq(WF1_ID), eq(1), written.capture());
+            var step = written.getValue().getWorkflowSteps().getFirst().getConfig();
+            assertEquals(LLM_V2, step.get("uri"));
+            assertEquals("sk-fixture-literal-0123456789abcdef", step.get("apiKey"));
+            verify(workflowStore, never()).readWorkflow(any(), any());
         }
 
         @Test
@@ -587,6 +610,18 @@ class AgentCascadeServiceTest {
             assertEquals(true, result.toMap().get("previousVersionStillDeployed"));
             // The documents are written either way; the result must say so.
             assertEquals(2, result.newAgentVersion());
+        }
+
+        @Test
+        @DisplayName("an agent that runs but could not be recorded is redeployed, and the message is kept")
+        void unrecordedDeploy() throws Exception {
+            cascadedAgent();
+            when(agentAdmin.deployAgent(any(), eq(AGENT_ID), eq(2), anyBoolean(), anyBoolean())).thenReturn(deployed("READY", "not recorded"));
+
+            var result = service.cascade(AGENT_ID, 1, List.of(map(LLM_V1, LLM_V2)), true, Deployment.Environment.production, false);
+
+            assertTrue(result.deployment().redeployed());
+            assertEquals("not recorded", result.toMap().get("deployError"));
         }
 
         @Test

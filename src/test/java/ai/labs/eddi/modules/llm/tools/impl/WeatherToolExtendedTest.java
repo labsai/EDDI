@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundRequest;
 import ai.labs.eddi.engine.httpclient.outbound.TestOutbound;
+import ai.labs.eddi.modules.llm.tools.ToolFailureException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -225,10 +226,10 @@ class WeatherToolExtendedTest {
         void handlesMalformedJson() throws Exception {
             mockResponse(200, "not valid json {{{");
 
-            String result = textOf(() -> weatherTool.getCurrentWeather("London", "metric"));
+            var failure = assertThrows(ToolFailureException.class, () -> weatherTool.getCurrentWeather("London", "metric"));
 
-            assertTrue(result.contains("could not be formatted") || result.contains("Error"),
-                    "Should report formatting or error");
+            assertTrue(failure.getMessage().startsWith("Error: "), failure.getMessage());
+            assertTrue(failure.getMessage().contains("could not be formatted"), failure.getMessage());
         }
 
         @Test
@@ -287,9 +288,9 @@ class WeatherToolExtendedTest {
         void handlesMissingList() throws Exception {
             mockResponse(200, "{}");
 
-            String result = textOf(() -> weatherTool.getWeatherForecast("London", 3, "metric"));
+            var failure = assertThrows(ToolFailureException.class, () -> weatherTool.getWeatherForecast("London", 3, "metric"));
 
-            assertTrue(result.contains("No forecast data available"));
+            assertTrue(failure.getMessage().contains("No forecast data available"), failure.getMessage());
         }
 
         @Test
@@ -337,10 +338,10 @@ class WeatherToolExtendedTest {
         void handlesMalformedForecastJson() throws Exception {
             mockResponse(200, "{invalid json}");
 
-            String result = textOf(() -> weatherTool.getWeatherForecast("London", 3, "metric"));
+            var failure = assertThrows(ToolFailureException.class, () -> weatherTool.getWeatherForecast("London", 3, "metric"));
 
-            assertTrue(result.contains("could not be formatted") || result.contains("Error"),
-                    "Should report formatting or error");
+            assertTrue(failure.getMessage().startsWith("Error: "), failure.getMessage());
+            assertTrue(failure.getMessage().contains("could not be formatted"), failure.getMessage());
         }
     }
 

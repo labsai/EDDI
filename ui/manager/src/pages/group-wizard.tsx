@@ -76,7 +76,7 @@ import {
   type SetupAgentRequest,
 } from "@eddi/app-kit/lib/api/agent-setup";
 import { useDeployWithGrants } from "@eddi/app-kit/hooks/use-deploy-with-grants";
-import { describeUndeployed, reportDeployOutcome } from "@eddi/app-kit/lib/deploy-outcome";
+import { describeUndeployed, reportDeployOutcome, showDeployWarning } from "@eddi/app-kit/lib/deploy-outcome";
 import { isProvisionableByTeamSetup } from "@eddi/app-kit/lib/model-suggestions";
 import { providerNeedsKey, providerLabel } from "@eddi/app-kit/components/workforce/wizard/member-validation";
 import { useLeaveConfirm } from "@eddi/app-kit/components/workforce/wizard/use-leave-confirm";
@@ -633,6 +633,7 @@ export function GroupWizardPage() {
           agentName: m.displayName,
         })),
       });
+      results.forEach((r) => showDeployWarning(r.outcome));
       const live = new Set(results.filter((r) => r.outcome.kind === "deployed").map((r) => r.target.agentId));
       const settle = (m: MemberSlot): MemberSlot =>
         live.has(m.agentId) ? { ...m, pendingDeploy: undefined } : m;
@@ -1565,6 +1566,7 @@ function MembersStep({
       });
       if (outcome.kind === "deployed") {
         toast.success(t("groupWizard.agentCreated", { name: slot.displayName }));
+        showDeployWarning(outcome);
       } else {
         reportDeployOutcome(outcome, options, t);
       }
@@ -1605,6 +1607,7 @@ function MembersStep({
       });
       if (outcome.kind === "deployed") {
         toast.success(t("groupWizard.moderatorCreated"));
+        showDeployWarning(outcome);
       } else {
         reportDeployOutcome(outcome, options, t);
       }

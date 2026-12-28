@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor.TitleSource;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * @author ginccc
@@ -30,6 +31,20 @@ public interface IConversationDescriptorStore extends IDescriptorStore<Conversat
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException;
 
     void deleteAllDescriptor(String resourceId);
+
+    /**
+     * The ids of the descriptors that name {@code userId} as their user, current
+     * and archived ones, from the authoritative copy of the data. The collection is
+     * shared with the configurations, so an id is a conversation only when
+     * {@link #readNewestFromPrimary} says so.
+     */
+    Set<String> findIdsByUserId(String userId);
+
+    /**
+     * The current descriptor or, after a soft delete, the archived one;
+     * {@code null} when there is neither.
+     */
+    ConversationDescriptor readNewestFromPrimary(String resourceId) throws IResourceStore.ResourceStoreException;
 
     void updateTimeStamp(String conversationId);
 

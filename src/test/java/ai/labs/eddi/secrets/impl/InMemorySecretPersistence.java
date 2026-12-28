@@ -7,6 +7,7 @@ import ai.labs.eddi.secrets.crypto.VaultGrantBinding;
 import ai.labs.eddi.secrets.model.EncryptedDek;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A persistence that actually stores things, so a write can be followed by a
@@ -72,8 +74,25 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     /** The key {@link #metaWriteFailure} applies to; null = every key. */
     String metaWriteFailureKey;
 
-    /** When true, the double behaves like a store that keeps no metadata at all. */
+    /** When true, the double is a store that by its type keeps no metadata. */
     boolean noMetadata;
+
+    /**
+     * Metadata entries that exist and hold no text, as MongoDB can: reading one
+     * fails, insert-if-absent leaves it, a write or a delete ends it.
+     */
+    final Set<String> damagedMeta = new HashSet<>();
+
+    /** Turns the stored entry into one that holds no text. */
+    void damageMeta(String key) {
+        meta.remove(key);
+        damagedMeta.add(key);
+    }
+
+    @Override
+    public boolean keepsMetadata() {
+        return !noMetadata;
+    }
 
     /**
      * Runs once, immediately after the next {@link #findSecret} has taken its copy
@@ -112,6 +131,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
                 s.getLastRotatedAt());
         copy.setAllowedAgentsTag(s.getAllowedAgentsTag());
         copy.setAllowedHostsTag(s.getAllowedHostsTag());
+        copy.setUnreadableFields(s.getUnreadableFields());
         return copy;
     }
 
@@ -222,29 +242,48 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     Runnable beforeUpdateIfPresent;
 
     @Override
-    public boolean updateSecretIfPresent(EncryptedSecret secret) {
+    public Optional<EncryptedSecret> updateSecretIfPresent(EncryptedSecret secret) {
         if (beforeUpdateIfPresent != null) {
             beforeUpdateIfPresent.run();
         }
-        if (!secrets.containsKey(key(secret.getTenantId(), secret.getKeyName()))) {
-            return false;
+        EncryptedSecret stored = secrets.get(key(secret.getTenantId(), secret.getKeyName()));
+        if (stored == null) {
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         upsertSecret(secret);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
     @Override
-    public boolean updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
-                                     String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrant(String tenantId, String keyName, List<String> allowedAgents, String description,
+                                                       String allowedAgentsTag) {
         updateSecretGrantCalls++;
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedAgents(allowedAgents == null ? null : List.copyOf(allowedAgents));
         stored.setDescription(description);
         stored.setAllowedAgentsTag(allowedAgentsTag);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
+    }
+
+    /**
+     * Thrown once by the next write of a secret's lists, after it is stored — an
+     * acknowledgement that got lost.
+     */
+    RuntimeException loseNextAcknowledgement;
+
+    private void loseAcknowledgement() {
+        RuntimeException lost = loseNextAcknowledgement;
+        loseNextAcknowledgement = null;
+        if (lost != null) {
+            throw lost;
+        }
     }
 
     /** Runs once, at the start of the next {@link #bindSecretGrantTag}. */
@@ -252,10 +291,16 @@ final class InMemorySecretPersistence implements ISecretPersistence {
 
     int bindTagCalls;
 
+    /** Thrown by every {@link #bindSecretGrantTag} while set. */
+    RuntimeException bindTagFailure;
+
     @Override
     public boolean bindSecretGrantTag(String tenantId, String keyName, VaultGrantBinding.Field field, List<String> listAsRead, String tagAsRead,
                                       String newTag) {
         bindTagCalls++;
+        if (bindTagFailure != null) {
+            throw bindTagFailure;
+        }
         Runnable hook = beforeNextBindTag;
         beforeNextBindTag = null;
         if (hook != null) {
@@ -310,11 +355,11 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     Runnable afterNextConfirm;
 
     @Override
-    public boolean updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
-                                                       List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHostsIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedHosts,
+                                                                         List<String> allowedHosts, String allowedHostsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null || !sameHosts(stored.getAllowedHosts(), expectedAllowedHosts)) {
-            return false;
+            return Optional.empty();
         }
         return updateSecretAllowedHosts(tenantId, keyName, allowedHosts, allowedHostsTag);
     }
@@ -355,22 +400,25 @@ final class InMemorySecretPersistence implements ISecretPersistence {
     }
 
     @Override
-    public boolean updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
+    public Optional<EncryptedSecret> updateSecretAllowedHosts(String tenantId, String keyName, List<String> allowedHosts, String allowedHostsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
+        EncryptedSecret replaced = copyOf(stored);
         stored.setAllowedHosts(allowedHosts == null ? List.of() : List.copyOf(allowedHosts));
         stored.setAllowedHostsTag(allowedHostsTag);
-        return true;
+        loseAcknowledgement();
+        return Optional.of(replaced);
     }
 
     @Override
-    public boolean updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents, List<String> allowedAgents,
-                                                String description, String allowedAgentsTag) {
+    public Optional<EncryptedSecret> updateSecretGrantIfUnchanged(String tenantId, String keyName, List<String> expectedAllowedAgents,
+                                                                  List<String> allowedAgents,
+                                                                  String description, String allowedAgentsTag) {
         EncryptedSecret stored = secrets.get(key(tenantId, keyName));
         if (stored == null || !SecretMetadata.sameGrant(stored.getAllowedAgents(), expectedAllowedAgents)) {
-            return false;
+            return Optional.empty();
         }
         return updateSecretGrant(tenantId, keyName, allowedAgents, description != null ? description : stored.getDescription(),
                 allowedAgentsTag);
@@ -482,6 +530,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
             hideMetaOnceFor = null;
             return null;
         }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
+        }
         return noMetadata ? null : meta.get(key);
     }
 
@@ -491,6 +542,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
             throw metaWriteFailure;
         }
         if (!noMetadata) {
+            damagedMeta.remove(key);
             meta.put(key, value);
         }
     }
@@ -522,6 +574,9 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (noMetadata) {
             return null;
         }
+        if (damagedMeta.contains(key)) {
+            throw new DamagedMetadataException(key);
+        }
         meta.putIfAbsent(key, value);
         return meta.get(key);
     }
@@ -536,6 +591,7 @@ final class InMemorySecretPersistence implements ISecretPersistence {
         if (failure != null) {
             throw failure;
         }
+        damagedMeta.remove(key);
         meta.remove(key);
     }
 

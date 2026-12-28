@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Finds the export placeholder {@code ${vault:REDACTED}} in a configuration an
@@ -59,7 +61,10 @@ final class ImportRedactedPlaceholders {
         if (document == null) {
             return List.of();
         }
-        return find(document.getClass().getSimpleName(), MAPPER.writeValueAsString(document), ignoredPaths);
+        UnaryOperator<String> describe = document instanceof WorkflowConfiguration workflow
+                ? path -> WorkflowExtensions.namingStep(path, workflow)
+                : UnaryOperator.identity();
+        return find(document.getClass().getSimpleName(), MAPPER.writeValueAsString(document), ignoredPaths, describe);
     }
 
     /**
@@ -82,10 +87,10 @@ final class ImportRedactedPlaceholders {
      *         empty list
      */
     static List<String> find(String kind, String serializedConfig) {
-        return find(kind, serializedConfig, Set.of());
+        return find(kind, serializedConfig, Set.of(), UnaryOperator.identity());
     }
 
-    private static List<String> find(String kind, String serializedConfig, Set<String> ignoredPaths) {
+    private static List<String> find(String kind, String serializedConfig, Set<String> ignoredPaths, UnaryOperator<String> describe) {
         if (serializedConfig == null || !serializedConfig.contains(SecretScrubber.REDACTED)) {
             return List.of();
         }
@@ -99,6 +104,7 @@ final class ImportRedactedPlaceholders {
         if (paths.isEmpty()) {
             return List.of();
         }
+        paths.replaceAll(describe);
         String named = String.join(", ", paths.subList(0, Math.min(paths.size(), MAX_PATHS)))
                 + (paths.size() > MAX_PATHS ? " and " + (paths.size() - MAX_PATHS) + " more" : "");
         return List.of("imported " + kind + ": " + SecretScrubber.REDACTED + " at " + named + " is the placeholder an export writes in "

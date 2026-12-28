@@ -2416,11 +2416,20 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
 
     @Override
     public List<String> getConversationIdsByUserId(String userId) {
+        return conversationIdsWhere("data->>'userId' = ?", userId);
+    }
+
+    @Override
+    public List<String> getConversationIdsByUserIdPrefix(String prefix) {
+        return conversationIdsWhere("starts_with(data->>'userId', ?)", prefix);
+    }
+
+    private List<String> conversationIdsWhere(String condition, String value) {
         ensureSchema();
-        String sql = "SELECT id FROM conversation_memories WHERE data->>'userId' = ?";
+        String sql = "SELECT id FROM conversation_memories WHERE " + condition;
         OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
-            ps.setString(1, userId);
+            ps.setString(1, value);
             org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 List<String> ids = new ArrayList<>();

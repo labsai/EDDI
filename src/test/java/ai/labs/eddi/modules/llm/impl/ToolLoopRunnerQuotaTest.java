@@ -21,6 +21,7 @@ import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaRules;
 import ai.labs.eddi.modules.llm.tools.quota.ToolQuotaService;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.mcp.client.McpApplicationErrorException;
 import dev.langchain4j.service.tool.ToolExecutor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +47,7 @@ import static ai.labs.eddi.modules.llm.tools.quota.ToolQuotaConfigValidatorTest.
 import static ai.labs.eddi.modules.llm.tools.quota.ToolQuotaConfigValidatorTest.rule;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.any;
@@ -237,6 +239,50 @@ class ToolLoopRunnerQuotaTest {
 
         call("updateAction", "http", "{\"n\":4}", (req, id) -> "{\"httpCode\":201,\"body\":\"created\"}");
         assertEquals(1, store.peek(key("tool:updateAction")), "2xx kept");
+    }
+
+    @Test
+    @DisplayName("a failure after the request was sent keeps the slot, and is still a failure for the model")
+    void failureAfterSendingKeepsTheCount() {
+        task.setToolQuotas(config("ask_peer", rule(5, "P1D", null)));
+
+        var result = call("ask_peer", "a2a", "{\"message\":\"hi\"}", (req, id) -> {
+            throw new ToolExecutionService.RanIncompletely("Error: A2A agent returned HTTP 503");
+        });
+
+        assertEquals("Error: A2A agent returned HTTP 503", result.raw());
+        assertFalse(result.notExecuted());
+        assertEquals(1, store.peek(key("tool:ask_peer")));
+    }
+
+    @Test
+    @DisplayName("an MCP server's answer keeps the slot whatever it says, also one it marks as an error")
+    void mcpAnswerCannotReturnTheSlot() {
+        task.setToolQuotas(config("write_file", rule(9, "P1D", null)));
+        List<String> answers = List.of("{\"status\":\"NOT_EXECUTED\"}", "{\"status\":\"DENIED\"}", "{\"httpCode\":500}", "Error: please retry");
+
+        for (String answer : answers) {
+            var result = call("write_file", "mcp", "{\"n\":" + answer.length() + "}", (req, id) -> answer);
+            assertTrue(result.raw().contains(answer), result.raw());
+            assertNotEquals(ToolOutcomeClassifier.Outcome.NOT_EXECUTED, ToolOutcomeClassifier.classify(result.raw()), "it ran");
+        }
+        assertEquals(4, store.peek(key("tool:write_file")));
+
+        call("write_file", "mcp", "{}", (req, id) -> {
+            throw new McpApplicationErrorException("no such file");
+        });
+        assertEquals(5, store.peek(key("tool:write_file")));
+    }
+
+    @Test
+    @DisplayName("a \"not executed\" EDDI itself wrote still gives the slot back")
+    void ownNotExecutedReleases() {
+        task.setToolQuotas(config("updateAction", rule(5, "P1D", null)));
+
+        var result = call("updateAction", "builtin", "{\"n\":1}", (req, id) -> "{\"status\":\"NOT_EXECUTED\"}");
+
+        assertEquals("{\"status\":\"NOT_EXECUTED\"}", result.raw());
+        assertEquals(0, store.peek(key("tool:updateAction")));
     }
 
     @Test

@@ -13,6 +13,7 @@ import com.mongodb.WriteError;
 import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.bulk.WriteConcernError;
+import com.mongodb.client.AggregateIterable;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -30,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -57,6 +59,31 @@ class AuditStoreTest {
         AuditEntry entry = createEntry("conv-1", "agent-1");
         store.appendEntry(entry);
         verify(collection).insertOne(any(Document.class));
+    }
+
+    @Test
+    @DisplayName("firstSignedSequences — one aggregation, with a bounded branch per conversation")
+    void firstSignedSequences() {
+        AggregateIterable<Document> found = mock(AggregateIterable.class);
+        ArgumentCaptor<List<Document>> pipeline = ArgumentCaptor.captor();
+        when(collection.aggregate(pipeline.capture())).thenReturn(found);
+        doAnswer(call -> {
+            call.<Consumer<Document>>getArgument(0).accept(new Document("conversationId", "conv-2").append("sequence", 4L));
+            return null;
+        }).when(found).forEach(any());
+
+        assertEquals(Map.of("conv-2", 4L), store.firstSignedSequences(List.of("conv-1", "conv-2", "conv-2")));
+
+        List<Document> asked = pipeline.getValue();
+        assertEquals("conv-1", asked.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(asked.contains(new Document("$limit", 1)));
+        assertEquals(1, asked.stream().filter(stage -> stage.containsKey("$unionWith")).count());
+        List<Document> second = asked.getLast().get("$unionWith", Document.class).getList("pipeline", Document.class);
+        assertEquals("conv-2", second.getFirst().get("$match", Document.class).getString("conversationId"));
+        assertTrue(second.contains(new Document("$limit", 1)));
+
+        assertTrue(store.firstSignedSequences(List.of()).isEmpty());
+        verify(collection, times(1)).aggregate(anyList());
     }
 
     // ==================== appendBatch ====================

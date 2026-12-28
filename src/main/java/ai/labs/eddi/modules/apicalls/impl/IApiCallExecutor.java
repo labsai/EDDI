@@ -106,6 +106,14 @@ public interface IApiCallExecutor {
     Set<String> CONVERSATION_TEMPLATE_KEYS = Set.of("context", "properties", "memory", "snippets", "vars", "userInfo", "conversationInfo",
             "conversationLog");
 
+    /**
+     * The {@code httpCode} of a {@code forEach} call at least one item of which
+     * failed, and the step code postResponse runs with then — HTTP's own
+     * "Multi-Status". Instructions gated on the default codes (200, 201) do not run
+     * on a partial result unless the author adds it.
+     */
+    int FOR_EACH_PARTIAL_HTTP_CODE = 207;
+
     /** Whose later calls the answer of a call may be kept for. */
     enum ResultAudience {
         /** Nothing in the request is one person's: whoever the cache scope says. */

@@ -266,6 +266,7 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
                 assertFalse(ids(store.findPendingApprovalSummaries(userId, 100)).contains(paused), "pending approvals of the owner");
                 store.clearHitlBookmark(paused);
                 assertTrue(store.getConversationIdsByUserId(userId).isEmpty(), "ids by user");
+                assertTrue(store.getConversationIdsByUserIdPrefix(userId).isEmpty(), "ids by user prefix");
                 assertEquals(0, store.deleteConversationsByUserId(userId), "delete by user");
                 store.deleteConversationMemorySnapshot(id);
 
@@ -301,6 +302,7 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
                 assertEquals(before, store.getStateAndRevision(id));
                 assertNotNull(store.loadConversationMemorySnapshot(paused).getHitlPausedAt(), "the pause bookmark was not cleared");
                 assertEquals(3, store.getConversationIdsByUserId(userId).size());
+                assertEquals(3, store.getConversationIdsByUserIdPrefix(userId).size());
                 assertTrue(store.getEndedConversationIds().contains(ended));
                 assertTrue(ids(store.findPendingApprovalSummaries(userId, 100)).contains(paused));
                 assertEquals(3, store.getConversationUsage(agentId).total());

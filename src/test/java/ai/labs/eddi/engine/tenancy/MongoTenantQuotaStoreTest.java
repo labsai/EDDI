@@ -248,6 +248,25 @@ class MongoTenantQuotaStoreTest {
         }
     }
 
+    @Test
+    @DisplayName("a database that does not answer is reported by the reads, the reset and the deletion")
+    void administrationReportsAnOutage() {
+        var outage = new MongoException("connection reset");
+        when(quotasCollection.find()).thenThrow(outage);
+        when(usageCollection.find(any(Bson.class))).thenThrow(outage);
+        when(usageCollection.updateMany(any(Bson.class), any(Bson.class))).thenThrow(outage);
+        when(quotasCollection.deleteOne(any(Bson.class))).thenThrow(outage);
+
+        assertEquals(ITenantQuotaStore.NOT_READ,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.listQuotas()).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_READ,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.getUsage(TENANT_ID)).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_CHANGED,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.resetUsage(TENANT_ID)).getMessage());
+        assertEquals(ITenantQuotaStore.NOT_CHANGED,
+                assertThrows(QuotaAccountingUnavailableException.class, () -> sut.deleteQuota(TENANT_ID)).getMessage());
+    }
+
     // ─── deleteQuota ───────────────────────────────────────────────────────────
 
     @Nested

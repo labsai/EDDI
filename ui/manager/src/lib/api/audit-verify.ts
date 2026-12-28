@@ -18,6 +18,12 @@ export type AuditEntryStatus =
   | "VALID_RECOVERED"
   | "INVALID"
   | "UNSIGNED"
+  /**
+   * No HMAC although this deployment was already signing when the entry was
+   * written: the signature was removed, or a node ran without the signing key.
+   * Counted in `invalid`.
+   */
+  | "SIGNATURE_REMOVED"
   | "SIGNING_DISABLED"
   /** An HMAC key this deployment recorded as having signed entries, but no longer holds. */
   | "UNKNOWN_KEY"
@@ -153,6 +159,11 @@ export function uncoveredCount(report: AuditVerificationReport, loadedCount: num
 /** Entries signed with a key this deployment no longer holds. */
 export function unknownKeyCount(report: AuditVerificationReport): number {
   return (report.problems ?? []).filter((p) => p.status === "UNKNOWN_KEY").length;
+}
+
+/** Entries that should carry a signature and carry none. Counted in `invalid`. */
+export function signatureRemovedCount(report: AuditVerificationReport): number {
+  return (report.problems ?? []).filter((p) => p.status === "SIGNATURE_REMOVED").length;
 }
 
 /**

@@ -14,6 +14,7 @@ import ai.labs.eddi.secrets.impl.VaultSecretProvider.LastPass;
 import ai.labs.eddi.secrets.model.EncryptedSecret;
 import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.persistence.DamagedMetadataException;
 import ai.labs.eddi.secrets.persistence.ISecretPersistence;
 import ai.labs.eddi.secrets.persistence.PersistenceException;
 import io.micrometer.core.instrument.Counter;
@@ -28,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -70,20 +72,32 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * database. That state does not open a new window, whether or not the tags
  * verify under the key this node holds (the key is one more metadata value). It
  * is treated as closed and reported, because otherwise removing metadata would
- * switch the check off for a day.
+ * switch the check off for a day. A window opens in one case only: there is no
+ * record, no row carries a tag, and this node has not had a record before. A
+ * record that is there and cannot be read never opens one, and neither does a
+ * node that sees its record disappear while it runs.
  *
- * <h3>When nothing can be checked</h3> Under {@code enforce} every secret is
- * refused then. Otherwise it depends on why ({@link Unusable}). A key that is
- * stored and does not open: refused, tagged or not, with the way back in the
- * message. A store that keeps no metadata never held a key and so never tagged
- * a row: only a row that carries a tag is refused. The same while the store
- * does not answer, which says nothing about the key.
+ * <h3>When nothing can be checked</h3> Every secret is refused, tagged or not,
+ * with what is wrong and the way back in the message ({@link Unusable}): the
+ * key does not open, this node's master key is not the vault's, or the store
+ * did not answer. The last one ends by itself, and a node that has loaded the
+ * record and the key once needs neither again to verify a tagged row. The one
+ * exception is a store that by its type keeps no metadata
+ * ({@link ISecretPersistence#keepsMetadata}): it never held a key and so never
+ * tagged a row, so outside {@code enforce} only a row that carries a tag is
+ * refused, and the first row passed unchecked is logged.
+ *
+ * <h3>Whose record it is</h3> A node writes a record only while the key it
+ * holds is the one the vault stores. A node that was not restarted after that
+ * key was replaced would otherwise put a record of its own over the current
+ * one, and the nodes would no longer agree.
  *
  * <h3>What this cannot detect</h3> Somebody who can write the database can
  * remove the record <em>and</em> every tag, which looks exactly like a
  * deployment that has not been upgraded yet, and the lists are then tagged as
- * they stand. Nothing kept in the database alone can tell the two apart. It is
- * loud — the migration is logged with the number of rows it tagged — and
+ * they stand by the next node that starts. Nothing kept in the database alone
+ * can tell the two apart. It is loud — a window opened on a vault that holds
+ * secrets is logged as {@code [SECURITY]}, with their number — and
  * {@code eddi.vault.grant-binding=enforce} closes it for good: under that
  * setting no window is ever opened, whatever the database says.
  */
@@ -136,9 +150,9 @@ final class VaultGrantGuard {
         }
     }
 
-    /** The store keeps no vault metadata, so there can be no tag key. */
-    static final class NoMetadataException extends PersistenceException {
-        NoMetadataException(String message) {
+    /** This node's master key is not the one the vault records as its own. */
+    static final class MasterKeyMismatchException extends PersistenceException {
+        MasterKeyMismatchException(String message) {
             super(message);
         }
     }
@@ -167,7 +181,7 @@ final class VaultGrantGuard {
     /**
      * @param since
      *            when the window opened; {@link #CLOSED} for "never open"; null
-     *            when the store keeps no metadata, so nothing can be remembered
+     *            when the store by its type keeps no metadata
      */
     private record Window(Instant since) {
 
@@ -178,6 +192,7 @@ final class VaultGrantGuard {
 
     private final ISecretPersistence persistence;
     private final Supplier<byte[]> key;
+    private final BooleanSupplier keyIsStored;
     private final Supplier<Mode> mode;
     private final Supplier<Duration> settlePeriod;
     private final Supplier<Instant> clock;
@@ -189,6 +204,11 @@ final class VaultGrantGuard {
     private volatile Window window;
     private volatile Instant lastRefresh = Instant.MIN;
 
+    /**
+     * Whether this node has had a record. Guarded by this object's monitor.
+     */
+    private boolean hadRecord;
+
     /** The window whose last pass this node has seen recorded. */
     private volatile Instant finishedFor;
 
@@ -199,10 +219,15 @@ final class VaultGrantGuard {
     /** Rows already reported, as {@code tenant/key}, so each is logged once. */
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
 
-    VaultGrantGuard(ISecretPersistence persistence, Supplier<byte[]> key, Supplier<Mode> mode, Supplier<Duration> settlePeriod,
-            Supplier<Instant> clock, MeterRegistry meterRegistry) {
+    /**
+     * @param keyIsStored
+     *            whether the key behind {@code key} is the one the vault stores now
+     */
+    VaultGrantGuard(ISecretPersistence persistence, Supplier<byte[]> key, BooleanSupplier keyIsStored, Supplier<Mode> mode,
+            Supplier<Duration> settlePeriod, Supplier<Instant> clock, MeterRegistry meterRegistry) {
         this.persistence = persistence;
         this.key = key;
+        this.keyIsStored = keyIsStored;
         this.mode = mode;
         this.settlePeriod = settlePeriod;
         this.clock = clock;
@@ -280,10 +305,12 @@ final class VaultGrantGuard {
 
     /** Why no list can be checked. */
     private enum Unusable {
-        /** The store keeps no metadata, so it never held a key. */
+        /** The store by its type keeps no metadata, so it never held a key. */
         NO_METADATA,
-        /** A key is stored and does not open. */
+        /** A key is stored and is damaged or does not open. */
         KEY_UNUSABLE,
+        /** No key is stored, and this node may not create one. */
+        MASTER_KEY,
         /** The store did not answer; says nothing about the key. */
         STORE_FAILED
     }
@@ -306,29 +333,44 @@ final class VaultGrantGuard {
                 return new Checker(null, null, Unusable.NO_METADATA);
             }
             Checker usable = new Checker(known, key.get(), null);
-            reported.remove(KEY_REPORT);
-            return usable;
-        } catch (NoMetadataException e) {
-            return new Checker(null, null, Unusable.NO_METADATA);
-        } catch (CryptoException e) {
-            if (reported.add(KEY_REPORT)) {
-                LOGGER.errorf("[SECURITY] No secret is handed out by this node: grants cannot be verified. %s", NO_KEY);
+            for (Unusable reason : Unusable.values()) {
+                reported.remove(reason.name());
             }
-            return new Checker(null, null, Unusable.KEY_UNUSABLE);
+            return usable;
+        } catch (CryptoException | DamagedMetadataException e) {
+            return nothingHandedOut(Unusable.KEY_UNUSABLE, e);
+        } catch (MasterKeyMismatchException e) {
+            return nothingHandedOut(Unusable.MASTER_KEY, e);
         } catch (RuntimeException e) {
-            LOGGER.debugf("[VAULT] Grant lists cannot be checked right now: %s", sanitize(e.getMessage()));
-            return new Checker(null, null, Unusable.STORE_FAILED);
+            return nothingHandedOut(Unusable.STORE_FAILED, e);
         }
+    }
+
+    /** Logged once per reason, until grants can be checked again. */
+    private Checker nothingHandedOut(Unusable reason, RuntimeException cause) {
+        Checker checker = new Checker(null, null, reason);
+        if (reported.add(reason.name())) {
+            LOGGER.errorf("[SECURITY] No secret is handed out by this node: grants cannot be verified. %s (%s)", wayBack(checker),
+                    sanitize(cause.getMessage()));
+        }
+        return checker;
     }
 
     /** Whether a row is refused when nothing can be checked (class comment). */
     private static boolean uncheckable(Mode current, Checker checker, EncryptedSecret row) {
-        return current == Mode.ENFORCE || checker.unusable() == Unusable.KEY_UNUSABLE || hasTag(row);
+        return current == Mode.ENFORCE || checker.unusable() != Unusable.NO_METADATA || hasTag(row);
     }
 
-    /** Whether a list of the row holds an entry no tag can cover. */
+    private static boolean unreadable(EncryptedSecret row) {
+        return !row.getUnreadableFields().isEmpty();
+    }
+
+    /**
+     * Whether the row holds a value no tag can cover: in a list, or in a field the
+     * store could not read.
+     */
     private static boolean malformed(EncryptedSecret row) {
-        return !VaultGrantBinding.wellFormed(Field.AGENTS, row.getAllowedAgents())
+        return unreadable(row) || !VaultGrantBinding.wellFormed(Field.AGENTS, row.getAllowedAgents())
                 || !VaultGrantBinding.wellFormed(Field.HOSTS, row.getAllowedHosts());
     }
 
@@ -350,8 +392,12 @@ final class VaultGrantGuard {
      *             may not pass unchecked
      */
     void requireVerified(EncryptedSecret row) throws GrantIntegrityException {
+        if (unreadable(row)) {
+            throw refused(row, unreadableRefusal(row)); // Whatever the mode: it cannot be opened.
+        }
         Mode current = mode.get();
         if (current == Mode.OFF) {
+            passedUnchecked("eddi.vault.grant-binding is 'off'", row);
             return;
         }
         if (malformed(row)) {
@@ -368,7 +414,7 @@ final class VaultGrantGuard {
             return;
         }
         if (open(current, checker.window())) {
-            tag(checker.key(), row, agents, hosts, false);
+            tagIfPossible(checker.key(), row, agents, hosts);
             return;
         }
         if (current == Mode.AUTO && refreshIfDue()) {
@@ -380,12 +426,32 @@ final class VaultGrantGuard {
                 return;
             }
             if (open(current, refreshed.window())) {
-                tag(refreshed.key(), row, agents, hosts, false);
+                tagIfPossible(refreshed.key(), row, agents, hosts);
                 return;
             }
         }
         throw refused(row, refusal(row, agents, hosts));
     }
+
+    /**
+     * For a read the open window allows already: a tag that cannot be written (the
+     * database is failing over) must not fail it. The row stays untagged, so the
+     * next read or pass tags it; a pass does not count as finished without it.
+     */
+    private void tagIfPossible(byte[] tagKey, EncryptedSecret row, State agents, State hosts) {
+        try {
+            tag(tagKey, row, agents, hosts, false);
+            reported.remove(TAG_WRITE_FAILED);
+        } catch (RuntimeException e) {
+            if (reported.add(TAG_WRITE_FAILED)) {
+                LOGGER.warnf("[VAULT] The grant of secret '%s' could not be tagged just now; it is tagged at a later read or pass: %s",
+                        sanitize(row.getTenantId() + "/" + row.getKeyName()), sanitize(e.getMessage()));
+            }
+        }
+    }
+
+    /** {@link #reported} entry: logged once until a tag is written again. */
+    private static final String TAG_WRITE_FAILED = "tag-write-failed";
 
     /** Counts a refusal and logs it once per row. */
     private GrantIntegrityException refused(EncryptedSecret row, String message) {
@@ -405,29 +471,43 @@ final class VaultGrantGuard {
                     "Secret '" + row.getTenantId() + "/" + row.getKeyName() + "' is not handed out: its grant cannot be verified. "
                             + wayBack(checker));
         }
+        passedUnchecked("the secret store keeps no vault metadata", row);
     }
 
-    /** {@link #reported} entry for the unusable key. */
-    private static final String KEY_REPORT = "tag-key";
+    /** Says once per reason that secrets are handed out without the check. */
+    private void passedUnchecked(String reason, EncryptedSecret row) {
+        if (reported.add("unchecked:" + reason)) {
+            LOGGER.warnf("[SECURITY] Secrets are handed out without checking who may use them and where they may be sent against their tags, "
+                    + "because %s. First one: '%s'. Logged once.", reason, sanitize(row.getTenantId() + "/" + row.getKeyName()));
+        }
+    }
 
     private static String wayBack(Checker checker) {
-        return checker.unusable() == Unusable.STORE_FAILED
-                ? "The vault's metadata could not be read just now, or a master key rotation has left this node on the old key. No key has "
-                        + "to be replaced: try again once the database answers, and restart this node with the new master key after a rotation."
-                : NO_KEY;
+        return switch (checker.unusable()) {
+            case STORE_FAILED -> "The vault's metadata could not be read from the database just now. No key has to be replaced: check that "
+                    + "the database answers, then try again.";
+            case MASTER_KEY -> "This node's EDDI_VAULT_MASTER_KEY does not match the vault's record of its master key (vault metadata "
+                    + "'vault-kek-check'), and no keyed-checksum key is stored. If the master key was rotated, restart this node with the new "
+                    + "one. Otherwise, if this node runs on the right master key, POST /secretstore/secrets/admin/adopt-master-key?confirm=true "
+                    + "records it again, and POST /secretstore/secrets/admin/accept-stored-grants then confirms the grants as they are stored; "
+                    + "review them afterwards.";
+            case KEY_UNUSABLE -> "The vault's keyed-checksum key (vault metadata 'vault-checksum-key') does not open with this node's master "
+                    + "key, or is damaged. If a master key rotation did not finish, run it again with the same two keys. Otherwise, if this "
+                    + "node runs on the right master key, POST /secretstore/secrets/admin/adopt-master-key?confirm=true replaces that key and "
+                    + "tags every grant as it is stored; review the grants afterwards.";
+            case NO_METADATA -> "The secret store keeps no vault metadata, so there is no key to check grants with. Use a store that keeps it "
+                    + "(MongoDB or PostgreSQL).";
+        };
     }
-
-    private static final String NO_KEY = "The vault's keyed-checksum key (vault metadata 'vault-checksum-key') does not open with this "
-            + "node's master key, is damaged, or cannot be kept by this store. If a master key rotation did not finish, run it again with "
-            + "the same two keys. Otherwise, if this node runs on the right master key, "
-            + "POST /secretstore/secrets/admin/adopt-master-key?confirm=true replaces that key and tags every grant as it is stored; "
-            + "review the grants afterwards.";
 
     /**
      * Whether {@code row} would be refused now. Never changes anything and never
      * throws.
      */
     boolean wouldRefuse(EncryptedSecret row) {
+        if (unreadable(row)) {
+            return true;
+        }
         Mode current = mode.get();
         if (current == Mode.OFF) {
             return false;
@@ -443,6 +523,20 @@ final class VaultGrantGuard {
             return false;
         }
         return !open(current, checker.window());
+    }
+
+    /**
+     * Whether any stored secret would be refused now. Changes nothing.
+     */
+    boolean refusesAny() {
+        for (String tenant : tenants()) {
+            for (EncryptedSecret row : persistence.listSecretsByTenant(tenant)) {
+                if (wouldRefuse(row)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -620,9 +714,13 @@ final class VaultGrantGuard {
 
     /**
      * Writes both tags of {@code row} in one guarded statement: the stored pair of
-     * lists must still be the pair that was read, and so must both tags.
+     * lists must still be the pair that was read, and so must both tags. Nothing is
+     * written once the vault holds another key than this node.
      */
     private boolean confirm(byte[] tagKey, EncryptedSecret row) {
+        if (!keyIsStoredNow()) {
+            return false;
+        }
         String tenant = row.getTenantId();
         String name = row.getKeyName();
         boolean written = persistence.confirmSecretGrantTags(tenant, name, row.getAllowedAgents(), row.getAllowedAgentsTag(),
@@ -707,6 +805,18 @@ final class VaultGrantGuard {
 
     private Checker requireChecker() throws TagKeyUnavailableException {
         Checker checker = checker();
+        if (checker.usable()) {
+            try {
+                if (!keyIsStored.getAsBoolean()) {
+                    throw new TagKeyUnavailableException("No grant can be confirmed on this server: the key it checks grants with is not "
+                            + "the one the vault stores now (vault metadata 'vault-checksum-key'), so the other servers would refuse what "
+                            + "it confirms. Restart this server, then confirm again.");
+                }
+            } catch (RuntimeException e) {
+                LOGGER.debugf("[VAULT] Whether this node's key is the stored one cannot be told: %s", sanitize(e.getMessage()));
+                checker = new Checker(null, null, Unusable.STORE_FAILED);
+            }
+        }
         if (!checker.usable()) {
             throw new TagKeyUnavailableException("No grant can be confirmed right now. " + wayBack(checker));
         }
@@ -714,21 +824,36 @@ final class VaultGrantGuard {
     }
 
     /**
+     * Before the tag key is replaced: makes sure that a record exists. Under the
+     * next key it cannot be read, and that means "closed" on every node. So if the
+     * steps after the replacement fail, no node takes the vault for one that was
+     * just upgraded, however often it starts.
+     */
+    void closeBeforeKeyReplaced() {
+        try {
+            persistence.setMetaValueIfAbsent(META_KEY, "key-replaced");
+        } catch (DamagedMetadataException e) {
+            // There is a record, though it holds no text: that is "closed" as well.
+            // retagAfterKeyReplaced writes a sound one over it.
+            LOGGER.debugf("[VAULT] The record of the upgrade period is damaged; it is replaced with the key.");
+        }
+    }
+
+    /**
      * After the tag key itself was replaced (the master key was lost and another
      * adopted): no existing tag can verify, and no earlier state can be told from a
-     * forged one, so every list is tagged as it stands under the new key and a new
-     * record is written. Only for the administrator's explicit adoption.
+     * forged one, so every list is tagged as it stands under the new key, once, and
+     * the caller is told which. No new window: the record says "closed", so a list
+     * that changes afterwards is refused on every node. Only for the
+     * administrator's explicit adoption.
      *
      * @return as {@link #acceptStored}: the rows tagged, each with the lists it was
      *         tagged with, and those that were not
      */
-    Confirmed restartAfterKeyReplaced() throws GrantIntegrityException {
+    Confirmed retagAfterKeyReplaced() throws GrantIntegrityException {
         this.window = null;
-        this.unsupportedAt = Instant.MIN;
-        marker.overwrite(clock.get());
-        // The record of an earlier window's last pass was signed with the key that is
-        // gone; left in place it would read as "recorded" and the new window would
-        // end without a pass of its own.
+        marker.overwrite(CLOSED);
+        // Signed with the key that is gone; nothing reads it under a closed window.
         finalMarker.remove();
         this.finishedFor = null;
         try {
@@ -800,32 +925,28 @@ final class VaultGrantGuard {
         return recorded;
     }
 
-    /** When the state was last found unusable; asked again after a minute. */
-    private volatile Instant unsupportedAt = Instant.MIN;
-
     private Window window() {
+        if (!persistence.keepsMetadata()) {
+            return new Window(null);
+        }
         Window known = window;
         if (known != null) {
             return known;
         }
         synchronized (this) {
             if (window == null) {
-                Instant now = clock.get();
-                if (now.isBefore(unsupportedAt.plus(REFRESH_INTERVAL)) && !now.isBefore(unsupportedAt)) {
-                    return new Window(null);
-                }
-                Window loaded = load();
-                if (loaded == null) {
-                    // Not remembered for good: asked again after a minute.
-                    unsupportedAt = now;
-                    return new Window(null);
-                }
-                window = loaded;
+                window = load(); // A failure is not remembered: the next read asks again.
             }
             return window;
         }
     }
 
+    /**
+     * Reads the record again, at most once a minute.
+     *
+     * @return whether it was read. When it cannot be, what this node knows stays: a
+     *         short failure of the store must not take that away
+     */
     private boolean refreshIfDue() {
         Instant now = clock.get();
         synchronized (this) {
@@ -833,34 +954,36 @@ final class VaultGrantGuard {
                 return false;
             }
             lastRefresh = now;
-            Window loaded = load();
-            if (loaded == null) {
-                window = null;
-                unsupportedAt = now;
+            try {
+                window = load();
                 return true;
+            } catch (RuntimeException e) {
+                LOGGER.debugf("[VAULT] The record of when grant lists were tagged cannot be read again: %s", sanitize(e.getMessage()));
+                return false;
             }
-            window = loaded;
-            return true;
         }
     }
 
     /**
      * The window as the store records it, creating the record on the first start
-     * with this check; null when the store keeps no metadata. A key that does not
-     * open and a store that does not answer are thrown, so that neither is taken
-     * for that.
+     * with this check. A key that does not open and a store that does not answer
+     * are thrown. Called with this object's monitor held.
      */
     private Window load() {
         VaultStateMarker.Read read = marker.read();
         if (read.present()) {
+            hadRecord = true;
             return new Window(read.since());
         }
         // No record this node can read: decide what that means from the rows.
-        try {
-            key.get();
-        } catch (NoMetadataException e) {
-            LOGGER.debugf("[VAULT] No tag key is available (%s).", sanitize(e.getMessage()));
-            return null;
+        key.get();
+        if (!keyIsStored.getAsBoolean()) {
+            // Not this node's record to judge or to replace.
+            if (reported.add("replaced-key")) {
+                LOGGER.errorf("[SECURITY] The vault's keyed-checksum key was replaced since this node started, so this node cannot read the "
+                        + "record of when grant lists were tagged (%s) and refuses what it cannot verify. Restart this node.", META_KEY);
+            }
+            return new Window(CLOSED);
         }
         int rows = 0;
         int tagged = 0;
@@ -873,10 +996,19 @@ final class VaultGrantGuard {
             }
         }
         Instant since;
-        if (tagged == 0) {
-            // No row carries a tag: this is the first start with the check (or an
-            // empty vault). The window opens now.
+        if (tagged == 0 && read.absent() && !hadRecord) {
+            // No row carries a tag and there never was a record: this is the first start
+            // with the check (or an empty vault). The window opens now.
             since = clock.get();
+        } else if (tagged == 0) {
+            // A record that cannot be read was written by somebody, and one this node
+            // has read does not go away by an upgrade.
+            since = CLOSED;
+            LOGGER.logf(rows > 0 ? Logger.Level.ERROR : Logger.Level.WARN,
+                    "[SECURITY] The vault's record of when grant lists were first tagged (%s) is %s, so no upgrade window is opened: a "
+                            + "secret whose grant has no valid tag is refused (%d stored). If the database was put back from a copy made before the "
+                            + "upgrade, review the secrets and accept the stored grants with POST /secretstore/secrets/admin/accept-stored-grants.",
+                    META_KEY, read.absent() ? "gone, although this node had read it" : "not readable", rows);
         } else {
             // The record is written before the first tag, so tags without a record are
             // never an upgrade - whether or not the tags verify under today's key.
@@ -889,18 +1021,33 @@ final class VaultGrantGuard {
         }
         VaultStateMarker.Read written = read.absent() ? marker.writeIfAbsent(since) : marker.overwrite(since);
         if (written.absent()) {
-            LOGGER.debug("[VAULT] The secret store keeps no vault metadata, so there is no record to check grant lists against.");
-            return null;
+            throw new PersistenceException("The vault metadata entry '" + META_KEY + "' was written but is not there");
         }
         if (!written.present()) {
             return new Window(CLOSED);
         }
+        hadRecord = true;
         if (written.since().isAfter(CLOSED) && mode.get() == Mode.AUTO) {
-            LOGGER.infof("[VAULT] Grant lists are now tagged. Until %s a secret whose lists have no valid tag yet (written before this "
-                    + "version, or edited by a node still running it) is accepted and tagged. A last pass then tags what is left, and "
-                    + "after it such a secret is refused until an administrator confirms it.", written.since().plus(settlePeriod.get()));
+            // An upgrade is the one good reason to open a window over stored secrets.
+            LOGGER.logf(rows > 0 ? Logger.Level.WARN : Logger.Level.INFO, "%s Grant lists are now tagged. Until %s a secret whose lists have "
+                    + "no valid tag yet (written before this version, or edited by a node still running it) is accepted and tagged. A last "
+                    + "pass then tags what is left, and after it such a secret is refused until an administrator confirms it.%s",
+                    rows > 0 ? "[SECURITY]" : "[VAULT]", written.since().plus(settlePeriod.get()),
+                    rows > 0
+                            ? " The vault holds " + rows + " secret(s) and none is tagged: expected once, at the first start of this version. "
+                                    + "At any other time review every secret's grant."
+                            : "");
         }
         return new Window(written.since());
+    }
+
+    /** As {@link #keyIsStored}; false when that cannot be told. Never throws. */
+    private boolean keyIsStoredNow() {
+        try {
+            return keyIsStored.getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private Set<String> tenants() {
@@ -932,6 +1079,10 @@ final class VaultGrantGuard {
         String tenant = row.getTenantId();
         String name = row.getKeyName();
         boolean written = true;
+        if ((agents == State.MISMATCH || hosts == State.MISMATCH) && !keyIsStoredNow()) {
+            // The tag may well be right under the key the vault holds now.
+            return false;
+        }
         if (agents != State.VALID) {
             written &= persistence.bindSecretGrantTag(tenant, name, Field.AGENTS, row.getAllowedAgents(), row.getAllowedAgentsTag(),
                     VaultGrantBinding.agentsTag(tagKey, tenant, name, row.getAllowedAgents()));
@@ -966,6 +1117,13 @@ final class VaultGrantGuard {
             LOGGER.debugf("[VAULT] Tagged the grant of secret '%s', written before grant lists were tagged.", sanitize(id));
         }
         return true;
+    }
+
+    private static String unreadableRefusal(EncryptedSecret row) {
+        String id = row.getTenantId() + "/" + row.getKeyName();
+        return "Secret '" + id + "' is not handed out: its database record holds a value that is not text in " + row.getUnreadableFields()
+                + ". Other secrets are not affected. Store it again with its value, description, allowed agents and allowed hosts: PUT "
+                + "/secretstore/secrets/" + id + ".";
     }
 
     private static String malformedRefusal(EncryptedSecret row) {

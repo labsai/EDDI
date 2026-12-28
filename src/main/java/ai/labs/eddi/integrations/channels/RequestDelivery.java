@@ -10,7 +10,8 @@ import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
 
 /**
- * What a failed request to a chat platform says about the message it carried.
+ * What a failed request to a chat platform, or to an A2A peer, says about the
+ * message it carried.
  *
  * @since 6.8.0
  */

@@ -341,7 +341,7 @@ export interface DeployResult {
   agentId?: string;
   version?: number;
   environment?: string;
-  /** Set when the deploy failed; also filled from `failure.message` when the deploy itself raised nothing. */
+  /** Set when the deploy failed; also filled from `failure.message` when the deploy itself raised nothing. Beside READY: what is wrong although the agent runs. */
   error?: string;
   failure?: DeploymentFailure;
   /** Things the deployment went through with and the person should know; each is a whole sentence. */
