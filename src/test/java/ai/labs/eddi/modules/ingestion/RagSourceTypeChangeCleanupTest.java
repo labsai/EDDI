@@ -385,6 +385,14 @@ class RagSourceTypeChangeCleanupTest {
         assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "kept while its row vouches for it");
         assertEquals(1, chunks.segmentsOf("file-1").size());
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the cleanup's claim is still released");
+        assertEquals(List.of("run:" + oldRun), recordIds(), "recorded for a retry");
+
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
+        service.retryAllPendingCleanups();
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty(), "removed by the retry");
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the new source's own");
+        assertEquals(List.of(), recordIds());
     }
 
     @Test
@@ -1356,6 +1364,19 @@ class RagSourceTypeChangeCleanupTest {
         owedAtA();
         assertTrue(stateStore.owedRemovals(IngestionPipeline.stateKey(KB_ID, newTypeSource())).isEmpty(),
                 "not left to the next run, which opens the other store");
+        settledOnceBackAtA();
+    }
+
+    @Test
+    @DisplayName("source with another scope: when its content cannot be forgotten, what the run wrote stays and a retry removes it")
+    void aWithdrawnRunWaitsUntilTheContentCanBeForgotten() throws Exception {
+        runWritesWhile(drive("folderOld"), () -> {
+            knowledgeBaseIs(atVariable(drive("folderNew")));
+            doThrow(new IllegalStateException("database down")).when(stateStore).invalidateContent(anyString());
+        });
+
+        owedAtA();
+        doCallRealMethod().when(stateStore).invalidateContent(anyString());
         settledOnceBackAtA();
     }
 
