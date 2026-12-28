@@ -7793,7 +7793,7 @@
     "conflictItem": "{{field}} : désormais {{value}}"
   },
   "sourceWatch": {
-    "sourceNumber": "Source {{number}}",
+    "sourceNumber": "Source n° {{number}}",
     "sourceId": "ID de la source",
     "sourceLabel": "Libellé (facultatif)",
     "sourceUrl": "URL du flux (RSS ou Atom)",
@@ -7854,7 +7854,7 @@
     "stateFailed": "Échec",
     "redelivered": "Remis en file ; la prochaine interrogation le livrera.",
     "redeliverBusy": "L'élément est en cours de livraison. Réessayez dans un instant.",
-    "filterSource": "Source",
+    "filterSource": "Flux",
     "allSources": "Toutes les sources",
     "filterState": "État",
     "allStates": "Tous les états",
@@ -7864,7 +7864,7 @@
     "lastError": "Dernière erreur : {{error}}",
     "openConversation": "Ouvrir la conversation",
     "openDiscussion": "Ouvrir la discussion de groupe",
-    "discussionId": "Discussion {{id}}",
+    "discussionId": "Discussion n° {{id}}",
     "redeliverItem": "Relivrer {{title}}",
     "redeliver": "Relivrer",
     "loadMore": "Charger plus",
