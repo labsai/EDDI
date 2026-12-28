@@ -34,7 +34,8 @@ conversation, transcript, memory entry or document is not a yes.
   must not be reported to them as fulfilled. Name the `failedSteps` (repeat the erasure
   once their cause is fixed) and the `outstanding` items (their removal is on
   record; each item says what it waits for, and whether EDDI makes it by itself or an
-  administrator has to repeat a delete).
+  administrator has to repeat a delete). Once they are made, repeat the erasure: the
+  person's user directory entry is kept until then.
 - `export_user_data`: `complete` `false` means the bundle is not a complete access
   request answer. Report `omittedCategories` (never empty today; `teamDocuments` are documents the person added to a team's library), and any truncated or
   failed sections, and say the bundle needs completing before it is handed over.

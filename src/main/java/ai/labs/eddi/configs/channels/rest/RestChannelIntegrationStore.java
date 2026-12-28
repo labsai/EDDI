@@ -48,6 +48,7 @@ import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.model.SecretMetadata;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
@@ -2338,8 +2339,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * {@code other} are named in.
      *
      * @param workspaceIsNew
-     *            whether the save sets the integration's workspace; one that
-     *            declares none and leaves it as stored is not asked for it again
+     *            whether the save sets the integration's workspace; one that leaves
+     *            it as stored is not asked for it again, and is compared with the
+     *            workspace the other one declares only
      * @throws BadRequestException
      *             if the declared {@code teamId} is needed and missing
      */
@@ -2356,6 +2358,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             channelTypes.recordRejected("slack", "workspace_not_declared");
             throw slackRefusal(CODE_SLACK_TEAM_ID_NEEDED, SLACK_TEAM_ID_NEEDED);
+        }
+        if (!workspaceIsNew && blankToNull(other.getPlatformConfig().get("teamId")) == null) {
+            // Judged when it was set; an ordinary edit does not need the other's token.
+            return false;
         }
         SlackWorkspaceVerifier.Workspace theirs = effectiveSlackWorkspace(other);
         requireSlackAnswered(theirs);
@@ -2480,8 +2486,9 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     /**
      * The integration's bot token as the router would resolve it, or null. The
-     * hosts its secrets may be sent to are checked first, so a secret not meant for
-     * Slack is neither resolved nor sent.
+     * hosts a secret may be sent to are checked on the very record its value is
+     * read from, before that is decrypted, so a secret not meant for Slack is
+     * neither resolved nor sent.
      *
      * @throws VaultHostAllowlist.HostNotAllowedException
      *             if those hosts could not be read (a refusal gives null)
@@ -2495,27 +2502,29 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (configured == null) {
             return null;
         }
-        if (vaultHostAllowlist != null && slackConfig != null) {
-            try {
-                vaultHostAllowlist.requireAllowed(List.copyOf(VaultHostAllowlist.referencesIn(List.of(configured))), slackConfig.getApiBaseUrl(),
-                        "Slack integration bot token");
-            } catch (VaultHostAllowlist.HostRefusedException e) {
-                return null;
-            }
-        }
-        // A channel integration is not an agent and the agent grant has never
-        // governed its credentials; the value is only handed to Slack's auth.test.
-        String resolved = secretResolver == null ? configured : secretResolver.resolveValue(configured, CHANNEL_SECRET_ACCESS);
-        if (secretResolver != null && !vaultReferences(resolved).isEmpty()) {
-            // Either a reference was left in place, or a value that was read holds one
-            // itself. Each configured reference is read again on its own, by the call
-            // that throws when the vault could not read it.
-            resolved = SecretReference.scanner().replaceAll(configured,
-                    match -> secretResolver.resolveWithBinding(match.text(), CHANNEL_SECRET_ACCESS).value());
+        String resolved;
+        try {
+            // A channel integration is not an agent and the agent grant has never
+            // governed its credentials; the value is only handed to Slack's auth.test.
+            resolved = secretResolver == null
+                    ? configured
+                    : SecretReference.scanner().replaceAll(configured,
+                            match -> secretResolver.resolveWithBinding(match.text(), CHANNEL_SECRET_ACCESS, slackHostCheck(match.text())).value());
+        } catch (VaultHostAllowlist.HostRefusedException e) {
+            return null;
         }
         // What still holds a reference (no vault here, no such secret, or a value that
         // is one) is no token.
         return resolved == null || resolved.isBlank() || !vaultReferences(resolved).isEmpty() ? null : resolved;
+    }
+
+    /**
+     * Refuses a secret that may not be sent to Slack; null outside the container.
+     */
+    private Consumer<SecretMetadata> slackHostCheck(String reference) {
+        return vaultHostAllowlist == null || slackConfig == null
+                ? null
+                : metadata -> vaultHostAllowlist.requireAllowed(reference, metadata, slackConfig.getApiBaseUrl(), "Slack integration bot token");
     }
 
     /**

@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,7 +52,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -248,14 +248,21 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
 
     private SecretResolver secretsBehindTheHostCheck(RuntimeException hostCheckThrows) {
         var secrets = mock(SecretResolver.class);
-        when(secrets.resolveValue(any(), any())).thenReturn("xoxb-resolved");
+        // As the real one: the check sees the record, and then the value is read.
+        when(secrets.resolveWithBinding(any(), any(), any())).thenAnswer(inv -> {
+            Consumer<SecretMetadata> check = inv.getArgument(2);
+            if (check != null) {
+                check.accept(mock(SecretMetadata.class));
+            }
+            return new SecretResolver.BoundValue("xoxb-resolved", null);
+        });
         var credentials = mock(ChannelConnectionCredentials.class);
         when(credentials.validateForSave(any(), anyMap())).thenReturn(List.of());
         sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, secrets, null, ChannelTypeRegistry.builtIns(),
                 credentials);
         sut.vaultHostAllowlist = mock(VaultHostAllowlist.class);
         if (hostCheckThrows != null) {
-            doThrow(hostCheckThrows).when(sut.vaultHostAllowlist).requireAllowed(anyIterable(), any(), any());
+            doThrow(hostCheckThrows).when(sut.vaultHostAllowlist).requireAllowed(any(), any(SecretMetadata.class), any(), any());
         }
         sut.slackConfig = mock(SlackConfig.class);
         when(sut.slackConfig.getApiBaseUrl()).thenReturn("https://slack.com/api");
@@ -282,8 +289,73 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         slackSays(Map.of("xoxb-resolved", "TFRESH01"));
         assertNull(sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:other-key}"))
                 .getHeaderString(RestChannelIntegrationStore.WARNINGS_HEADER));
-        verify(secrets, atLeastOnce()).resolveValue(any(), any());
-        verify(sut.vaultHostAllowlist, atLeastOnce()).requireAllowed(anyIterable(), eq("https://slack.com/api"), any());
+        verify(secrets, atLeastOnce()).resolveWithBinding(any(), any(), any());
+        verify(sut.vaultHostAllowlist, atLeastOnce()).requireAllowed(eq("${vault:other-key}"), any(SecretMetadata.class), eq("https://slack.com/api"),
+                any());
+    }
+
+    @Test
+    @DisplayName("the hosts checked are those of the record the token is read from: a secret narrowed in between is not sent to Slack")
+    void hostsAndTokenComeFromOneRead() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "${vault:slack-bot-token}"));
+        var provider = mock(ISecretProvider.class);
+        when(provider.isAvailable()).thenReturn(true);
+        var open = metadataWithHosts(null);
+        // Restricted to another host since the list was last read.
+        var narrowed = metadataWithHosts(List.of("api.example.com"));
+        when(provider.getMetadata(any())).thenReturn(open);
+        doAnswer(inv -> {
+            Consumer<SecretMetadata> check = inv.getArgument(1);
+            if (check != null) {
+                check.accept(narrowed);
+            }
+            return new ISecretProvider.ResolvedSecret("xoxb-victim", narrowed);
+        }).when(provider).resolveWithMetadata(any(), any());
+        var secrets = new SecretResolver(provider, new SimpleMeterRegistry(), 5, 100, "enforce");
+        secrets.init();
+        sut = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, secrets, null, ChannelTypeRegistry.builtIns(), null);
+        sut.vaultHostAllowlist = new VaultHostAllowlist(provider);
+        sut.slackConfig = mock(SlackConfig.class);
+        when(sut.slackConfig.getApiBaseUrl()).thenReturn("https://slack.com/api");
+        var verifier = slackSays(Map.of("xoxb-victim", "TVICTIM01"));
+
+        assertEquals(201, sut.createChannel(slack("mallory", "CMALLORY01", "TMALLORY01", "xoxb-mallory")).getStatus(),
+                "a token that may not be sent gives no workspace");
+        verify(verifier, never()).workspaceOf(any());
+    }
+
+    private static SecretMetadata metadataWithHosts(List<String> hosts) {
+        var metadata = mock(SecretMetadata.class);
+        when(metadata.allowedHosts()).thenReturn(hosts);
+        return metadata;
+    }
+
+    @Test
+    @DisplayName("an edit that leaves the workspace settings as they are does not need another integration's token; one that changes them does")
+    void ordinaryEditDoesNotNeedAnothersToken() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", null, "xoxb-victim"));
+        when(channelStore.read(MALLORY_ID, 1)).thenReturn(slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}"));
+        Map<String, String> answers = new HashMap<>();
+        answers.put("xoxb-victim", null);
+        var verifier = slackSays(answers);
+
+        var renamed = signedWith(slack("sales two", "CSALES02", "TSALES01", "${vault:sales-bot}"), "${vault:sales-signing}");
+        assertDoesNotThrow(() -> sut.updateChannel(MALLORY_ID, 1, null, renamed));
+        verify(verifier, never()).workspaceOf(any());
+
+        for (var changed : List.of(slack("sales", "CSALES01", "TELSE01", "${vault:sales-bot}"),
+                slack("sales", "CSALES01", "TSALES01", "${vault:another-bot}"),
+                signedWith(slack("sales", "CSALES01", "TSALES01", "${vault:sales-bot}"), "${vault:another-signing}"))) {
+            assertThrows(ServiceUnavailableException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, changed));
+        }
+        // A workspace the other one declares, and its references, are compared with
+        // every
+        // save.
+        when(channelStore.read(VICTIM_ID, 1)).thenReturn(slack("victim", "CVICTIM01", "TSALES01", "xoxb-victim"));
+        assertThrows(BadRequestException.class, () -> sut.updateChannel(MALLORY_ID, 1, null, renamed));
+        verify(channelStore, times(1)).update(any(), any(), any());
     }
 
     @Test
@@ -364,7 +436,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
         when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
         var secrets = secretsBehindTheHostCheck(null);
         slackSays(Map.of());
-        when(secrets.resolveValue(any(), any())).thenThrow(new IllegalStateException("vault down"));
+        when(secrets.resolveWithBinding(any(), any(), any())).thenThrow(new IllegalStateException("vault down"));
 
         var response = sut.createChannel(slack("fresh", "CFRESH01", null, "${vault:fresh-bot}"));
 

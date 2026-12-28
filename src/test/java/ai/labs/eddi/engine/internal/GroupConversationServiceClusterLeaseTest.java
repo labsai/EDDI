@@ -31,6 +31,7 @@ import ai.labs.eddi.engine.runtime.IAgentDeploymentManagement;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -63,11 +64,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -336,13 +339,42 @@ class GroupConversationServiceClusterLeaseTest {
     }
 
     @Test
+    @DisplayName("a team cadence discussion prepared inside a call somebody else approved runs without a caller, otherwise as the caller")
+    void cadenceDiscussionFollowsTheRuleForStartedTurns() throws Exception {
+        var identities = spy(new CallerIdentityContext(null, null));
+        var cadenceService = cadenceService(identities);
+        var approver = new CallerIdentity("approver-token", "approver", "https://eddi.example:443");
+        var owner = new CallerIdentity("owner-token", "owner", "https://eddi.example:443");
+
+        identities.withIdentity(approver, identities.withApprover(approver, () -> launch(cadenceService))).call();
+        verify(identities).withIdentity(isNull(), any(Runnable.class));
+
+        identities.withIdentity(owner, () -> launch(cadenceService)).call();
+        verify(identities).withIdentity(eq(owner), any(Runnable.class));
+    }
+
+    private static Void launch(GroupConversationService cadenceService) throws Exception {
+        cadenceService.prepareCadenceDiscussion("group-1", "What next?", "pm", List.of(), null, null).launch();
+        return null;
+    }
+
+    @Test
     @DisplayName("a team cadence discussion is created requiring its group lease")
     void cadenceDiscussionRequiresItsLease() throws Exception {
+        var cadenceService = cadenceService(new CallerIdentityContext(null, null));
+
+        var prepared = cadenceService.prepareCadenceDiscussion("group-1", "What next?", "pm", List.of(), null, null);
+
+        assertTrue(prepared.conversation().isRequiresGroupLease());
+        prepared.abandon();
+    }
+
+    private GroupConversationService cadenceService(CallerIdentityContext identities) throws Exception {
         IAgentGroupStore groupStore = mock(IAgentGroupStore.class);
         var cadenceService = new GroupConversationService(groupStore, conversationStore, mock(IConversationService.class),
                 mock(IAgentFactory.class), mock(ITemplatingEngine.class), mock(IJsonSerialization.class), new SimpleMeterRegistry(),
                 mock(AgentSigningService.class), mock(IAgentStore.class), mock(IScheduleStore.class), null,
-                new CallerIdentityContext(null, null), "default", 3);
+                identities, "default", 3);
         IResourceStore.IResourceId resourceId = mock(IResourceStore.IResourceId.class);
         when(resourceId.getVersion()).thenReturn(1);
         when(groupStore.getCurrentResourceId("group-1")).thenReturn(resourceId);
@@ -351,11 +383,7 @@ class GroupConversationServiceClusterLeaseTest {
         config.setMembers(List.of(new AgentGroupConfiguration.GroupMember("agent-1", "Agent 1", 1, null)));
         when(groupStore.read("group-1", 1)).thenReturn(config);
         when(conversationStore.create(any())).thenReturn(GC_ID);
-
-        var prepared = cadenceService.prepareCadenceDiscussion("group-1", "What next?", "pm", List.of(), null, null);
-
-        assertTrue(prepared.conversation().isRequiresGroupLease());
-        prepared.abandon();
+        return cadenceService;
     }
 
     @Test

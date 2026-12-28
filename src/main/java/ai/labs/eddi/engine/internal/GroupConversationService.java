@@ -1164,7 +1164,7 @@ public class GroupConversationService implements IGroupConversationService, User
         gc.setInheritedCostCeiling(maxCostPerRun);
         gc.setRequiresGroupLease(true);
         discussionControls.put(gc.getId(), new DiscussionControlToken());
-        final var discussionCaller = callerIdentityContext.captureOrCurrent();
+        final var discussionCaller = callerIdentityContext.callerForStartedTurn();
         return new CadenceDiscussion() {
             @Override
             public GroupConversation conversation() {

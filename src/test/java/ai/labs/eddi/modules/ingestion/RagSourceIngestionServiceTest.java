@@ -59,6 +59,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -2997,6 +2998,26 @@ class RagSourceIngestionServiceTest {
             service.cleanUpAfterRun(KB_ID, current, remaining, "run-1");
 
             verify(pipeline).removeSourceVectors(eq(KB_ID), any(), any(), argThat(s -> "src-web".equals(s.getId())));
+            assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        }
+
+        @Test
+        @DisplayName("deleting the knowledge base says that a removal waits for the grant, also of a source it no longer lists and when it lists none")
+        void deletionReportsAnOwedRemovalOfAnUnlistedSource() throws Exception {
+            refusedOnce();
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-old")), knowledgeBase(), List.of());
+            currentIsGone();
+            doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(pipeline).requireCanForget(any(), any());
+            var withoutSources = new RagConfiguration();
+            withoutSources.setSources(null);
+
+            assertTrue(service.removeSchedules(KB_ID, knowledgeBase()), "no longer listed");
+            assertTrue(service.removeSchedules(KB_ID, withoutSources), "no source list at all");
+
+            // Granted again: made now, so there is nothing to report.
+            doNothing().when(pipeline).requireCanForget(any(), any());
+            when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
+            assertFalse(service.removeSchedules(KB_ID, withoutSources));
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
         }
 

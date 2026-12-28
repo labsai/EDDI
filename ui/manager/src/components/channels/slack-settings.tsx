@@ -17,7 +17,7 @@ export function SlackWorkspaceField({ value, onChange, needed, testId, compact =
   const { t } = useTranslation();
   const uid = useId();
   const input = useRef<HTMLInputElement>(null);
-  const missing = needed && !value;
+  const missing = needed && !value.trim();
   // To the field, wherever the form is scrolled to.
   useEffect(() => {
     if (missing) input.current?.focus();

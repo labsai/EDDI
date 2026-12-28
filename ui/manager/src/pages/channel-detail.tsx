@@ -747,7 +747,8 @@ export function ChannelDetailPage() {
       // Backend rejects duplicate/reserved triggers, missing targetId, a
       // defaultTargetName mismatch, channelId conflicts, etc. with a 400 — surface
       // it instead of letting Save silently do nothing.
-      if (isSlackWorkspaceNeeded(err) && routeRef.current === sentRoute) {
+      // At its field, unless the type was changed meanwhile and there is none.
+      if (isSlackWorkspaceNeeded(err) && routeRef.current === sentRoute && draftRef.current?.channelType?.toLowerCase() === "slack") {
         setTeamIdNeededFor(id);
         return;
       }
