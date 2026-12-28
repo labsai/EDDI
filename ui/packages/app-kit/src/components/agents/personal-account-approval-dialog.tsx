@@ -344,8 +344,8 @@ function PersonalAccountBody({
           {t("personalAccounts.deployUnapproved", "Deploy without approval")}
         </Button>
         {mayApprove && (
-          // Nobody approves what they were not shown.
-          <Button onClick={handleApprove} disabled={busy || !use.isSuccess} data-testid="personal-account-approve">
+          // Nobody approves what they were not shown, nor what is just being read again.
+          <Button onClick={handleApprove} disabled={busy || !use.isSuccess || use.isFetching} data-testid="personal-account-approve">
             {busy ? (
               <Loader2 className="me-2 h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
