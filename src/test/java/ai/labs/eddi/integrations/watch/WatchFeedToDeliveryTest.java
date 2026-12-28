@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.watch;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
+import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.EventDispatcher;
@@ -80,7 +81,7 @@ class WatchFeedToDeliveryTest {
         when(dispatcher.renderInput(any(), any(), anyString(), any())).thenAnswer(a -> a.getArgument(2));
         when(dispatcher.startAgentTurn(any())).thenReturn(new Outcome("conv", null, null, null));
         var metrics = new WatchMetrics(new SimpleMeterRegistry(), ledger);
-        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics);
+        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class));
         var poller = new WatchPoller(directory, stateStore, ledger, new FeedFetcher(pages), delivery,
                 new WatchPollScheduler(mock(IScheduleStore.class), stateStore, ledger), metrics, Duration.ofMinutes(2),
                 Duration.ofDays(90));

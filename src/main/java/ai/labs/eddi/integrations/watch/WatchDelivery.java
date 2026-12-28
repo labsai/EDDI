@@ -8,6 +8,8 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult;
+import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.EventDispatcher;
 import ai.labs.eddi.integrations.channels.EventDispatcher.AgentTurn;
@@ -48,6 +50,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * least once: a claim whose node died before the start was recorded expires and
  * is delivered again, under the same delivery id.
  * <p>
+ * A {@code BACKLOG} target gets one task per item, filed through
+ * {@link TeamHandoffService} and never by writing to a workspace: the team's
+ * consent, intake mode, caps and duplicate check apply. The item's dedupe key
+ * makes a repeated delivery a no-op there.
+ * <p>
  * Feed text is untrusted. It reaches a template only as data, never as template
  * source.
  */
@@ -74,23 +81,27 @@ public class WatchDelivery {
     static final Duration CLAIM_LEASE = Duration.ofMinutes(10);
     private static final Duration PAUSED_RETRY = Duration.ofSeconds(60);
     private static final Duration MAX_RETRY = Duration.ofHours(24);
+    /** A screening refusal (such as a used-up team budget) is asked again later. */
+    private static final Duration SCREENED_RETRY = Duration.ofHours(1);
 
     private final IWatchItemLedger ledger;
     private final IWatchStateStore stateStore;
     private final EventDispatcher dispatcher;
     private final ChannelTargetRouter router;
     private final WatchMetrics metrics;
+    private final TeamHandoffService handoffs;
 
     Clock clock = Clock.systemUTC();
 
     @Inject
     public WatchDelivery(IWatchItemLedger ledger, IWatchStateStore stateStore, EventDispatcher dispatcher, ChannelTargetRouter router,
-            WatchMetrics metrics) {
+            WatchMetrics metrics, TeamHandoffService handoffs) {
         this.ledger = ledger;
         this.stateStore = stateStore;
         this.dispatcher = dispatcher;
         this.router = router;
         this.metrics = metrics;
+        this.handoffs = handoffs;
     }
 
     /**
@@ -109,6 +120,7 @@ public class WatchDelivery {
             LOGGER.warnf("Watch %s: %d item(s) were claimed and never recorded; they are delivered again", sanitize(id), recovered);
         }
         int remaining = settings.maxItemsPerPoll();
+        boolean perItem = perItem(integration);
         boolean first = true;
         while (remaining > 0 && !Thread.currentThread().isInterrupted() && (first || clock.instant().isBefore(until))) {
             first = false;
@@ -122,7 +134,7 @@ public class WatchDelivery {
                 noticeOnce(id, "deliveries:" + day, now, "the daily delivery limit is reached; items wait for the next UTC day");
                 return;
             }
-            Optional<Delivery> claimed = ledger.claim(id, settings.perItem() ? 1 : Math.min(settings.maxItems(), remaining), now,
+            Optional<Delivery> claimed = ledger.claim(id, perItem ? 1 : Math.min(settings.maxItems(), remaining), now,
                     now.plus(CLAIM_LEASE));
             if (claimed.isEmpty()) {
                 stateStore.releaseDelivery(id, day);
@@ -135,10 +147,20 @@ public class WatchDelivery {
                 return;
             }
             // One digest per poll; groups that are retried do not count.
-            if (!settings.perItem() && !retry) {
+            if (!perItem && !retry) {
                 return;
             }
         }
+    }
+
+    /**
+     * A backlog target files one task per item, so a watch with one delivers item
+     * by item whatever its mode says.
+     */
+    private static boolean perItem(WatchIntegration integration) {
+        var targets = integration.configuration().getTargets();
+        return integration.settings().perItem()
+                || targets != null && targets.stream().anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.BACKLOG);
     }
 
     /** @return false when the target is paused and no further delivery is tried */
@@ -146,7 +168,7 @@ public class WatchDelivery {
         String id = integration.id();
         WatchSettings settings = integration.settings();
         List<WatchItem> items = delivery.items();
-        String type = !settings.perItem() || items.size() > 1
+        String type = !perItem(integration) || items.size() > 1
                 ? TYPE_ITEMS
                 : items.get(0).change() == Change.CHANGED ? TYPE_ITEM_CHANGED : TYPE_ITEM_NEW;
         var resolved = router.resolveEventTarget(integration.configuration(), type);
@@ -156,6 +178,9 @@ public class WatchDelivery {
             ledger.fail(id, delivery.claimToken(), "no target accepts " + type, clock.instant());
             metrics.delivery("none", "permanent");
             return true;
+        }
+        if (target.getType() == ChannelTarget.TargetType.BACKLOG) {
+            return fileInBacklog(integration, delivery, target.getTargetId(), day);
         }
         Map<String, Object> event = event(id, delivery, type, settings, sources);
         boolean group = target.getType() == ChannelTarget.TargetType.GROUP;
@@ -211,17 +236,7 @@ public class WatchDelivery {
                 LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(id), reason);
                 return true;
             }
-            int attempts = items.stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
-            if (attempts >= MAX_ATTEMPTS) {
-                ledger.fail(id, delivery.claimToken(), reason, clock.instant());
-                metrics.delivery(kind, "failed");
-            } else {
-                Duration wait = Duration.ofSeconds((long) settings.effectivePollSeconds() << Math.min(attempts - 1, 20));
-                ledger.reschedule(id, delivery.claimToken(), clock.instant().plus(wait.compareTo(MAX_RETRY) > 0 ? MAX_RETRY : wait),
-                        reason);
-                metrics.delivery(kind, "retry");
-            }
-            LOGGER.warnf("Watch %s: delivery attempt %d failed: %s%s", sanitize(id), attempts, reason,
+            retryLater(integration, delivery, kind, reason,
                     outcome.cause() == null ? "" : " (" + sanitize(outcome.cause().getMessage()) + ")");
             return true;
         } finally {
@@ -229,6 +244,107 @@ public class WatchDelivery {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /** Counts an attempt: asked again after a growing pause, then given up. */
+    private void retryLater(WatchIntegration integration, Delivery delivery, String kind, String reason, String detail) {
+        String id = integration.id();
+        int attempts = delivery.items().stream().mapToInt(WatchItem::attempts).max().orElse(0) + 1;
+        if (attempts >= MAX_ATTEMPTS) {
+            ledger.fail(id, delivery.claimToken(), reason, clock.instant());
+            metrics.delivery(kind, "failed");
+        } else {
+            Duration wait = Duration.ofSeconds((long) integration.settings().effectivePollSeconds() << Math.min(attempts - 1, 20));
+            ledger.reschedule(id, delivery.claimToken(), clock.instant().plus(wait.compareTo(MAX_RETRY) > 0 ? MAX_RETRY : wait), reason);
+            metrics.delivery(kind, "retry");
+        }
+        LOGGER.warnf("Watch %s: delivery attempt %d failed: %s%s", sanitize(id), attempts, reason, detail);
+    }
+
+    /**
+     * Files each item of the delivery as a task of {@code groupId}. A delivery
+     * normally holds one item; one claimed before the watch got a backlog target
+     * holds several, and repeating it is harmless since each is deduplicated.
+     *
+     * @return false when the team cannot take more now
+     */
+    private boolean fileInBacklog(WatchIntegration integration, Delivery delivery, String groupId, LocalDate day) {
+        String id = integration.id();
+        String reference = null;
+        HandoffResult result = null;
+        boolean filed = false;
+        for (WatchItem item : delivery.items()) {
+            result = handoffs.file(WatchBacklogTask.request(id, groupId, item, source(integration.settings(), item.sourceId())));
+            if (!result.success()) {
+                break;
+            }
+            filed |= result.outcome() != HandoffResult.Outcome.DUPLICATE;
+            reference = reference == null ? result.reference() : reference;
+        }
+        // A shutdown that interrupted the filing must still be able to record it.
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (!filed) {
+                stateStore.releaseDelivery(id, day);
+            }
+            return recordFiled(integration, delivery, result, reference, groupId);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean recordFiled(WatchIntegration integration, Delivery delivery, HandoffResult result, String reference, String groupId) {
+        String id = integration.id();
+        String claim = delivery.claimToken();
+        String code = result.outcome().name().toLowerCase(Locale.ROOT);
+        return switch (result.outcome()) {
+            case FILED, QUEUED_FOR_REVIEW, DUPLICATE -> {
+                ledger.complete(id, claim, new DeliveryResult(null, null, reference), clock.instant());
+                metrics.delivery("backlog", "started");
+                LOGGER.infof("Watch %s: delivery %s handed to group %s (%s)", sanitize(id), sanitize(delivery.deliveryId()),
+                        sanitize(groupId), code);
+                yield true;
+            }
+            // The team cannot take more, or a store is down: waits, no attempt counted.
+            case RUN_CAPPED, DAY_CAPPED, INBOX_FULL, BACKLOG_FULL, UNAVAILABLE -> {
+                ledger.release(id, claim, clock.instant().plus(PAUSED_RETRY), code);
+                metrics.delivery("backlog", "temporary");
+                LOGGER.infof("Watch %s: delivery waits: %s", sanitize(id), code);
+                yield false;
+            }
+            // Waits too, but must not keep the items behind it from being offered.
+            case REFUSED_ADMISSION -> {
+                ledger.release(id, claim, clock.instant().plus(SCREENED_RETRY), code + ": " + result.message());
+                metrics.delivery("backlog", "temporary");
+                LOGGER.infof("Watch %s: delivery refused for now: %s", sanitize(id), sanitize(result.message()));
+                yield true;
+            }
+            case NOT_ACCEPTED -> {
+                failFiling(id, claim, "not_accepted: the team does not exist or does not accept " + USER_PREFIX + id
+                        + "; list it in the group's handoffConfig.accept.from");
+                yield true;
+            }
+            case DECLINED_RECENTLY -> {
+                failFiling(id, claim, "declined_recently: a person on the team declined this item");
+                yield true;
+            }
+            case INVALID, LOOP -> {
+                failFiling(id, claim, code + ": " + result.message());
+                yield true;
+            }
+            case CONFLICT -> {
+                retryLater(integration, delivery, "backlog", code, "");
+                yield true;
+            }
+        };
+    }
+
+    private void failFiling(String integrationId, String claimToken, String reason) {
+        ledger.fail(integrationId, claimToken, reason, clock.instant());
+        metrics.delivery("backlog", "permanent");
+        LOGGER.warnf("Watch %s: delivery failed: %s", sanitize(integrationId), sanitize(reason));
     }
 
     /**

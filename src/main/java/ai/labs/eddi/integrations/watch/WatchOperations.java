@@ -102,6 +102,6 @@ public class WatchOperations {
     private static Item view(WatchItem item) {
         return new Item(item.sourceId(), item.itemKey(), item.change().name(), item.state().name(), item.payload().title(),
                 item.payload().url(), item.payload().publishedAt(), item.firstSeenAt(), item.lastSeenAt(), item.deliveryId(),
-                item.conversationId(), item.groupConversationId(), item.attempts(), item.nextAttemptAt(), item.lastError());
+                item.conversationId(), item.groupConversationId(), item.taskId(), item.attempts(), item.nextAttemptAt(), item.lastError());
     }
 }

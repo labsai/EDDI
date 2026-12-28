@@ -30,10 +30,13 @@ public final class WatchViews {
             List<SourceStatus> sources) {
     }
 
-    /** One ledger row. */
+    /**
+     * One ledger row. {@code taskId} is set for a backlog target: the task, or the
+     * intake item while it waits for review.
+     */
     public record Item(String sourceId, String itemKey, String change, String state, String title, String url, Instant publishedAt,
-            Instant firstSeenAt, Instant lastSeenAt, String deliveryId, String conversationId, String groupConversationId, int attempts,
-            Instant nextAttemptAt, String lastError) {
+            Instant firstSeenAt, Instant lastSeenAt, String deliveryId, String conversationId, String groupConversationId, String taskId,
+            int attempts, Instant nextAttemptAt, String lastError) {
     }
 
     /** {@code nextCursor} is null on the last page. */

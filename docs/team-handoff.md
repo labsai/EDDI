@@ -1,6 +1,6 @@
 # Cross-Team Handoff
 
-A standing team ([group workspace](group-conversations.md#standing-teams-i13)) works its own backlog. **Handoff** lets another team, or a standalone agent, file a task into that backlog without a human copying it over: a research board's vote winner goes to the account desk, an inbound-leads agent passes a warm lead to the right team.
+A standing team ([group workspace](group-conversations.md#standing-teams-i13)) works its own backlog. **Handoff** lets another team, a standalone agent, or a [source watch](source-watch.md#filing-items-in-a-teams-backlog), file a task into that backlog without a human copying it over: a research board's vote winner goes to the account desk, an inbound-leads agent passes a warm lead to the right team.
 
 It is two-sided consent enforced by code, not by prompt, and it is off unless both sides opt in.
 
@@ -39,7 +39,7 @@ It is two-sided consent enforced by code, not by prompt, and it is off unless bo
 
 | Field | Default | Ceiling | Meaning |
 | --- | --- | --- | --- |
-| `from[].source` | required | | `agent:<id>` or `group:<id>`. Exact ids. **Wildcards are refused at save time** (explicit ids keep consent auditable). |
+| `from[].source` | required | | `agent:<id>`, `group:<id>` or `watch:<id>` (a [source watch](source-watch.md#filing-items-in-a-teams-backlog)). Exact ids. **Wildcards are refused at save time** (explicit ids keep consent auditable). |
 | `from[].mode` | `REVIEW` | | `AUTO` lands as a `PENDING` task in the backlog, which a cadence may pull at once. `REVIEW` lands in the **intake inbox**: not in any task list, so no cadence can pull it until a human with EDIT on the team accepts it. |
 | `from[].maxPerDay` | none | 500 | Per-source cap per UTC day. |
 | `maxPerDay` | 50 | 500 | Team-wide intake per UTC day, all sources together. |
@@ -48,6 +48,20 @@ It is two-sided consent enforced by code, not by prompt, and it is off unless bo
 At most 100 `from` rules. Out-of-range caps are clamped to the ceiling; a non-positive team-wide cap takes the default.
 
 `REVIEW` is the default on purpose: the text crosses a trust boundary and will eventually be read by that team's models. Move a source to `AUTO` once its accepted-unedited history justifies it.
+
+### Accepting a source watch
+
+A [source watch](source-watch.md#filing-items-in-a-teams-backlog) with a `BACKLOG` target files
+one task per feed item through the same pipeline, so the team lists it like any other source:
+
+```json
+"handoffConfig": {
+  "accept": { "from": [ { "source": "watch:<integration id>", "mode": "REVIEW", "maxPerDay": 30 } ] }
+}
+```
+
+Accepting `watch:<id>` trusts everyone who can edit that watch integration, and whoever writes its
+feeds. Keep `REVIEW` unless every feed is one you control. The metric tag `trigger` is `watch`.
 
 ## Sending from a standalone agent: `teamHandoff`
 

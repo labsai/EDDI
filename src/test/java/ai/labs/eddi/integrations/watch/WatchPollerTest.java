@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WatchSettings;
 import ai.labs.eddi.engine.cluster.ClusterUnavailableException;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.EventDispatcher;
 import ai.labs.eddi.integrations.channels.EventDispatcher.AgentTurn;
@@ -116,7 +117,7 @@ class WatchPollerTest {
     @BeforeEach
     void setUp() {
         var metrics = new WatchMetrics(new SimpleMeterRegistry(), ledger);
-        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics);
+        var delivery = new WatchDelivery(ledger, stateStore, dispatcher, router, metrics, mock(TeamHandoffService.class));
         delivery.clock = clock;
         poller = new WatchPoller(directory, stateStore, ledger, fetcher, delivery, scheduler, metrics, Duration.ofMinutes(2),
                 Duration.ofDays(90));

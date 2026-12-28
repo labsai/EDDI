@@ -18,8 +18,19 @@ package ai.labs.eddi.engine.runtime.internal.handoff;
  * @param message
  *            one sentence for the model (or the log): what happened and, for a
  *            refusal, why, in terms that do not invite a blind retry
+ * @param reference
+ *            where the work is on the receiving team, for the caller's records:
+ *            the backlog task id, or the handoff id while it waits in the
+ *            intake inbox. Set for {@link Outcome#FILED},
+ *            {@link Outcome#QUEUED_FOR_REVIEW} and a {@link Outcome#DUPLICATE}
+ *            of the same handoff; else {@code null}
  */
-public record HandoffResult(Outcome outcome, String handoffId, String status, String message) {
+public record HandoffResult(Outcome outcome, String handoffId, String status, String message, String reference) {
+
+    /** A result that names no task or inbox item. */
+    public HandoffResult(Outcome outcome, String handoffId, String status, String message) {
+        this(outcome, handoffId, status, message, null);
+    }
 
     /** Every way a handoff attempt can end. */
     public enum Outcome {
