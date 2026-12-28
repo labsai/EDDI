@@ -975,8 +975,8 @@ const BODY_TEAM_HANDOFF = `Cross-team handoff (one team or agent files work into
   \`teamHandoff.targets[]\` (each with alias, groupId and description; plus maxPerTurn and
   maxPerConversation) or a group's \`handoffConfig.targets\`; the model calls the
   tool \`team:handoff_to_team\` with an alias, never an id. The target lists the
-  source in \`handoffConfig.accept.from\` as \`agent:<id>\` or \`group:<id>\` —
-  exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
+  source in \`handoffConfig.accept.from\` as \`agent:<id>\`, \`group:<id>\` or \`watch:<id>\`
+  (a source watch) — exact ids, no wildcards — with a mode: REVIEW (the default) or AUTO.
 - REVIEW items wait in the receiving team's intake inbox, which no cadence pulls
   from, until a person with EDIT on the group accepts (optionally editing
   subject, description or priority) or declines. AUTO lands on the backlog at
@@ -1949,7 +1949,8 @@ your tool schemas do not cover it, not as a routine first step:
   refused_capacity). Admins create them on the Manager's Channels page; you have no channel
   tools, so point them there and to the "webhook-triggers" page.
 - Source watch (channelType "watch", docs "source-watch"): polls RSS/Atom feeds
-  and starts an agent or group. Nothing arrives: read
+  and starts an agent or group, or files team backlog tasks (not_accepted: the
+  team must accept watch:<id>, docs "team-handoff"). Nothing arrives: read
   /channelstore/channels/<id>/watch/status (a source stopped by HTTP 410,
   backing off, or daily delivery/cost limit reached) and .../watch/items
   (BASELINE = present at the first read, FILTERED = terms or age, FAILED has

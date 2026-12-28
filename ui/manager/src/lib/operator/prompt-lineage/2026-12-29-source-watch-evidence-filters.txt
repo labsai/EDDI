@@ -1,6 +1,9 @@
 # Lines of the default operator instructions that revision note 2026-12-29-source-watch-evidence-filters added. Generated; see history.txt.
+0017b44c
 081126f6
+10fcc4ca
 13cd0f3d
+20b51803
 239c5fce
 33dcc440
 377c7e13
@@ -15,7 +18,7 @@
 7ab9d7f5
 8f2a1fae
 922d88a4
-a112e4f8
+9611bee1
 a9d44cd6
 aeef21c6
 c103a51e
